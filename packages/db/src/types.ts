@@ -1559,6 +1559,18 @@ export interface Repository {
     chatEnabledSessions: number;
   }>;
   getSessionEvidence(workspaceId: string, sessionId: string): Promise<SessionEvidence>;
+  hasRoundAnswerReveal(
+    workspaceId: string,
+    sessionId: string,
+    roundId: string,
+    questionId: string,
+  ): Promise<boolean>;
+  getRecoveryAnswerCorrectness(
+    workspaceId: string,
+    sessionId: string,
+    sourceRoundId: string,
+    recheckRoundId: string,
+  ): Promise<Pick<EngineAnswer, "participantId" | "roundId" | "correct">[]>;
   findAnswers(
     workspaceId: string,
     sessionId: string,

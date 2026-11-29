@@ -20,6 +20,7 @@ import {
   RoundResponseModerationPageSchema,
   RoundTextResponseResultsSchema,
   RoundLiveWordCloudResultsSchema,
+  LiveRecoveryResponseSchema,
   requiresExtendedRoundResponses,
   AcceptWorkspaceInvitationSchema,
   ApplyAuthoringJobSchema,
@@ -2880,6 +2881,24 @@ export async function registerRoutes(
         token: request.headers.authorization?.replace(/^Bearer\s+/i, "") ?? "",
       }),
     );
+  });
+
+  app.get("/v1/sessions/:id/rounds/:roundId/live-recovery", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const { id, roundId } = IdParamsSchema.extend({ roundId: z.string().uuid() }).parse(
+      request.params,
+    );
+    const { clientCapabilities } = z
+      .object({ clientCapabilities: RoundClientCapabilitiesQuerySchema })
+      .parse(request.query);
+    return LiveRecoveryResponseSchema.parse({
+      evidence: await sessions.readLiveRecovery({
+        sessionId: id,
+        recheckRoundId: roundId,
+        hostToken: request.headers.authorization?.replace(/^Bearer\s+/i, "") ?? "",
+        clientCapabilities,
+      }),
+    });
   });
 
   app.post("/v1/sessions/:id/answers", async (request) => {

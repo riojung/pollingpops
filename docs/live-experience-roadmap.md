@@ -16,6 +16,8 @@ the Polling Pops source. It describes product capabilities and design choices.
 
 ## First delivery
 
+Merged in [PR #347](https://github.com/riojung/pollingpops/pull/347).
+
 - **Round projector.** Give disclosed choice and rating distributions clearer bars and exact
   values. Use short, distinct original sounds for meaningful question and finish moments on
   projectors with sound enabled. Ordinary data updates and reconnects should be quiet.
@@ -37,14 +39,26 @@ at least five saved responses.
 For Presentations, open the audience stage and run a live poll or ranking. Advance to see the
 slide entrance, then reveal the results to see the bars alongside the exact values.
 
+## Live Recovery Loop reveal
+
+The Round Host view shows paired evidence after the facilitator reveals an authored linked
+recheck. It compares saved responses from participants who missed the source checkpoint and
+answered both questions. With at least five eligible pairs, the card shows recovered and
+still-incorrect counts and the share recovered. The counts are captured once at reveal and
+withdrawn if a paired participant is removed. Facilitators can revisit the source prompt and
+its recorded explanation before continuing.
+
+Facilitator observation and independent review remain pending. The
+[Recovery Loop comparison](implementation-status.md#r2-00-recovery-loop-comparison) tracks that
+work and the Wooclap preflight.
+
 ## Follow-up increments
 
-| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                                                                        |
-| ----- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Offer calm, standard, and livelier delivery using existing Round presets where possible. Preview the actual projector effects and audition audio by explicit action. Include a silent choice and keep device accessibility settings effective.                                                                                                                    |
-| 2     | Show recovery as it happens         | After an authorized linked recheck, show what changed for the measured paired responses, with counts, the eligible denominator, and any withheld or unavailable state. Make it easy for the facilitator to explain the original misconception and open supporting evidence. Evaluate this same-session experience before expanding to comparison across sessions. |
-| 3     | Add response-specific chart choices | Qualify part-to-whole charts only for data with a valid whole. Start with compatible single-choice questions and retain respondent-based bars for multiple selection. Keep exact values and a table available.                                                                                                                                                    |
-| 4     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects.                                                                    |
+| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                     |
+| ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Author and rehearse display style   | Offer calm, standard, and livelier delivery using existing Round presets where possible. Preview the actual projector effects and audition audio by explicit action. Include a silent choice and keep device accessibility settings effective.                                                 |
+| 2     | Add response-specific chart choices | Qualify part-to-whole charts only for data with a valid whole. Start with compatible single-choice questions and retain respondent-based bars for multiple selection. Keep exact values and a table available.                                                                                 |
+| 3     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the
 visual moment to discuss a misconception, run a targeted recheck, and see the paired evidence

@@ -5891,6 +5891,44 @@ export class PostgresRepository implements Repository {
     );
   }
 
+  async hasRoundAnswerReveal(
+    workspaceId: string,
+    sessionId: string,
+    roundId: string,
+    questionId: string,
+  ) {
+    const result = await this.workspaceQuery(
+      workspaceId,
+      `SELECT EXISTS (
+         SELECT 1 FROM session_events
+         WHERE workspace_id = $1 AND session_id = $2 AND type = 'decision.answer_revealed'
+           AND payload->>'type' = 'answer_revealed'
+           AND payload->>'roundId' = $3 AND payload->>'questionId' = $4
+       ) AS revealed`,
+      [workspaceId, sessionId, roundId, questionId],
+    );
+    return result.rows[0]?.revealed === true;
+  }
+
+  async getRecoveryAnswerCorrectness(
+    workspaceId: string,
+    sessionId: string,
+    sourceRoundId: string,
+    recheckRoundId: string,
+  ) {
+    const result = await this.workspaceQuery(
+      workspaceId,
+      `SELECT participant_id, round_id, correct FROM answers
+       WHERE workspace_id = $1 AND session_id = $2 AND round_id IN ($3, $4)`,
+      [workspaceId, sessionId, sourceRoundId, recheckRoundId],
+    );
+    return result.rows.map((row) => ({
+      participantId: String(row.participant_id),
+      roundId: String(row.round_id),
+      correct: row.correct === true,
+    }));
+  }
+
   async findAnswers(workspaceId: string, sessionId: string, lookups: AnswerLookup[]) {
     if (lookups.length === 0) return [];
     const result = await this.workspaceQuery(

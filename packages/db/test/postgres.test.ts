@@ -5066,6 +5066,31 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       expect((await restarted.getSessionEvidence(other.workspaceId, created.id)).answers).toEqual(
         [],
       );
+      const unrelatedRoundId = randomUUID();
+      expect(
+        await restarted.getRecoveryAnswerCorrectness(
+          owner.workspaceId,
+          created.id,
+          opened.roundId!,
+          unrelatedRoundId,
+        ),
+      ).toEqual([{ participantId, roundId: opened.roundId!, correct: true }]);
+      expect(
+        await restarted.getRecoveryAnswerCorrectness(
+          owner.workspaceId,
+          created.id,
+          unrelatedRoundId,
+          randomUUID(),
+        ),
+      ).toEqual([]);
+      expect(
+        await restarted.getRecoveryAnswerCorrectness(
+          other.workspaceId,
+          created.id,
+          opened.roundId!,
+          unrelatedRoundId,
+        ),
+      ).toEqual([]);
       expect(
         await restarted.findAnswers(owner.workspaceId, created.id, [
           {
@@ -8072,6 +8097,13 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       nowMs: now.getTime() + 2_000,
       newRoundId: randomUUID,
     });
+    const answerRevealed = {
+      seq: revealed.events.find((event) => event.type === "question.reveal")!.seq,
+      occurredAt: new Date(now.getTime() + 2_000).toISOString(),
+      type: "answer_revealed" as const,
+      roundId: insight.roundId,
+      questionId: insight.questionId,
+    };
     await expect(
       repository.saveSession(
         { ...storedSession, state: revealed.state, decisionReplayEnabled: true },
@@ -8079,13 +8111,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
         undefined,
         [
           {
-            event: {
-              seq: insight.seq,
-              occurredAt: new Date(now.getTime() + 2_000).toISOString(),
-              type: "answer_revealed",
-              roundId: insight.roundId,
-              questionId: insight.questionId,
-            },
+            event: { ...answerRevealed, seq: insight.seq },
             commandId: "decision-reveal-command",
             eventOrdinal: 0,
           },
@@ -8098,6 +8124,29 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
     expect(
       (await repository.getSessionEvidence(owner.workspaceId, session.id)).decisionEvents,
     ).toEqual([insight]);
+
+    const { roundId, questionId } = answerRevealed;
+    await expect(
+      repository.hasRoundAnswerReveal(owner.workspaceId, session.id, roundId, questionId),
+    ).resolves.toBe(false);
+    await repository.saveSession(
+      { ...storedSession, state: revealed.state, decisionReplayEnabled: true },
+      locked.state.version,
+      undefined,
+      [{ event: answerRevealed, commandId: "decision-reveal-command", eventOrdinal: 0 }],
+    );
+    await expect(
+      repository.hasRoundAnswerReveal(owner.workspaceId, session.id, roundId, questionId),
+    ).resolves.toBe(true);
+    await expect(
+      repository.hasRoundAnswerReveal(owner.workspaceId, session.id, randomUUID(), questionId),
+    ).resolves.toBe(false);
+    await expect(
+      repository.hasRoundAnswerReveal(owner.workspaceId, session.id, roundId, randomUUID()),
+    ).resolves.toBe(false);
+    await expect(
+      repository.hasRoundAnswerReveal(randomUUID(), session.id, roundId, questionId),
+    ).resolves.toBe(false);
   });
 
   it("persists frozen Pack card evidence across restart/source deletion with RLS and retention cascades", async () => {

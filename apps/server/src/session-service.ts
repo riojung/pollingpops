@@ -21,6 +21,7 @@ import {
   type JoinPreflightResponse,
   type JoinRequest,
   type JoinResponse,
+  type LiveRecoveryEvidence,
   type Report,
   type SessionSettings,
   type SessionSnapshot,
@@ -55,6 +56,8 @@ import {
   setParticipantConnection,
   snapshotForRole,
   createGameState,
+  frozenLiveRecoveryForCurrentRound,
+  isLiveRecoveryInvalidated,
   upgradeGameState,
   type EngineAnswer,
   type EngineEvent,
@@ -71,6 +74,11 @@ import {
   safeHashEqual,
 } from "./security.js";
 import { createPendingReport } from "./reporting.js";
+import {
+  freezeLiveRecovery,
+  liveRecoveryDiagnostic,
+  liveRecoverySource,
+} from "./round-recovery.js";
 import { hashRoomPassword, verifyRoomPassword } from "./room-password.js";
 import type { MetricsService } from "./metrics.js";
 import { retentionExpiry } from "./entitlements.js";
@@ -1901,6 +1909,27 @@ export class SessionService {
               });
               if (!result.duplicate) {
                 const expectedVersion = session.state.version;
+                const { roundId, roundKind } = result.state;
+                if (input.action === "reveal" && roundKind === "linked_recheck" && roundId) {
+                  const source = liveRecoverySource(result.state, roundId);
+                  if (source) {
+                    // Capture once with the reveal write. An unavailable evidence read must not
+                    // prevent the existing answer reveal or permit a later recalculation.
+                    result.state.frozenLiveRecovery = await this.traceOperation(
+                      "openround.session.freeze_live_recovery",
+                      {},
+                      async () => {
+                        const answers = await this.repository.getRecoveryAnswerCorrectness(
+                          session.workspaceId,
+                          session.id,
+                          source.roundId,
+                          roundId,
+                        );
+                        return freezeLiveRecovery(result.state, source.roundId, roundId, answers);
+                      },
+                    ).catch(() => ({ roundId, status: "unavailable" }) as const);
+                  }
+                }
                 session.state = result.state;
                 if (priorPhase !== "finished" && session.state.phase === "finished") {
                   session.retentionExpiresAt = retentionExpiry(
@@ -2033,6 +2062,70 @@ export class SessionService {
       return snapshotForRole(session.state, { role: "participant", participantId: participant.id });
     }
     throw new SessionError("UNAUTHORIZED", "A session credential is required");
+  }
+
+  async readLiveRecovery(input: {
+    sessionId: string;
+    recheckRoundId: string;
+    hostToken: string;
+    clientCapabilities?: RoundClientCapabilities;
+  }): Promise<LiveRecoveryEvidence> {
+    const tokenHash = hashToken(input.hostToken);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const session = await this.repository.getSessionById(input.sessionId);
+      if (
+        !session ||
+        session.expiresAt.getTime() <= Date.now() ||
+        (await this.repository.workspaceDeletionStarted(session.workspaceId))
+      )
+        throw new SessionError("NOT_FOUND", "Session not found");
+      await this.authorizeStaffTokenHash(session, tokenHash, ["cohost"]);
+
+      const state = upgradeGameState(session.state);
+      requireRoundClient(state, input.clientCapabilities);
+      if (
+        state.roundId !== input.recheckRoundId ||
+        state.roundKind !== "linked_recheck" ||
+        (state.phase !== "question_reveal" && state.phase !== "leaderboard")
+      )
+        throw new SessionError("CONFLICT", "The linked recheck must be current and revealed");
+
+      const source = liveRecoverySource(state, input.recheckRoundId);
+      const sourceRevealRecorded =
+        source?.explanation && !source.revealed && session.decisionReplayEnabled
+          ? await this.repository.hasRoundAnswerReveal(
+              session.workspaceId,
+              session.id,
+              source.roundId,
+              source.questionId,
+            )
+          : false;
+
+      const current = await this.repository.getSessionById(session.id);
+      if (
+        !current ||
+        current.workspaceId !== session.workspaceId ||
+        current.expiresAt.getTime() <= Date.now() ||
+        (await this.repository.workspaceDeletionStarted(session.workspaceId))
+      )
+        throw new SessionError("NOT_FOUND", "Session not found");
+      // Staff revocation does not advance the game version. Recheck both before disclosure.
+      await this.authorizeStaffTokenHash(current, tokenHash, ["cohost"]);
+      if (current.state.version !== state.version) continue;
+      if (!source) return { status: "unavailable" };
+      const diagnostic = liveRecoveryDiagnostic(source, sourceRevealRecorded);
+      const frozen = frozenLiveRecoveryForCurrentRound(state);
+      if (frozen?.status === "measured" && !isLiveRecoveryInvalidated(state)) {
+        return {
+          ...diagnostic,
+          status: "measured",
+          recovered: frozen.recovered,
+          initiallyIncorrectWithBoth: frozen.pairedParticipantIds.length,
+        };
+      }
+      return { ...diagnostic, status: frozen?.status === "withheld" ? "withheld" : "unavailable" };
+    }
+    throw new SessionError("CONFLICT", "The session changed. Refresh the current checkpoint");
   }
 
   async responseModerationPage(

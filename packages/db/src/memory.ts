@@ -3947,6 +3947,39 @@ export class MemoryRepository implements Repository {
     };
   }
 
+  async hasRoundAnswerReveal(
+    workspaceId: string,
+    sessionId: string,
+    roundId: string,
+    questionId: string,
+  ) {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.workspaceId !== workspaceId) return false;
+    return (this.sessionDecisionEvents.get(sessionId) ?? []).some(
+      ({ event }) =>
+        event.type === "answer_revealed" &&
+        event.roundId === roundId &&
+        event.questionId === questionId,
+    );
+  }
+
+  async getRecoveryAnswerCorrectness(
+    workspaceId: string,
+    sessionId: string,
+    sourceRoundId: string,
+    recheckRoundId: string,
+  ) {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.workspaceId !== workspaceId) return [];
+    return [...this.answers.entries()]
+      .filter(
+        ([key, answer]) =>
+          key.startsWith(`${sessionId}:`) &&
+          (answer.roundId === sourceRoundId || answer.roundId === recheckRoundId),
+      )
+      .map(([, { participantId, roundId, correct }]) => ({ participantId, roundId, correct }));
+  }
+
   async findAnswers(workspaceId: string, sessionId: string, lookups: AnswerLookup[]) {
     const session = this.sessions.get(sessionId);
     if (!session || session.workspaceId !== workspaceId || lookups.length === 0) return [];

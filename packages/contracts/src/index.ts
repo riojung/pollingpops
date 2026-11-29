@@ -1987,6 +1987,42 @@ export const RoundLiveWordCloudResultsSchema = z
   );
 export type RoundLiveWordCloudResults = z.infer<typeof RoundLiveWordCloudResultsSchema>;
 
+export const LIVE_RECOVERY_MIN_PAIRED_RESPONSES = 5;
+
+const liveRecoveryDiagnostic = {
+  diagnosticPrompt: z.string().max(500),
+  diagnosticExplanation: z.string().max(1_000).optional(),
+};
+
+export const LiveRecoveryEvidenceSchema = z.discriminatedUnion("status", [
+  z
+    .object({
+      status: z.literal("measured"),
+      recovered: z.number().int().nonnegative(),
+      initiallyIncorrectWithBoth: z.number().int().min(LIVE_RECOVERY_MIN_PAIRED_RESPONSES),
+      ...liveRecoveryDiagnostic,
+    })
+    .strict()
+    .refine((value) => value.recovered <= value.initiallyIncorrectWithBoth, {
+      message: "Recovered responses cannot exceed the paired response count",
+      path: ["recovered"],
+    }),
+  z.object({ status: z.literal("withheld"), ...liveRecoveryDiagnostic }).strict(),
+  z
+    .object({
+      status: z.literal("unavailable"),
+      ...liveRecoveryDiagnostic,
+      diagnosticPrompt: liveRecoveryDiagnostic.diagnosticPrompt.optional(),
+    })
+    .strict(),
+]);
+export type LiveRecoveryEvidence = z.infer<typeof LiveRecoveryEvidenceSchema>;
+
+export const LiveRecoveryResponseSchema = z
+  .object({ evidence: LiveRecoveryEvidenceSchema })
+  .strict();
+export type LiveRecoveryResponse = z.infer<typeof LiveRecoveryResponseSchema>;
+
 export const AVATAR_IDS = [
   "comet",
   "fox",
@@ -2398,6 +2434,8 @@ export const SessionSnapshotSchema = z.object({
   intervention: InterventionStateSchema.nullable().default(null),
   insight: CheckpointInsightSchema.optional(),
   responseDistribution: PreTextResponseDistributionSchema.optional(),
+  /** Host-only signal that a frozen live recovery result can no longer be disclosed. */
+  liveRecoveryInvalidated: z.literal(true).optional(),
   recoveryPackCards: z.array(RecoveryPackLiveCardSchema).max(5).optional(),
   recoveryPackCard: RecoveryPackLiveCardSchema.optional(),
 });

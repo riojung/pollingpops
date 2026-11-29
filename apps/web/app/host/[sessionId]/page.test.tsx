@@ -6,6 +6,7 @@ import {
   SessionSnapshotSchema,
   supportedLocales,
   type RoundCohostUnavailableReason,
+  type SessionSnapshot,
   type SessionStaffCredential,
   type SupportedLocale,
 } from "@openround/contracts";
@@ -14,7 +15,10 @@ import { ApiClientError } from "../../../lib/api";
 import type * as ApiModule from "../../../lib/api";
 import type * as RealtimeModule from "../../../lib/realtime";
 import { hostStaffCopy, hostStaffCopyKeys } from "../../../lib/i18n/host-staff-copy";
+import { LiveRoundRecovery } from "../../../components/live-round-recovery";
 import HostPage from "./page";
+
+const sessionId = "11111111-1111-4111-8111-111111111111";
 
 interface Hooks {
   cursor: number;
@@ -25,7 +29,7 @@ const fixtures = vi.hoisted(() => ({
   hooks: null as Hooks | null,
   tree: null as ReactNode,
   locale: "ko-KR" as SupportedLocale,
-  snapshot: null as unknown,
+  snapshot: null as SessionSnapshot | null,
   apiFetch: vi.fn(),
   copy: vi.fn(),
   open: vi.fn(),
@@ -74,7 +78,7 @@ vi.mock("react", async (importOriginal) => {
     },
   };
 });
-vi.mock("next/navigation", () => ({ useParams: () => ({ sessionId: "room-a" }) }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ sessionId }) }));
 vi.mock("../../../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof ApiModule>()),
   apiFetch: fixtures.apiFetch,
@@ -134,7 +138,7 @@ vi.mock("../../../components/qna-panel", () => ({ QnaPanel: () => null }));
 const storage = new Map<string, string>();
 const credential = (patch: Partial<SessionStaffCredential> = {}): SessionStaffCredential => ({
   id: "credential-a",
-  sessionId: "room-a",
+  sessionId,
   role: "cohost",
   purpose: "collaboration",
   label: "Authored English label",
@@ -163,7 +167,7 @@ beforeEach(() => {
   fixtures.snapshot = SessionSnapshotSchema.parse({
     mode: "live",
     stateSchemaVersion: 4,
-    sessionId: "11111111-1111-4111-8111-111111111111",
+    sessionId,
     code: "1234567",
     version: 1,
     seq: 1,
@@ -223,7 +227,7 @@ beforeEach(() => {
     throw new Error(`Unexpected test request ${path}`);
   });
   storage.clear();
-  storage.set("openround:host:room-a", "existing-host-pass");
+  storage.set(`openround:host:${sessionId}`, "existing-host-pass");
   vi.stubGlobal("sessionStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
@@ -232,7 +236,7 @@ beforeEach(() => {
   vi.stubGlobal("window", {
     location: {
       hash: "",
-      pathname: "/host/room-a",
+      pathname: `/host/${sessionId}`,
       search: "",
       origin: "https://round.example.test",
     },
@@ -297,14 +301,121 @@ async function harness() {
   };
 }
 
+describe("Live recovery panel", () => {
+  it("keeps its identity on presence updates and applies only current recovery disclosure", async () => {
+    const revealed = SessionSnapshotSchema.parse({
+      ...fixtures.snapshot,
+      phase: "question_reveal",
+      answerRevealed: true,
+      roundKind: "linked_recheck",
+      roundId: "22222222-2222-4222-8222-222222222222",
+      sourceRoundId: "33333333-3333-4333-8333-333333333333",
+      questionIndex: 1,
+      questionCount: 2,
+      question: {
+        id: "44444444-4444-4444-8444-444444444444",
+        prompt: "Apply the concept again",
+        timeLimitSeconds: 20,
+        basePoints: 100,
+        mediaId: null,
+        mediaAlt: null,
+      },
+    });
+    fixtures.snapshot = revealed;
+    const page = await harness();
+    const panel = () =>
+      elements(fixtures.tree).find((element) => element.type === LiveRoundRecovery);
+    const publish = (snapshot: SessionSnapshot) => {
+      fixtures.handlers.get("lobby.updated")?.({
+        sessionId,
+        type: "lobby.updated",
+        payload: { snapshot },
+      });
+      page.render();
+    };
+    const initialKey = panel()?.key;
+    expect(initialKey).toBeTruthy();
+
+    const afterJoin = { ...revealed, version: 2, seq: 2 };
+    publish(afterJoin);
+    expect(panel()?.key).toBe(initialKey);
+    expect(panel()?.props.invalidated).toBe(false);
+
+    publish({ ...afterJoin, version: 3, seq: 3, liveRecoveryInvalidated: true });
+    expect(panel()?.key).toBe(initialKey);
+    expect(panel()?.props.invalidated).toBe(true);
+    publish(afterJoin);
+    expect(panel()?.props.invalidated).toBe(true);
+    publish({ ...afterJoin, version: 3, seq: 3 });
+    expect(panel()?.props.invalidated).toBe(true);
+
+    publish({
+      ...revealed,
+      version: 4,
+      seq: 4,
+      roundId: "55555555-5555-4555-8555-555555555555",
+    });
+    expect(panel()?.key).not.toBe(initialKey);
+    expect(panel()?.props.invalidated).toBe(false);
+
+    fixtures.handlers.get("disconnect")?.();
+    page.render();
+    expect(panel()).toBeUndefined();
+  });
+
+  it("suppresses previously loaded counts while keeping the diagnostic available", async () => {
+    fixtures.locale = "en-CA";
+    fixtures.apiFetch.mockResolvedValueOnce({
+      evidence: {
+        status: "measured",
+        recovered: 4,
+        initiallyIncorrectWithBoth: 5,
+        diagnosticPrompt: "Original diagnostic prompt",
+        diagnosticExplanation: "Original diagnostic explanation",
+      },
+    });
+    const hooks: Hooks = { cursor: 0, slots: [], effects: [] };
+    function Panel({ invalidated }: { invalidated: boolean }) {
+      fixtures.hooks = hooks;
+      try {
+        return LiveRoundRecovery({
+          sessionId,
+          roundId: "22222222-2222-4222-8222-222222222222",
+          credential: "existing-host-pass",
+          invalidated,
+        });
+      } finally {
+        fixtures.hooks = null;
+      }
+    }
+    const render = (invalidated: boolean) => {
+      hooks.cursor = 0;
+      hooks.effects = [];
+      return renderToStaticMarkup(<Panel invalidated={invalidated} />);
+    };
+    render(false);
+    for (const effect of hooks.effects) effect();
+    await flush();
+    expect(render(false)).toContain("4 of 5 recovered");
+
+    const invalidated = render(true);
+    expect(invalidated).toContain("No paired recovery evidence is available for this recheck.");
+    expect(invalidated).toContain("Original diagnostic prompt");
+    expect(invalidated).toContain("Original diagnostic explanation");
+    expect(invalidated).not.toContain("4 of 5 recovered");
+    expect(invalidated).not.toContain("80%");
+    expect(invalidated).not.toContain("1 still incorrect");
+  });
+});
+
 describe("Round staff localization and authority", () => {
   it("connects with a separately stored cohost credential and strips its fragment without creator recovery", async () => {
     const cohost = "synthetic_cohost_capability_1234567890";
     window.location.hash = `#cohost=${cohost}`;
     const page = await harness();
-    expect(storage.get("openround:cohost:room-a")).toBe(cohost);
-    expect(storage.has("openround:host:room-a")).toBe(false);
-    expect(window.history.replaceState).toHaveBeenCalledWith(null, "", "/host/room-a");
+    expect(storage.get(`openround:cohost:${sessionId}`)).toBe(cohost);
+    expect(storage.has(`openround:host:${sessionId}`)).toBe(false);
+    expect(window.history.replaceState).toHaveBeenCalledWith(null, "", `/host/${sessionId}`);
     expect(
       fixtures.emissions.find((event) => event.name === "sync.request")?.payload.hostToken,
     ).toBe(cohost);
@@ -398,7 +509,7 @@ describe("Round staff localization and authority", () => {
       (node) => node.type === "a" && String(node.props.href).includes("#cohost="),
     )!;
     const url = new URL(link.props.href as string);
-    expect(url.pathname).toBe("/host/room-a");
+    expect(url.pathname).toBe(`/host/${sessionId}`);
     expect(url.search).toBe("");
     expect(new URLSearchParams(url.hash.slice(1)).get("cohost")).toBe("synthetic-cohost-secret");
     expect(link.props.lang).toBe("");
@@ -479,12 +590,12 @@ describe("Round staff localization and authority", () => {
       (node) => node.type === "a" && String(node.props.href).includes("/embed/present/"),
     )!;
     const url = new URL(link.props.href as string);
-    expect(url.pathname).toBe("/embed/present/room-a/synthetic-policy-key");
+    expect(url.pathname).toBe(`/embed/present/${sessionId}/synthetic-policy-key`);
     expect(url.search).toBe("");
     expect(new URLSearchParams(url.hash.slice(1)).get("credential")).toBe(
       "synthetic-presenter-secret",
     );
-    expect(storage.get("openround:presenter-origins:room-a")).toBe(
+    expect(storage.get(`openround:presenter-origins:${sessionId}`)).toBe(
       '["https://allowed.example.test"]',
     );
     fixtures.copy.mockRejectedValueOnce(new Error("Clipboard denied"));
@@ -493,8 +604,8 @@ describe("Round staff localization and authority", () => {
     );
     await page.click("발표자 화면");
     expect(fixtures.open).toHaveBeenCalledWith(
-      "/present/room-a",
-      "openround-presenter-room-a",
+      `/present/${sessionId}`,
+      `openround-presenter-${sessionId}`,
       "popup,width=1440,height=900",
     );
     expect(fixtures.apiFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(
@@ -519,7 +630,7 @@ describe("Round staff localization and authority", () => {
     expect(button("취소 중…").props["aria-label"]).toBe("취소 중… Authored English label");
     expect(page.render()).not.toContain("스태프 접근 권한을 취소했습니다.");
     expect(fixtures.apiFetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toEqual([
-      ["/v1/sessions/room-a/staff/credential-a", { method: "DELETE" }],
+      [`/v1/sessions/${sessionId}/staff/credential-a`, { method: "DELETE" }],
     ]);
     fixtures.credentials = [credential({ revokedAt: "2026-11-10T13:00:00.000Z" })];
     complete();
@@ -546,7 +657,7 @@ describe("Round staff localization and authority", () => {
       0,
     );
     const staffRead = fixtures.apiFetch.mock.calls.find(([path]) => path.endsWith("/staff"));
-    expect(staffRead?.[0]).toBe("/v1/sessions/room-a/staff");
+    expect(staffRead?.[0]).toBe(`/v1/sessions/${sessionId}/staff`);
   });
 
   it("does not claim revocation after failure and associates the error only with its credential", async () => {
@@ -695,7 +806,7 @@ describe("Round staff localization and authority", () => {
       );
       await page.click("Revoke");
       expect(fixtures.apiFetch.mock.calls).toContainEqual([
-        "/v1/sessions/room-a/staff/credential-a",
+        `/v1/sessions/${sessionId}/staff/credential-a`,
         { method: "DELETE" },
       ]);
     },

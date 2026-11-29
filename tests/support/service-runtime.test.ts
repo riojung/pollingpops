@@ -95,6 +95,7 @@ async function fakeDocker() {
   fixtures.push(directory);
   const calls = join(directory, "calls");
   const executable = join(directory, "docker");
+  const credentialKey = randomBytes(32).toString("base64");
   await writeFile(
     executable,
     [
@@ -103,6 +104,15 @@ async function fakeDocker() {
       'if [ "$1" = "--version" ]; then exit 0; fi',
       'if [ "$1" = "--context" ]; then shift 2; fi',
       'if [ "$1" = "info" ] && [ "$FAKE_DOCKER_INFO_FAIL" = "1" ]; then exit 1; fi',
+      'case " $* " in',
+      '  *" build "*|*" up "*) [ "$OPERATOR_CREDENTIAL_KEY" = "$FAKE_DOCKER_CREDENTIAL_KEY" ] || exit 41 ;;',
+      "esac",
+      'case " $* " in',
+      '  *" build "*)',
+      '    [ -z "$FAKE_DOCKER_API_URL" ] || [ "$OPENROUND_API_URL" = "$FAKE_DOCKER_API_URL" ] || exit 43',
+      '    [ "$FAKE_DOCKER_BUILD_FAIL" != "1" ] || exit 42',
+      "    ;;",
+      "esac",
       "exit 0",
       "",
     ].join("\n"),
@@ -112,10 +122,13 @@ async function fakeDocker() {
     calls,
     env: {
       ...process.env,
-      OPERATOR_CREDENTIAL_KEY: randomBytes(32).toString("base64"),
+      OPERATOR_CREDENTIAL_KEY: credentialKey,
       PATH: `${directory}:${process.env.PATH ?? ""}`,
       FAKE_DOCKER_CALLS: calls,
+      FAKE_DOCKER_CREDENTIAL_KEY: credentialKey,
+      FAKE_DOCKER_API_URL: "",
       FAKE_DOCKER_INFO_FAIL: "0",
+      FAKE_DOCKER_BUILD_FAIL: "0",
     },
   };
 }
@@ -196,10 +209,118 @@ describe("Polling Pops development service", () => {
         "--version",
         `--context ${context} compose version`,
         `--context ${context} info --format {{.ServerVersion}}`,
-        `--context ${context} compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml up --detach --force-recreate --build --wait`,
+        `--context ${context} compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml build server web control`,
+        `--context ${context} compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml up --detach --force-recreate --no-build --wait`,
       ]);
     },
   );
+
+  it.each([
+    { action: "start", component: "web" },
+    { action: "restart", component: "server" },
+    { action: "restart", component: "control" },
+  ])(
+    "builds only $component for $action and starts the full profile",
+    async ({ action, component }) => {
+      const fixture = await fakeDocker();
+      const apiUrl = "http://localhost:4000";
+      await run(
+        process.execPath,
+        [
+          "scripts/ops/service.mjs",
+          "development",
+          action,
+          "--profile",
+          "media",
+          "--docker-context",
+          "colima-test",
+          `--component=${component}`,
+        ],
+        {
+          cwd: root,
+          capture: true,
+          env: { ...fixture.env, OPENROUND_API_URL: apiUrl, FAKE_DOCKER_API_URL: apiUrl },
+        },
+      );
+      const commands = (await readFile(fixture.calls, "utf8")).trim().split("\n");
+      const prefix =
+        "--context colima-test compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml --file compose.media.yaml";
+      const recreate = action === "restart" ? " --force-recreate" : "";
+      expect(commands.slice(3)).toEqual([
+        `${prefix} build ${component}`,
+        `${prefix} up --detach${recreate} --no-build --wait`,
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      args: ["staging", "start", "--component", "web"],
+      message: "--component is development-only",
+    },
+    {
+      args: ["production", "restart", "--component", "web"],
+      message: "--component is development-only",
+    },
+    ...["stop", "status", "logs"].map((action) => ({
+      args: ["development", action, "--component", "web"],
+      message: "--component is valid only for start or restart",
+    })),
+    {
+      args: ["development", "start", "--component", "jobs"],
+      message: "--component must be server, web, or control",
+    },
+    {
+      args: ["development", "restart", "--component", "web", "--no-build"],
+      message: "--component cannot be combined with --no-build",
+    },
+  ])("rejects invalid component selection before Docker runs: $args", async ({ args, message }) => {
+    const fixture = await fakeDocker();
+    await expect(
+      run(process.execPath, ["scripts/ops/service.mjs", ...args], {
+        cwd: root,
+        capture: true,
+        env: fixture.env,
+      }),
+    ).rejects.toMatchObject({ exitCode: 1, stderr: expect.stringContaining(message) });
+    await expect(readFile(fixture.calls, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("leaves containers alone when a development image build fails", async () => {
+    const fixture = await fakeDocker();
+    await expect(
+      run(process.execPath, ["scripts/ops/service.mjs", "development", "restart"], {
+        cwd: root,
+        capture: true,
+        env: { ...fixture.env, FAKE_DOCKER_BUILD_FAIL: "1" },
+      }),
+    ).rejects.toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("docker failed with exit 42"),
+    });
+    const commands = (await readFile(fixture.calls, "utf8")).trim().split("\n");
+    expect(commands.slice(3)).toEqual([
+      "compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml build server web control",
+    ]);
+  });
+
+  it.each(["start", "restart"])("skips the image build when %s uses --no-build", async (action) => {
+    const fixture = await fakeDocker();
+    await run(
+      process.execPath,
+      ["scripts/ops/service.mjs", "development", action, "--profile", "media", "--no-build"],
+      {
+        cwd: root,
+        capture: true,
+        env: { ...fixture.env, FAKE_DOCKER_BUILD_FAIL: "1" },
+      },
+    );
+    const commands = (await readFile(fixture.calls, "utf8")).trim().split("\n");
+    const recreate = action === "restart" ? " --force-recreate" : "";
+    expect(commands.slice(3)).toEqual([
+      `compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml --file compose.media.yaml up --detach${recreate} --no-build --wait`,
+    ]);
+  });
 
   it("rejects local context selection for hosted services before running Docker", async () => {
     const fixture = await fakeDocker();

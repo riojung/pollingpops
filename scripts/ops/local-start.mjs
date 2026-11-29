@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import {
-  composeArgv,
+  composeServiceCommands,
   DEV_COMPOSE_PROFILES,
   dockerContextArgv,
   parseCliArguments,
@@ -37,6 +37,7 @@ Usage: pnpm local:start [options]
   --colima-profile NAME    Existing Colima VM (default: default)
   --docker-context NAME    Its existing Docker context (default: colima or colima-NAME)
   --profile NAME           Service bundle: core, media, observability (default: core)
+  --component NAME         Build server, web, or control only (other images must exist)
   --no-build               Reuse existing images for a faster subsequent startup
   --restart                Force-recreate product containers after Docker is ready
   --restart-runtime        Allow one stop/start of an unhealthy running Colima VM
@@ -106,7 +107,7 @@ function profilesFromJson(stdout) {
 
 export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const parsed = parseCliArguments(argv, {
-    valueOptions: ["colima-profile", "docker-context", "profile", "wait-seconds"],
+    valueOptions: ["colima-profile", "docker-context", "profile", "component", "wait-seconds"],
     booleanOptions: ["no-build", "restart", "restart-runtime", "dry-run", "help"],
   });
   const log = dependencies.log ?? console.log;
@@ -137,6 +138,8 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const dryRun = parsed.flags.has("dry-run");
   const action = parsed.flags.has("restart") ? "restart" : "start";
   const noBuild = parsed.flags.has("no-build");
+  const component = parsed.values.get("component");
+  const composeCommands = composeServiceCommands(action, { component, profile, noBuild });
   const environment = dependencies.environment ?? process.env;
   const env = childEnvironment(environment);
   const command = dependencies.runCommand ?? run;
@@ -249,6 +252,7 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
     profile,
     "--docker-context",
     context,
+    ...(component === undefined ? [] : ["--component", component]),
     ...(noBuild ? ["--no-build"] : []),
   ];
   if (dryRun) {
@@ -260,9 +264,9 @@ export async function main(argv = process.argv.slice(2), dependencies = {}) {
       log(
         `[dry-run] Wait up to ${rawWait}s for Docker readiness; do not start services on failure.`,
       );
-    log(
-      `[dry-run] docker ${[...contextArgs, ...composeArgv(action, { profile, noBuild })].join(" ")}`,
-    );
+    for (const args of composeCommands) {
+      log(`[dry-run] docker ${[...contextArgs, ...args].join(" ")}`);
+    }
     log("Dry run complete. No runtime, service, volume, or global context was changed.");
     return;
   }

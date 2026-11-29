@@ -3,8 +3,8 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
 import {
-  composeArgv,
   composeBuildArgv,
+  composeServiceCommands,
   DEV_COMPOSE_PROFILES,
   validateDeployConfig,
 } from "../../scripts/ops/lib.mjs";
@@ -25,11 +25,20 @@ describe("default local management console", () => {
         "compose.business.yaml",
         "compose.local-control.yaml",
       ]);
-      expect(composeBuildArgv(profile).slice(-4)).toEqual(["build", "server", "web", "control"]);
+      const build = composeBuildArgv(profile);
+      expect(build.slice(-4)).toEqual(["build", "server", "web", "control"]);
       for (const action of ["start", "restart"]) {
-        expect(composeArgv(action, { profile })).toEqual(
-          expect.arrayContaining(["compose.local-control.yaml", "--build", "--wait"]),
-        );
+        expect(composeServiceCommands(action, { profile })).toEqual([
+          build,
+          [
+            ...build.slice(0, -4),
+            "up",
+            "--detach",
+            ...(action === "restart" ? ["--force-recreate"] : []),
+            "--no-build",
+            "--wait",
+          ],
+        ]);
       }
       const business = await composeFile("compose.business.yaml");
       expect(business.services.control.build).toEqual({

@@ -15,6 +15,8 @@ const manifestName = "browser-build.json";
 const roles = { core: { web: 3100, api: 4100 }, beta: { web: 3200, api: 4200 } };
 const ignoredDirectories = new Set(["node_modules", "dist", "coverage", "admin-dist", ".turbo"]);
 
+class InvalidBrowserBuild extends Error {}
+
 function port(value) {
   if (!/^\d+$/.test(String(value)) || Number(value) < 1 || Number(value) > 65535)
     throw new Error("Browser ports must be integers between 1 and 65535");
@@ -177,25 +179,32 @@ export async function validateBrowserBuild(settings, root = repositoryRoot) {
     manifest = JSON.parse(
       await readFile(join(outputPaths(settings, root).output, manifestName), "utf8"),
     );
-  } catch {
-    throw new Error(
+  } catch (error) {
+    if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+  }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
+    throw new InvalidBrowserBuild(
       "Browser production build metadata is missing or invalid; prepare the build first",
     );
-  }
   const expected = await browserProvenance(settings, root);
   for (const [key, value] of Object.entries(expected))
     if (manifest[key] !== value)
-      throw new Error(`Browser production build provenance mismatch: ${key}; rebuild this role`);
+      throw new InvalidBrowserBuild(
+        `Browser production build provenance mismatch: ${key}; rebuild this role`,
+      );
   let currentArtifactDigest;
   try {
     currentArtifactDigest = await artifactDigest(settings, root);
   } catch (error) {
-    throw new Error("Browser production output changed or is invalid; rebuild this role", {
-      cause: error,
-    });
+    throw new InvalidBrowserBuild(
+      "Browser production output changed or is invalid; rebuild this role",
+      { cause: error },
+    );
   }
   if (manifest.artifactDigest !== currentArtifactDigest)
-    throw new Error("Browser production output changed after preparation; rebuild this role");
+    throw new InvalidBrowserBuild(
+      "Browser production output changed after preparation; rebuild this role",
+    );
   return manifest;
 }
 
@@ -272,31 +281,38 @@ function runChild(command, args, options) {
 
 export async function startBrowser(
   settings,
-  {
-    root = repositoryRoot,
-    reuse = settings.env.PLAYWRIGHT_REUSE_BUILD === "true",
-    lock = withNextBuildLock,
-    run = runChild,
-  } = {},
+  { root = repositoryRoot, build = runNextBuild, lock = withNextBuildLock, run = runChild } = {},
 ) {
-  if (!reuse) await buildBrowser(settings, { root });
-  return lock(
-    "web",
-    settings.dist,
-    async () => {
-      await validateBrowserBuild(settings, root);
-      return run(process.execPath, [outputPaths(settings, root).server], {
-        cwd: root,
-        env: {
-          ...settings.env,
-          NODE_ENV: "production",
-          PORT: String(settings.webPort),
-          HOSTNAME: "127.0.0.1",
-        },
-      });
-    },
-    { repositoryRoot: root },
-  );
+  const startPrepared = (allowRebuild) =>
+    lock(
+      "web",
+      settings.dist,
+      async () => {
+        try {
+          await validateBrowserBuild(settings, root);
+        } catch (error) {
+          if (allowRebuild && error instanceof InvalidBrowserBuild) return false;
+          throw error;
+        }
+        await run(process.execPath, [outputPaths(settings, root).server], {
+          cwd: root,
+          env: {
+            ...settings.env,
+            NODE_ENV: "production",
+            PORT: String(settings.webPort),
+            HOSTNAME: "127.0.0.1",
+          },
+        });
+        return true;
+      },
+      { repositoryRoot: root },
+    );
+
+  const reuse = settings.env.PLAYWRIGHT_REUSE_BUILD;
+  if (reuse !== "false" && (await startPrepared(reuse !== "true"))) return;
+  // The compiler acquires this same output lock, so build after releasing the read attempt.
+  await buildBrowser(settings, { root, build });
+  await startPrepared(false);
 }
 
 async function main() {

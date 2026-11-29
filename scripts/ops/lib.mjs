@@ -429,26 +429,25 @@ export function resolveEnvironmentArgument(parsed, { allowMissing = false } = {}
   return normalizeEnvironment(selected);
 }
 
-export function composeArgv(action, { follow = false, noBuild = false, profile = "core" } = {}) {
-  const files = DEV_COMPOSE_PROFILES[profile];
-  if (!files) throw new Error(`Unsupported Compose profile ${JSON.stringify(profile)}`);
+function composeProfileArgv(profile) {
+  if (!Object.hasOwn(DEV_COMPOSE_PROFILES, profile)) {
+    throw new Error(`Unsupported Compose profile ${JSON.stringify(profile)}`);
+  }
   const prefix = ["compose", "--project-name", DEV_COMPOSE_PROJECT];
-  for (const file of files) prefix.push("--file", file);
+  for (const file of DEV_COMPOSE_PROFILES[profile]) prefix.push("--file", file);
   if (profile === "observability") prefix.push("--profile", "observability");
+  return prefix;
+}
+
+export function composeArgv(action, { follow = false, profile = "core" } = {}) {
+  const prefix = composeProfileArgv(profile);
   switch (action) {
     case "start":
-      return [...prefix, "up", "--detach", ...(noBuild ? ["--no-build"] : ["--build"]), "--wait"];
+      return [...prefix, "up", "--detach", "--no-build", "--wait"];
     case "stop":
       return [...prefix, "stop"];
     case "restart":
-      return [
-        ...prefix,
-        "up",
-        "--detach",
-        "--force-recreate",
-        ...(noBuild ? ["--no-build"] : ["--build"]),
-        "--wait",
-      ];
+      return [...prefix, "up", "--detach", "--force-recreate", "--no-build", "--wait"];
     case "status":
       return [...prefix, "ps"];
     case "logs":
@@ -532,18 +531,28 @@ export async function assertDockerReady({
 export const buildComposeArgv = composeArgv;
 
 export function composeBuildArgv(profile = "core", { component } = {}) {
-  const files = DEV_COMPOSE_PROFILES[profile];
-  if (!files) throw new Error(`Unsupported Compose profile ${JSON.stringify(profile)}`);
+  const prefix = composeProfileArgv(profile);
   const components = ["server", "web", "control"];
   if (component !== undefined && !components.includes(component)) {
     throw new Error(
       "--component must be server, web, or control; API and jobs share the server image",
     );
   }
-  const args = ["compose", "--project-name", DEV_COMPOSE_PROJECT];
-  for (const file of files) args.push("--file", file);
-  if (profile === "observability") args.push("--profile", "observability");
-  return [...args, "build", ...(component === undefined ? components : [component])];
+  return [...prefix, "build", ...(component === undefined ? components : [component])];
+}
+
+export function composeServiceCommands(action, { component, follow, noBuild, profile } = {}) {
+  const startsServices = action === "start" || action === "restart";
+  if (component !== undefined) {
+    if (!startsServices) throw new Error("--component is valid only for start or restart");
+    if (noBuild) throw new Error("--component cannot be combined with --no-build");
+  }
+  const command = composeArgv(action, { follow, profile });
+  if (startsServices && !noBuild) {
+    // Jobs inherit the server's build and image. Build the server once for both processes.
+    return [composeBuildArgv(profile, { component }), command];
+  }
+  return [command];
 }
 
 function assertExactKeys(object, allowed, label) {

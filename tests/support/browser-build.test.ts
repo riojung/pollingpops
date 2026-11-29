@@ -20,10 +20,12 @@ async function put(root: string, file: string, contents: string) {
   await writeFile(join(root, file), contents);
 }
 
-async function fixture(role = "beta") {
+async function fixture(reuse?: "true" | "false") {
   const root = await mkdtemp(join(tmpdir(), "pollingpops-browser-build-"));
   roots.push(root);
-  const settings = browserSettings(role, { env: { NEXT_PUBLIC_LABEL: "fixture" } });
+  const settings = browserSettings("beta", {
+    env: { NEXT_PUBLIC_LABEL: "fixture", PLAYWRIGHT_REUSE_BUILD: reuse },
+  });
   await put(root, "apps/web/app/page.tsx", "export default () => null;");
   await put(root, "apps/web/public/asset.txt", "public asset");
   await put(root, "packages/contracts/src/index.ts", "export const fixture = true;");
@@ -99,12 +101,46 @@ describe("prepared browser production builds", () => {
   });
 
   it("fails closed without a manifest and never starts a reused server", async () => {
-    const { root, settings } = await fixture();
+    const { root, settings, build } = await fixture("true");
     const run = vi.fn();
-    await expect(startBrowser(settings, { root, reuse: true, run })).rejects.toThrow(
+    await expect(startBrowser(settings, { root, build, run })).rejects.toThrow(
       /metadata is missing/,
     );
+    expect(build).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("builds a missing local artifact and reuses it until production inputs change", async () => {
+    const { root, settings, build } = await fixture();
+    const run = vi.fn();
+    await startBrowser(settings, { root, build, run });
+    await put(root, "tests/e2e/flow.spec.ts", "// A browser test edit");
+    await startBrowser(settings, { root, build, run });
+    expect(build).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledTimes(2);
+
+    await put(root, "apps/web/app/page.tsx", "export default () => 'updated';");
+    await startBrowser(settings, { root, build, run });
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("rebuilds an invalid local manifest and surfaces a subsequent server failure", async () => {
+    const { root, settings, output, build } = await fixture();
+    await put(root, `${output}/browser-build.json`, "null");
+    const run = vi.fn().mockRejectedValue(new Error("Port is busy"));
+    await expect(startBrowser(settings, { root, build, run })).rejects.toThrow(/Port is busy/);
+    expect(build).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("forces a fresh compilation when local reuse is disabled", async () => {
+    const { root, settings, build } = await fixture("false");
+    await buildBrowser(settings, { root, build });
+    const run = vi.fn();
+    await startBrowser(settings, { root, build, run });
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -156,21 +192,17 @@ describe("prepared browser production builds", () => {
     ["runtime manifest", "apps/web/.next-browser-beta/routes-manifest.json"],
     ["traced module", "node_modules/.pnpm/runtime@1/node_modules/runtime/index.js"],
   ])("rejects changed and deleted %s before starting a reused server", async (_name, file) => {
-    const { root, settings, output, build } = await fixture();
+    const { root, settings, output, build } = await fixture("true");
     await buildBrowser(settings, { root, build });
     const path = join(root, `${output}/standalone`, file);
     const original = await readFile(path);
     const run = vi.fn();
     await writeFile(path, "changed runtime");
-    await expect(startBrowser(settings, { root, reuse: true, run })).rejects.toThrow(
-      /output changed/,
-    );
+    await expect(startBrowser(settings, { root, run })).rejects.toThrow(/output changed/);
     await writeFile(path, original);
     await expect(validateBrowserBuild(settings, root)).resolves.toMatchObject({ role: "beta" });
     await rm(path);
-    await expect(startBrowser(settings, { root, reuse: true, run })).rejects.toThrow(
-      /output changed/,
-    );
+    await expect(startBrowser(settings, { root, run })).rejects.toThrow(/output changed/);
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -244,7 +276,7 @@ describe("prepared browser production builds", () => {
   });
 
   it("reuses one prepared artifact for successive fresh server lifetimes while holding its lock", async () => {
-    const { root, settings, build } = await fixture();
+    const { root, settings, build } = await fixture("true");
     await buildBrowser(settings, { root, build });
     let active = false;
     const lock = async (_app: string, _dist: string, operation: () => Promise<void>) => {
@@ -265,8 +297,8 @@ describe("prepared browser production builds", () => {
         NODE_ENV: "production",
       });
     });
-    await startBrowser(settings, { root, reuse: true, lock, run });
-    await startBrowser(settings, { root, reuse: true, lock, run });
+    await startBrowser(settings, { root, lock, run });
+    await startBrowser(settings, { root, lock, run });
     expect(build).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledTimes(2);
     expect(active).toBe(false);
@@ -287,16 +319,17 @@ describe("prepared browser production builds", () => {
       started();
       await lifetime;
     });
-    const first = startBrowser(settings, { root, reuse: true, run });
+    const first = startBrowser(settings, { root, build, run });
     await ready;
     try {
-      await expect(startBrowser(settings, { root, reuse: true, run })).rejects.toThrow(/busy/);
+      await expect(startBrowser(settings, { root, build, run })).rejects.toThrow(/busy/);
       expect(run).toHaveBeenCalledOnce();
+      expect(build).toHaveBeenCalledOnce();
     } finally {
       release();
       await first;
     }
-    await startBrowser(settings, { root, reuse: true, run: async () => {} });
+    await startBrowser(settings, { root, build, run: async () => {} });
   });
 
   it("rejects path traversal, role collisions, and symlink output cleanup", async () => {

@@ -34,6 +34,7 @@ import {
   RecoveryCompass,
 } from "../../../components/host-command-center";
 import { JoinAccess } from "../../../components/join-access";
+import { LiveRoundRecovery } from "../../../components/live-round-recovery";
 import {
   deliveryPrimaryCopy,
   deliveryInterventionLabel,
@@ -185,8 +186,8 @@ export default function HostPage() {
   const [staffRead, setStaffRead] = useState<StaffRead | null>(null);
   const [staffRefreshing, setStaffRefreshing] = useState(false);
   const staffReadRequest = useRef<AbortController | null>(null);
-  const staffSession = useRef(sessionId);
-  staffSession.current = sessionId;
+  const activeSession = useRef(sessionId);
+  activeSession.current = sessionId;
   const cohostDenialVersion = useRef(0);
   const [cohostDenial, setCohostDenial] = useState<{
     sessionId: string;
@@ -248,9 +249,24 @@ export default function HostPage() {
     return Boolean(commandRecoveryRef.current?.settle(commandId));
   }
 
-  useEffect(() => {
-    snapshotRef.current = snapshot;
-  }, [snapshot]);
+  const applySnapshot = useCallback((incoming: SessionSnapshot) => {
+    if (incoming.sessionId !== activeSession.current) return false;
+    const current = snapshotRef.current;
+    const sameSession = current?.sessionId === incoming.sessionId;
+    if (sameSession && incoming.version < current.version) return false;
+    // A late snapshot must not re-expose counts withdrawn after a participant removal.
+    const keepInvalidated =
+      sameSession &&
+      current.roundId === incoming.roundId &&
+      current.liveRecoveryInvalidated &&
+      !incoming.liveRecoveryInvalidated;
+    const next: SessionSnapshot = keepInvalidated
+      ? { ...incoming, liveRecoveryInvalidated: true }
+      : incoming;
+    snapshotRef.current = next;
+    setSnapshot(next);
+    return true;
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -293,6 +309,8 @@ export default function HostPage() {
       rejectedToken: string,
     ) => {
       if (disposed || rejectedToken !== activeHostToken) return false;
+      setTextReadAuthorized(false);
+      setTextReadEpoch((current) => current + 1);
       if (credential.kind === "cohost") {
         setError(syncError.message);
         return false;
@@ -331,8 +349,6 @@ export default function HostPage() {
           (response: Ack<{ snapshot: SessionSnapshot }>) => {
             if (disposed || attemptedToken !== activeHostToken) return;
             if (response.error) {
-              setTextReadAuthorized(false);
-              setTextReadEpoch((current) => current + 1);
               void recoverHostCredential(response.error, attemptedToken);
               return;
             }
@@ -340,23 +356,24 @@ export default function HostPage() {
               recovery.succeeded();
               setTextReadAuthorized(socket.connected);
               if (!commandRecoveryRef.current?.current()) setError("");
-              setSnapshot(response.data.snapshot);
+              applySnapshot(response.data.snapshot);
             }
           },
         );
       };
       const update = withRealtimeReceipt(
         (envelope: EventEnvelope<{ snapshot: SessionSnapshot; reportId?: string }>) => {
+          const previous = snapshotRef.current;
+          if (envelope.sessionId === activeSession.current && envelope.payload.reportId)
+            setReportId(envelope.payload.reportId);
+          if (!applySnapshot(envelope.payload.snapshot)) return;
           if (
             envelope.type === "lobby.updated" ||
-            audienceContextKey(envelope.payload.snapshot) !==
-              audienceContextKey(snapshotRef.current)
+            audienceContextKey(envelope.payload.snapshot) !== audienceContextKey(previous)
           ) {
             setAudienceSyncRevision((current) => current + 1);
           }
-          setSnapshot(envelope.payload.snapshot);
           if (envelope.type === "response.moderated") setTextReadEpoch((current) => current + 1);
-          if (envelope.payload.reportId) setReportId(envelope.payload.reportId);
         },
       );
       const qnaUpdate = withRealtimeReceipt(() => setQnaRevision((current) => current + 1));
@@ -440,10 +457,10 @@ export default function HostPage() {
       socket.removeAllListeners();
       socket.disconnect();
     };
-  }, [sessionId, socket]);
+  }, [applySnapshot, sessionId, socket]);
 
   const loadStaff = useCallback(async () => {
-    if (staffSession.current !== sessionId) return;
+    if (activeSession.current !== sessionId) return;
     staffReadRequest.current?.abort();
     const request = new AbortController();
     staffReadRequest.current = request;
@@ -468,7 +485,7 @@ export default function HostPage() {
           availability = { cohosting: room.entitlements.cohosting };
         }
       }
-      if (!signal.aborted && staffSession.current === sessionId) {
+      if (!signal.aborted && activeSession.current === sessionId) {
         setStaffRead({
           sessionId,
           data: { credentials: response.credentials, availability, legacyAvailability },
@@ -489,12 +506,12 @@ export default function HostPage() {
         }
       }
     } catch (caught) {
-      if (signal.aborted || staffSession.current !== sessionId) return;
+      if (signal.aborted || activeSession.current !== sessionId) return;
       const transient =
         !(caught instanceof ApiClientError) || caught.status >= 500 || caught.status === 429;
       setStaffRead(transient ? { sessionId, data: null } : null);
     } finally {
-      if (!signal.aborted && staffSession.current === sessionId) setStaffRefreshing(false);
+      if (!signal.aborted && activeSession.current === sessionId) setStaffRefreshing(false);
     }
   }, [sessionId]);
 
@@ -614,11 +631,11 @@ export default function HostPage() {
               clientCapabilities: currentRoundClientCapabilities(),
             },
             (sync: Ack<{ snapshot: SessionSnapshot }>) => {
-              if (sync.data) setSnapshot(sync.data.snapshot);
+              if (sync.data) applySnapshot(sync.data.snapshot);
             },
           );
         } else if (response.data) {
-          setSnapshot(response.data.snapshot);
+          applySnapshot(response.data.snapshot);
         } else {
           setError(HOST_ACK_TIMEOUT_MESSAGE);
           syncHostRef.current();
@@ -765,7 +782,7 @@ export default function HostPage() {
       setCohostLabel("");
       await loadStaff();
     } catch (caught) {
-      if (staffSession.current !== sessionId) return;
+      if (activeSession.current !== sessionId) return;
       const reason =
         caught instanceof ApiClientError && caught.code === "ENTITLEMENT_LIMIT"
           ? RoundCohostUnavailableReasonSchema.safeParse(caught.details?.cohostingUnavailableReason)
@@ -1228,6 +1245,21 @@ export default function HostPage() {
                         <p className="notice" lang="">
                           {snapshot.explanation}
                         </p>
+                      ) : null}
+                      {connected &&
+                      textReadAuthorized &&
+                      mediaCredential &&
+                      snapshot.sessionId === sessionId &&
+                      snapshot.roundId &&
+                      snapshot.roundKind === "linked_recheck" &&
+                      (snapshot.phase === "question_reveal" || snapshot.phase === "leaderboard") ? (
+                        <LiveRoundRecovery
+                          key={`${sessionId}:${snapshot.roundId}`}
+                          sessionId={sessionId}
+                          roundId={snapshot.roundId}
+                          credential={mediaCredential}
+                          invalidated={snapshot.liveRecoveryInvalidated === true}
+                        />
                       ) : null}
                       {snapshot.phase === "intervention" && snapshot.recoveryPackCard ? (
                         <RecoveryPackLiveCardView card={snapshot.recoveryPackCard} />

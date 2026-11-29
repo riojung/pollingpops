@@ -23,6 +23,7 @@ import {
   responseDistributionFor,
   type GameState,
 } from "@openround/game-engine";
+import { pairedRecovery } from "./round-recovery.js";
 
 const evidenceNote =
   "Recovery is evidence from this session and should not be interpreted as proof of long-term learning.";
@@ -307,27 +308,15 @@ export function generateReport(
     .map((round) => {
       const sourceRoundId = round.sourceRoundId!;
       const sourceRound = roundById.get(sourceRoundId)!;
-      const initialByParticipant = new Map(
-        answers
-          .filter((answer) => answer.roundId === sourceRoundId)
-          .map((answer) => [answer.participantId, answer]),
+      const { pairedParticipantIds, recoveredParticipantIds } = pairedRecovery(
+        answers,
+        sourceRoundId,
+        round.id,
       );
-      const recheckByParticipant = new Map(
-        answers
-          .filter((answer) => answer.roundId === round.id)
-          .map((answer) => [answer.participantId, answer]),
-      );
-      let denominator = 0;
-      let recovered = 0;
-      for (const [participantId, initial] of initialByParticipant) {
-        const recheck = recheckByParticipant.get(participantId);
-        if (initial.correct || !recheck) continue;
-        denominator += 1;
-        if (recheck.correct) {
-          recovered += 1;
-          recoveredParticipantKeys.add(`${sourceRoundId}:${participantId}`);
-        }
-      }
+      const denominator = pairedParticipantIds.length;
+      const recovered = recoveredParticipantIds.size;
+      for (const participantId of recoveredParticipantIds)
+        recoveredParticipantKeys.add(`${sourceRoundId}:${participantId}`);
       const evidenceType: "linked_recheck" | "revote" =
         round.kind === "linked_recheck" ? "linked_recheck" : "revote";
       return {

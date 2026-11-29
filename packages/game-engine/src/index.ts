@@ -178,6 +178,12 @@ export interface EngineCompetitionState {
   previousRanks: Record<string, number> | null;
 }
 
+/** Private aggregate frozen with the current linked recheck reveal. */
+export type FrozenLiveRecovery = { roundId: string } & (
+  | { status: "measured"; recovered: number; pairedParticipantIds: string[] }
+  | { status: "withheld" | "unavailable" | "invalidated" }
+);
+
 export interface GameState {
   stateSchemaVersion: number;
   roundProtocol?: RoundProtocol;
@@ -211,6 +217,7 @@ export interface GameState {
   responseModeration?: TextResponseModerationMap;
   responseModerationReceipts?: Record<string, TextResponseModerationReceipt>;
   competitionState?: EngineCompetitionState;
+  frozenLiveRecovery?: FrozenLiveRecovery;
 }
 
 export type EngineEventType =
@@ -678,7 +685,9 @@ function nextState(
   const version = state.version + 1;
   let seq = state.seq;
   const events = eventTypes.map((type) => ({ type, seq: ++seq }));
-  return { state: { ...state, ...patch, version, seq }, events };
+  const next = { ...state, ...patch, version, seq };
+  if (next.roundId !== state.roundId || next.phase === "finished") delete next.frozenLiveRecovery;
+  return { state: next, events };
 }
 
 function isChoiceQuestion(
@@ -1095,7 +1104,7 @@ export function applyHostCommand(
           ...(state.competitionState
             ? { competitionState: releaseCompetitionCheckpoint(state) }
             : {}),
-          ...(state.stateSchemaVersion === 9 && state.roundId
+          ...(state.roundId
             ? {
                 rounds: {
                   ...state.rounds,
@@ -1275,9 +1284,14 @@ export function applyHostCommand(
       if (!participant || participant.kicked) {
         throw new EngineError("NOT_FOUND", "Participant not found");
       }
+      const recovery = frozenLiveRecoveryForCurrentRound(state);
       result = nextState(
         state,
         {
+          ...(recovery?.status === "measured" &&
+          recovery.pairedParticipantIds.includes(participant.id)
+            ? { frozenLiveRecovery: { roundId: recovery.roundId, status: "invalidated" } }
+            : {}),
           participants: {
             ...state.participants,
             [participant.id]: { ...participant, connected: false, kicked: true },
@@ -2092,9 +2106,31 @@ export function snapshotForRole(
       options.role !== "participant" && insightVisible
         ? distributionFor(state, question)
         : undefined,
+    ...(options.role === "host" &&
+    state.roundKind === "linked_recheck" &&
+    (state.phase === "question_reveal" || state.phase === "leaderboard") &&
+    isLiveRecoveryInvalidated(state)
+      ? { liveRecoveryInvalidated: true }
+      : {}),
     ...(options.role === "host" && state.phase === "question_reveal" && recoveryPackCards.length > 0
       ? { recoveryPackCards }
       : {}),
     ...(activeRecoveryPackCard ? { recoveryPackCard: activeRecoveryPackCard } : {}),
   };
+}
+
+export function frozenLiveRecoveryForCurrentRound(state: GameState) {
+  const recovery = state.frozenLiveRecovery;
+  return recovery?.roundId === state.roundId ? recovery : undefined;
+}
+
+export function isLiveRecoveryInvalidated(state: GameState) {
+  const recovery = frozenLiveRecoveryForCurrentRound(state);
+  return (
+    recovery?.status === "invalidated" ||
+    (recovery?.status === "measured" &&
+      recovery.pairedParticipantIds.some(
+        (id) => !state.participants[id] || state.participants[id].kicked,
+      ))
+  );
 }

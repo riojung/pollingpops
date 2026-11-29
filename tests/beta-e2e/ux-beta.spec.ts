@@ -1232,8 +1232,69 @@ async function verifyRecoveryKit(browser: Browser, page: Page, kit: "A" | "B") {
     await expect(
       distribution.getByRole("listitem").filter({ hasText: notRecovered.label }),
     ).toContainText("1 · 20%");
+    const liveRecovery = page.getByRole("region", { name: "Live recovery evidence", exact: true });
+    await expect(liveRecovery).toHaveCount(0);
+    if (kit === "B") {
+      await page.route(/\/live-recovery(?:\?|$)/, (route) => route.fulfill({ status: 503 }), {
+        times: 1,
+      });
+    }
     await clickHostCommand(page, "Reveal answer");
+    if (kit === "B") {
+      await liveRecovery.getByRole("button", { name: "Try again", exact: true }).click();
+    }
+    await expect(liveRecovery.getByText("4 of 5 recovered", { exact: true })).toBeVisible();
+    await expect(liveRecovery.getByText("80%", { exact: true })).toBeVisible();
+    await expect(liveRecovery.getByText("1 still incorrect", { exact: true })).toBeVisible();
+    await expect(
+      participants[0]!.page.getByRole("region", { name: "Live recovery evidence", exact: true }),
+    ).toHaveCount(0);
+    const diagnosticDisclosure = liveRecovery.getByText("Review the diagnostic", { exact: true });
+    await diagnosticDisclosure.click();
+    await expect(liveRecovery.getByText(diagnosticQuestion.prompt, { exact: true })).toBeVisible();
+    if (kit === "A") {
+      await diagnosticDisclosure.focus();
+      const lateJoin = await page.request.post(`${apiUrl}/v1/sessions/join`, {
+        data: { code: session.code, clientCapabilities: currentRoundClientCapabilities() },
+      });
+      expect(lateJoin.status()).toBe(201);
+      const { participantId } = (await lateJoin.json()) as { participantId: string };
+      const joined = page
+        .getByRole("region", { name: "Room readiness", exact: true })
+        .locator("div")
+        .filter({ has: page.getByText("joined", { exact: true }) })
+        .locator("strong");
+      await expect(joined).toHaveText("6");
+      await expect(diagnosticDisclosure).toBeFocused();
+      await expect(
+        liveRecovery.getByText(diagnosticQuestion.prompt, { exact: true }),
+      ).toBeVisible();
+      await expect(liveRecovery.getByText("4 of 5 recovered", { exact: true })).toBeVisible();
+
+      const current = await readRecoveryHostSnapshot(page, session);
+      const removeLateJoin = await page.request.post(
+        `${apiUrl}/v1/sessions/${session.sessionId}/commands`,
+        {
+          headers: { authorization: `Bearer ${session.hostToken}` },
+          data: {
+            action: "kick",
+            participantId,
+            expectedVersion: current.version,
+            commandId: randomUUID(),
+            clientCapabilities: currentRoundClientCapabilities(),
+          },
+        },
+      );
+      expect(removeLateJoin.ok()).toBeTruthy();
+      await expect(joined).toHaveText("5");
+      await expect(diagnosticDisclosure).toBeFocused();
+      await expect(liveRecovery.getByText("4 of 5 recovered", { exact: true })).toBeVisible();
+
+      await page.reload();
+      await expect(liveRecovery.getByText("4 of 5 recovered", { exact: true })).toBeVisible();
+    }
     await clickHostCommand(page, "Continue after recheck");
+    await expect(liveRecovery).toHaveCount(0);
     await expect(page.getByText("Results are ready.")).toBeVisible();
     await page.getByRole("link", { name: "Open report", exact: true }).click();
 

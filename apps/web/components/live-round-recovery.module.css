@@ -1,0 +1,104 @@
+.card {
+  background: color-mix(in srgb, var(--experience-surface-strong) 35%, var(--experience-surface));
+  border: 1px solid color-mix(in srgb, var(--experience-text) 21%, var(--experience-surface));
+  border-inline-start: 3px solid var(--experience-primary);
+  border-radius: 16px;
+  color: var(--experience-text);
+  display: grid;
+  gap: 0.75rem;
+  margin-block-start: 1.25rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  padding: clamp(0.875rem, 2vw, 1.375rem);
+}
+
+.card > h2 {
+  font-size: 1.125rem;
+  line-height: 1.35;
+  margin: 0;
+}
+
+.card > div {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.card > div > button {
+  justify-self: start;
+}
+
+.card p {
+  line-height: 1.5;
+  margin: 0;
+}
+
+.outcome {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  gap: 0.25rem 1rem;
+}
+
+.outcome .readout {
+  font-size: clamp(1.375rem, 3vw, 2rem);
+  font-weight: 700;
+  line-height: 1.2;
+  min-inline-size: 0;
+}
+
+.outcome > span {
+  color: var(--experience-primary);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.track {
+  background: color-mix(in srgb, var(--experience-primary) 16%, var(--experience-surface));
+  block-size: 0.625rem;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.fill {
+  background: var(--experience-primary);
+  block-size: 100%;
+  border-radius: inherit;
+  max-inline-size: 100%;
+}
+
+.detail {
+  border-block-start: 1px solid color-mix(in srgb, var(--experience-text) 21%, transparent);
+  min-inline-size: 0;
+}
+
+.detail > summary {
+  color: var(--experience-primary);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.4;
+  min-block-size: 44px;
+  padding-block: 0.6875rem;
+}
+
+.detail > p + p {
+  margin-block-start: 0.5rem;
+}
+
+@media (forced-colors: active) {
+  .card,
+  .detail {
+    border-color: CanvasText;
+  }
+
+  .track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .fill {
+    background: Highlight;
+  }
+}

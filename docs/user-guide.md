@@ -1794,8 +1794,23 @@ lost acknowledgement never becomes a success merely because a choice was selecte
    automated judgment.
 5. Before reveal, peer discussion is available. After reveal, record an explanation, example, or
    break intervention.
-6. Run the linked recheck, or use a same-checkpoint revote when no linked recheck exists.
-7. Finish the recovery branch before showing standings or moving to the next main checkpoint.
+6. Run the linked recheck for a Diagnostic or Practice checkpoint, or use a same-checkpoint revote
+   when no linked recheck exists.
+7. Select **Reveal answer** on the linked recheck and review **Live recovery evidence** in Host
+   view before continuing. The recovered count is among people who missed the source checkpoint and
+   saved a response to both questions. The card also shows how many in that group are still
+   incorrect. Counts are captured at reveal when at least five people qualify. If a participant
+   from that paired group is removed, the card withdraws the counts. Use **Review the diagnostic**
+   to revisit the source prompt and any explanation that the room recorded as revealed.
+8. Finish the recovery branch before showing standings or moving to the next main checkpoint.
+
+For Rounds already running when live recovery evidence became available, the card can show a
+previously revealed explanation from a saved reveal record, such as a Decision replay event.
+You can still review the source prompt without that record. Live counts are captured when you
+reveal the linked recheck with the feature available.
+
+Live recovery evidence is for facilitators. Use it to decide whether to revisit the concept in
+this session. The completed report contains the durable evidence and labels revotes separately.
 
 Pause and resume preserve remaining server time in timed rooms; flex rooms remain untimed.
 Reconnect restores the exact lobby, checkpoint, intervention, or recheck state. Open checkpoint

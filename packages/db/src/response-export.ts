@@ -17,6 +17,7 @@ export function roundAnswerExportAllowed(state: GameState, answer: ExportAnswer)
 /** Filter an independent export copy, preserving the immutable accepted records in storage. */
 export function roundStateForExport(state: GameState): GameState {
   const copy = structuredClone(upgradeGameState(state));
+  delete copy.frozenLiveRecovery;
   copy.answers = Object.fromEntries(
     Object.entries(copy.answers).filter(([, answer]) => roundAnswerExportAllowed(copy, answer)),
   );

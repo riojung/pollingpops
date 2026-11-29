@@ -63,6 +63,7 @@
     "smoke:remote": "tsx tests/smoke/remote-readiness.ts",
     "smoke:stripe-replay": "tsx tests/smoke/stripe-replay.ts",
     "smoke:tracing": "pnpm --filter @openround/server build && tsx tests/smoke/tracing.ts",
+    "smoke:tracing:compiled": "tsx tests/smoke/tracing.ts",
     "test": "turbo run test --concurrency=2 && pnpm test:smoke-support",
     "test:alerts": "docker run --rm --volume \"$PWD/infra/observability:/etc/prometheus:ro\" --entrypoint /bin/promtool prom/prometheus:v3.5.0 test rules /etc/prometheus/alerts.test.yml",
     "test:alert-routing": "node scripts/check-alert-routes.mjs",

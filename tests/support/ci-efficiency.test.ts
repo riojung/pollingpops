@@ -20,6 +20,7 @@ type Job = {
   "timeout-minutes": number | string;
   "continue-on-error"?: boolean;
   needs?: string[];
+  outputs?: Record<string, string>;
   if?: string;
   strategy?: { "fail-fast": boolean; matrix: { project: string[] } };
 };
@@ -53,6 +54,8 @@ describe("CI efficiency without coverage bypasses", () => {
     const security = await workflow("security");
     expect(Object.keys(ci.jobs).sort()).toEqual([
       "browser-beta",
+      "browser-build-beta",
+      "browser-build-core",
       "browser-core",
       "browser-smoke",
       "check",
@@ -93,7 +96,7 @@ describe("CI efficiency without coverage bypasses", () => {
       "pnpm typecheck",
       "pnpm build",
       "pnpm readiness:check",
-      "pnpm smoke:tracing",
+      "pnpm smoke:tracing:compiled",
     ]) {
       expect(
         ci.jobs.check.steps.some((step) => step.run === run),
@@ -123,6 +126,13 @@ describe("CI efficiency without coverage bypasses", () => {
     expect(rootPackage.scripts["check:server-startup"]).toBe(
       "node scripts/build/server-startup.mjs",
     );
+    expect(rootPackage.scripts["smoke:tracing:compiled"]).toBe("tsx tests/smoke/tracing.ts");
+    expect(rootPackage.scripts["smoke:tracing"]).toBe(
+      "pnpm --filter @openround/server build && tsx tests/smoke/tracing.ts",
+    );
+    expect(
+      ci.jobs.check.steps.findIndex((step) => step.run === "pnpm smoke:tracing:compiled"),
+    ).toBeGreaterThan(ci.jobs.check.steps.findIndex((step) => step.run === "pnpm build"));
     const postgres = ci.jobs["postgres-migration"].steps;
     expect(ci.jobs["postgres-migration"].env?.VITEST_MAX_WORKERS).toBe("1");
     expect(
@@ -207,25 +217,35 @@ describe("CI efficiency without coverage bypasses", () => {
     for (const browser of [core, beta]) {
       expect(browser.env?.PLAYWRIGHT_PRODUCTION).toBe("true");
       expect(browser.env?.PLAYWRIGHT_REUSE_BUILD).toBe("true");
-      expect(browser.if).toBeUndefined();
+      expect(browser.if).toBe("${{ always() && !cancelled() }}");
       expect(browser["continue-on-error"]).toBeUndefined();
       expect(browser.steps.every((step) => step["continue-on-error"] === undefined)).toBe(true);
-      expect(
-        browser.steps.some(
-          (step) => step.run === "pnpm exec playwright install --with-deps chromium firefox webkit",
-        ),
-      ).toBe(true);
     }
     for (const [browser, role, node] of [
       [core, "core", 22],
       [beta, "beta", 26],
     ] as const) {
-      const prepares = browser.steps.filter((step) =>
+      const producer = ci.jobs[`browser-build-${role}`]!;
+      expect(browser.needs).toEqual([`browser-build-${role}`]);
+      expect(producer.outputs).toEqual({ node_version: "${{ steps.node.outputs.node-version }}" });
+      const producerNode = producer.steps.find((step) => step.id === "node");
+      expect(producerNode?.with?.["node-version"]).toBe(node);
+      const consumerNode = browser.steps.find((step) =>
+        step.uses?.startsWith("actions/setup-node@"),
+      );
+      expect(consumerNode?.uses).toBe(producerNode?.uses);
+      expect(consumerNode?.with?.["node-version"]).toBe(
+        `\${{ needs.browser-build-${role}.outputs.node_version }}`,
+      );
+      const prepares = producer.steps.filter((step) =>
         step.run?.includes("scripts/build/browser.mjs build"),
       );
       expect(prepares).toHaveLength(1);
       expect(prepares[0]?.run).toContain(`node scripts/build/browser.mjs build ${role}`);
-      const compilerCache = browser.steps.find((step) => step.uses?.startsWith("actions/cache@"));
+      expect(
+        browser.steps.some((step) => step.run?.includes("scripts/build/browser.mjs build")),
+      ).toBe(false);
+      const compilerCache = producer.steps.find((step) => step.uses?.startsWith("actions/cache@"));
       // Cache only compiler intermediates. Reusable output must be prepared and
       // provenance-checked within the job, independently of any cache hit.
       expect(compilerCache?.with?.path).toBe(`apps/web/.next-browser-${role}/cache`);
@@ -233,6 +253,42 @@ describe("CI efficiency without coverage bypasses", () => {
       expect(compilerCache?.with?.key).toContain("pnpm-lock.yaml");
       expect(compilerCache?.with?.key).toContain("github.sha");
       expect(prepares[0]?.if).toBeUndefined();
+      expect(
+        producer.steps.some(
+          (step) =>
+            step.run ===
+            `node scripts/ci/browser-artifact.mjs pack ${role} "$RUNNER_TEMP/browser-artifact/browser-${role}.tar.gz"`,
+        ),
+      ).toBe(true);
+      const archive = producer.steps.find((step) => step.with?.["compression-level"] === 0);
+      expect(archive?.if).toBeUndefined();
+      expect(archive?.with).toMatchObject({
+        name: `browser-${role}-build-\${{ github.sha }}`,
+        path: `\${{ runner.temp }}/browser-artifact/browser-${role}.tar.gz`,
+        "if-no-files-found": "error",
+        "retention-days": 30,
+        overwrite: true,
+      });
+      const download = browser.steps.find((step) =>
+        step.uses?.startsWith("actions/download-artifact@"),
+      );
+      expect(download?.with).toEqual({
+        name: archive?.with?.name,
+        path: "${{ runner.temp }}/browser-artifact",
+      });
+      expect(
+        browser.steps.some(
+          (step) =>
+            step.run ===
+            `node scripts/ci/browser-artifact.mjs restore ${role} "$RUNNER_TEMP/browser-artifact/browser-${role}.tar.gz"`,
+        ),
+      ).toBe(true);
+      const diagnostics = producer.steps.find((step) => step.if === "${{ always() }}");
+      expect(diagnostics?.with).toMatchObject({
+        name: `browser-${role}-build-diagnostics-\${{ github.run_attempt }}`,
+        path: `\${{ runner.temp }}/browser-${role}-build-diagnostics/`,
+        "retention-days": 14,
+      });
     }
     const coreRun = core.steps.find((step) => step.name === "Run feature-off browser suite");
     expect(coreRun?.run).toBe('pnpm test:e2e --project="${{ matrix.project }}"');
@@ -281,7 +337,7 @@ describe("CI efficiency without coverage bypasses", () => {
     expect(suggestionsRun?.run).toBe(
       'node scripts/ci/browser-diagnostics.mjs --output "$RUNNER_TEMP/presentation-question-suggestions-diagnostics/resources.jsonl" -- pnpm test:e2e:beta tests/beta-e2e/presentation-question-suggestions.spec.ts --project="${{ matrix.project }}" --output=test-results-question-suggestions --reporter=github,line,html',
     );
-    expect(suggestionsRun?.if).toBe("${{ !cancelled() }}");
+    expect(suggestionsRun?.if).toBe("${{ !cancelled() && steps.runtime.outcome == 'success' }}");
     expect(suggestionsRun?.env).toEqual({
       ...betaRun?.env,
       PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report-question-suggestions",
@@ -303,7 +359,7 @@ describe("CI efficiency without coverage bypasses", () => {
       expect(step?.run).toBe(
         `node scripts/ci/browser-diagnostics.mjs --output "$RUNNER_TEMP/text-assistance-${name}-diagnostics/resources.jsonl" -- pnpm test:e2e:beta tests/beta-e2e/presentation-text-assistance.spec.ts --project="\${{ matrix.project }}" --output=test-results-text-assistance-${name} ${selector}='${receiptTitle}' --reporter=github,line,html`,
       );
-      expect(step?.if).toBe("${{ !cancelled() }}");
+      expect(step?.if).toBe("${{ !cancelled() && steps.runtime.outcome == 'success' }}");
       expect(step?.env).toEqual({
         ...betaRun?.env,
         PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report-text-assistance-${name}`,
@@ -330,7 +386,7 @@ describe("CI efficiency without coverage bypasses", () => {
     expect(mediaRun?.run).toContain("tests/beta-e2e/presentation-static-export.spec.ts");
     expect(mediaRun?.run).toContain("tests/beta-e2e/presentation-private-sharing.spec.ts");
     expect(mediaRun?.env?.BETA_E2E_VISUAL_IMPORTS).toBe("true");
-    expect(mediaRun?.if).toBe("${{ !cancelled() }}");
+    expect(mediaRun?.if).toBe("${{ !cancelled() && steps.runtime.outcome == 'success' }}");
     expect(mediaRun?.["timeout-minutes"]).toBe(5);
     const webServers = Array.isArray(config.webServer) ? config.webServer : [config.webServer];
     expect(webServers[0]?.reuseExistingServer).toBe(false);
@@ -340,18 +396,23 @@ describe("CI efficiency without coverage bypasses", () => {
     const betaArtifacts = beta.steps.find((step) =>
       step.uses?.startsWith("actions/upload-artifact@"),
     );
-    expect(coreArtifacts?.with?.name).toBe("browser-core-${{ matrix.project }}-results");
-    expect(betaArtifacts?.with?.name).toBe("browser-beta-${{ matrix.project }}-results");
+    expect(coreArtifacts?.with?.name).toBe(
+      "browser-core-${{ matrix.project }}-results-${{ github.run_attempt }}",
+    );
+    expect(betaArtifacts?.with?.name).toBe(
+      "browser-beta-${{ matrix.project }}-results-${{ github.run_attempt }}",
+    );
     expect(coreArtifacts?.with?.path).toBe(
-      "playwright-report/\ntest-results/\ntest-results-business/\nplaywright-report-business/\n${{ runner.temp }}/browser-core-build-diagnostics/\n",
+      "playwright-report/\ntest-results/\ntest-results-business/\nplaywright-report-business/\n",
     );
     expect(betaArtifacts?.with?.path).toBe(
-      "playwright-report-beta/\ntest-results-beta/\n${{ runner.temp }}/browser-beta-diagnostics/\ntest-results-translation/\nplaywright-report-translation/\n${{ runner.temp }}/presentation-translation-diagnostics/\ntest-results-question-suggestions/\nplaywright-report-question-suggestions/\n${{ runner.temp }}/presentation-question-suggestions-diagnostics/\ntest-results-text-assistance-recovery/\nplaywright-report-text-assistance-recovery/\n${{ runner.temp }}/text-assistance-recovery-diagnostics/\ntest-results-text-assistance-remaining/\nplaywright-report-text-assistance-remaining/\n${{ runner.temp }}/text-assistance-remaining-diagnostics/\ntest-results-visual-import/\nplaywright-report-visual-import/\n${{ runner.temp }}/visual-import-diagnostics/\n${{ runner.temp }}/browser-beta-build-diagnostics/\n",
+      "playwright-report-beta/\ntest-results-beta/\n${{ runner.temp }}/browser-beta-diagnostics/\ntest-results-translation/\nplaywright-report-translation/\n${{ runner.temp }}/presentation-translation-diagnostics/\ntest-results-question-suggestions/\nplaywright-report-question-suggestions/\n${{ runner.temp }}/presentation-question-suggestions-diagnostics/\ntest-results-text-assistance-recovery/\nplaywright-report-text-assistance-recovery/\n${{ runner.temp }}/text-assistance-recovery-diagnostics/\ntest-results-text-assistance-remaining/\nplaywright-report-text-assistance-remaining/\n${{ runner.temp }}/text-assistance-remaining-diagnostics/\ntest-results-visual-import/\nplaywright-report-visual-import/\n${{ runner.temp }}/visual-import-diagnostics/\n",
     );
     for (const artifacts of [coreArtifacts, betaArtifacts]) {
       // A passing retry must not discard the first attempt's failure evidence.
       expect(artifacts?.if).toBe("${{ always() }}");
       expect(artifacts?.with?.["retention-days"]).toBe(14);
+      expect(artifacts?.with?.overwrite).toBeUndefined();
     }
   });
 
@@ -386,6 +447,59 @@ describe("CI efficiency without coverage bypasses", () => {
         expect(result.status === 0, `core=${core}, beta=${beta}`).toBe(
           core === "success" && beta === "success",
         );
+      }
+    }
+  });
+
+  it("fails each original matrix context when its producer failed, skipped, or omitted its Node version", async () => {
+    const ci = await workflow("ci");
+    for (const role of ["core", "beta"]) {
+      const consumer = ci.jobs[`browser-${role}`]!;
+      const gate = consumer.steps[0]!;
+      expect(gate.if).toBeUndefined();
+      expect(gate.env).toEqual({
+        BUILD_RESULT: `\${{ needs.browser-build-${role}.result }}`,
+        BUILD_NODE_VERSION: `\${{ needs.browser-build-${role}.outputs.node_version }}`,
+      });
+      for (const result of ["success", "failure", "cancelled", "skipped", ""])
+        for (const node of ["v26.0.0", ""]) {
+          const executed = spawnSync("bash", ["-e", "-c", gate.run!], {
+            env: { BUILD_RESULT: result, BUILD_NODE_VERSION: node },
+            encoding: "utf8",
+            timeout: 5_000,
+          });
+          expect(executed.error).toBeUndefined();
+          expect(executed.status === 0).toBe(result === "success" && node !== "");
+        }
+    }
+  });
+
+  it("installs exactly the engine used by every retained matrix project", async () => {
+    const ci = await workflow("ci");
+    for (const role of ["core", "beta"]) {
+      const consumer = ci.jobs[`browser-${role}`]!;
+      const install = consumer.steps.find(
+        (step) => step.name === "Install the browser engine for this project",
+      )!;
+      expect(install.env).toEqual({ PLAYWRIGHT_PROJECT: "${{ matrix.project }}" });
+      for (const project of [...consumer.strategy!.matrix.project, "unexpected"]) {
+        const executed = spawnSync(
+          "bash",
+          ["-e", "-c", `pnpm() { printf '%s\\n' "$*"; }\n${install.run}`],
+          {
+            env: { PLAYWRIGHT_PROJECT: project },
+            encoding: "utf8",
+            timeout: 5_000,
+          },
+        );
+        expect(executed.error).toBeUndefined();
+        if (project === "unexpected") expect(executed.status).not.toBe(0);
+        else {
+          expect(executed.status).toBe(0);
+          expect(executed.stdout.trim()).toBe(
+            `exec playwright install --with-deps ${project.split("-")[0]}`,
+          );
+        }
       }
     }
   });

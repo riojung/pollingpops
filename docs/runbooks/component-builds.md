@@ -97,6 +97,20 @@ These commands build images without starting or restarting containers. Use the p
 service commands in the [deployment runbook](deployment.md#operate-services) when ready to run
 them.
 
+To build one image and start the local stack in one command, use:
+
+```bash
+pnpm service development start --profile core --component web
+pnpm local:start --component web
+```
+
+Choose `server` after API or job changes, and `control` after operator UI or admin CLI changes.
+A scoped start expects the other application images to be available on the selected Docker
+daemon. Use the default start after a fresh checkout or after shared code changes that affect
+several images. It builds the three application images once each, then brings up the profile
+with Compose building disabled. The API and jobs use the same server image. Use `--no-build`
+when all the images you need already match your changes.
+
 Image builds validate the Docker workspace dependency closure and compile inside each Docker
 build stage. They do not run `pnpm build` on the host first. Running a host build immediately
 before an image build is optional local validation, not a prerequisite or a source of image
@@ -130,9 +144,9 @@ straightforward and lower-cost operational model while allowing scoped developme
   This follows the [Turbo transit-node pattern](https://turborepo.dev/docs/crafting-your-repository/configuring-tasks#dependent-tasks-that-can-be-run-in-parallel).
 - Web and control builds always enter the guarded Next compiler. Their Turbo artifact caching is
   disabled so a restored output cannot bypass output locks or variant checks. Next owns compiler
-  cache invalidation within each output directory. CI persists only the corresponding `cache`
-  directory with separate keys for product, core-browser, and beta-browser roles, including the
-  runner, Node version, lockfile, and build configuration. See
+  cache invalidation within each output directory. CI caches the corresponding `cache`
+  directories across workflow runs with separate keys for product, core-browser, and beta-browser
+  roles, including the runner, Node version, lockfile, and build configuration. See
   [Next CI build caching](https://nextjs.org/docs/app/guides/ci-build-caching).
 - The production Next profiles extend the strict application TypeScript settings and include
   runtime source plus the selected output's generated route types. They exclude test files from
@@ -154,9 +168,16 @@ ready-to-serve build. Source changes still require compilation and validation.
 
 ## Production browser test builds
 
-Ordinary `pnpm test:e2e` and `pnpm test:e2e:beta` use their dedicated development outputs. To test
-the production standalone web build, prepare the matching role once, then reuse it across suite
-invocations:
+Ordinary `pnpm test:e2e` and `pnpm test:e2e:beta` use their dedicated development outputs. Set
+`PLAYWRIGHT_PRODUCTION=true` to test the production standalone web build. The first invocation
+builds the selected role if needed, and subsequent invocations reuse it after validation.
+
+```bash
+PLAYWRIGHT_PRODUCTION=true pnpm test:e2e --project=chromium
+PLAYWRIGHT_PRODUCTION=true pnpm test:e2e:beta --project=chromium-beta
+```
+
+To compile ahead of time and require that exact output, use:
 
 ```bash
 node scripts/build/browser.mjs build core
@@ -174,11 +195,10 @@ For custom beta ports, pass the same `WEB_PORT API_PORT` pair to the preparation
 `BETA_E2E_WEB_PORT` / `BETA_E2E_API_PORT` for Playwright. Build and start must agree on the API
 origin because `NEXT_PUBLIC_API_URL` is compiled into the browser bundle.
 
-`PLAYWRIGHT_REUSE_BUILD=true` reuses the compiled web artifact, while each Playwright invocation
-starts fresh web and API processes. Both configs set `reuseExistingServer: false`; do not retain a
-fixture API between phases. API feature flags and isolated synthetic providers can change between
-phases without repeating the web compilation, provided the compiled web inputs still match.
-Without `PLAYWRIGHT_REUSE_BUILD=true`, a production test start prepares the build itself.
+`PLAYWRIGHT_REUSE_BUILD=true` requires a valid prepared artifact and fails if the artifact is
+missing or stale. `PLAYWRIGHT_REUSE_BUILD=false` forces compilation. Each Playwright invocation
+starts fresh web and API processes. API feature flags and isolated synthetic providers can change
+between phases without repeating the web compilation when the compiled web inputs still match.
 
 Both configs give the web helper a graceful SIGTERM shutdown window of ten seconds. This lets its
 signal handler terminate and await the detached Next process group before releasing the output
@@ -192,13 +212,14 @@ working-tree contents, including uncommitted/new source and local application en
 The artifact digest covers the build ID and complete standalone runtime, including compiled
 routes, chunks, manifests, dependencies, and copied public/static assets. Traced pnpm symbolic
 links must resolve inside that packaged runtime; broken or escaping links fail validation.
-Start validates both provenance and runtime contents; a mismatch fails with an instruction to
-rebuild the role. Rebuild after changing source, build configuration, Node, public build variables,
-or the API origin. A matching commit ID alone is insufficient.
+Start validates both provenance and runtime contents under the output lock. Source, build
+configuration, Node, public build variables, and API origin changes invalidate the artifact.
+A matching commit ID alone is insufficient.
 
-CI prepares each core/beta artifact once per browser matrix job and reuses beta output across
-fresh API phases. This reduces the configured default CI web compilations from 21 to 9; it is a
-workflow count for the all-pass path, not a measured wall-time or cost claim. The
+CI prepares one core artifact and one beta artifact for each workflow run. The browser matrix
+jobs restore the artifact for their role and validate it against their checkout and Node version.
+This reduces the browser matrix from eight web compilations to two and keeps all browser
+projects and fresh API phases. The
 [qualification record](../evidence/component-build-pipeline.md#qualification) covers the passing
 full check and selected production browser cases, along with the unavailable Docker image
 validation and known baseline beta product failures.

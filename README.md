@@ -172,11 +172,13 @@ For a focused edit, use `pnpm build:web`, `pnpm build:server`, `pnpm build:contr
 `pnpm build:admin`. `pnpm build` builds all application artifacts; shared package bundles and
 declarations are available separately through `pnpm build:packages`.
 
-For local images, use `pnpm product:build development --component web` (or `server` / `control`),
-or omit `--component` to build all application images. These commands compile inside Docker and
-do not require a preceding host build. Hosted releases continue to use a complete manifest from
-one exact Git commit. See [component builds and compiler recovery](docs/runbooks/component-builds.md)
-for cache rules, production browser test reuse, deadlines, and output-lock inspection.
+For local images, use `pnpm service development start --component web` to build the web image
+and start the stack with the existing server and control images. On Colima, use
+`pnpm local:start --component web`. Choose `server` or `control` for changes to those components,
+or `--no-build` to start with the images already present. For an image build on its own, use
+`pnpm product:build development --component web`. See
+[component builds and compiler recovery](docs/runbooks/component-builds.md) for cache rules,
+production browser test reuse, and release builds.
 
 The host-native application also needs explicit development environment variables; use the
 [native development recipe](docs/quick-start.md#optional-native-developer-mode) rather than copying

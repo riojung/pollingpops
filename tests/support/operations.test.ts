@@ -45,7 +45,7 @@ import {
   assertKnownHostsTarget,
   assertNoEnvironmentKeyOverlap,
   assertSupportedCosignVersion,
-  composeArgv,
+  composeServiceCommands,
   expectedDeploymentConfirmation,
   expectedProductionConfirmation,
   expectedRollbackConfirmation,
@@ -2999,56 +2999,55 @@ describe("local service command construction", () => {
       "--file",
       "compose.local-control.yaml",
     ];
-    expect(composeArgv("start")).toEqual([...prefix, "up", "--detach", "--build", "--wait"]);
-    expect(composeArgv("stop")).toEqual([...prefix, "stop"]);
-    expect(composeArgv("restart", { noBuild: true })).toEqual([
-      ...prefix,
-      "up",
-      "--detach",
-      "--force-recreate",
-      "--no-build",
-      "--wait",
+    expect(composeServiceCommands("start")).toEqual([
+      [...prefix, "build", "server", "web", "control"],
+      [...prefix, "up", "--detach", "--no-build", "--wait"],
     ]);
-    expect(composeArgv("logs")).toEqual([...prefix, "logs", "--tail", "200"]);
-    expect(composeArgv("logs", { follow: true })).toEqual([
-      ...prefix,
-      "logs",
-      "--follow",
-      "--tail",
-      "200",
+    expect(composeServiceCommands("stop")).toEqual([[...prefix, "stop"]]);
+    expect(composeServiceCommands("restart", { noBuild: true })).toEqual([
+      [...prefix, "up", "--detach", "--force-recreate", "--no-build", "--wait"],
+    ]);
+    expect(composeServiceCommands("logs")).toEqual([[...prefix, "logs", "--tail", "200"]]);
+    expect(composeServiceCommands("logs", { follow: true })).toEqual([
+      [...prefix, "logs", "--follow", "--tail", "200"],
     ]);
 
     for (const action of ["start", "stop", "restart", "status", "logs"]) {
-      const argv = composeArgv(action);
+      const argv = composeServiceCommands(action).flat();
       expect(argv).not.toContain("down");
       expect(argv).not.toContain("--volumes");
     }
   });
 
   it("selects only the fixed Compose files for named profiles", () => {
-    expect(composeArgv("status", { profile: "media" })).toContain("compose.media.yaml");
-    const observability = composeArgv("status", { profile: "observability" });
-    expect(observability).toEqual([
-      "compose",
-      "--project-name",
-      "openround",
-      "--file",
-      "compose.yaml",
-      "--file",
-      "compose.business.yaml",
-      "--file",
-      "compose.local-control.yaml",
-      "--file",
+    expect(composeServiceCommands("status", { profile: "media" })[0]).toContain(
       "compose.media.yaml",
-      "--file",
-      "compose.observability.yaml",
-      "--profile",
-      "observability",
-      "ps",
-    ]);
-    expect(() => composeArgv("start", { profile: "../../arbitrary" })).toThrow(
-      "Unsupported Compose profile",
     );
+    expect(composeServiceCommands("status", { profile: "observability" })).toEqual([
+      [
+        "compose",
+        "--project-name",
+        "openround",
+        "--file",
+        "compose.yaml",
+        "--file",
+        "compose.business.yaml",
+        "--file",
+        "compose.local-control.yaml",
+        "--file",
+        "compose.media.yaml",
+        "--file",
+        "compose.observability.yaml",
+        "--profile",
+        "observability",
+        "ps",
+      ],
+    ]);
+    for (const profile of ["../../arbitrary", "__proto__", "constructor"]) {
+      expect(() => composeServiceCommands("start", { profile })).toThrow(
+        "Unsupported Compose profile",
+      );
+    }
   });
 });
 
@@ -3090,9 +3089,32 @@ describe("operations CLI dry runs", () => {
     );
     expect(serviceOutput).toContain("docker compose");
     expect(serviceOutput).toContain("compose.media.yaml");
-    expect(serviceOutput).toContain("--force-recreate");
+    expect(serviceOutput).toContain("--force-recreate --no-build --wait");
+    expect(serviceOutput).not.toContain(" build ");
     expect(serviceOutput).not.toContain(" down ");
     expect(serviceOutput).not.toContain("--volumes");
+  });
+
+  it("prints a scoped development image build before starting the profile", async () => {
+    const serviceOutput = await captureStdout(() =>
+      serviceMain([
+        "development",
+        "restart",
+        "--profile",
+        "media",
+        "--docker-context",
+        "colima-test",
+        "--component",
+        "web",
+        "--dry-run",
+      ]),
+    );
+    const prefix =
+      "[dry-run] docker --context colima-test compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml --file compose.media.yaml";
+    expect(serviceOutput.trim().split("\n")).toEqual([
+      `${prefix} build web`,
+      `${prefix} up --detach --force-recreate --no-build --wait`,
+    ]);
   });
 
   it("rejects checked placeholder targets before hosted build, deploy, or service work", async () => {

@@ -9,7 +9,7 @@ import {
   assertDockerReady,
   assertConfiguredHostedTarget,
   assertKnownHostsTarget,
-  composeArgv,
+  composeServiceCommands,
   createPrivateFileSnapshot,
   dockerContextArgv,
   normalizeEnvironment,
@@ -34,14 +34,17 @@ Usage: scripts/service.sh <development|staging|production> <start|stop|restart|s
 Options:
   --profile <core|media|observability>  Select a fixed Compose file set (default: core)
   --docker-context NAME                Use an existing Docker context for this command only
+  --component <server|web|control>     Build one image for development start or restart
   --no-build                           Do not build images during start or restart
   --follow                             Follow logs instead of returning after the last 200 lines
   --config PATH                        Checked-in hosted deployment config
   --ssh-identity PATH                  Optional mode-0600 SSH private key (agent is default)
   --dry-run                            Print the fixed Docker or SSH argv without running it
 
-Development uses local Compose. Staging and production act only on the current release selected by
-the checked-in single-VM deployment config and never remove volumes.`;
+By default, development builds the server, web, and control images before starting the selected
+Compose profile. With --component, the other application images must already exist.
+Staging and production act only on the current release selected by the checked-in single-VM
+deployment config and never remove volumes.`;
 }
 
 function serviceSelection(parsed) {
@@ -141,6 +144,9 @@ export const REMOTE_SERVICE_SCRIPT = [
 ].join("\n");
 
 async function runHostedService(environment, action, parsed, dryRun) {
+  if (parsed.values.has("component")) {
+    throw new Error("--component is development-only");
+  }
   if (
     parsed.values.has("profile") ||
     parsed.values.has("docker-context") ||
@@ -201,7 +207,14 @@ async function runHostedService(environment, action, parsed, dryRun) {
 
 export async function main(argv = process.argv.slice(2)) {
   const parsed = parseCliArguments(argv, {
-    valueOptions: ["environment", "profile", "docker-context", "config", "ssh-identity"],
+    valueOptions: [
+      "environment",
+      "profile",
+      "docker-context",
+      "component",
+      "config",
+      "ssh-identity",
+    ],
     booleanOptions: ["dry-run", "no-build", "follow", "help"],
   });
   if (parsed.flags.has("help")) {
@@ -224,14 +237,13 @@ export async function main(argv = process.argv.slice(2)) {
     throw new Error("--config and --ssh-identity are hosted-only");
   }
   const dockerContext = parsed.values.get("docker-context");
-  const args = [
-    ...dockerContextArgv(dockerContext),
-    ...composeArgv(action, {
-      follow: parsed.flags.has("follow"),
-      noBuild: parsed.flags.has("no-build"),
-      profile: parsed.values.get("profile") ?? "core",
-    }),
-  ];
+  const contextArgs = dockerContextArgv(dockerContext);
+  const commands = composeServiceCommands(action, {
+    component: parsed.values.get("component"),
+    follow: parsed.flags.has("follow"),
+    noBuild: parsed.flags.has("no-build"),
+    profile: parsed.values.get("profile"),
+  });
   await assertDockerReady({ cwd: repositoryRoot, dryRun, dockerContext });
   let env = process.env;
   if (!dryRun && ["start", "restart"].includes(action)) {
@@ -241,7 +253,9 @@ export async function main(argv = process.argv.slice(2)) {
       OPERATOR_CREDENTIAL_KEY: await localAdminCredentialKey(repositoryRoot),
     };
   }
-  await run("docker", args, { cwd: repositoryRoot, dryRun, env });
+  for (const args of commands) {
+    await run("docker", [...contextArgs, ...args], { cwd: repositoryRoot, dryRun, env });
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

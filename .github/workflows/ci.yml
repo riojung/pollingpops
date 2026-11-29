@@ -50,7 +50,7 @@ jobs:
       - name: Validate fail-fast hosted production configuration
         run: pnpm check:server-startup
       - run: pnpm readiness:check
-      - run: pnpm smoke:tracing
+      - run: pnpm smoke:tracing:compiled
       - name: Validate Prometheus configuration and alert rules
         run: |
           docker run --rm \
@@ -127,7 +127,105 @@ jobs:
           TEST_DATABASE_URL: postgresql://openround_test_app:test-only-runtime@localhost:5432/openround
           TEST_REDIS_URL: redis://localhost:6379
 
+  browser-build-core:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    outputs:
+      node_version: ${{ steps.node.outputs.node-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 10.15.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        id: node
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Restore feature-off browser compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/web/.next-browser-core/cache
+          key: next-browser-core-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            next-browser-core-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-
+      - name: Prepare feature-off production web once
+        run: >-
+          node scripts/ci/browser-diagnostics.mjs
+          --output "$RUNNER_TEMP/browser-core-build-diagnostics/resources.jsonl" --
+          node scripts/build/browser.mjs build core
+      - name: Package feature-off browser runtime
+        run: node scripts/ci/browser-artifact.mjs pack core "$RUNNER_TEMP/browser-artifact/browser-core.tar.gz"
+      - name: Share feature-off browser runtime with this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-core-build-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-artifact/browser-core.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - name: Retain feature-off browser build diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-core-build-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/browser-core-build-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  browser-build-beta:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    outputs:
+      node_version: ${{ steps.node.outputs.node-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 10.15.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        id: node
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Restore beta browser compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/web/.next-browser-beta/cache
+          key: next-browser-beta-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            next-browser-beta-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-
+      - name: Prepare beta production web once for all fresh API phases
+        run: >-
+          node scripts/ci/browser-diagnostics.mjs
+          --output "$RUNNER_TEMP/browser-beta-build-diagnostics/resources.jsonl" --
+          node scripts/build/browser.mjs build beta
+      - name: Package beta browser runtime
+        run: node scripts/ci/browser-artifact.mjs pack beta "$RUNNER_TEMP/browser-artifact/browser-beta.tar.gz"
+      - name: Share beta browser runtime with this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-beta-build-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-artifact/browser-beta.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - name: Retain beta browser build diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-beta-build-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/browser-beta-build-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
+
   browser-core:
+    needs: [browser-build-core]
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
@@ -142,28 +240,40 @@ jobs:
       PLAYWRIGHT_PRODUCTION: "true"
       PLAYWRIGHT_REUSE_BUILD: "true"
     steps:
+      - name: Require prepared feature-off browser build
+        run: |
+          test "$BUILD_RESULT" = "success"
+          test -n "$BUILD_NODE_VERSION"
+        env:
+          BUILD_RESULT: ${{ needs.browser-build-core.result }}
+          BUILD_NODE_VERSION: ${{ needs.browser-build-core.outputs.node_version }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
           version: 10.15.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 22
+          node-version: ${{ needs.browser-build-core.outputs.node_version }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium firefox webkit
-      - name: Restore feature-off browser compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install the browser engine for this project
+        run: |
+          case "$PLAYWRIGHT_PROJECT" in
+            chromium*) engine=chromium ;;
+            firefox*) engine=firefox ;;
+            webkit*) engine=webkit ;;
+            *) exit 1 ;;
+          esac
+          pnpm exec playwright install --with-deps "$engine"
+        env:
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
+      - name: Download this run's feature-off browser runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: apps/web/.next-browser-core/cache
-          key: next-browser-core-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-${{ github.sha }}
-          restore-keys: |
-            next-browser-core-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-
-      - name: Prepare feature-off production web once
-        run: >-
-          node scripts/ci/browser-diagnostics.mjs
-          --output "$RUNNER_TEMP/browser-core-build-diagnostics/resources.jsonl" --
-          node scripts/build/browser.mjs build core
+          name: browser-core-build-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-artifact
+      - name: Validate and install the feature-off browser runtime
+        run: node scripts/ci/browser-artifact.mjs restore core "$RUNNER_TEMP/browser-artifact/browser-core.tar.gz"
       - name: Run feature-off browser suite
         run: pnpm test:e2e --project="${{ matrix.project }}"
       - name: Run business administration browser journeys
@@ -179,17 +289,18 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-core-${{ matrix.project }}-results
+          name: browser-core-${{ matrix.project }}-results-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/
             test-results-business/
             playwright-report-business/
-            ${{ runner.temp }}/browser-core-build-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 
   browser-beta:
+    needs: [browser-build-beta]
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.project == 'webkit-beta-mobile' && 45 || 30 }}
     strategy:
@@ -204,28 +315,41 @@ jobs:
       PLAYWRIGHT_PRODUCTION: "true"
       PLAYWRIGHT_REUSE_BUILD: "true"
     steps:
+      - name: Require prepared beta browser build
+        run: |
+          test "$BUILD_RESULT" = "success"
+          test -n "$BUILD_NODE_VERSION"
+        env:
+          BUILD_RESULT: ${{ needs.browser-build-beta.result }}
+          BUILD_NODE_VERSION: ${{ needs.browser-build-beta.outputs.node_version }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
           version: 10.15.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 26
+          node-version: ${{ needs.browser-build-beta.outputs.node_version }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium firefox webkit
-      - name: Restore beta browser compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install the browser engine for this project
+        run: |
+          case "$PLAYWRIGHT_PROJECT" in
+            chromium*) engine=chromium ;;
+            firefox*) engine=firefox ;;
+            webkit*) engine=webkit ;;
+            *) exit 1 ;;
+          esac
+          pnpm exec playwright install --with-deps "$engine"
+        env:
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
+      - name: Download this run's beta browser runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: apps/web/.next-browser-beta/cache
-          key: next-browser-beta-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-${{ github.sha }}
-          restore-keys: |
-            next-browser-beta-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('pnpm-lock.yaml', 'apps/web/next.config.ts', 'apps/web/tsconfig.build.json', 'scripts/build/*.mjs') }}-
-      - name: Prepare beta production web once for all fresh API phases
-        run: >-
-          node scripts/ci/browser-diagnostics.mjs
-          --output "$RUNNER_TEMP/browser-beta-build-diagnostics/resources.jsonl" --
-          node scripts/build/browser.mjs build beta
+          name: browser-beta-build-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-artifact
+      - name: Validate and install the beta browser runtime
+        id: runtime
+        run: node scripts/ci/browser-artifact.mjs restore beta "$RUNNER_TEMP/browser-artifact/browser-beta.tar.gz"
       - name: Run isolated UX beta browser project
         # Keep GitHub annotations and the existing HTML artifact; line also names the active case.
         run: >-
@@ -256,7 +380,7 @@ jobs:
           BETA_E2E_SESSION_SUMMARIES: "true"
           BETA_E2E_IDEA_BOARDS: "true"
       - name: Run discussion-suggestion browser journeys with a fresh API
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         # Keep the existing authoring rate budget independent from other AI workflows.
         run: >-
           node scripts/ci/browser-diagnostics.mjs
@@ -272,7 +396,7 @@ jobs:
           BETA_E2E_SESSION_SUMMARIES: "true"
           BETA_E2E_IDEA_BOARDS: "true"
       - name: Run text-assistance receipt recovery with a fresh API
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         # Exact replay and its CI retry can consume the shared actor's admission window.
         run: >-
           node scripts/ci/browser-diagnostics.mjs
@@ -289,7 +413,7 @@ jobs:
           BETA_E2E_SESSION_SUMMARIES: "true"
           BETA_E2E_IDEA_BOARDS: "true"
       - name: Run remaining text-assistance journeys with a fresh API
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         # Give stale-source checks their normal actor budget after receipt-recovery retries.
         run: >-
           node scripts/ci/browser-diagnostics.mjs
@@ -306,7 +430,7 @@ jobs:
           BETA_E2E_SESSION_SUMMARIES: "true"
           BETA_E2E_IDEA_BOARDS: "true"
       - name: Verify visual import and presentation downloads with isolated synthetic media
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         timeout-minutes: 5
         run: >-
           node scripts/ci/browser-diagnostics.mjs
@@ -324,7 +448,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-beta-${{ matrix.project }}-results
+          name: browser-beta-${{ matrix.project }}-results-${{ github.run_attempt }}
           path: |
             playwright-report-beta/
             test-results-beta/
@@ -344,7 +468,6 @@ jobs:
             test-results-visual-import/
             playwright-report-visual-import/
             ${{ runner.temp }}/visual-import-diagnostics/
-            ${{ runner.temp }}/browser-beta-build-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 

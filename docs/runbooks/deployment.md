@@ -150,11 +150,17 @@ Examples:
 
 ```bash
 ./scripts/service.sh development start --profile core
+./scripts/service.sh development start --profile core --component web
 ./scripts/service.sh development restart --profile media --no-build
 ./scripts/service.sh development status --profile observability
 ./scripts/service.sh development logs --profile core --follow
 ./scripts/service.sh development stop --profile core
 ```
+
+Development start and restart build `server`, `web`, and `control` once each by default. The
+API and jobs share the server image. `--component server|web|control` limits compilation to one
+image and requires the other application images to be present. The profile still controls
+which services start. `--no-build` starts with the images already available.
 
 #### Docker readiness and the Polling Pops rebrand
 
@@ -212,9 +218,11 @@ and SSH-config writes disabled; it then waits for Docker and delegates to normal
 The readiness budget is 180 seconds, adjustable with `--wait-seconds` (1–900). A running but
 unresponsive daemon is waited for, not implicitly stopped. Failures prevent product startup.
 
-Use `--no-build` only for already-built, unchanged application images, `--restart` to recreate
-product containers, and `--colima-profile NAME --docker-context NAME` for a different verified
-existing profile. There is no automatic selection of another running VM or profile creation.
+Use `--component web`, `--component server`, or `--component control` to build just the changed
+application image when the others are already available. Use `--no-build` to start with the
+images already present. Use `--restart` to recreate product containers and
+`--colima-profile NAME --docker-context NAME` for a different verified existing profile. There is
+no automatic selection of another running VM or profile creation.
 The `openround` Compose namespace and named data volumes remain unchanged.
 
 For a stuck `Running` profile whose Docker daemon returns `EOF`, explicitly opt into recovery:

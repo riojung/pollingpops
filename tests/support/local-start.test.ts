@@ -128,6 +128,27 @@ describe("post-reboot local startup", () => {
     expect(f.serviceCalls()[0]![1]).toContain("media");
     expect(f.serviceCalls()[0]![1]).toContain("--no-build");
   });
+  it("forwards the selected image to service control", async () => {
+    const f = fixture({ status: "Running", readyAt: 1 });
+    await main(["--restart", "--component", "web"], f.dependencies);
+    expect(f.runtimeCalls()).toEqual([]);
+    expect(f.serviceCalls()).toHaveLength(1);
+    expect(f.serviceCalls()[0]![1].slice(-2)).toEqual(["--component", "web"]);
+  });
+  it.each([
+    { args: ["--component", "jobs"], message: "--component must be server, web, or control" },
+    {
+      args: ["--component", "web", "--no-build"],
+      message: "--component cannot be combined with --no-build",
+    },
+  ])(
+    "rejects invalid component options before checking the VM: $args",
+    async ({ args, message }) => {
+      const f = fixture();
+      await expect(main(args, f.dependencies)).rejects.toThrow(message);
+      expect(f.command).not.toHaveBeenCalled();
+    },
+  );
   it("selects a custom existing profile with its matching context and accepts an array profile list", async () => {
     const f = fixture({
       profileName: "learning",
@@ -182,8 +203,36 @@ describe("post-reboot local startup", () => {
     expect(output).toContain("--project-name openround");
     expect(output).toContain("--file compose.business.yaml --file compose.local-control.yaml");
     expect(output).toContain("--force-recreate --no-build --wait");
+    expect(output).not.toContain(" build ");
     expect(output).not.toContain("other-runtime");
   });
+  it.each([undefined, "control"])(
+    "prints the image build for component %s before startup",
+    async (component) => {
+      const f = fixture({ status: "Running", readyAt: 1 });
+      await main(
+        [
+          "--dry-run",
+          "--profile",
+          "observability",
+          "--docker-context",
+          "local-learning",
+          ...(component ? ["--component", component] : []),
+        ],
+        f.dependencies,
+      );
+      expect(f.runtimeCalls()).toEqual([]);
+      expect(f.serviceCalls()).toEqual([]);
+      const prefix =
+        "[dry-run] docker --context local-learning compose --project-name openround --file compose.yaml --file compose.business.yaml --file compose.local-control.yaml --file compose.media.yaml --file compose.observability.yaml --profile observability";
+      expect(
+        f.dependencies.log.mock.calls.flat().filter((line) => line.startsWith("[dry-run] docker")),
+      ).toEqual([
+        `${prefix} build ${component ?? "server web control"}`,
+        `${prefix} up --detach --no-build --wait`,
+      ]);
+    },
+  );
   it.each(["unix:///test-user/.colima/another-app/docker.sock", "tcp://remote.example:2375"])(
     "rejects a mismatched/remote endpoint before probing or changing a runtime: %s",
     async (contextHost) => {

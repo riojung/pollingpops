@@ -30,7 +30,7 @@ test("creator uploads scanned media and a guest receives it privately", async ({
   await creator
     .getByRole("textbox", { name: "Brand display name", exact: true })
     .fill("Compose Learning");
-  await creator.getByRole("button", { name: "Save theme" }).click();
+  await creator.getByRole("button", { name: "Save workspace brand", exact: true }).click();
   await expect(creator.getByRole("status")).toContainText("brand theme was saved");
   await creator
     .getByRole("navigation", { name: "Workspace", exact: true })

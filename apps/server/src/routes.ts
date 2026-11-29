@@ -9,6 +9,7 @@ import {
   PlatformError,
 } from "@openround/db";
 import {
+  roomCreationPolicy,
   roomEntitlementsWithExportAvailability,
   roundCohostUnavailableReason,
 } from "./room-entitlements.js";
@@ -1689,6 +1690,21 @@ export async function registerRoutes(
     if (!creator) return;
     reply.header("cache-control", "private, no-store");
     requireExpectedWorkspace(request.query, creator.workspaceId);
+    const { roomFunding } = z
+      .object({ roomFunding: z.enum(["plan", "credit"]).optional() })
+      .parse(request.query);
+    if (roomFunding) {
+      const { entitlements } = await roomCreationPolicy(
+        repository,
+        config,
+        creator.workspaceId,
+        roomFunding === "credit",
+      );
+      return {
+        theme: entitlements.brandTheme ? await repository.getBrandTheme(creator.workspaceId) : null,
+        enabled: entitlements.brandTheme,
+      };
+    }
     const { entitlements, unavailableReason } = await workspaceEntitlementsWithAvailability(
       repository,
       config,

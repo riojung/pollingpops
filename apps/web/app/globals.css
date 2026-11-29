@@ -2113,7 +2113,8 @@ textarea::placeholder {
   z-index: 20;
 }
 
-html[data-openround-contrast="high"] .live-shell {
+html[data-openround-contrast="high"] .live-shell,
+.live-shell[data-experience-contrast="high"] {
   --experience-canvas: #ffffff !important;
   --experience-surface: #ffffff !important;
   --experience-surface-strong: #f0f0f0 !important;

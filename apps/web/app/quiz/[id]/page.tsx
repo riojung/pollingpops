@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
+  BrandTheme,
   ChoiceDraft,
   Entitlements,
   ExperiencePresetId,
@@ -88,6 +89,7 @@ import {
   mayAdoptHealthDraft,
 } from "../../../lib/question-health-draft-sync";
 import { retryWithBackoff } from "../../../lib/retry";
+import { useRoundRehearsalBrand } from "../../../lib/round-rehearsal-brand";
 import { clientUuid } from "../../../lib/uuid";
 import { isTextQuestion } from "../../../lib/text-response";
 import { recordAuthoringEvent } from "../../../components/workspace/product-events";
@@ -180,6 +182,10 @@ export default function QuizEditorPage() {
   const searchParams = useSearchParams();
   const [quiz, setQuiz] = useState<QuizRecord | null>(null);
   const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
+  const [brandAccount, setBrandAccount] = useState<{
+    workspaceBrandTheme: BrandTheme | null;
+    fundedWorkspaceId?: string;
+  }>({ workspaceBrandTheme: null });
   const [publishedQuizCount, setPublishedQuizCount] = useState(0);
   const [questionReuseSources, setQuestionReuseSources] = useState<QuestionReuseSource[]>([]);
   const [questionReuseOpen, setQuestionReuseOpen] = useState(false);
@@ -208,6 +214,10 @@ export default function QuizEditorPage() {
   const [packMutationRetryable, setPackMutationRetryable] = useState(false);
   const [mediaUploadsEnabled, setMediaUploadsEnabled] = useState(false);
   const [roundExperiencesAvailable, setRoundExperiencesAvailable] = useState(false);
+  const rehearsalBrand = useRoundRehearsalBrand({
+    workspaceBrandTheme: brandAccount.workspaceBrandTheme,
+    fundedWorkspaceId: roundExperiencesAvailable ? brandAccount.fundedWorkspaceId : undefined,
+  });
   const [uxBeta, setUxBeta] = useState(false);
   const workspaceLayout = useRoundWorkspaceLayout(uxBeta);
   const [resourcePanel, setResourcePanel] = useState<"references" | "review" | null>(null);
@@ -704,8 +714,10 @@ export default function QuizEditorPage() {
     Promise.all([
       apiFetch<{ quiz: QuizRecord }>(`/v1/quizzes/${id}`),
       apiFetch<{
-        creator: { role: "owner" | "editor" | "viewer" };
+        creator: { workspaceId: string; role: "owner" | "editor" | "viewer" };
         entitlements: Entitlements;
+        brandTheme: BrandTheme | null;
+        businessManagementEnabled: boolean;
         productFeatures: EditorProductFeatures;
       }>("/v1/auth/me"),
       apiFetch<{ quizzes: QuizRecord[] }>("/v1/quizzes"),
@@ -721,6 +733,12 @@ export default function QuizEditorPage() {
         lastSavedJson.current = JSON.stringify(loadedQuiz.draft);
         setSaveState("saved");
         setEntitlements(account.entitlements);
+        setBrandAccount({
+          workspaceBrandTheme: account.entitlements.brandTheme ? account.brandTheme : null,
+          fundedWorkspaceId: account.businessManagementEnabled
+            ? account.creator.workspaceId
+            : undefined,
+        });
         const editable = account.creator.role === "owner" || account.creator.role === "editor";
         setCanEdit(editable);
         setProductFeatures(account.productFeatures);
@@ -1677,6 +1695,7 @@ export default function QuizEditorPage() {
                       setDraft({ ...draft, experiencePreset: { id: preset, version: 1 } })
                     }
                     presetId={draft.experiencePreset?.id ?? "focus"}
+                    rehearsalBrand={rehearsalBrand}
                   />
                 ) : (
                   <p className="notice" lang="en-CA">
@@ -2357,6 +2376,7 @@ export default function QuizEditorPage() {
                               })
                             }
                             presetId={draft.experiencePreset?.id ?? "focus"}
+                            rehearsalBrand={rehearsalBrand}
                           />
                         ) : (
                           <p className="notice" lang="en-CA">

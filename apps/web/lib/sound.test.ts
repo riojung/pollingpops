@@ -4,12 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const livelyTheme = resolveExperienceTheme({ category: "icebreaker", soundEnabled: true });
 const subtleTheme = resolveExperienceTheme({ category: "education", soundEnabled: true });
 
-function audioBrowser() {
+function fakeAudioContext() {
   const notes: {
     type: string;
     frequency: { value: number };
     start: ReturnType<typeof vi.fn>;
     stop: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
   }[] = [];
   const createOscillator = vi.fn(() => {
     const note = {
@@ -19,6 +20,7 @@ function audioBrowser() {
       stop: vi.fn(),
       connect: vi.fn(),
       disconnect: vi.fn(),
+      onended: null,
     };
     notes.push(note);
     return note;
@@ -36,20 +38,32 @@ function audioBrowser() {
     resume: vi.fn(async () => {
       context.state = "running";
     }),
+    close: vi.fn(async () => {
+      context.state = "closed";
+    }),
   });
+  return { context, notes };
+}
+
+function audioBrowser() {
+  const first = fakeAudioContext();
+  const contexts: ReturnType<typeof fakeAudioContext>[] = [];
   const AudioContext = vi.fn(function () {
-    return context;
+    const audio = contexts.length === 0 ? first : fakeAudioContext();
+    contexts.push(audio);
+    return audio.context;
   });
-  const document = {
+  const document = Object.assign(new EventTarget(), {
     hidden: false,
     documentElement: { dataset: { openroundMuted: "false", openroundMotion: "reduced" } },
-  };
+  });
   vi.stubGlobal("window", { AudioContext });
   vi.stubGlobal("document", document);
-  return { AudioContext, context, document, notes };
+  return { AudioContext, contexts, document, ...first };
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetModules();
 });
@@ -147,5 +161,148 @@ describe("presenter sound", () => {
       ["triangle", 523.25],
       ["triangle", 659.25],
     ]);
+  });
+
+  it("plays an explicit preset sample without opting into live projector sound", async () => {
+    const { AudioContext, context, document, notes } = audioBrowser();
+    const { getSoundCuesStatus, playPresenterCue, playPresenterCueSample, subscribeSoundCues } =
+      await import("./sound");
+    const onChange = vi.fn();
+    const unsubscribe = subscribeSoundCues(onChange);
+    const controller = new AbortController();
+
+    document.documentElement.dataset.openroundMuted = "true";
+    await expect(
+      playPresenterCueSample({ ...livelyTheme, soundEnabled: false }, "finish", controller.signal),
+    ).resolves.toBe(true);
+    expect(document.documentElement.dataset.openroundMuted).toBe("true");
+    expect(getSoundCuesStatus()).toBe("needs-activation");
+    expect(onChange).not.toHaveBeenCalled();
+
+    document.documentElement.dataset.openroundMuted = "false";
+    playPresenterCue(livelyTheme, "finish");
+    expect(AudioContext).toHaveBeenCalledTimes(1);
+    expect(notes.map((note) => [note.type, note.frequency.value])).toEqual([
+      ["triangle", 523.25],
+      ["triangle", 659.25],
+      ["triangle", 783.99],
+    ]);
+    notes[0]?.onended?.();
+    expect(context.close).not.toHaveBeenCalled();
+    notes[2]?.onended?.();
+    expect(context.close).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(context.close).toHaveBeenCalledTimes(1);
+    expect(getSoundCuesStatus()).toBe("needs-activation");
+    expect(onChange).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("cancels a playing sample without closing or notifying the live audio context", async () => {
+    const { context, contexts, notes } = audioBrowser();
+    const {
+      getSoundCuesStatus,
+      playPresenterCue,
+      playPresenterCueSample,
+      subscribeSoundCues,
+      unlockSoundCues,
+    } = await import("./sound");
+    await unlockSoundCues();
+    const onChange = vi.fn();
+    const unsubscribe = subscribeSoundCues(onChange);
+    const controller = new AbortController();
+
+    await expect(playPresenterCueSample(livelyTheme, "open", controller.signal)).resolves.toBe(
+      true,
+    );
+    const sample = contexts[1];
+    expect(sample?.notes).toHaveLength(2);
+    expect(notes).toHaveLength(0);
+    controller.abort();
+    expect(sample?.context.close).toHaveBeenCalledTimes(1);
+    expect(context.close).not.toHaveBeenCalled();
+    expect(getSoundCuesStatus()).toBe("ready");
+    expect(onChange).not.toHaveBeenCalled();
+
+    playPresenterCue(livelyTheme, "open");
+    expect(notes).toHaveLength(2);
+    unsubscribe();
+  });
+
+  it("skips silent presets, already cancelled requests, and hidden documents", async () => {
+    const { AudioContext, document } = audioBrowser();
+    const { playPresenterCueSample } = await import("./sound");
+    const controller = new AbortController();
+
+    await expect(
+      playPresenterCueSample({ ...livelyTheme, soundCue: "none" }, "finish", controller.signal),
+    ).resolves.toBe(false);
+    document.hidden = true;
+    await expect(playPresenterCueSample(livelyTheme, "finish", controller.signal)).resolves.toBe(
+      false,
+    );
+    document.hidden = false;
+    controller.abort();
+    await expect(playPresenterCueSample(livelyTheme, "finish", controller.signal)).resolves.toBe(
+      false,
+    );
+    expect(AudioContext).not.toHaveBeenCalled();
+  });
+
+  it("closes the sample context when the browser rejects activation", async () => {
+    const { context, notes } = audioBrowser();
+    const { playPresenterCueSample } = await import("./sound");
+    context.resume.mockRejectedValueOnce(new Error("Audio permission denied"));
+
+    await expect(
+      playPresenterCueSample(livelyTheme, "finish", new AbortController().signal),
+    ).resolves.toBe(false);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    expect(notes).toHaveLength(0);
+  });
+
+  it("closes the sample context when browser activation stays pending", async () => {
+    const { context, notes } = audioBrowser();
+    const { playPresenterCueSample } = await import("./sound");
+    vi.useFakeTimers();
+    context.resume.mockImplementationOnce(() => new Promise(() => {}));
+
+    const sample = playPresenterCueSample(livelyTheme, "finish", new AbortController().signal);
+    await vi.runOnlyPendingTimersAsync();
+    await expect(sample).resolves.toBe(false);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    expect(notes).toHaveLength(0);
+  });
+
+  it("does not play a pending sample after its request is cancelled", async () => {
+    const { context, notes } = audioBrowser();
+    const { playPresenterCueSample } = await import("./sound");
+    const controller = new AbortController();
+    let finishResume!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      finishResume = resolve;
+    });
+    context.resume.mockReturnValueOnce(resume);
+
+    const sample = playPresenterCueSample(livelyTheme, "finish", controller.signal);
+    controller.abort();
+    await expect(sample).resolves.toBe(false);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    finishResume();
+    await resume;
+    expect(notes).toHaveLength(0);
+  });
+
+  it("closes a playing sample when the document becomes hidden", async () => {
+    const { context, document } = audioBrowser();
+    const { playPresenterCueSample } = await import("./sound");
+    const controller = new AbortController();
+
+    await expect(playPresenterCueSample(livelyTheme, "finish", controller.signal)).resolves.toBe(
+      true,
+    );
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(context.close).toHaveBeenCalledTimes(1);
   });
 });

@@ -50,8 +50,88 @@ export function playPresenterCue(
   cue: LiveSoundCue,
 ) {
   if (!theme?.soundEnabled || theme.soundCue === "none") return;
+  const context = getLiveAudioContext();
+  if (context) playPresenterMotif(context, theme, cue);
+}
+
+export async function playPresenterCueSample(
+  theme: ExperienceThemeSnapshot,
+  cue: LiveSoundCue,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (
+    typeof window === "undefined" ||
+    !window.AudioContext ||
+    theme.soundCue === "none" ||
+    document.hidden ||
+    signal.aborted
+  ) {
+    return false;
+  }
+
+  let context: AudioContext;
+  try {
+    context = new window.AudioContext();
+  } catch {
+    return false;
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let closed = false;
+    // A browser that blocks audio startup can leave resume() pending.
+    const activationTimeout = setTimeout(close, 2000);
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(activationTimeout);
+      signal.removeEventListener("abort", close);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      context.removeEventListener("statechange", onStateChange);
+      if (context.state !== "closed") void context.close().catch(() => {});
+      resolve(false);
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) close();
+    }
+
+    function onStateChange() {
+      if (context.state !== "running") close();
+    }
+
+    function play() {
+      if (closed) return;
+      if (context.state !== "running" || document.hidden || signal.aborted) {
+        close();
+        return;
+      }
+      clearTimeout(activationTimeout);
+      context.addEventListener("statechange", onStateChange);
+      if (playPresenterMotif(context, theme, cue, close)) resolve(true);
+      else close();
+    }
+
+    signal.addEventListener("abort", close, { once: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    try {
+      if (context.state === "running") play();
+      else void context.resume().then(play).catch(close);
+    } catch {
+      close();
+    }
+  });
+}
+
+function playPresenterMotif(
+  context: AudioContext,
+  theme: ExperienceThemeSnapshot,
+  cue: LiveSoundCue,
+  onEnded?: () => void,
+) {
   const lively = theme.soundCue === "celebration";
-  playCue(cue, lively, lively ? 0.055 : 0.027);
+  return playCue(context, cue, lively, lively ? 0.055 : 0.027, onEnded);
 }
 
 export function playRoundParticipantCue(
@@ -59,26 +139,38 @@ export function playRoundParticipantCue(
   cue: LiveSoundCue,
 ) {
   if (!theme || theme.soundCue === "none") return;
-  playCue(cue, theme.soundCue === "celebration", 0.027);
+  const context = getLiveAudioContext();
+  if (context) playCue(context, cue, theme.soundCue === "celebration", 0.027);
 }
 
 export function playPresentationCue(cue: LiveSoundCue) {
-  playCue(cue, false, 0.032);
+  const context = getLiveAudioContext();
+  if (context) playCue(context, cue, false, 0.032);
 }
 
-function playCue(cue: LiveSoundCue, lively: boolean, volume: number) {
+function getLiveAudioContext() {
   const context = sharedContext;
   if (
-    context?.state !== "running" ||
-    document.hidden ||
-    document.documentElement.dataset.openroundMuted !== "false"
+    context?.state === "running" &&
+    !document.hidden &&
+    document.documentElement.dataset.openroundMuted === "false"
   ) {
-    return;
+    return context;
   }
+  return null;
+}
 
+function playCue(
+  context: AudioContext,
+  cue: LiveSoundCue,
+  lively: boolean,
+  volume: number,
+  onEnded?: () => void,
+) {
   const now = context.currentTime;
+  const notes = cueNotes[cue];
   try {
-    for (const [index, frequency] of cueNotes[cue].entries()) {
+    for (const [index, frequency] of notes.entries()) {
       const start = now + index * 0.075;
       const end = start + (cue === "lock" ? 0.09 : 0.14);
       const oscillator = context.createOscillator();
@@ -93,11 +185,14 @@ function playCue(cue: LiveSoundCue, lively: boolean, volume: number) {
       oscillator.onended = () => {
         oscillator.disconnect();
         gain.disconnect();
+        if (index === notes.length - 1) onEnded?.();
       };
       oscillator.start(start);
       oscillator.stop(end);
     }
+    return true;
   } catch {
     // Losing the audio device mid-cue must not interrupt the live display.
+    return false;
   }
 }

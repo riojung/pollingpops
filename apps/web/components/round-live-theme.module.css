@@ -568,7 +568,8 @@
   }
 }
 
-:global(html[data-openround-contrast="high"]) .shell.shell {
+:global(html[data-openround-contrast="high"]) .shell.shell,
+:global(html) .shell.shell[data-experience-contrast="high"] {
   color-scheme: light;
   --round-canvas: #ffffff;
   --round-header: #000000;

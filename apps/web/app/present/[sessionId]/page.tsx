@@ -36,7 +36,8 @@ import { experienceThemeStyle, experienceColorScheme } from "../../../lib/theme"
 import { playPresenterCue } from "../../../lib/sound";
 import { clientUuid } from "../../../lib/uuid";
 import liveTheme from "../../../components/round-live-theme.module.css";
-import { presenterCueFor, presenterResponseDistribution } from "./presenter-effects";
+import { roundLiveCueFor } from "../../../lib/round-live-cues";
+import { presenterResponseDistribution } from "./presenter-effects";
 
 type Ack<T> = { data?: T; error?: { message: string } };
 
@@ -133,7 +134,7 @@ export default function PresenterPage() {
       ) {
         return;
       }
-      const cue = synchronized ? presenterCueFor(previous, next, envelope.type) : undefined;
+      const cue = synchronized ? roundLiveCueFor(previous, next, envelope.type) : undefined;
       if (cue) playPresenterCue(next.experienceTheme, cue);
       if (next.roundId !== previous?.roundId) setDistributionReveal(null);
       if ((cue === "lock" || cue === "reveal") && !presenterResponseDistribution(previous)) {
@@ -235,7 +236,7 @@ export default function PresenterPage() {
         <Brand inverted name={snapshot?.brandTheme?.organizationName} />
         <div className="button-row">
           <ExperiencePreferences
-            presenterSound={Boolean(
+            soundCues={Boolean(
               snapshot?.experienceTheme.soundEnabled &&
               snapshot.experienceTheme.soundCue !== "none",
             )}

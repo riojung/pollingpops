@@ -13,6 +13,10 @@
   padding-block: 24px 48px;
 }
 
+:global(.participant-shell.live-shell[data-motion="lively"]) .stage :global(.live-card) {
+  animation: none;
+}
+
 .sessionContext {
   align-items: center;
   display: flex;

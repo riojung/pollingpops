@@ -36,8 +36,26 @@ cues, such as Spark, will play short tones as the host opens, locks, and reveals
 finishes the Round. To see the chart reveal, lock an eligible choice or rating question with
 at least five saved responses.
 
-For Presentations, open the audience stage and run a live poll or ranking. Advance to see the
-slide entrance, then reveal the results to see the bars alongside the exact values.
+## Stage and participant effects
+
+- **Presentation stage.** **Present on another screen** opens the stage. Slide changes use a
+  longer entrance with movement. Reveal a multiple-selection poll or ranking to see the larger
+  result bars fill alongside the exact values. The stage checks for updates about every two
+  seconds. Optional cues mark slide changes, question openings, reveals, and completion as the
+  stage sees them. Sound and motion controls are also available in slide-only view and full screen.
+- **Presentation participants.** The join view uses short entrances when the slide or question
+  state changes. Participants see the bars when the same poll or ranking results are disclosed to
+  them. A connected participant can opt in to the short Presentation cues.
+- **Round participants.** Standard and lively presets animate checkpoint opens, locks, disclosed
+  feedback, and completion. The participant can opt in to quieter cues when the Round preset
+  supports sound. The host's sound setting controls the projector. **Spark** supports participant
+  sound and lively entrances.
+
+On each stage or participant device, open **Display & sound** and clear **Mute sound cues** to hear
+the cues. If **Enable sound cues** appears after opening or reloading a display, select it to
+activate browser audio. Initial loads and snapshots received during reconnection are silent. The device's
+reduced-motion setting and the saved **Reduce motion** preference both suppress the entrances
+and bar animations. Result values stay visible.
 
 ## Live Recovery Loop reveal
 

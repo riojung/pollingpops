@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { normalizeTextResponse } from "@openround/contracts";
 import type {
   ConfidenceValue,
@@ -11,6 +11,7 @@ import type {
   PresentationResponseAck,
 } from "@openround/contracts";
 import { Brand } from "../../../../components/brand";
+import { ExperiencePreferences } from "../../../../components/experience-preferences";
 import { useLocale } from "../../../../components/locale-provider";
 import { PresentationMedia } from "../../../../components/presentation-live/presentation-media";
 import { PresentationQnaPanel } from "../../../../components/presentation-live/presentation-qna";
@@ -20,9 +21,12 @@ import { presentationInteractionRuntime } from "../../../../lib/presentation-int
 import { RecoveryPackLiveCardView } from "../../../../components/recovery-pack-live-card";
 import styles from "../../../../components/presentation-live/audience-workspace.module.css";
 import { apiFetch, humanError } from "../../../../lib/api";
+import { useExperienceMotionReduced } from "../../../../lib/experience-motion";
 import { formatNumber } from "../../../../lib/i18n/format";
 import { presentationDeliveryCopy } from "../../../../lib/i18n/presentation-delivery-copy";
 import { presentationAudienceCopy } from "../../../../lib/i18n/presentation-audience-copy";
+import { presentationLiveCueFor } from "../../../../lib/presentation-live-cues";
+import { playPresentationCue } from "../../../../lib/sound";
 import {
   focusModal,
   handleModalKeyDown,
@@ -54,6 +58,13 @@ import {
   validPresentationChoiceSelection,
 } from "../../../../lib/presentation-opinion-response";
 
+type ParticipantDisplay = {
+  sessionId: string;
+  blockId: string | undefined;
+  phase: PresentationParticipantSnapshot["phase"];
+  acceptingResponses: boolean;
+};
+
 export default function PresentationParticipantPage() {
   const { locale, t } = useLocale();
   const copy = presentationDeliveryCopy(locale);
@@ -78,9 +89,14 @@ export default function PresentationParticipantPage() {
   const [questionsOpen, setQuestionsOpen] = useState(true);
   const [questionsAvailable, setQuestionsAvailable] = useState(false);
   const [narrow, setNarrow] = useState(false);
+  const reducedMotion = useExperienceMotionReduced();
   const pageRef = useRef<HTMLElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLElement>(null);
+  const canvasContentRef = useRef<HTMLDivElement>(null);
+  const questionStatusRef = useRef<HTMLSpanElement>(null);
+  const previousDisplay = useRef<ParticipantDisplay | null>(null);
+  const previousOpinion = useRef<{ sessionId: string; blockId: string | undefined } | null>(null);
   const questionsRef = useRef<HTMLElement>(null);
   const questionsButtonRef = useRef<HTMLButtonElement>(null);
   const questionsVisible = questionsOpen && questionsAvailable;
@@ -189,12 +205,35 @@ export default function PresentationParticipantPage() {
       return;
     }
     setAudienceToken(participantToken);
+    let disposed = false;
+    let realtimeConnected = false;
+    let previousSnapshot: PresentationParticipantSnapshot | null = null;
+    const fetchedSnapshots = new WeakSet<PresentationParticipantSnapshot>();
     const controller = createPresentationRealtimeController<PresentationParticipantSnapshot>({
       sessionId: id,
       credential: { projection: "participant", participantToken },
-      fetchSnapshot,
-      onSnapshot: applySnapshot,
-      onConnectionState: setConnection,
+      fetchSnapshot: async () => {
+        const incoming = await fetchSnapshot();
+        fetchedSnapshots.add(incoming);
+        return incoming;
+      },
+      onSnapshot: (incoming) => {
+        if (disposed) return;
+        // REST restores can race the initial socket sync. Only a live update on an
+        // established connection should play a cue.
+        const cue =
+          realtimeConnected && !fetchedSnapshots.has(incoming)
+            ? presentationLiveCueFor(previousSnapshot, incoming)
+            : null;
+        previousSnapshot = incoming;
+        applySnapshot(incoming);
+        if (cue) playPresentationCue(cue);
+      },
+      onConnectionState: (state) => {
+        if (disposed) return;
+        realtimeConnected = state === "connected";
+        setConnection(state);
+      },
       onSaveState: (state, responseBlockId) => setSaveStatus({ blockId: responseBlockId, state }),
       onError: (caught) => setError(humanError(caught)),
     });
@@ -204,6 +243,7 @@ export default function PresentationParticipantPage() {
       if (controller.needsFallbackPolling()) void controller.reconcile();
     }, 1_500);
     return () => {
+      disposed = true;
       window.clearInterval(timer);
       controller.stop();
       if (controllerRef.current === controller) controllerRef.current = null;
@@ -296,6 +336,66 @@ export default function PresentationParticipantPage() {
 
   const block = snapshot?.currentBlock ?? null;
   const opinionSummary = presentationOpinionSummaryFor(snapshot);
+  const sessionId = snapshot?.sessionId;
+  const blockIdOnDisplay = block?.id;
+  const phase = snapshot?.phase;
+  const acceptingResponses = snapshot?.acceptingResponses ?? false;
+  const opinionBlockId = opinionSummary?.blockId;
+
+  useLayoutEffect(() => {
+    const previous = previousDisplay.current;
+    previousDisplay.current =
+      sessionId && phase
+        ? { sessionId, blockId: blockIdOnDisplay, phase, acceptingResponses }
+        : null;
+    if (reducedMotion || !previous || previous.sessionId !== sessionId) return;
+
+    const blockChanged = previous.blockId !== blockIdOnDisplay;
+    const phaseChanged = previous.phase !== phase;
+    if (!blockChanged && !phaseChanged && previous.acceptingResponses === acceptingResponses)
+      return;
+    const showOnCanvas = blockChanged || phase === "finished";
+    const target = showOnCanvas ? canvasContentRef.current : questionStatusRef.current;
+    const entrance = target?.animate?.(
+      [
+        { opacity: 0.86, transform: `translateY(${showOnCanvas ? 8 : 3}px)` },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      {
+        duration: showOnCanvas ? 260 : 180,
+        easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+        id: showOnCanvas ? "presentation-participant-block" : "presentation-participant-phase",
+      },
+    );
+    return () => entrance?.cancel();
+  }, [acceptingResponses, blockIdOnDisplay, phase, reducedMotion, sessionId]);
+
+  useLayoutEffect(() => {
+    const previous = previousOpinion.current;
+    previousOpinion.current = sessionId ? { sessionId, blockId: opinionBlockId } : null;
+    if (
+      reducedMotion ||
+      !previous ||
+      previous.sessionId !== sessionId ||
+      !opinionBlockId ||
+      previous.blockId === opinionBlockId ||
+      !canvasContentRef.current
+    )
+      return;
+
+    const bars = canvasContentRef.current.querySelectorAll<HTMLElement>(
+      "[data-opinion-result-bar]",
+    );
+    const reveals = Array.from(bars, (bar) =>
+      bar.animate?.([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], {
+        duration: 300,
+        easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+        id: "presentation-participant-opinion-reveal",
+      }),
+    );
+    return () => reveals.forEach((reveal) => reveal?.cancel());
+  }, [opinionBlockId, reducedMotion, sessionId]);
+
   const saveState = presentationSaveStateForBlock(saveStatus, block?.id ?? null);
   const canSubmit =
     block?.kind === "question" &&
@@ -369,6 +469,7 @@ export default function PresentationParticipantPage() {
               <span>{t("live.qna.title")}</span>
             </button>
           ) : null}
+          <ExperiencePreferences appearance="surface" soundCues />
         </div>
         <div className={styles.headerStatus}>
           <span>
@@ -408,7 +509,7 @@ export default function PresentationParticipantPage() {
             tabIndex={0}
             data-audience-content
           >
-            <div className={styles.canvasContent}>
+            <div ref={canvasContentRef} className={styles.canvasContent}>
               {!snapshot ? <p>{t("live.presentationPlay.restoring")}</p> : null}
               {snapshot?.phase === "lobby" ? (
                 <>
@@ -460,7 +561,7 @@ export default function PresentationParticipantPage() {
               {block?.kind === "question" ? (
                 <>
                   <div className={styles.questionStatus}>
-                    <span className={styles.statusPill}>
+                    <span ref={questionStatusRef} className={styles.statusPill}>
                       {snapshot?.phase === "intervention"
                         ? t("live.presentationPlay.reviewRecover")
                         : snapshot?.acceptingResponses
@@ -659,7 +760,9 @@ export default function PresentationParticipantPage() {
                       <p className="muted">{t("live.presentationPlay.closed")}</p>
                     )}
                   </div>
-                  {opinionSummary ? <PresentationOpinionResults summary={opinionSummary} /> : null}
+                  {opinionSummary ? (
+                    <PresentationOpinionResults summary={opinionSummary} showChart />
+                  ) : null}
                   {isTextQuestion(block.question.type) && snapshot && audienceToken ? (
                     <PresentationTextResults
                       sessionId={id}

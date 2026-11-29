@@ -122,4 +122,30 @@ describe("presenter sound", () => {
     playPresenterCue(livelyTheme, "finish");
     expect(notes).toHaveLength(0);
   });
+
+  it("keeps Presentation and Round participant cues under device sound controls", async () => {
+    const { notes, document } = audioBrowser();
+    const { playPresentationCue, playRoundParticipantCue, unlockSoundCues } =
+      await import("./sound");
+    const theme = { ...livelyTheme, soundEnabled: false };
+
+    playPresentationCue("advance");
+    playRoundParticipantCue(theme, "open");
+    expect(notes).toHaveLength(0);
+    await unlockSoundCues();
+    document.documentElement.dataset.openroundMuted = "true";
+    playPresentationCue("reveal");
+    playRoundParticipantCue(theme, "open");
+    expect(notes).toHaveLength(0);
+
+    document.documentElement.dataset.openroundMuted = "false";
+    playRoundParticipantCue({ ...theme, soundCue: "none" }, "finish");
+    playPresentationCue("advance");
+    playRoundParticipantCue(theme, "open");
+    expect(notes.map((note) => [note.type, note.frequency.value])).toEqual([
+      ["sine", 440],
+      ["triangle", 523.25],
+      ["triangle", 659.25],
+    ]);
+  });
 });

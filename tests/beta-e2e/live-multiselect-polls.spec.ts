@@ -3,6 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { signInBeta } from "./sign-in";
 import { joinBetaParticipant, joinBetaRound } from "./round-join";
+import { observeLiveEffects } from "./live-effects-observer";
 
 const apiUrl = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
 const clientCapabilities = {
@@ -109,13 +110,22 @@ for (const suffix of ["desktop", "@mobile"]) {
     const context = await browser.newContext({
       baseURL: new URL(page.url()).origin,
       viewport: page.viewportSize()!,
-      reducedMotion: "reduce",
+      reducedMotion: suffix === "@mobile" ? "reduce" : "no-preference",
     });
     try {
       const guest = await context.newPage();
+      const guestEffects = await observeLiveEffects(guest);
       await guest.goto(`/join?code=${session.code}`);
       await joinBetaRound(guest);
       await expect(guest).toHaveURL(/\/play\//);
+      const verifyParticipantSound = test.info().project.name === "chromium-beta";
+      if (verifyParticipantSound) {
+        await expect(guest.locator("html")).toHaveAttribute("data-openround-muted", "true");
+        await guest.getByText("Display & sound", { exact: true }).click();
+        await guest.getByRole("checkbox", { name: "Mute sound cues" }).uncheck();
+        await guest.getByText("Display & sound", { exact: true }).click();
+      }
+      expect(await guestEffects.notes()).toBe(0);
       await page.context().addInitScript(() => {
         // Some browsers initialize both the popup's initial and navigated documents.
         const installed = Symbol.for("polling-pops:round-audio-fixture");
@@ -158,6 +168,10 @@ for (const suffix of ["desktop", "@mobile"]) {
       await expect(enableSound).toHaveCount(0);
       await page.getByRole("button", { name: "Start round", exact: true }).click();
       await expect(presenterRoot).toHaveAttribute("data-round-cue-notes", "2");
+      await expect
+        .poll(() => guestEffects.animations("round-participant-open"))
+        .toBe(suffix === "@mobile" ? 0 : 1);
+      if (verifyParticipantSound) await expect.poll(guestEffects.notes).toBe(2);
       const first = guest.getByRole("checkbox", { name: "Examples", exact: true });
       const second = guest.getByRole("checkbox", { name: "Practice", exact: true });
       const third = guest.getByRole("checkbox", { name: "Discussion", exact: true });
@@ -178,6 +192,13 @@ for (const suffix of ["desktop", "@mobile"]) {
       await expect(guest.getByText("Answer received and saved.", { exact: true })).toBeVisible();
       await guest.reload();
       await expect(guest.getByText("Answer received and saved.", { exact: true })).toBeVisible();
+      if (verifyParticipantSound) {
+        const activate = guest.getByRole("button", { name: "Enable sound cues", exact: true });
+        await expect(activate).toBeVisible();
+        expect(await guestEffects.notes()).toBe(0);
+        expect(await guestEffects.animations("round-participant-open")).toBe(0);
+        await activate.click();
+      }
       await expect(first).toBeChecked();
       await expect(second).toBeChecked();
       await expect(first).toBeDisabled();
@@ -248,6 +269,10 @@ for (const suffix of ["desktop", "@mobile"]) {
           exact: true,
         }),
       ).toBeVisible();
+      await expect
+        .poll(() => guestEffects.animations("round-participant-finish"))
+        .toBe(suffix === "@mobile" ? 0 : 1);
+      if (verifyParticipantSound) await expect.poll(guestEffects.notes).toBe(6);
       await expect(guest.getByText(/Your final score/)).toHaveCount(0);
       await page
         .getByTestId("host-command-bar")

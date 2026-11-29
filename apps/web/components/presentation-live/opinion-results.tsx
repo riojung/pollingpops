@@ -5,7 +5,7 @@ function OpinionResultValue({ value, share }: { value: string | number; share?: 
   return share === undefined ? (
     <td>{value}</td>
   ) : (
-    <td className={styles.chartCell}>
+    <td>
       {value}
       <span aria-hidden="true" className={styles.chartTrack}>
         <span className={styles.chartFill} data-opinion-result-bar style={{ width: `${share}%` }} />

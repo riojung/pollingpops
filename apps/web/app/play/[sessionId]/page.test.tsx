@@ -1,17 +1,26 @@
 import type * as ReactModule from "react";
 import type * as RealtimeModule from "../../../lib/realtime";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SessionSnapshotSchema, type SessionSnapshot } from "@openround/contracts";
+import {
+  SessionSnapshotSchema,
+  type EventEnvelope,
+  type SessionSnapshot,
+} from "@openround/contracts";
 import { resolveExperienceTheme } from "@openround/experience";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PlayerPage from "./page";
 import styles from "./participant-page.module.css";
 
 const fixtures = vi.hoisted(() => ({
+  sessionId: "11111111-1111-4111-8111-111111111111",
   renderingPage: false,
   stateIndex: 0,
   snapshot: null as SessionSnapshot | null,
   credential: "participant-credential",
+  socket: {} as unknown,
+  effects: null as ReactModule.EffectCallback[] | null,
+  setSnapshot: vi.fn(),
+  playCue: vi.fn(),
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -23,20 +32,28 @@ vi.mock("react", async (importOriginal) => {
       const index = fixtures.stateIndex++;
       return [
         index === 0 ? fixtures.snapshot : index === 9 ? fixtures.credential : initial,
-        vi.fn(),
+        index === 0 ? fixtures.setSnapshot : vi.fn(),
       ];
     },
     useRef: <T,>(initial: T) =>
       fixtures.renderingPage ? { current: initial } : react.useRef(initial),
     useMemo: <T,>(factory: () => T, dependencies: ReactModule.DependencyList) =>
       fixtures.renderingPage ? factory() : react.useMemo(factory, dependencies),
-    useEffect: (effect: ReactModule.EffectCallback, dependencies?: ReactModule.DependencyList) =>
-      fixtures.renderingPage ? undefined : react.useEffect(effect, dependencies),
+    useEffect: (effect: ReactModule.EffectCallback, dependencies?: ReactModule.DependencyList) => {
+      if (fixtures.renderingPage) fixtures.effects?.push(effect);
+      else react.useEffect(effect, dependencies);
+    },
+    useLayoutEffect: (
+      effect: ReactModule.EffectCallback,
+      dependencies?: ReactModule.DependencyList,
+    ) => {
+      if (!fixtures.renderingPage) react.useLayoutEffect(effect, dependencies);
+    },
   };
 });
 vi.mock("next/navigation", () => ({
-  useParams: () => ({ sessionId: "participant-room" }),
-  usePathname: () => "/play/participant-room",
+  useParams: () => ({ sessionId: fixtures.sessionId }),
+  usePathname: () => `/play/${fixtures.sessionId}`,
 }));
 vi.mock("../../../components/locale-provider", async () => {
   const { loadMessages, translate } = await import("../../../lib/i18n/catalog");
@@ -51,7 +68,14 @@ vi.mock("../../../components/locale-provider", async () => {
 });
 vi.mock("../../../lib/realtime", async (importOriginal) => ({
   ...(await importOriginal<typeof RealtimeModule>()),
-  createRealtimeClient: () => ({}),
+  createRealtimeClient: () => fixtures.socket,
+}));
+vi.mock("../../../lib/experience-motion", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useExperienceMotionReduced: () => false,
+}));
+vi.mock("../../../lib/sound", () => ({
+  playRoundParticipantCue: fixtures.playCue,
 }));
 vi.mock("../../../components/experience-preferences", () => ({
   ExperiencePreferences: () => null,
@@ -77,7 +101,7 @@ function snapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot {
     pointsToNextRank: index === 0 ? null : 500,
   }));
   return SessionSnapshotSchema.parse({
-    sessionId: "11111111-1111-4111-8111-111111111111",
+    sessionId: fixtures.sessionId,
     code: "1234567",
     version: 1,
     seq: 1,
@@ -137,6 +161,151 @@ function render(state = snapshot()) {
 beforeEach(() => {
   fixtures.renderingPage = false;
   fixtures.credential = "participant-credential";
+  fixtures.setSnapshot.mockClear();
+  fixtures.playCue.mockClear();
+});
+
+afterEach(() => {
+  fixtures.socket = {};
+  fixtures.effects = null;
+  vi.unstubAllGlobals();
+});
+
+function playRound() {
+  type SnapshotEvent = EventEnvelope<{ snapshot: SessionSnapshot }>;
+  const listeners = new Map<string, (event?: SnapshotEvent, acknowledge?: () => void) => void>();
+  const syncs: ((response: { data: { snapshot: SessionSnapshot; replay: unknown[] } }) => void)[] =
+    [];
+  const socket = {
+    connected: false,
+    on(event: string, listener: (event?: SnapshotEvent, acknowledge?: () => void) => void) {
+      listeners.set(event, listener);
+    },
+    emit(
+      event: string,
+      _request: unknown,
+      acknowledge: (response: { data: { snapshot: SessionSnapshot; replay: unknown[] } }) => void,
+    ) {
+      if (event === "sync.request") syncs.push(acknowledge);
+    },
+    connect() {
+      this.connected = true;
+      listeners.get("connect")?.();
+    },
+    disconnect() {
+      this.connected = false;
+      listeners.get("disconnect")?.();
+    },
+    removeAllListeners() {
+      listeners.clear();
+    },
+  };
+  vi.stubGlobal("sessionStorage", { getItem: () => fixtures.credential });
+  fixtures.socket = socket;
+  fixtures.effects = [];
+  render(snapshot({ phase: "lobby" }));
+  const cleanups = fixtures.effects.splice(0).map((effect) => effect());
+  return {
+    reconnect() {
+      socket.disconnect();
+      socket.connect();
+    },
+    sync(state: SessionSnapshot, replay: unknown[] = []) {
+      syncs.shift()?.({ data: { snapshot: state, replay } });
+    },
+    update(type: string, state: SessionSnapshot) {
+      const acknowledge = vi.fn();
+      listeners.get(type)?.(
+        {
+          eventId: `${state.sessionId}:${state.seq}`,
+          sessionId: state.sessionId,
+          sessionVersion: state.version,
+          seq: state.seq,
+          serverTime: "2026-11-29T06:00:00Z",
+          schemaVersion: 1,
+          type,
+          payload: { snapshot: state },
+        },
+        acknowledge,
+      );
+      expect(acknowledge).toHaveBeenCalledOnce();
+    },
+    close() {
+      for (const cleanup of cleanups) cleanup?.();
+    },
+  };
+}
+
+describe("participant live cues", () => {
+  const roundId = "22222222-2222-4222-8222-222222222222";
+  const nextRoundId = "33333333-3333-4333-8333-333333333333";
+
+  it("plays each authorized live phase once and skips background and out-of-order updates", () => {
+    const player = playRound();
+    const theme = resolveExperienceTheme({ category: "icebreaker" });
+    const open = snapshot({ phase: "question_open", roundId, seq: 2, experienceTheme: theme });
+    const locked = snapshot({ ...open, phase: "question_locked", seq: 5 });
+    const revealed = snapshot({
+      ...locked,
+      phase: "question_reveal",
+      seq: 6,
+      answerRevealed: true,
+    });
+    const finished = snapshot({ ...revealed, phase: "finished", seq: 7 });
+    try {
+      player.sync(snapshot({ phase: "lobby" }));
+      player.update("question.open", open);
+      player.update("session.snapshot", snapshot({ ...open, seq: 3, answerCount: 1 }));
+      player.update("question.open", open);
+      player.update("question.locked", locked);
+      player.update("checkpoint.insight", locked);
+      player.update("question.reveal", revealed);
+      player.update("question.locked", locked);
+      player.update("game.finished", finished);
+      player.update("game.finished", finished);
+
+      expect(fixtures.playCue.mock.calls).toEqual([
+        [theme, "open"],
+        [theme, "lock"],
+        [theme, "reveal"],
+        [theme, "finish"],
+      ]);
+      expect(fixtures.setSnapshot).toHaveBeenLastCalledWith(finished);
+    } finally {
+      player.close();
+    }
+  });
+
+  it("keeps initial sync, reconnect, and undisclosed feedback quiet", () => {
+    const player = playRound();
+    const open = snapshot({ phase: "question_open", roundId, seq: 2 });
+    const locked = snapshot({ ...open, phase: "question_locked", seq: 4 });
+    const revealed = snapshot({
+      ...locked,
+      phase: "question_reveal",
+      seq: 5,
+      answerRevealed: false,
+    });
+    const recheck = snapshot({ ...open, roundId: nextRoundId, seq: 7 });
+    try {
+      player.update("question.open", open);
+      player.sync(snapshot({ phase: "lobby" }), [open]);
+      expect(fixtures.setSnapshot).toHaveBeenLastCalledWith(open);
+
+      player.reconnect();
+      player.update("question.locked", locked);
+      player.sync(locked, [locked]);
+      player.update("question.locked", locked);
+      player.update("question.reveal", revealed);
+      expect(fixtures.playCue).not.toHaveBeenCalled();
+
+      player.update("recheck.open", recheck);
+      player.update("question.open", recheck);
+      expect(fixtures.playCue.mock.calls).toEqual([[recheck.experienceTheme, "open"]]);
+    } finally {
+      player.close();
+    }
+  });
 });
 
 describe("participant final results stage", () => {

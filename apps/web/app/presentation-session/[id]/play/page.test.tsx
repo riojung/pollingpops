@@ -1,21 +1,32 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import type * as ReactModule from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PresentationParticipantSnapshotSchema,
   type PresentationParticipantSnapshot,
 } from "@openround/contracts";
 import { withEnglishLocale } from "../../../../test-utils/english-locale";
+import * as api from "../../../../lib/api";
+import * as realtime from "../../../../lib/presentation-realtime";
+import * as sound from "../../../../lib/sound";
 import PresentationParticipantPage from "./page";
 
 const fixtures = vi.hoisted(() => ({
   nextSnapshot: null as PresentationParticipantSnapshot | null,
+  router: { replace: vi.fn() },
+  captureConnectionEffect: false,
+  connectionEffect: undefined as ReactModule.EffectCallback | undefined,
 }));
 
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof ReactModule>();
   return {
     ...react,
+    useEffect: (effect: ReactModule.EffectCallback, dependencies?: ReactModule.DependencyList) => {
+      if (fixtures.captureConnectionEffect && dependencies?.includes(fixtures.router))
+        fixtures.connectionEffect = effect;
+      react.useEffect(effect, dependencies);
+    },
     useState: <T,>(initial: T | (() => T)) => {
       if (initial === null && fixtures.nextSnapshot) {
         const snapshot = fixtures.nextSnapshot;
@@ -30,8 +41,15 @@ vi.mock("react", async (importOriginal) => {
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "presentation-session" }),
   usePathname: () => "/presentation-session/presentation-session/play",
-  useRouter: () => ({ replace: vi.fn() }),
+  useRouter: () => fixtures.router,
 }));
+
+afterEach(() => {
+  fixtures.captureConnectionEffect = false;
+  fixtures.connectionEffect = undefined;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function snapshot(overrides: Record<string, unknown> = {}) {
   return PresentationParticipantSnapshotSchema.parse({
@@ -88,6 +106,7 @@ describe("Presentation participant workspace", () => {
     expect(header).not.toContain('style="color:white"');
     expect(header).toContain('<span class="sr-only">Polling Pops</span>');
     expect(header).toContain('class="brand-name"');
+    expect(header).toContain("Display &amp; sound");
   });
 
   it("retains authored slide design and puts response guidance before the slide", () => {
@@ -132,5 +151,104 @@ describe("Presentation participant workspace", () => {
     expect(markup).toContain(
       saved ? "Response saved." : "The facilitator has closed this question.",
     );
+  });
+
+  it("shows chart values only for results disclosed for the current activity", () => {
+    const blockId = "55555555-5555-4555-8555-555555555555";
+    const choices = [
+      { id: "77777777-7777-4777-8777-777777777777", label: "Examples" },
+      { id: "88888888-8888-4888-8888-888888888888", label: "Practice" },
+    ];
+    const revealed = snapshot({
+      phase: "question_reveal",
+      currentBlock: {
+        id: blockId,
+        kind: "question",
+        question: {
+          id: "66666666-6666-4666-8666-666666666666",
+          type: "poll",
+          prompt: "Which activities would help?",
+          choices,
+          maxSelections: 2,
+          timeLimitSeconds: 30,
+          basePoints: 0,
+          mediaId: null,
+          mediaAlt: null,
+        },
+      },
+      opinionSummary: {
+        kind: "poll",
+        blockId,
+        maxSelections: 2,
+        responseCount: 2,
+        totalSelections: 3,
+        choices: choices.map(({ id, label }, index) => ({
+          choiceId: id,
+          label,
+          count: 2 - index,
+          percentOfRespondents: 100 - 50 * index,
+        })),
+      },
+    });
+    fixtures.nextSnapshot = revealed;
+    const results = renderToStaticMarkup(withEnglishLocale(<PresentationParticipantPage />));
+    expect(results).toContain('data-opinion-result-bar="true" style="width:100%"');
+    expect(results).toContain('data-opinion-result-bar="true" style="width:50%"');
+    expect(results).toContain("<caption>Poll selections by choice</caption>");
+
+    fixtures.nextSnapshot = { ...revealed, phase: "question_open", acceptingResponses: true };
+    const open = renderToStaticMarkup(withEnglishLocale(<PresentationParticipantPage />));
+    expect(open).toContain("Which activities would help?");
+    expect(open).not.toContain("Poll results");
+    expect(open).not.toContain("data-opinion-result-bar");
+  });
+
+  it("plays each fresh connected cue once across initial reads and reconnects", async () => {
+    const initial = snapshot();
+    const slide = (seq: number): PresentationParticipantSnapshot => ({
+      ...initial,
+      seq,
+      revision: seq,
+      currentBlock: { ...initial.currentBlock!, id: `slide-${seq}` },
+    });
+    const playCue = vi.spyOn(sound, "playPresentationCue").mockImplementation(() => {});
+    vi.spyOn(api, "apiFetch").mockResolvedValue({ snapshot: slide(4) });
+    const createController = vi.spyOn(realtime, "createPresentationRealtimeController");
+    createController.mockReturnValue({
+      start: vi.fn(),
+      stop: vi.fn(),
+      reconcile: vi.fn(),
+      applySnapshot: vi.fn(),
+      command: vi.fn(),
+      submitResponse: vi.fn(),
+      canMutate: vi.fn(),
+      needsFallbackPolling: vi.fn(),
+      latest: vi.fn(),
+    });
+    vi.stubGlobal("sessionStorage", { getItem: () => "participant-token" });
+    vi.stubGlobal("window", { setInterval: vi.fn(), clearInterval: vi.fn() });
+    fixtures.captureConnectionEffect = true;
+    renderToStaticMarkup(withEnglishLocale(<PresentationParticipantPage />));
+    const dispose = fixtures.connectionEffect?.();
+
+    const [controller] = createController.mock.calls[0]!;
+    controller.onConnectionState("connecting");
+    controller.onSnapshot(initial);
+    controller.onConnectionState("connected");
+    controller.onSnapshot(await controller.fetchSnapshot());
+    expect(playCue).not.toHaveBeenCalled();
+
+    const live = slide(5);
+    controller.onSnapshot(live);
+    controller.onSnapshot({ ...live, participantCount: 4 });
+    controller.onConnectionState("reconciling");
+    controller.onSnapshot(slide(6));
+    controller.onConnectionState("connected");
+    expect(playCue.mock.calls).toEqual([["advance"]]);
+
+    controller.onSnapshot(slide(7));
+    dispose?.();
+    controller.onSnapshot(slide(8));
+    expect(playCue.mock.calls).toEqual([["advance"], ["advance"]]);
   });
 });

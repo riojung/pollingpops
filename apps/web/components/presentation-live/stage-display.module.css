@@ -94,6 +94,17 @@
   gap: 8px;
 }
 
+.focusTools > .focusPreferences {
+  align-items: flex-start;
+  flex-direction: column;
+  margin-top: 8px;
+}
+
+.focusTools .focusPreferences > :global(details.experience-preferences) > div {
+  max-width: 100%;
+  position: static;
+}
+
 .focusTools button {
   min-height: 40px;
   max-width: 100%;

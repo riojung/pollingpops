@@ -21,6 +21,7 @@ import {
   selectE01Block,
 } from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
+import { observeLiveEffects } from "./live-effects-observer";
 
 test.use({ actionTimeout: 30_000 });
 const pollLabels = ["=SUM(1,2)", 'Examples, "live"', "Discussion", "Practice"];
@@ -339,6 +340,9 @@ for (const suffix of ["", " @mobile"]) {
     const stageContext = await contextFor(browser, page, info);
     const first = await firstContext.newPage();
     const second = await secondContext.newPage();
+    await first.emulateMedia({ reducedMotion: "no-preference" });
+    const firstEffects = await observeLiveEffects(first);
+    const secondEffects = await observeLiveEffects(second);
     const firstWire = await observeResponses(first);
     const secondWire = await observeResponses(second);
     let companion: Page | undefined;
@@ -359,23 +363,8 @@ for (const suffix of ["", " @mobile"]) {
       const pass = (await passResponse.json()) as PresentationStagePassResponse;
       const stage = await stageContext.newPage();
       await stage.emulateMedia({ reducedMotion: "no-preference" });
-      await stage.addInitScript(() => {
-        const animate = Element.prototype.animate;
-        const counts: Record<string, number> = {};
-        Element.prototype.animate = function (keyframes, options) {
-          const animation = animate.call(this, keyframes, options);
-          queueMicrotask(() => {
-            if (!animation.id.startsWith("presentation-")) return;
-            counts[animation.id] = (counts[animation.id] ?? 0) + 1;
-            document.documentElement.dataset.stageAnimationCounts = JSON.stringify(counts);
-          });
-          return animation;
-        };
-      });
-      const stageAnimations = async (id: string) => {
-        const counts = await stage.locator("html").getAttribute("data-stage-animation-counts");
-        return Number(JSON.parse(counts ?? "{}")[id] ?? 0);
-      };
+      const stageEffects = await observeLiveEffects(stage);
+      const stageAnimations = stageEffects.animations;
       let animatedReveals = 0;
       let animatedSlides = 0;
       await stage.goto(
@@ -384,6 +373,36 @@ for (const suffix of ["", " @mobile"]) {
       await expect(
         stage.getByRole("region", { name: "Join this Presentation", exact: true }),
       ).toBeVisible();
+      await stage.getByRole("button", { name: "Slide-only view", exact: true }).click();
+      await stage.getByText("Display & sound", { exact: true }).click();
+      await expect(stage.getByRole("checkbox", { name: "Mute sound cues" })).toBeInViewport();
+      await stage.getByRole("button", { name: "Exit slide-only view", exact: true }).click();
+      if (!narrow) {
+        const viewport = stage.viewportSize()!;
+        await stage.setViewportSize({ ...viewport, width: 600 });
+        const settings = stage.locator("[data-stage-header] .experience-preferences");
+        await settings.getByText("Display & sound", { exact: true }).click();
+        await expect(settings.locator(":scope > div")).toBeInViewport({ ratio: 1 });
+        const reduceMotion = settings.getByRole("checkbox", { name: "Reduce motion" });
+        await reduceMotion.check();
+        await expect(stage.locator('[data-stage-motion="reduced"]')).toBeAttached();
+        await reduceMotion.uncheck();
+        await settings.getByText("Display & sound", { exact: true }).click();
+        await stage.setViewportSize(viewport);
+      }
+      const verifySound = info.project.name === "chromium-beta";
+      for (const target of [stage, first]) {
+        await expect(target.locator("html")).toHaveAttribute("data-openround-muted", "true");
+        await target.getByText("Display & sound", { exact: true }).click();
+        const mute = target.getByRole("checkbox", { name: "Mute sound cues" });
+        await expect(mute).toBeInViewport();
+        if (verifySound) await mute.uncheck();
+        await target.getByText("Display & sound", { exact: true }).click();
+      }
+      if (verifySound) {
+        expect(await stageEffects.notes()).toBe(0);
+        expect(await firstEffects.notes()).toBe(0);
+      }
       await page.getByRole("button", { name: "Start Presentation", exact: true }).click();
       for (let blockIndex = 0; blockIndex < 3; blockIndex++) {
         const authored = frozen.blocks[blockIndex]!;
@@ -498,7 +517,24 @@ for (const suffix of ["", " @mobile"]) {
         await expect(chart.locator("[data-opinion-result-bar]")).toHaveCount(
           question.choices.length,
         );
-        await expect(first.locator("[data-opinion-result-bar]")).toHaveCount(0);
+        await expect(first.locator("[data-opinion-result-bar]")).toHaveCount(
+          question.choices.length,
+        );
+        await expect(page.locator("[data-opinion-result-bar]")).toHaveCount(0);
+        if (blockIndex === 0) {
+          await expect
+            .poll(() => firstEffects.animations("presentation-participant-opinion-reveal"))
+            .toBeGreaterThan(0);
+          await expect(second.locator("[data-opinion-result-bar]")).toHaveCount(
+            question.choices.length,
+          );
+          expect(await secondEffects.animations("presentation-participant-opinion-reveal")).toBe(0);
+          if (verifySound) {
+            await expect.poll(stageEffects.notes).toBe(4);
+            await expect.poll(firstEffects.notes).toBe(4);
+            expect(await secondEffects.notes()).toBe(0);
+          }
+        }
         const chartBar = chart
           .getByRole("row")
           .filter({

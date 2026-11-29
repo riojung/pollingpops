@@ -35,6 +35,9 @@ import { Brand } from "../../../../components/brand";
 import { stageDisplayCopy } from "../../../../components/presentation-live/stage-display-copy";
 import { useStageSetupPopup } from "../../../../components/presentation-live/stage-setup-popup";
 import { useExperienceMotionReduced } from "../../../../lib/experience-motion";
+import { ExperiencePreferences } from "../../../../components/experience-preferences";
+import { presentationLiveCueFor } from "../../../../lib/presentation-live-cues";
+import { playPresentationCue } from "../../../../lib/sound";
 import display from "../../../../components/presentation-live/stage-display.module.css";
 import styles from "../../../../components/presentation-live/audience-workspace.module.css";
 
@@ -166,6 +169,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       return;
     }
     let disposed = false;
+    let recovering = false;
     let timer: number | undefined;
     const abort = new AbortController();
     const invalidate = () => {
@@ -195,10 +199,13 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
           return;
         }
         if (shouldApplyPresentationSnapshot(latest.current, parsed.data)) {
+          const cue = recovering ? undefined : presentationLiveCueFor(latest.current, parsed.data);
           latest.current = parsed.data;
           receivedAt.current = Date.now();
           setSnapshot(parsed.data);
+          if (cue) playPresentationCue(cue);
         }
+        recovering = false;
         setReconnecting(false);
       } catch (caught) {
         if (disposed) return;
@@ -206,6 +213,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
           invalidate();
           return;
         }
+        recovering = true;
         setReconnecting(true);
         if (caught instanceof ApiClientError && caught.retryAfterSeconds !== undefined)
           delay = Math.max(delay, Math.min(60_000, caught.retryAfterSeconds * 1_000));
@@ -329,11 +337,13 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     }
     if (reducedMotion) return;
 
-    const entrance = slide.animate?.([{ opacity: 0.82 }, { opacity: 1 }], {
-      duration: 240,
-      easing: "ease-out",
-      id: "presentation-slide-enter",
-    });
+    const entrance = slide.animate?.(
+      [
+        { opacity: 0.76, transform: "translateY(18px) scale(0.985)" },
+        { opacity: 1, transform: "translateY(0) scale(1)" },
+      ],
+      { duration: 440, easing: "cubic-bezier(0.16, 1, 0.3, 1)", id: "presentation-slide-enter" },
+    );
     return () => entrance?.cancel();
   }, [slideBlockId, reducedMotion]);
 
@@ -343,10 +353,12 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     if (!opinionBlockId || !revealedOpinion || reducedMotion || !slideRef.current) return;
 
     const bars = slideRef.current.querySelectorAll<HTMLElement>("[data-opinion-result-bar]");
-    const reveals = Array.from(bars, (bar) =>
+    const reveals = Array.from(bars, (bar, index) =>
       bar.animate?.([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], {
-        duration: 420,
+        delay: Math.min(index * 25, 150),
+        duration: 540,
         easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+        fill: "backwards",
         id: "presentation-opinion-reveal",
       }),
     );
@@ -413,6 +425,11 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
             </button>
           ) : null}
         </div>
+        {focusView && snapshot ? (
+          <div className={display.focusPreferences}>
+            <ExperiencePreferences soundCues appearance="surface" />
+          </div>
+        ) : null}
         <p>{screen.focusHelp}</p>
         {!fullScreenSupported ? <p role="status">{screen.fallback}</p> : null}
         {fullScreenError ? (
@@ -433,6 +450,9 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
             {snapshot?.title ?? copy("audienceSlide")}
           </p>
           <div className={styles.theaterMeta}>
+            {!focusView && snapshot ? (
+              <ExperiencePreferences soundCues appearance="surface" />
+            ) : null}
             {snapshot ? (
               <>
                 <p>{copy("joinCodeHeader", { code: snapshot.code })}</p>

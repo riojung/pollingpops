@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ExperiencePresetIdSchema, RoundCategorySchema } from "@openround/contracts";
+import type { RehearsalBrand } from "../lib/round-rehearsal-brand";
 import { withEnglishLocale } from "../test-utils/english-locale";
 import { ExperiencePicker } from "./experience-picker";
 
@@ -10,6 +11,7 @@ function picker(
   category: "science" | "safety_compliance",
   presetId: "midnight" | "signal",
   showCategory = true,
+  rehearsalBrand?: RehearsalBrand,
 ) {
   return renderToStaticMarkup(
     withEnglishLocale(
@@ -18,6 +20,7 @@ function picker(
         presetId={presetId}
         onCategoryChange={() => undefined}
         onPresetChange={() => undefined}
+        rehearsalBrand={rehearsalBrand}
         showCategory={showCategory}
       />,
     ),
@@ -46,5 +49,16 @@ describe("Round experience gallery", () => {
     expect(html).toContain('data-pattern="signals"');
     expect(html).toContain("Recommended for Safety / compliance.");
     expect(html).not.toContain("Use recommended");
+  });
+
+  it.each([
+    ["loading", "Loading…"],
+    ["unavailable", "This section is unavailable."],
+  ] as const)("keeps the gallery usable while rehearsal branding is %s", (status, message) => {
+    const html = picker("safety_compliance", "signal", false, { status });
+    expect(html).toMatch(/aria-label="Signal"[^>]*checked=""/);
+    expect(html).toContain("--experience-canvas:#FFF8D8");
+    expect(html).toContain(message);
+    expect(html).not.toContain("Preview result reveal");
   });
 });

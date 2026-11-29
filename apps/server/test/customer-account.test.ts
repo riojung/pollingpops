@@ -78,6 +78,7 @@ async function activateUserLicenses(
   f: Awaited<ReturnType<typeof fixture>>,
   organizationId: string,
   quantity: number,
+  entitlements = entitlementsFor("team", f.config),
 ) {
   const now = new Date();
   await f.platform.saveOffer({
@@ -93,7 +94,7 @@ async function activateUserLicenses(
     amountMinor: 2000,
     interval: "month",
     creditQuantity: 0,
-    entitlements: entitlementsFor("team", f.config),
+    entitlements,
     createdAt: now,
     updatedAt: now,
   });
@@ -109,6 +110,56 @@ async function activateUserLicenses(
     graceUntil: null,
   });
 }
+
+describe("Round launch branding", () => {
+  const brand = {
+    organizationName: "Northern Learning",
+    primaryColor: "#183C31",
+    accentColor: "#176B50",
+    colorMode: "dark",
+  } as const;
+
+  it("reads retained branding for an event-credit room without reserving a credit", async () => {
+    const f = await fixture({ BUSINESS_EVENT_CREDITS_ENABLED: "true" });
+    const { cookie, creator } = await signIn(f.app, "credit-room-brand@example.com");
+    const { workspaceId } = creator;
+    const organization = (await f.platform.getOrganizationForWorkspace(workspaceId))!;
+    await f.repository.updateBrandTheme(workspaceId, brand);
+    await f.platform.grantCredits({
+      organizationId: organization.id,
+      actorId: creator.userId,
+      quantity: 1,
+      reason: "Round branding fixture",
+      sourceKey: "brand-preview-credit",
+    });
+    const initialBalance = await f.platform.getCreditBalance(organization.id);
+    const url = `/v1/account/theme?expectedWorkspaceId=${workspaceId}`;
+    const plan = await f.app.inject({ url: `${url}&roomFunding=plan`, headers: { cookie } });
+    expect(plan.json()).toEqual({ theme: null, enabled: false });
+    const credit = await f.app.inject({ url: `${url}&roomFunding=credit`, headers: { cookie } });
+    expect(credit.statusCode, credit.body).toBe(200);
+    expect(credit.headers["cache-control"]).toBe("private, no-store");
+    expect(credit.json()).toEqual({ theme: brand, enabled: true });
+    expect(await f.platform.getCreditBalance(organization.id)).toEqual(initialBalance);
+  });
+
+  it("honors the subscription offer for launch and preserves the saved settings theme", async () => {
+    const f = await fixture();
+    const { cookie } = await signIn(f.app, "subscription-room-brand@example.com");
+    const { organization, activeWorkspaceId: workspaceId } = await setupOrganization(f.app, cookie);
+    await activateUserLicenses(f, organization.id, 1, {
+      ...entitlementsFor("team", f.config),
+      brandTheme: false,
+    });
+    await f.repository.updateBrandTheme(workspaceId, brand);
+    const url = `/v1/account/theme?expectedWorkspaceId=${workspaceId}`;
+    const settings = await f.app.inject({ url, headers: { cookie } });
+    expect(settings.json()).toMatchObject({ theme: brand, enabled: true });
+    const plan = await f.app.inject({ url: `${url}&roomFunding=plan`, headers: { cookie } });
+    expect(plan.statusCode, plan.body).toBe(200);
+    expect(plan.json()).toEqual({ theme: null, enabled: false });
+  });
+});
 
 describe("customer account ownership and workspace setup", () => {
   it("returns the real personal workspace name and keeps Free as a plan", async () => {

@@ -7,20 +7,29 @@ import {
   type ExperiencePresetId,
   type RoundCategory,
 } from "@openround/contracts";
-import { experiencePresets, getExperiencePreset, presetForCategory } from "@openround/experience";
+import {
+  experiencePresets,
+  getExperiencePreset,
+  presetForCategory,
+  resolveExperienceTheme,
+} from "@openround/experience";
+import type { RehearsalBrand } from "../lib/round-rehearsal-brand";
 import { experienceThemeStyle } from "../lib/theme";
 import { useLocale } from "./locale-provider";
+import { RoundProjectorRehearsal } from "./round-projector-rehearsal";
 import styles from "./experience-picker.module.css";
 
 export function ExperiencePicker({
   category,
   presetId,
+  rehearsalBrand = { theme: null },
   onCategoryChange,
   onPresetChange,
   showCategory = true,
 }: {
   category: RoundCategory;
   presetId: ExperiencePresetId;
+  rehearsalBrand?: RehearsalBrand;
   onCategoryChange?: (category: RoundCategory) => void;
   onPresetChange: (preset: ExperiencePresetId) => void;
   showCategory?: boolean;
@@ -143,6 +152,19 @@ export function ExperiencePicker({
         </div>
         <p className={styles.previewHelp}>{t("live.experience.previewHelp")}</p>
       </div>
+      {"status" in rehearsalBrand ? (
+        <p className="muted" role="status">
+          {t("live.experience.rehearseProjector")} ·{" "}
+          {t(
+            rehearsalBrand.status === "loading" ? "common.loading" : "account.section.unavailable",
+          )}
+        </p>
+      ) : (
+        <RoundProjectorRehearsal
+          key={presetId}
+          theme={resolveExperienceTheme({ category, presetId, brandTheme: rehearsalBrand.theme })}
+        />
+      )}
     </div>
   );
 }

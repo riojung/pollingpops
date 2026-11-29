@@ -8,6 +8,7 @@ import {
   SessionSettingsSchema,
   hasTextOpinionQuestions,
   TEXT_RESPONSE_MAX_PER_ROUND,
+  type BrandTheme,
   type Entitlements,
   type ExperiencePresetId,
   type QuizDraft,
@@ -33,6 +34,7 @@ import {
   publishedRoundPreset,
   roundLaunchExperience,
 } from "../../../../lib/round-launch-experience";
+import { useRoundRehearsalBrand } from "../../../../lib/round-rehearsal-brand";
 import { confidenceControlCopy } from "../../../../lib/i18n/confidence-control-copy";
 import { liveWordCloudCopy } from "../../../../lib/i18n/live-word-cloud-copy";
 import {
@@ -90,6 +92,8 @@ export default function HostSetupPage() {
   const [quiz, setQuiz] = useState<QuizRecord | null>(null);
   const [publishedContent, setPublishedContent] = useState<QuizDraft | null>(null);
   const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
+  const [workspaceBrandTheme, setWorkspaceBrandTheme] = useState<BrandTheme | null>(null);
+  const [businessManagementEnabled, setBusinessManagementEnabled] = useState(false);
   const [useEventCredit, setUseEventCredit] = useState(false);
   const [protectRoom, setProtectRoom] = useState(false);
   const [joinPassword, setJoinPassword] = useState("");
@@ -113,6 +117,14 @@ export default function HostSetupPage() {
     ? (eventProductFeatures ?? productFeatures)
     : productFeatures;
   const roundExperiencesAvailable = launchFeatures?.roundExperiences === true;
+  const rehearsalBrand = useRoundRehearsalBrand({
+    workspaceBrandTheme,
+    fundedWorkspaceId:
+      roundExperiencesAvailable && (businessManagementEnabled || useEventCredit)
+        ? creator?.workspaceId
+        : undefined,
+    roomFunding: useEventCredit ? "credit" : "plan",
+  });
   const publishedPreset = publishedContent ? publishedRoundPreset(publishedContent) : "focus";
   const experiencePreset = experienceOverride ?? publishedPreset;
   const audienceTools = {
@@ -137,6 +149,8 @@ export default function HostSetupPage() {
         `/v1/quizzes/${quizId}`,
       ),
       apiFetch<{
+        brandTheme: BrandTheme | null;
+        businessManagementEnabled: boolean;
         creator: Creator;
         entitlements: Entitlements;
         productFeatures: ProductFeatures;
@@ -158,6 +172,8 @@ export default function HostSetupPage() {
         setExperienceOverride(null);
         setPresenterSoundEnabled(false);
         setEntitlements(account.entitlements);
+        setWorkspaceBrandTheme(account.entitlements.brandTheme ? account.brandTheme : null);
+        setBusinessManagementEnabled(account.businessManagementEnabled);
         setCreator(account.creator);
         setUxBeta(account.productFeatures.uxBeta);
         const maximumParticipants = Math.min(
@@ -642,6 +658,7 @@ export default function HostSetupPage() {
                           setExperienceOverride(preset === publishedPreset ? null : preset);
                         }}
                         presetId={experiencePreset}
+                        rehearsalBrand={rehearsalBrand}
                         showCategory={false}
                       />
                       <label className="checkbox-field">

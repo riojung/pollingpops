@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
+import { observeLiveEffects } from "../beta-e2e/live-effects-observer";
 import { api, fits, organization, web } from "./support";
 
 async function accessible(page: Page) {
@@ -14,17 +15,31 @@ async function accessible(page: Page) {
     .toEqual([]);
 }
 
+const rgb = (hex: string) =>
+  `rgb(${[1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16)).join(", ")})`;
+
 async function palette(page: Page, tokens: { canvas: string; surface: string; text: string }) {
-  const expected = (hex: string) =>
-    `rgb(${[1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16)).join(", ")})`;
   await expect
     .poll(() =>
       page.locator(".live-shell").evaluate((element) => getComputedStyle(element).backgroundColor),
     )
-    .toBe(expected(tokens.canvas));
+    .toBe(rgb(tokens.canvas));
   const card = page.locator(".live-card").filter({ visible: true }).first();
-  await expect(card).toHaveCSS("background-color", expected(tokens.surface));
-  await expect(card).toHaveCSS("color", expected(tokens.text));
+  await expect(card).toHaveCSS("background-color", rgb(tokens.surface));
+  await expect(card).toHaveCSS("color", rgb(tokens.text));
+}
+
+async function openProjectorRehearsal(page: Page) {
+  const summary = page.locator("summary").filter({ hasText: /^Rehearse projector$/ });
+  const reveal = page.getByRole("button", { name: "Preview result reveal", exact: true });
+  const results = page.getByRole("region", { name: "Sample results", exact: true });
+  await expect(summary).toBeVisible();
+  await expect(reveal).toBeHidden();
+  await summary.click();
+  await expect(page.getByText(/sample responses/i).filter({ visible: true })).toBeVisible();
+  await expect(results).toBeHidden();
+  await expect(reveal).toBeVisible();
+  return { reveal, results };
 }
 
 for (const suffix of ["", " @mobile"]) {
@@ -36,6 +51,21 @@ for (const suffix of ["", " @mobile"]) {
     if (!suffix) await host.setViewportSize({ width: 1720, height: 1050 });
     await host.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
     const { owner } = await organization(host, info);
+    const brandTheme = suffix
+      ? null
+      : {
+          organizationName: "Projector rehearsal",
+          primaryColor: "#183C31",
+          accentColor: "#176B50",
+          colorMode: "dark" as const,
+        };
+    if (brandTheme) {
+      const savedTheme = await host.request.put(`${api}/v1/account/theme`, {
+        params: { expectedWorkspaceId: owner.creator.workspaceId },
+        data: brandTheme,
+      });
+      expect(savedTheme.status(), await savedTheme.text()).toBe(200);
+    }
     const made = await host.request.post(`${api}/v1/quizzes`, {
       data: { title: "Published experience check", description: "" },
     });
@@ -86,6 +116,61 @@ for (const suffix of ["", " @mobile"]) {
       },
     });
     expect(laterDraft.status()).toBe(200);
+    const currentDraft = (await laterDraft.json()).quiz;
+    const preferencesKey = "openround:experience-preferences";
+    const preferences = () => host.evaluate((key) => localStorage.getItem(key), preferencesKey);
+    const setPreferences = (value: string | null) =>
+      host.evaluate(
+        ({ key, value }) => {
+          if (value === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, value);
+          window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
+        },
+        { key: preferencesKey, value },
+      );
+    const devicePreferences = await preferences();
+    const highContrastPreference = JSON.stringify({ highContrast: true });
+    await setPreferences(highContrastPreference);
+    const effects = await observeLiveEffects(host);
+    const writes: string[] = [];
+    const trackWrites = (request: Request) => {
+      const url = new URL(request.url());
+      if (
+        url.origin === api &&
+        !url.pathname.startsWith("/v1/auth/session/") &&
+        url.pathname !== "/v1/account/locale" &&
+        ["POST", "PUT", "PATCH", "DELETE"].includes(request.method())
+      ) {
+        writes.push(`${request.method()} ${url.pathname}`);
+      }
+    };
+    host.on("request", trackWrites);
+    let editorCanvas = "";
+    if (!suffix) {
+      await host.goto(`/quiz/${quiz.id}`);
+      const tools = host.locator("#round-toggle-tools");
+      await expect(tools).toBeVisible();
+      if ((await tools.getAttribute("aria-expanded")) !== "true") await tools.click();
+      await host
+        .locator("summary")
+        .filter({ hasText: /^Round settings$/ })
+        .click();
+      await expect(host.getByRole("radio", { name: "Spark", exact: true })).toBeChecked();
+      const editor = await openProjectorRehearsal(host);
+      await editor.reveal.evaluate((button) => button.scrollIntoView({ block: "end" }));
+      await editor.reveal.press("Enter");
+      await expect(editor.reveal).toBeFocused();
+      await expect(editor.results.getByTestId("round-presenter-distribution")).toBeInViewport();
+      await expect(editor.results).toHaveCSS("background-color", "rgb(255, 255, 255)");
+      expect(await host.locator("html").getAttribute("data-openround-contrast")).toBeNull();
+      await setPreferences(devicePreferences);
+      await expect(editor.results).toHaveAttribute("data-experience-color-scheme", "dark");
+      await expect(editor.results).not.toHaveCSS("background-color", "rgb(255, 255, 255)");
+      editorCanvas = await editor.results.evaluate(
+        (node) => getComputedStyle(node).backgroundColor,
+      );
+      await setPreferences(highContrastPreference);
+    }
     await host.evaluate(
       ({ workspaceId }) =>
         localStorage.setItem(
@@ -110,13 +195,103 @@ for (const suffix of ["", " @mobile"]) {
     await host.goto(`/host/setup/${quiz.id}`);
     await host.locator(".setup-review > summary").click();
     await expect(host.getByRole("radio", { name: "Signal", exact: true })).toBeChecked();
+    const roomSound = host.getByRole("checkbox", {
+      name: "Enable optional presenter sound cues",
+      exact: true,
+    });
+    await expect(roomSound).not.toBeChecked();
+    const muteAttribute = await host.locator("html").getAttribute("data-openround-muted");
+    const { reveal, results } = await openProjectorRehearsal(host);
+    const chart = results.getByTestId("round-presenter-distribution");
+    const bar = chart.locator(".distribution-track > span").first();
+    const silent = host.getByText("This preset has no sound cues.", { exact: true });
+    const playCue = host.getByRole("button", { name: "Play sound cue", exact: true });
+    const cue = host.getByRole("combobox", { name: "Sound cue", exact: true });
+    await host.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(silent).toBeVisible();
+    await expect(playCue).toBeHidden();
+    await reveal.click();
+    await expect(chart).toBeInViewport();
+    await expect(results).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(results).toHaveCSS("background-image", "none");
+    await expect(chart).toHaveCSS("color", "rgb(0, 0, 0)");
+    await expect(bar).toHaveCSS("background-color", "rgb(0, 0, 0)");
+    expect(await host.locator("html").getAttribute("data-openround-contrast")).toBeNull();
+    expect(await preferences()).toBe(highContrastPreference);
+    await setPreferences(devicePreferences);
+    await expect(results).toHaveAttribute(
+      "data-experience-color-scheme",
+      brandTheme ? "dark" : "light",
+    );
+    await expect(results).not.toHaveCSS("background-color", "rgb(255, 255, 255)");
+    const rehearsalPalette = {
+      canvas: await results.evaluate((node) => getComputedStyle(node).backgroundColor),
+      surface: await chart.evaluate((node) => getComputedStyle(node).backgroundColor),
+      text: await chart.evaluate((node) => getComputedStyle(node).color),
+      primary: await bar.evaluate((node) => getComputedStyle(node).backgroundColor),
+    };
+    await expect(chart).toContainText("5 respondents");
+    await expect(chart.getByRole("listitem")).toHaveText([
+      /A new idea\s*3 · 60%/,
+      /A different perspective\s*2 · 40%/,
+    ]);
+    await expect(chart).not.toHaveAttribute("data-revealing", "true");
+    await expect(bar).toHaveCSS("animation-name", "none");
+
     await host.getByRole("radio", { name: "Blueprint", exact: true }).check();
+    await openProjectorRehearsal(host);
+    await reveal.evaluate((button) => button.scrollIntoView({ block: "end" }));
+    await reveal.press("Enter");
+    await expect(reveal).toBeFocused();
+    await expect(bar).toBeInViewport();
+    await expect(chart).toHaveAttribute("data-revealing", "true");
+    await expect(bar).toHaveCSS("animation-name", /response-fill/);
+    await expect(bar).toHaveCSS("animation-duration", "0.36s");
+    await reveal.press("Enter");
+    await expect(reveal).toBeFocused();
+    await expect(chart.getByRole("listitem")).toHaveCount(2);
+
+    await host.getByRole("radio", { name: "Spark", exact: true }).check();
+    await openProjectorRehearsal(host);
+    await reveal.click();
+    await expect(chart).toHaveAttribute("data-revealing", "true");
+    await expect(bar).toHaveCSS("animation-duration", "0.52s");
+    await expect(cue.getByRole("option")).toHaveText([
+      "Start round",
+      "Lock answers",
+      "Reveal answer",
+      "Finish round",
+    ]);
+    await cue.selectOption({ label: "Finish round" });
+    expect(await effects.notes()).toBe(0);
+    await playCue.click();
+    await expect.poll(effects.notes).toBe(3);
+    expect(await preferences()).toBe(devicePreferences);
+    expect(await host.locator("html").getAttribute("data-openround-muted")).toBe(muteAttribute);
+    await expect(roomSound).not.toBeChecked();
+
+    await host.emulateMedia({ reducedMotion: "reduce" });
+    await reveal.click();
+    await expect(chart).not.toHaveAttribute("data-revealing", "true");
+    await expect(bar).toHaveCSS("animation-name", "none");
+    await setPreferences(JSON.stringify({ reducedMotion: true }));
+    await host.emulateMedia({ reducedMotion: "no-preference" });
+    await host.getByRole("radio", { name: "Blueprint", exact: true }).check();
+    await openProjectorRehearsal(host);
+    await reveal.click();
+    await expect(chart).not.toHaveAttribute("data-revealing", "true");
+    await expect(bar).toHaveCSS("animation-name", "none");
+    await accessible(host);
+    await setPreferences(devicePreferences);
+    await host.emulateMedia({ reducedMotion: "reduce" });
+
     await expect(
       host.getByRole("button", { name: "Use published look", exact: true }),
     ).toBeVisible();
     await host.getByRole("button", { name: "Use published look", exact: true }).click();
     await expect(host.getByRole("radio", { name: "Signal", exact: true })).toBeChecked();
     await accessible(host);
+    expect(writes).toEqual([]);
     const created = host.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -125,9 +300,21 @@ for (const suffix of ["", " @mobile"]) {
     await host.getByRole("button", { name: "Create live session", exact: true }).click();
     const response = await created;
     expect(response.status(), await response.text()).toBe(201);
-    expect(response.request().postDataJSON().experiencePresetOverride).toBeUndefined();
+    const launch = response.request().postDataJSON();
+    expect(launch.experiencePresetOverride).toBeUndefined();
+    expect(launch.presenterSoundEnabled).toBe(false);
+    expect(writes).toEqual(["POST /v1/sessions"]);
+    host.off("request", trackWrites);
     const room = await response.json();
     expect(room.snapshot.experienceTheme.preset.id).toBe("signal");
+    const { canvas, surface, text, primary } = room.snapshot.experienceTheme.tokens;
+    expect(rehearsalPalette).toEqual({
+      canvas: rgb(canvas),
+      surface: rgb(surface),
+      text: rgb(text),
+      primary: rgb(primary),
+    });
+    if (brandTheme) expect(editorCanvas).toBe(rgb(canvas));
     await expect(host).toHaveURL(new RegExp(`/host/${room.sessionId}$`));
     await palette(host, room.snapshot.experienceTheme.tokens);
     const participantContext = await browser.newContext({
@@ -219,6 +406,7 @@ for (const suffix of ["", " @mobile"]) {
       });
       const retained = await (await host.request.get(`${api}/v1/quizzes/${quiz.id}`)).json();
       expect(retained.currentVersion.content).toEqual(version.content);
+      expect(retained.quiz.draftRevision).toBe(currentDraft.draftRevision);
     } finally {
       await participantContext.close();
     }

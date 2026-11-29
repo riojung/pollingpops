@@ -73,14 +73,10 @@
   padding: 6px 8px;
 }
 
-.chartCell {
-  position: relative;
-}
 .chartTrack {
-  position: absolute;
-  inset-inline: 8px;
-  inset-block-end: 3px;
-  height: 3px;
+  display: block;
+  height: 6px;
+  margin-block: 5px 1px;
   overflow: hidden;
   border-radius: 999px;
   background: var(--ui-border);

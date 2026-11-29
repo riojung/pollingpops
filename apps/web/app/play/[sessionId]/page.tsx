@@ -8,11 +8,12 @@ import {
 } from "../../../components/participant-session-state";
 import { OptionalConfidenceControl } from "../../../components/optional-confidence-control";
 import { useParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AnswerAck,
   ConfidenceValue,
   EventEnvelope,
+  ExperienceThemeSnapshot,
   ResponsePayload,
   SessionSnapshot,
 } from "@openround/contracts";
@@ -46,6 +47,10 @@ import { initialRanking, rankingCount } from "../../../lib/ranking-response";
 import { ParticipantAvatar, ParticipantIdentity } from "../../../components/participant-avatar";
 import { QuestionMedia } from "../../../components/question-media";
 import { RecoveryPackLiveCardView } from "../../../components/recovery-pack-live-card";
+import {
+  getExperienceMotionReduced,
+  useExperienceMotionReduced,
+} from "../../../lib/experience-motion";
 import { formatNumber } from "../../../lib/i18n/format";
 import { participantSubmissionCopy } from "../../../lib/i18n/participant-submission-copy";
 import { confidenceControlCopy } from "../../../lib/i18n/confidence-control-copy";
@@ -56,6 +61,8 @@ import {
   withRealtimeReceipt,
 } from "../../../lib/realtime";
 import { experienceColorScheme, experienceThemeStyle } from "../../../lib/theme";
+import { roundLiveCueFor } from "../../../lib/round-live-cues";
+import { playRoundParticipantCue } from "../../../lib/sound";
 import { clientUuid } from "../../../lib/uuid";
 import {
   participantRevealState,
@@ -86,6 +93,10 @@ type ParticipantSubmission = {
   roundId: string;
   response: ResponsePayload;
   confidence: ConfidenceValue | null;
+};
+type ParticipantEntrance = {
+  cue: NonNullable<ReturnType<typeof roundLiveCueFor>>;
+  motion: Exclude<ExperienceThemeSnapshot["motion"], "calm">;
 };
 
 const ACK_TIMEOUT_MS = 10_000;
@@ -126,6 +137,10 @@ export default function PlayerPage() {
   const [audienceRealtimeBatch, setAudienceRealtimeBatch] = useState<AudienceRealtimeBatch | null>(
     null,
   );
+  const [entrance, setEntrance] = useState<ParticipantEntrance | null>(null);
+  const appliedEntrance = useRef<ParticipantEntrance | null>(null);
+  const stage = useRef<HTMLElement>(null);
+  const reducedMotion = useExperienceMotionReduced();
   const audiencePanelKey = useMemo(
     () =>
       mediaCredential ? `${sessionId}:participant:${clientUuid()}` : `${sessionId}:participant`,
@@ -212,9 +227,29 @@ export default function PlayerPage() {
     setErrorIsEnglish(false);
   }
 
-  useEffect(() => {
-    snapshotRef.current = snapshot;
-  }, [snapshot]);
+  useLayoutEffect(() => {
+    const isNew = appliedEntrance.current !== entrance;
+    appliedEntrance.current = entrance;
+    if (!entrance || !isNew || reducedMotion) return;
+
+    const entranceElement = stage.current?.querySelector<HTMLElement>(
+      `[data-participant-entrance="${entrance.cue}"]`,
+    );
+    const target = entranceElement?.querySelector<HTMLElement>("h1") ?? entranceElement;
+    const lively = entrance.motion === "lively";
+    const animation = target?.animate?.(
+      [
+        { opacity: lively ? 0.8 : 0.88, transform: `translateY(${lively ? 8 : 4}px)` },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      {
+        id: `round-participant-${entrance.cue}`,
+        duration: lively ? 440 : 260,
+        easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+      },
+    );
+    return () => animation?.cancel();
+  }, [entrance, reducedMotion]);
 
   useEffect(() => {
     const token = sessionStorage.getItem(`openround:participant:${sessionId}`);
@@ -224,7 +259,31 @@ export default function PlayerPage() {
       return;
     }
     setMediaCredential(token);
+    let synchronized = false;
+    let connectionEpoch = 0;
+    function canApplySnapshot(next: SessionSnapshot) {
+      const previous = snapshotRef.current;
+      return (
+        next.sessionId === sessionId &&
+        (previous?.sessionId !== sessionId || next.seq >= previous.seq)
+      );
+    }
+    function applySnapshot(next: SessionSnapshot, cue?: ParticipantEntrance["cue"]) {
+      const previous = snapshotRef.current;
+      const changedCheckpoint = next.roundId !== previous?.roundId;
+      if (changedCheckpoint) resetResponse(next.question);
+      else reconcilePendingSubmission(next);
+      if (changedCheckpoint || next.phase !== previous?.phase) {
+        const { motion } = next.experienceTheme;
+        setEntrance(
+          cue && motion !== "calm" && !getExperienceMotionReduced() ? { cue, motion } : null,
+        );
+      }
+      snapshotRef.current = next;
+      setSnapshot(next);
+    }
     const sync = () => {
+      const requestedEpoch = connectionEpoch;
       socket.emit(
         "sync.request",
         {
@@ -232,38 +291,38 @@ export default function PlayerPage() {
           role: "participant",
           clientCapabilities: currentRoundClientCapabilities(),
           participantToken: token,
-          lastSeq: snapshotRef.current?.seq ?? 0,
+          lastSeq: snapshotRef.current?.sessionId === sessionId ? snapshotRef.current.seq : 0,
         },
         (response: Ack<{ snapshot: SessionSnapshot }>) => {
+          if (!socket.connected || requestedEpoch !== connectionEpoch) return;
           if (response.error) {
             setTextReadAuthorized(false);
             setTextReadEpoch((current) => current + 1);
             setError(response.error.message);
             setErrorIsEnglish(true);
           }
-          if (response.data) {
-            setTextReadAuthorized(socket.connected);
-            const nextSnapshot = response.data.snapshot;
-            if (nextSnapshot.roundId !== snapshotRef.current?.roundId)
-              resetResponse(nextSnapshot.question);
-            else reconcilePendingSubmission(nextSnapshot);
-            setSnapshot(nextSnapshot);
+          const next = response.data?.snapshot;
+          if (next?.sessionId === sessionId) {
+            // Sync establishes a baseline, even if a newer live projection arrived first.
+            if (canApplySnapshot(next)) applySnapshot(next);
+            synchronized = true;
+            setTextReadAuthorized(true);
           }
         },
       );
     };
     syncParticipantRef.current = sync;
     const update = withRealtimeReceipt((envelope: EventEnvelope<{ snapshot: SessionSnapshot }>) => {
-      if (
-        audienceContextKey(envelope.payload.snapshot) !== audienceContextKey(snapshotRef.current)
-      ) {
+      const next = envelope.payload.snapshot;
+      if (!socket.connected || !canApplySnapshot(next)) return;
+      const previous = snapshotRef.current;
+      const liveCue = synchronized ? roundLiveCueFor(previous, next, envelope.type) : undefined;
+      const cue = liveCue === "reveal" && !next.answerRevealed ? undefined : liveCue;
+      if (cue) playRoundParticipantCue(next.experienceTheme, cue);
+      if (audienceContextKey(next) !== audienceContextKey(previous)) {
         setAudienceSyncRevision((current) => current + 1);
       }
-      const nextSnapshot = envelope.payload.snapshot;
-      if (nextSnapshot.roundId !== snapshotRef.current?.roundId)
-        resetResponse(nextSnapshot.question);
-      else reconcilePendingSubmission(nextSnapshot);
-      setSnapshot(nextSnapshot);
+      applySnapshot(next, cue);
       if (envelope.type === "response.moderated") setTextReadEpoch((current) => current + 1);
     });
     const qnaUpdate = withRealtimeReceipt(() => setQnaRevision((current) => current + 1));
@@ -274,6 +333,9 @@ export default function PlayerPage() {
       if (envelope.type.startsWith("qna.")) setQnaRevision((current) => current + 1);
     });
     socket.on("connect", () => {
+      connectionEpoch += 1;
+      synchronized = false;
+      setEntrance(null);
       setTextReadAuthorized(false);
       setConnected(true);
       setError((current) =>
@@ -285,6 +347,9 @@ export default function PlayerPage() {
       sync();
     });
     socket.on("disconnect", () => {
+      connectionEpoch += 1;
+      synchronized = false;
+      setEntrance(null);
       setConnected(false);
       setTextReadAuthorized(false);
       setTextReadEpoch((current) => current + 1);
@@ -329,6 +394,7 @@ export default function PlayerPage() {
     });
     socket.connect();
     return () => {
+      connectionEpoch += 1;
       submissionRecoveryRef.current?.dispose();
       syncParticipantRef.current = () => undefined;
       socket.removeAllListeners();
@@ -672,7 +738,9 @@ export default function PlayerPage() {
       <header className={`shell live-topbar ${styles.topbar}`}>
         <Brand inverted name={snapshot?.brandTheme?.organizationName} />
         <div className="button-row">
-          <ExperiencePreferences />
+          <ExperiencePreferences
+            soundCues={snapshot ? snapshot.experienceTheme.soundCue !== "none" : false}
+          />
           <span
             aria-label={t("live.roundPlay.connectionAria")}
             className="connection"
@@ -684,9 +752,9 @@ export default function PlayerPage() {
           </span>
         </div>
       </header>
-      <main className={`shell live-stage ${styles.stage}`} data-phase={snapshot?.phase}>
+      <main ref={stage} className={`shell live-stage ${styles.stage}`} data-phase={snapshot?.phase}>
         {snapshot ? (
-          <div className={styles.sessionContext}>
+          <div className={styles.sessionContext} data-participant-entrance="lock">
             {uxBeta ? (
               <ParticipantSessionState snapshot={snapshot} saved={responseSaved} />
             ) : (
@@ -830,7 +898,7 @@ export default function PlayerPage() {
                   max={Math.max(1, snapshot.questionCount)}
                   value={(snapshot.questionPosition ?? snapshot.questionIndex ?? 0) + 1}
                 />
-                <h1 className={styles.title} lang="">
+                <h1 className={styles.title} data-participant-entrance="open" lang="">
                   {snapshot.question.prompt}
                 </h1>
                 <span lang="">
@@ -1119,7 +1187,10 @@ export default function PlayerPage() {
                   />
                 ) : null}
                 {revealed ? (
-                  <div className={snapshot.myCorrect ? "success" : "notice"}>
+                  <div
+                    className={snapshot.myCorrect ? "success" : "notice"}
+                    data-participant-entrance="reveal"
+                  >
                     <strong>
                       {snapshot.question.purpose === "opinion" && responseSaved ? (
                         t("live.presentationPlay.responseRecorded")
@@ -1148,7 +1219,11 @@ export default function PlayerPage() {
               </section>
             ) : null}
             {snapshot?.phase === "finished" && snapshot.competitionStandings ? (
-              <div className={styles.resultsStage} data-testid="participant-final-results">
+              <div
+                className={styles.resultsStage}
+                data-participant-entrance="finish"
+                data-testid="participant-final-results"
+              >
                 <CompetitionDashboard
                   variant="participant"
                   headingLevel={1}
@@ -1180,7 +1255,9 @@ export default function PlayerPage() {
                 {snapshot.competitionStandings ? (
                   <h2 className={styles.title}>{t("live.roundPlay.complete")}</h2>
                 ) : (
-                  <h1 className={styles.title}>{t("live.roundPlay.complete")}</h1>
+                  <h1 className={styles.title} data-participant-entrance="finish">
+                    {t("live.roundPlay.complete")}
+                  </h1>
                 )}
                 {myRow ? (
                   <p>

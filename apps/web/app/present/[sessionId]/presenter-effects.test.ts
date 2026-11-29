@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSnapshot } from "@openround/contracts";
-import { presenterCueFor } from "./presenter-effects";
+import { roundLiveCueFor as presenterCueFor } from "../../../lib/round-live-cues";
 
 function snapshot(phase: SessionSnapshot["phase"], seq: number, roundId: string | null = "first") {
   return { sessionId: "round-session", phase, seq, roundId };

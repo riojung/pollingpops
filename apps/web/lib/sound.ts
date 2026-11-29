@@ -1,13 +1,14 @@
 import type { ExperienceThemeSnapshot } from "@openround/contracts";
 
 const cueNotes = {
+  advance: [440],
   open: [523.25, 659.25],
   lock: [392],
   reveal: [587.33, 783.99],
   finish: [523.25, 659.25, 783.99],
 } as const;
 
-export type PresenterCue = keyof typeof cueNotes;
+export type LiveSoundCue = keyof typeof cueNotes;
 
 let sharedContext: AudioContext | null = null;
 const soundCuesListeners = new Set<() => void>();
@@ -46,12 +47,28 @@ export async function unlockSoundCues() {
 
 export function playPresenterCue(
   theme: ExperienceThemeSnapshot | null | undefined,
-  cue: PresenterCue,
+  cue: LiveSoundCue,
 ) {
+  if (!theme?.soundEnabled || theme.soundCue === "none") return;
+  const lively = theme.soundCue === "celebration";
+  playCue(cue, lively, lively ? 0.055 : 0.027);
+}
+
+export function playRoundParticipantCue(
+  theme: ExperienceThemeSnapshot | null | undefined,
+  cue: LiveSoundCue,
+) {
+  if (!theme || theme.soundCue === "none") return;
+  playCue(cue, theme.soundCue === "celebration", 0.027);
+}
+
+export function playPresentationCue(cue: LiveSoundCue) {
+  playCue(cue, false, 0.032);
+}
+
+function playCue(cue: LiveSoundCue, lively: boolean, volume: number) {
   const context = sharedContext;
   if (
-    !theme?.soundEnabled ||
-    theme.soundCue === "none" ||
     context?.state !== "running" ||
     document.hidden ||
     document.documentElement.dataset.openroundMuted !== "false"
@@ -59,7 +76,6 @@ export function playPresenterCue(
     return;
   }
 
-  const lively = theme.soundCue === "celebration";
   const now = context.currentTime;
   try {
     for (const [index, frequency] of cueNotes[cue].entries()) {
@@ -70,7 +86,7 @@ export function playPresenterCue(
       oscillator.type = lively ? "triangle" : "sine";
       oscillator.frequency.value = frequency;
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(lively ? 0.055 : 0.027, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(volume, start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, end);
       oscillator.connect(gain);
       gain.connect(context.destination);

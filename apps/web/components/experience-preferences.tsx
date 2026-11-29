@@ -9,14 +9,11 @@ import styles from "./experience-preferences.module.css";
 type Preferences = { highContrast: boolean; reducedMotion: boolean; muted: boolean };
 
 const defaults: Preferences = { highContrast: false, reducedMotion: false, muted: true };
+const temporaryPreferences = new WeakMap<Document, Preferences>();
 
 const soundUnavailable = () => "unavailable" as const;
 
-function PresenterSoundActivation({
-  onActivate,
-}: {
-  onActivate: (button: HTMLButtonElement) => void;
-}) {
+function SoundCueActivation({ onActivate }: { onActivate: (button: HTMLButtonElement) => void }) {
   const { t } = useLocale();
   const status = useSyncExternalStore(subscribeSoundCues, getSoundCuesStatus, soundUnavailable);
   if (status !== "needs-activation") return null;
@@ -32,8 +29,9 @@ function PresenterSoundActivation({
 }
 
 export function ExperiencePreferences({
-  presenterSound = false,
-}: { presenterSound?: boolean } = {}) {
+  soundCues,
+  appearance = "round",
+}: { soundCues?: boolean; appearance?: "round" | "surface" } = {}) {
   const { t } = useLocale();
   const [preferences, setPreferences] = useState(defaults);
   const [ready, setReady] = useState(false);
@@ -41,16 +39,20 @@ export function ExperiencePreferences({
 
   useEffect(() => {
     function load() {
-      try {
-        const saved = JSON.parse(localStorage.getItem(EXPERIENCE_PREFERENCES_KEY) ?? "null");
-        setPreferences({
-          highContrast: saved?.highContrast === true,
-          reducedMotion: saved?.reducedMotion === true,
-          muted: saved?.muted !== false,
-        });
-      } catch {
-        setPreferences(defaults);
+      let next = temporaryPreferences.get(document);
+      if (!next) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(EXPERIENCE_PREFERENCES_KEY) ?? "null");
+          next = {
+            highContrast: saved?.highContrast === true,
+            reducedMotion: saved?.reducedMotion === true,
+            muted: saved?.muted !== false,
+          };
+        } catch {
+          next = defaults;
+        }
       }
+      setPreferences(next);
       setReady(true);
     }
 
@@ -58,8 +60,10 @@ export function ExperiencePreferences({
       if (
         event.storageArea === window.localStorage &&
         (event.key === null || event.key === EXPERIENCE_PREFERENCES_KEY)
-      )
+      ) {
+        temporaryPreferences.delete(document);
         load();
+      }
     }
 
     window.addEventListener("storage", onStorage);
@@ -85,15 +89,17 @@ export function ExperiencePreferences({
     setPreferences(next);
     try {
       localStorage.setItem(EXPERIENCE_PREFERENCES_KEY, JSON.stringify(next));
+      temporaryPreferences.delete(document);
     } catch {
-      // Accessibility choices still apply when browser storage is unavailable.
+      // Keep same-page choices when moving the controls into or out of the stage toolbar.
+      temporaryPreferences.set(document, next);
     }
   }
 
   return (
     <>
-      {presenterSound && ready && !preferences.muted ? (
-        <PresenterSoundActivation
+      {soundCues && ready && !preferences.muted ? (
+        <SoundCueActivation
           onActivate={async (button) => {
             await unlockSoundCues();
             if (
@@ -104,7 +110,9 @@ export function ExperiencePreferences({
           }}
         />
       ) : null}
-      <details className={`experience-preferences ${styles.preferences}`}>
+      <details
+        className={`experience-preferences ${styles.preferences}${appearance === "surface" ? ` ${styles.surface}` : ""}`}
+      >
         <summary className={styles.trigger} ref={trigger}>
           <svg
             aria-hidden="true"
@@ -122,14 +130,16 @@ export function ExperiencePreferences({
           <span className={styles.label}>{t("live.preferences.summary")}</span>
         </summary>
         <div className={styles.panel}>
-          <label className="checkbox-field">
-            <input
-              checked={preferences.highContrast}
-              onChange={(event) => update({ highContrast: event.target.checked })}
-              type="checkbox"
-            />
-            <span>{t("live.preferences.highContrast")}</span>
-          </label>
+          {appearance === "round" ? (
+            <label className="checkbox-field">
+              <input
+                checked={preferences.highContrast}
+                onChange={(event) => update({ highContrast: event.target.checked })}
+                type="checkbox"
+              />
+              <span>{t("live.preferences.highContrast")}</span>
+            </label>
+          ) : null}
           <label className="checkbox-field">
             <input
               checked={preferences.reducedMotion}
@@ -138,17 +148,19 @@ export function ExperiencePreferences({
             />
             <span>{t("live.preferences.reduceMotion")}</span>
           </label>
-          <label className="checkbox-field">
-            <input
-              checked={preferences.muted}
-              onChange={(event) => {
-                update({ muted: event.target.checked });
-                if (!event.target.checked) void unlockSoundCues();
-              }}
-              type="checkbox"
-            />
-            <span>{t("live.preferences.muteSound")}</span>
-          </label>
+          {soundCues !== false ? (
+            <label className="checkbox-field">
+              <input
+                checked={preferences.muted}
+                onChange={(event) => {
+                  update({ muted: event.target.checked });
+                  if (!event.target.checked && soundCues) void unlockSoundCues();
+                }}
+                type="checkbox"
+              />
+              <span>{t("live.preferences.muteSound")}</span>
+            </label>
+          ) : null}
         </div>
       </details>
     </>

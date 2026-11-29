@@ -407,6 +407,7 @@
 }
 
 .theaterHeader {
+  position: relative;
   display: flex;
   min-height: 56px;
   flex: 0 0 auto;
@@ -431,9 +432,12 @@
 
 .theaterMeta {
   display: flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 16px;
+  min-width: 0;
   color: var(--ui-text-muted);
   font-size: 0.8125rem;
 }
@@ -632,6 +636,10 @@
 
   .theaterHeader :global(.brand-name) {
     display: none;
+  }
+
+  .theaterHeader :global(.experience-preferences) {
+    position: static;
   }
 
   .theaterTitle {

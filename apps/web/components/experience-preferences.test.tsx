@@ -216,6 +216,16 @@ describe("experience preference persistence", () => {
       openroundMotion: "theme",
       openroundMuted: "true",
     });
+
+    const remounted = preferences();
+    remounted.render();
+    remounted.commit();
+    expect(inputs(remounted.render()).map((input) => input.props.checked)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    remounted.commit();
   });
 
   it("loads defaults after unreadable storage without changing DOM choices before the load commits", () => {

@@ -121,6 +121,16 @@ const stageSnapshotBase = {
   finishedAt: null,
 };
 
+const riseFrames = [
+  { opacity: 0.76, transform: "translateY(18px) scale(0.985)" },
+  { opacity: 1, transform: "translateY(0) scale(1)" },
+];
+const fadeFrames = [{ opacity: 0 }, { opacity: 1 }];
+const slideFrames = [
+  { opacity: 0.76, transform: "translateX(-24px)" },
+  { opacity: 1, transform: "translateX(0)" },
+];
+
 function revealedRanking(blockId: string, prompt: string, index: number, revision: number) {
   const choices = [
     { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", label: "Examples" },
@@ -323,14 +333,16 @@ function displayHarness({
 
 describe("Presentation audience stage workspace", () => {
   it.each([
-    { slideTransition: undefined, reducedMotion: false, duration: 440 },
-    { slideTransition: "rise", reducedMotion: false, duration: 440 },
-    { slideTransition: "fade", reducedMotion: false, duration: 300 },
-    { slideTransition: "none", reducedMotion: false, duration: undefined },
-    { slideTransition: "fade", reducedMotion: true, duration: undefined },
+    { slideTransition: undefined, reducedMotion: false, frames: riseFrames, duration: 440 },
+    { slideTransition: "rise", reducedMotion: false, frames: riseFrames, duration: 440 },
+    { slideTransition: "fade", reducedMotion: false, frames: fadeFrames, duration: 300 },
+    { slideTransition: "slide", reducedMotion: false, frames: slideFrames, duration: 420 },
+    { slideTransition: "none", reducedMotion: false, frames: undefined, duration: undefined },
+    { slideTransition: "fade", reducedMotion: true, frames: undefined, duration: undefined },
+    { slideTransition: "slide", reducedMotion: true, frames: undefined, duration: undefined },
   ] as const)(
     "resets slide and results scroll on block change with $slideTransition and reduced motion $reducedMotion",
-    async ({ slideTransition, reducedMotion, duration }) => {
+    async ({ slideTransition, reducedMotion, duration, frames }) => {
       const initial = {
         ...revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1),
         slideTransition,
@@ -342,7 +354,7 @@ describe("Presentation audience stage workspace", () => {
       const stage = displayHarness({ snapshot: initial, reducedMotion });
       const before = await stage.readSnapshot();
       expect(stage.fetchStage).toHaveBeenCalledExactlyOnceWith(
-        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&singleChoicePollResults=1`,
+        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1`,
         expect.objectContaining({
           credentials: "omit",
           cache: "no-store",
@@ -378,13 +390,6 @@ describe("Presentation audience stage workspace", () => {
       if (duration === undefined) {
         expect(stage.canvas.animate).not.toHaveBeenCalled();
       } else {
-        const frames =
-          slideTransition === "fade"
-            ? [{ opacity: 0 }, { opacity: 1 }]
-            : [
-                { opacity: 0.76, transform: "translateY(18px) scale(0.985)" },
-                { opacity: 1, transform: "translateY(0) scale(1)" },
-              ];
         expect(stage.canvas.animate).toHaveBeenCalledExactlyOnceWith(frames, {
           duration,
           easing: "cubic-bezier(0.16, 1, 0.3, 1)",
@@ -398,6 +403,35 @@ describe("Presentation audience stage workspace", () => {
       expect(stage.cancelEntrance).toHaveBeenCalledTimes(duration === undefined ? 0 : 2);
     },
   );
+
+  it("retains an authored Slide in transition across older API polls for the same publication", async () => {
+    const initial = revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1);
+    const next = revealedRanking("66666666-6666-4666-8666-666666666666", "Rank formats", 1, 3);
+    const stage = displayHarness({ snapshot: { ...initial, slideTransition: "slide" } });
+    await stage.readSnapshot();
+    stage.canvas.animate.mockClear();
+
+    await stage.readSnapshot({ ...initial, seq: 2 });
+    expect(stage.canvas.animate).not.toHaveBeenCalled();
+    await stage.readSnapshot(next);
+    expect(stage.canvas.animate).toHaveBeenCalledExactlyOnceWith(
+      slideFrames,
+      expect.objectContaining({ duration: 420 }),
+    );
+    stage.canvas.animate.mockClear();
+
+    await stage.readSnapshot({
+      ...initial,
+      presentationVersionId: "44444444-4444-4444-8444-444444444444",
+      seq: 4,
+      revision: 4,
+    });
+    expect(stage.canvas.animate).toHaveBeenCalledExactlyOnceWith(
+      riseFrames,
+      expect.objectContaining({ duration: 440 }),
+    );
+    stage.unmount();
+  });
 
   it("requests fullscreen only from the stage action and follows native Escape state", async () => {
     const stage = displayHarness();

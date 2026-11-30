@@ -731,8 +731,9 @@ for (const suffix of ["", " @mobile"]) {
             .then(
               (headers) =>
                 !headers.cookie &&
-                address.searchParams.size === 2 &&
+                address.searchParams.size === 3 &&
                 address.searchParams.get("slideTransition") === "1" &&
+                address.searchParams.get("slideTransitionVersion") === "2" &&
                 address.searchParams.get("singleChoicePollResults") === "1",
             ),
         );

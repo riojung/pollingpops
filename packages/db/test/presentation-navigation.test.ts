@@ -246,6 +246,20 @@ describe("durable Presentation navigation", () => {
     expect(() =>
       transitionContent(session, { content: { ...insertion, slideTransition: undefined } }),
     ).toThrow("frozen slide transition");
+    const slidingContent = {
+      ...content,
+      slideTransition: undefined,
+      slideTransitionEffect: "slide" as const,
+    };
+    const slidingSession = { ...session, content: slidingContent };
+    expect(
+      transitionContent(slidingSession, {
+        content: { ...slidingContent, blocks: insertion.blocks },
+      }),
+    ).toHaveProperty("slideTransitionEffect", "slide");
+    expect(() => transitionContent(slidingSession, { content: insertion })).toThrow(
+      "frozen slide transition",
+    );
     expect(() =>
       transitionContent(session, {
         content: { ...content, blocks: [...content.blocks].reverse() },

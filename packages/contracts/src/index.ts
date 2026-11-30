@@ -5460,8 +5460,38 @@ function applyPresentationTextAssistanceRules(
   }
 }
 
-export const PresentationSlideTransitionSchema = z.enum(["rise", "fade", "none"]);
+const LegacyPresentationSlideTransitionSchema = z.enum(["rise", "fade", "none"]);
+export const PresentationSlideTransitionSchema = z.enum(["rise", "fade", "slide", "none"]);
 export type PresentationSlideTransition = z.infer<typeof PresentationSlideTransitionSchema>;
+
+const AuthoredPresentationSlideTransitionSchema = z.object({
+  slideTransition: LegacyPresentationSlideTransitionSchema.optional(),
+  // Older readers strip this field and fall back to Rise.
+  slideTransitionEffect: z.literal("slide").optional(),
+});
+
+type AuthoredPresentationSlideTransition = z.infer<
+  typeof AuthoredPresentationSlideTransitionSchema
+>;
+
+export function authoredPresentationSlideTransition(
+  fields: AuthoredPresentationSlideTransition,
+): PresentationSlideTransition | undefined {
+  return fields.slideTransitionEffect ?? fields.slideTransition;
+}
+
+function validatePresentationSlideTransition(
+  fields: AuthoredPresentationSlideTransition,
+  context: z.RefinementCtx,
+) {
+  if (fields.slideTransition !== undefined && fields.slideTransitionEffect !== undefined) {
+    context.addIssue({
+      code: "custom",
+      path: ["slideTransitionEffect"],
+      message: "Choose one Stage transition",
+    });
+  }
+}
 
 export const PresentationDraftSchema = z
   .object({
@@ -5495,9 +5525,10 @@ export const PresentationDraftSchema = z
     spatial: PresentationSpatialLayoutSchema.optional(),
     recoveryPackInsertions: z.array(RecoveryPackInsertionSchema).max(100).optional(),
     // The stage supplies the default so retained drafts and mutation hashes stay unchanged.
-    slideTransition: PresentationSlideTransitionSchema.optional(),
+    ...AuthoredPresentationSlideTransitionSchema.shape,
   })
   .superRefine((presentation, ctx) => {
+    validatePresentationSlideTransition(presentation, ctx);
     applyPresentationTopology(presentation, ctx, false);
     applyPresentationSectionRules(presentation, ctx);
     applyPresentationSpatialRules(presentation, ctx);
@@ -5578,9 +5609,10 @@ export const PresentationContentSchema = z
       .min(1)
       .max(100)
       .optional(),
-    slideTransition: PresentationSlideTransitionSchema.optional(),
+    ...AuthoredPresentationSlideTransitionSchema.shape,
   })
   .superRefine((presentation, ctx) => {
+    validatePresentationSlideTransition(presentation, ctx);
     applyPresentationTopology(presentation, ctx, true);
     applyPresentationSectionRules(presentation, ctx, true);
     applyPresentationSpatialRules(presentation, ctx);
@@ -5785,17 +5817,31 @@ export const CreateOutlinePresentationSchema = z
   })
   .strict();
 
-export const PresentationDraftMutationSchema = z.object({
-  draft: PresentationDraftSchema,
-  expectedRevision: z.number().int().nonnegative(),
-  mutationId: z.string().uuid(),
-  schemaVersion: z.literal(2),
-});
+export const PresentationDraftMutationSchema = z
+  .object({
+    draft: PresentationDraftSchema,
+    expectedRevision: z.number().int().nonnegative(),
+    mutationId: z.string().uuid(),
+    schemaVersion: z.union([z.literal(2), z.literal(3)]),
+  })
+  .superRefine(({ draft, schemaVersion }, context) => {
+    if (draft.slideTransitionEffect === "slide" && schemaVersion !== 3) {
+      context.addIssue({
+        code: "custom",
+        path: ["schemaVersion"],
+        message: "Slide in requires draft save request version 3",
+      });
+    }
+  });
 export type PresentationDraftMutation = z.infer<typeof PresentationDraftMutationSchema>;
 
-export const PublishPresentationSchema = z.object({
-  expectedDraftRevision: z.number().int().nonnegative(),
-});
+export const PublishPresentationSchema = z.union([
+  z.object({ expectedDraftRevision: z.number().int().nonnegative() }),
+  // Omit the legacy required key so older APIs cannot publish a stripped draft.
+  z
+    .object({ schemaVersion: z.literal(3), expectedRevision: z.number().int().nonnegative() })
+    .transform(({ expectedRevision }) => ({ expectedDraftRevision: expectedRevision })),
+]);
 
 export const CopyRoundQuestionsToPresentationSchema = z.object({
   sourceQuizVersionId: z.string().uuid(),

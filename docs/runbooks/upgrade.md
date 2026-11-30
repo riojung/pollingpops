@@ -341,14 +341,20 @@ Actual screen sharing, physical-device/clicker and managed-browser popup behavio
 manual qualification; software tests do not establish those results.
 
 Authored slide transitions use the existing Presentation document versions and need no migration.
-Deploy the server and web together to deliver authored transitions immediately. Older Stage clients
-receive the original snapshot shape. Current clients request `slideTransition=1` and keep the
-published transition they have already read for the room. A fresh Stage uses the Rise default
-until a server supplies the setting. An older API can drop the optional setting while
-rewriting a live room snapshot, for example when inserting a Quick Check. A current server recovers
-the setting from the room's original immutable publication after Stage bearer authorization. Later
-publications and archiving have no effect on a running Stage. Keep the original publication and
-leave existing room snapshots in place during rollout and rollback.
+The current editor uses version 3 requests to save and publish drafts containing Slide in. An older
+API rejects those requests before writing. The editor keeps the local draft and the exact save
+request available for retry. Deploy current authoring servers before enabling Slide in and keep
+them available for decks with the effect during rollback. Older authoring code can strip the
+optional field when rewriting a draft. Existing publications retain it. Stages that request
+`slideTransition=1` can receive the original choices. A stage also sends `slideTransitionVersion=2`
+to receive Slide in. A stage that has already read an authored transition keeps it if a later poll
+omits it for the same publication. A fresh stage uses Rise until its API supplies the setting.
+
+An older API can drop the optional setting while rewriting a live room snapshot, for example when
+inserting a Quick Check. A current server recovers the setting from the room's immutable publication
+after stage bearer authorization. Later publications and archiving have no effect on a running
+stage. Keep the original publication and leave existing room snapshots in place during rollout
+and rollback.
 
 ## Presentation opinion formats compatibility
 

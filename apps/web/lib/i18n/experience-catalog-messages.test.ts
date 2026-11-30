@@ -64,7 +64,7 @@ describe("Round experience catalog translations", () => {
       expect(translate(messages, key)).toBe(copy[key]);
       if (locale !== "en-CA") expect(copy[key]).not.toBe(experienceCatalogEnglishMessages[key]);
     }
-    const transition = translate(messages, "live.experience.stageTransition.fade");
+    const transition = translate(messages, "live.experience.stageTransition.slide");
     expect(translate(messages, "live.experience.stageTransitionPreview", { transition })).toBe(
       copy["live.experience.stageTransitionPreview"].replace("{transition}", transition),
     );

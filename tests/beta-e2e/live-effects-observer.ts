@@ -20,7 +20,7 @@ export async function observeLiveEffects(page: Page) {
       ) {
         document.documentElement.dataset.slideEntrance = JSON.stringify({
           duration: animation.effect.getTiming().duration,
-          moves: animation.effect.getKeyframes().some((keyframe) => "transform" in keyframe),
+          transforms: animation.effect.getKeyframes().map((keyframe) => keyframe.transform),
         });
       }
       return animation;

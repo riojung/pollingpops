@@ -157,12 +157,17 @@ describe("persisted artifact schema upcasters", () => {
     ]) {
       const result = read(retained, 2);
       expect(result).not.toHaveProperty("slideTransition");
+      expect(result).not.toHaveProperty("slideTransitionEffect");
       expect(JSON.stringify(result)).toBe(JSON.stringify(retained));
       for (const slideTransition of ["rise", "fade", "none"]) {
         const authored = { ...retained, slideTransition };
         expect(read(authored, 2)).toEqual(authored);
       }
-      for (const slideTransition of ["zoom", "", null, 1])
+      const slide = { ...retained, slideTransitionEffect: "slide" };
+      expect(read(slide, 2)).toEqual(slide);
+      expect(() => read({ ...slide, slideTransition: "none" }, 2)).toThrow();
+      expect(() => read({ ...retained, slideTransitionEffect: "fade" }, 2)).toThrow();
+      for (const slideTransition of ["slide", "zoom", "", null, 1])
         expect(() => read({ ...retained, slideTransition }, 2)).toThrow();
     }
   });

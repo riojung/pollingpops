@@ -15,7 +15,9 @@ import { professionalFeatureUnavailable } from "./workspace-rollout.js";
 const IdParamsSchema = z.object({ id: z.string().uuid() });
 const PassParamsSchema = IdParamsSchema.extend({ credentialId: z.string().uuid() });
 const MediaParamsSchema = IdParamsSchema.extend({ mediaId: z.string().uuid() });
-const SlideTransitionCapabilitySchema = z.object({ slideTransition: z.literal("1") });
+const SlideTransitionCapabilitySchema = z
+  .object({ slideTransition: z.literal("1"), slideTransitionVersion: z.unknown().optional() })
+  .transform(({ slideTransitionVersion }): 1 | 2 => (slideTransitionVersion === "2" ? 2 : 1));
 const SingleChoicePollResultsCapabilitySchema = z.object({
   singleChoicePollResults: z.literal("1"),
 });
@@ -152,12 +154,13 @@ export function registerPresentationStageRoutes(
         try {
           if (operation === "snapshot") {
             const snapshot = PresentationStageSnapshotSchema.parse(
-              await service.getStageSnapshot(
-                id,
-                token,
-                SlideTransitionCapabilitySchema.safeParse(request.query).success,
-                SingleChoicePollResultsCapabilitySchema.safeParse(request.query).success,
-              ),
+              await service.getStageSnapshot(id, token, {
+                slideTransitionVersion:
+                  SlideTransitionCapabilitySchema.safeParse(request.query).data ?? 0,
+                includeSingleChoicePollResults: SingleChoicePollResultsCapabilitySchema.safeParse(
+                  request.query,
+                ).success,
+              }),
             );
             return { snapshot };
           }

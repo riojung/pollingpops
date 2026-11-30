@@ -10,6 +10,15 @@ export function animatePresentationSlideEntrance(
   if (transition === "fade") {
     return element.animate?.([{ opacity: 0 }, { opacity: 1 }], { ...options, duration: 300 });
   }
+  if (transition === "slide") {
+    return element.animate?.(
+      [
+        { opacity: 0.76, transform: "translateX(-24px)" },
+        { opacity: 1, transform: "translateX(0)" },
+      ],
+      { ...options, duration: 420 },
+    );
+  }
 
   return element.animate?.(
     [

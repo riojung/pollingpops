@@ -1,0 +1,242 @@
+.root {
+  --recognition-border: var(--ui-border-strong);
+  --recognition-art: radial-gradient(ellipse at 50% 0%, var(--ui-accent-soft), transparent 74%);
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.button {
+  background: var(--ui-surface);
+  border: 1px solid var(--recognition-border);
+  border-radius: var(--radius-small);
+  color: var(--ui-text-strong);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  overflow-wrap: anywhere;
+  padding: 0.625rem 0.875rem;
+  white-space: normal;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+}
+
+.primary {
+  background: var(--ui-accent);
+  color: var(--ui-on-accent);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--ui-accent-hover);
+}
+
+.dialog {
+  background: var(--ui-surface);
+  border: 1px solid var(--recognition-border);
+  border-radius: var(--radius);
+  box-shadow: var(--ui-shadow-lg);
+  color: var(--ui-text-strong);
+  inline-size: min(29rem, calc(100% - 1.5rem));
+  max-block-size: calc(100dvh - 1.5rem);
+  max-inline-size: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(0.875rem, 3vw, 1.75rem);
+  text-align: start;
+}
+
+.dialog::backdrop {
+  background: var(--ui-overlay);
+}
+
+.dialog[data-revealed] {
+  inline-size: min(60rem, calc(100% - 1.5rem));
+  padding: clamp(0.625rem, 2vw, 1.25rem);
+}
+
+.root .dialog .title {
+  color: inherit;
+  font-size: clamp(1.375rem, 3vw, 1.75rem);
+  line-height: 1.2;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.help {
+  color: var(--ui-text);
+  line-height: 1.5;
+  margin: 0.5rem 0 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.form {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+}
+
+.field {
+  display: grid;
+  font-weight: 650;
+  gap: 0.375rem;
+  line-height: 1.4;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.field :is(input, select) {
+  background: var(--ui-surface);
+  border: 1px solid var(--recognition-border);
+  border-radius: var(--radius-small);
+  color: var(--ui-text-strong);
+  font-size: 1rem;
+  font-weight: 400;
+  inline-size: 100%;
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding: 0.5rem 0.625rem;
+}
+
+.card {
+  background: var(--recognition-art, none) var(--ui-surface);
+  border: 1px solid var(--recognition-border);
+  border-block-start: 0.375rem solid var(--ui-accent-ink);
+  border-radius: var(--radius-small);
+  color: var(--ui-text-strong);
+  display: grid;
+  gap: clamp(0.625rem, 2vw, 1.5rem);
+  justify-items: center;
+  padding: clamp(0.875rem, 5vw, 4rem);
+  text-align: center;
+}
+
+.emblem {
+  align-items: center;
+  background: var(--ui-accent-soft);
+  block-size: clamp(2.625rem, 7vw, 4.5rem);
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  color: var(--ui-accent-ink);
+  display: grid;
+  inline-size: clamp(2.625rem, 7vw, 4.5rem);
+  justify-items: center;
+}
+
+.emblem::before,
+.emblem::after {
+  block-size: 43%;
+  border: 2px solid currentColor;
+  border-radius: 999px;
+  content: "";
+  grid-area: 1 / 1;
+  inline-size: 28%;
+  transform: translateX(-26%) rotate(38deg);
+}
+
+.emblem::after {
+  transform: translateX(26%) rotate(38deg);
+}
+
+.root .dialog .cardTitle {
+  color: var(--ui-accent-ink);
+  font-size: clamp(0.875rem, 2vw, 1.25rem);
+  font-weight: 750;
+  line-height: 1.25;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.root .dialog .teamName {
+  color: inherit;
+  font-size: clamp(2rem, 6vw, 5rem);
+  font-weight: 800;
+  line-height: 1.06;
+  margin: 0;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.reason {
+  border-block-start: 1px solid var(--recognition-border);
+  font-size: clamp(1.125rem, 3vw, 2.25rem);
+  font-weight: 650;
+  line-height: 1.25;
+  margin: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  padding-block-start: clamp(0.625rem, 2vw, 1.5rem);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  justify-content: flex-end;
+  margin-block-start: 1rem;
+}
+
+.root > .button:focus-visible,
+.dialog :is(button, input, select, .teamName):focus-visible {
+  outline: 3px solid var(--ui-focus);
+  outline-offset: 3px;
+}
+
+:global(.live-topbar) .root > .button:focus-visible {
+  outline-color: var(--round-header-focus, #fff);
+}
+
+:global(html[data-openround-contrast="high"]) .root,
+.root[data-contrast="high"] {
+  --recognition-art: none;
+  --recognition-border: #000;
+  --ui-surface: #fff;
+  --ui-surface-hover: #eee;
+  --ui-text: #000;
+  --ui-text-strong: #000;
+  --ui-accent: #000;
+  --ui-accent-hover: #242424;
+  --ui-accent-ink: #000;
+  --ui-accent-soft: #fff;
+  --ui-focus: #000;
+  --ui-on-accent: #fff;
+  color-scheme: light;
+}
+
+@media (prefers-contrast: more) {
+  .root {
+    --recognition-art: none;
+    --recognition-border: var(--ui-text-strong);
+  }
+}
+
+@media (forced-colors: active) {
+  .root,
+  .root[data-contrast="high"],
+  :global(html[data-openround-contrast="high"]) .root {
+    --recognition-art: none;
+    --recognition-border: CanvasText;
+    --ui-surface: Canvas;
+    --ui-surface-hover: ButtonFace;
+    --ui-text: CanvasText;
+    --ui-text-strong: CanvasText;
+    --ui-accent-ink: CanvasText;
+    --ui-accent-soft: Canvas;
+    --ui-focus: Highlight;
+  }
+
+  :global(.live-topbar) .root > .button:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .button,
+  .button:hover:not(:disabled) {
+    background: ButtonFace;
+    border-color: ButtonText;
+    color: ButtonText;
+  }
+}

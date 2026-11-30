@@ -38,6 +38,7 @@ import { stageDisplayCopy } from "../../../../components/presentation-live/stage
 import { useStageSetupPopup } from "../../../../components/presentation-live/stage-setup-popup";
 import { useExperienceMotionReduced } from "../../../../lib/experience-motion";
 import { ExperiencePreferences } from "../../../../components/experience-preferences";
+import { TeamRecognition } from "../../../../components/team-recognition";
 import { presentationLiveCueFor } from "../../../../lib/presentation-live-cues";
 import {
   animatePresentationOpinionReveal,
@@ -54,7 +55,7 @@ const storage = {
   removeItem: (key: string) => window.sessionStorage.removeItem(key),
 };
 const stagePollIntervalMs = 2_000;
-const roomAudioSnapshotMaxAgeMs = 10_000;
+const stageSnapshotMaxAgeMs = 10_000;
 
 function StageMedia({
   sessionId,
@@ -133,7 +134,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
   });
   const [unavailable, setUnavailable] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
-  const [roomAudioRevalidated, setRoomAudioRevalidated] = useState(false);
+  const [snapshotRevalidated, setSnapshotRevalidated] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const receivedAt = useRef(Date.now());
   const [fullScreenSupported, setFullScreenSupported] = useState(false);
@@ -156,14 +157,14 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
   const fullScreenRequest = useRef(0);
   const fullScreenBusy = useRef(false);
   const reducedMotion = useExperienceMotionReduced();
-  const roomAudio = useRoomAudio(
+  const stageSnapshotIsCurrent =
     !!token &&
-      !unavailable &&
-      !reconnecting &&
-      roomAudioRevalidated &&
-      snapshot?.status === "active" &&
-      snapshot.phase === "lobby" &&
-      now - receivedAt.current < roomAudioSnapshotMaxAgeMs,
+    !unavailable &&
+    !reconnecting &&
+    snapshotRevalidated &&
+    now - receivedAt.current < stageSnapshotMaxAgeMs;
+  const roomAudio = useRoomAudio(
+    stageSnapshotIsCurrent && snapshot?.status === "active" && snapshot.phase === "lobby",
   );
 
   useEffect(() => {
@@ -171,7 +172,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     latest.current = null;
     setUnavailable(false);
     setReconnecting(false);
-    setRoomAudioRevalidated(false);
+    setSnapshotRevalidated(false);
     if (!capturedPass.current.captured) {
       capturedPass.current = {
         captured: true,
@@ -194,9 +195,9 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     let connectionGeneration = 0;
     let timer: number | undefined;
     const abort = new AbortController();
-    function markRoomAudioStale() {
+    function markSnapshotStale() {
       connectionGeneration++;
-      setRoomAudioRevalidated(false);
+      setSnapshotRevalidated(false);
     }
     const invalidate = () => {
       rejectPresentationStagePass(storage, id, pass);
@@ -240,7 +241,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
           receivedAt.current = Date.now();
           setSnapshot(incoming);
           if (generation === connectionGeneration && window.navigator.onLine !== false) {
-            setRoomAudioRevalidated(true);
+            setSnapshotRevalidated(true);
           }
           if (cue) playPresentationCue(cue);
         }
@@ -248,7 +249,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
         setReconnecting(false);
       } catch (caught) {
         if (disposed) return;
-        setRoomAudioRevalidated(false);
+        setSnapshotRevalidated(false);
         if (caught instanceof ApiClientError && [401, 403, 404, 410].includes(caught.status)) {
           invalidate();
           return;
@@ -260,14 +261,14 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       }
       if (!disposed) timer = window.setTimeout(() => void poll(), delay);
     };
-    window.addEventListener("offline", markRoomAudioStale);
-    window.addEventListener("online", markRoomAudioStale);
+    window.addEventListener("offline", markSnapshotStale);
+    window.addEventListener("online", markSnapshotStale);
     void poll();
     return () => {
       disposed = true;
       abort.abort();
-      window.removeEventListener("offline", markRoomAudioStale);
-      window.removeEventListener("online", markRoomAudioStale);
+      window.removeEventListener("offline", markSnapshotStale);
+      window.removeEventListener("online", markSnapshotStale);
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [id]);
@@ -591,6 +592,9 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                 <div className={`${styles.theaterBody} ${display.body}`}>
                   <h1>{copy("complete")}</h1>
                   <p>{copy("thanks")}</p>
+                  {stageSnapshotIsCurrent && snapshot.status === "finished" ? (
+                    <TeamRecognition focusFallbackRef={displayRef} />
+                  ) : null}
                 </div>
               ) : snapshot.currentBlock ? (
                 <div

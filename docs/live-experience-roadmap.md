@@ -142,6 +142,8 @@ own result bars. Scored questions and participant feedback keep their existing b
 
 ## Optional lobby room audio
 
+Merged in [PR #357](https://github.com/riojung/pollingpops/pull/357).
+
 On the Round projector or shared Presentation stage, open **Display & sound** while people are
 joining and select **Play room audio**. The display plays a quiet original loop. Select **Stop room
 audio** at any time while the lobby is open. The Presentation stage keeps the same playback control
@@ -152,6 +154,17 @@ the display disconnects or loses access, or its tab is hidden or closed. After a
 Presentation stage checks that the lobby is still active before offering **Play room audio** again.
 The loop plays only through the shared display's speakers. Sound cue mute settings remain available
 as their own control.
+
+## Team recognition at the finale
+
+At the end of a live Round or Presentation, choose **Recognize a team** on the dedicated Round
+projector or shared Presentation stage. Enter the team's name, choose what it did well, then select
+**Show recognition**. The card stays visible until you close it or recognize another team. The
+reveal uses a short entrance when the display's motion settings and Round preset allow it.
+
+Recognition appears on the open display only and clears on reload. The facilitator chooses the name
+and reason manually. This supports scored and unscored sessions. Scores and standings follow the
+session's existing visibility rules.
 
 ## Live Recovery Loop reveal
 
@@ -168,11 +181,11 @@ work and the Wooclap preflight.
 
 ## Follow-up increments
 
-| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                                               |
-| ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                                                                      |
-| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                                                                  |
-| 3     | Expand playful moments              | Optional original lobby audio is implemented on the feature branch. Rehearse it in educational and team-building rooms. Team recognition and additional transitions are pending. Public standings and device audio require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
+| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                                                                          |
+| ----- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                                                                                                 |
+| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                                                                                             |
+| 3     | Expand playful moments              | Optional lobby audio is merged. Finale team recognition on the shared display is implemented on the feature branch. Rehearse both in education and team-building rooms. Additional transitions are pending. Public standings and device audio require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the
 visual moment to discuss a misconception, run a targeted recheck, and see the paired evidence

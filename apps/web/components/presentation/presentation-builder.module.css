@@ -31,6 +31,10 @@
   margin-bottom: 16px;
 }
 
+.designLibraryTransition {
+  margin-block-end: 16px;
+}
+
 .designLibraryHeading h2 {
   margin: 0 0 6px;
   color: var(--ui-text-strong);

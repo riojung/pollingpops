@@ -1,10 +1,22 @@
-export function animatePresentationSlideEntrance(element: HTMLElement): Animation | undefined {
+import type { PresentationSlideTransition } from "@openround/contracts";
+
+export function animatePresentationSlideEntrance(
+  element: HTMLElement,
+  transition: PresentationSlideTransition = "rise",
+): Animation | undefined {
+  if (transition === "none") return;
+
+  const options = { easing: "cubic-bezier(0.16, 1, 0.3, 1)", id: "presentation-slide-enter" };
+  if (transition === "fade") {
+    return element.animate?.([{ opacity: 0 }, { opacity: 1 }], { ...options, duration: 300 });
+  }
+
   return element.animate?.(
     [
       { opacity: 0.76, transform: "translateY(18px) scale(0.985)" },
       { opacity: 1, transform: "translateY(0) scale(1)" },
     ],
-    { duration: 440, easing: "cubic-bezier(0.16, 1, 0.3, 1)", id: "presentation-slide-enter" },
+    { ...options, duration: 440 },
   );
 }
 

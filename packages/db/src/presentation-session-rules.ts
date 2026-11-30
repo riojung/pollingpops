@@ -150,6 +150,8 @@ export function transitionContent(
 ) {
   if (input.content === undefined) return session.content;
   const content = PresentationContentSchema.parse(input.content);
+  if (content.slideTransition !== session.content.slideTransition)
+    throw new Error("Live content must preserve the frozen slide transition");
   if (session.content.schemaVersion >= 12) {
     if (
       content.schemaVersion !== session.content.schemaVersion ||

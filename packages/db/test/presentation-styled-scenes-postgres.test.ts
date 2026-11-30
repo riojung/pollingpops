@@ -104,8 +104,11 @@ describe.skipIf(!(adminUrl && runtimeUrl))("styled native Presentation PostgreSQ
     }
   });
 
-  it("retains original styled bytes through durable navigation, shared reveal and response transactions", async () => {
-    const f = await persistStyledPresentation(repository);
+  it("retains original styled bytes and the authored transition through durable live transactions", async () => {
+    const f = await persistStyledPresentation(repository, {
+      ...styledPresentationContent(),
+      slideTransition: "fade",
+    });
     const result = await expectAdvancedInteractionConformance({
       repository: f.sessions,
       workspaceId: f.actor.workspaceId,

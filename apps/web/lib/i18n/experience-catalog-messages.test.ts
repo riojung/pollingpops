@@ -1,6 +1,11 @@
-import { RoundCategorySchema, supportedLocales } from "@openround/contracts";
+import {
+  PresentationSlideTransitionSchema,
+  RoundCategorySchema,
+  supportedLocales,
+} from "@openround/contracts";
 import { experiencePresets } from "@openround/experience";
 import { describe, expect, it } from "vitest";
+import { loadMessages, localeDomainsForPath, translate } from "./catalog";
 import { loadLiveDeliveryMessages, liveDeliveryEnglishMessages } from "./domains/live-delivery";
 import {
   experienceCatalogEnglishMessages,
@@ -44,4 +49,24 @@ describe("Round experience catalog translations", () => {
       }
     },
   );
+
+  it.each(supportedLocales)("loads stage transition authoring copy in %s", async (locale) => {
+    const copy = experienceCatalogMessages(locale);
+    const domains = localeDomainsForPath("/presentation/example");
+    const messages = await loadMessages(locale, domains);
+    for (const key of [
+      "live.experience.stageTransition",
+      "live.experience.stageTransitionHelp",
+      ...PresentationSlideTransitionSchema.options.map(
+        (option) => `live.experience.stageTransition.${option}` as const,
+      ),
+    ] as const) {
+      expect(translate(messages, key)).toBe(copy[key]);
+      if (locale !== "en-CA") expect(copy[key]).not.toBe(experienceCatalogEnglishMessages[key]);
+    }
+    const transition = translate(messages, "live.experience.stageTransition.fade");
+    expect(translate(messages, "live.experience.stageTransitionPreview", { transition })).toBe(
+      copy["live.experience.stageTransitionPreview"].replace("{transition}", transition),
+    );
+  });
 });

@@ -15,6 +15,7 @@ import { professionalFeatureUnavailable } from "./workspace-rollout.js";
 const IdParamsSchema = z.object({ id: z.string().uuid() });
 const PassParamsSchema = IdParamsSchema.extend({ credentialId: z.string().uuid() });
 const MediaParamsSchema = IdParamsSchema.extend({ mediaId: z.string().uuid() });
+const SlideTransitionCapabilitySchema = z.object({ slideTransition: z.literal("1") });
 
 interface StageRouteDependencies {
   auth: Pick<AuthService, "requireCreator">;
@@ -147,11 +148,14 @@ export function registerPresentationStageRoutes(
           return apiError(reply, 401, "UNAUTHORIZED", "Stage credential required", request.id);
         try {
           if (operation === "snapshot") {
-            return {
-              snapshot: PresentationStageSnapshotSchema.parse(
-                await service.getStageSnapshot(id, token),
+            const snapshot = PresentationStageSnapshotSchema.parse(
+              await service.getStageSnapshot(
+                id,
+                token,
+                SlideTransitionCapabilitySchema.safeParse(request.query).success,
               ),
-            };
+            );
+            return { snapshot };
           }
           const { mediaId } = MediaParamsSchema.parse(request.params);
           const result = await service.getStageMedia(id, mediaId, token);

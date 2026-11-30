@@ -726,7 +726,9 @@ for (const suffix of ["", " @mobile"]) {
       const address = new URL(request.url());
       if (address.pathname === `/v1/presentation-sessions/${fixture.sessionId}/stage`) {
         stageRequestSafety.push(
-          request.allHeaders().then((headers) => !headers.cookie && address.search.length === 0),
+          request
+            .allHeaders()
+            .then((headers) => !headers.cookie && address.search === "?slideTransition=1"),
         );
       }
     });
@@ -749,15 +751,18 @@ for (const suffix of ["", " @mobile"]) {
       await expect(joinAccess).toBeInViewport({ ratio: 1 });
       await expect(joinAccess.locator("svg")).toBeInViewport({ ratio: 1 });
       let mode: "online" | "offline" | "expired" = "offline";
-      await stage.route(`**/v1/presentation-sessions/${fixture.sessionId}/stage`, async (route) => {
-        if (mode === "offline") await route.abort("connectionfailed");
-        else if (mode === "expired") {
-          await route.fulfill({
-            status: 401,
-            json: { error: { code: "UNAUTHORIZED", message: "Stage credential has expired" } },
-          });
-        } else await route.continue();
-      });
+      await stage.route(
+        (url) => url.pathname === `/v1/presentation-sessions/${fixture.sessionId}/stage`,
+        async (route) => {
+          if (mode === "offline") await route.abort("connectionfailed");
+          else if (mode === "expired") {
+            await route.fulfill({
+              status: 401,
+              json: { error: { code: "UNAUTHORIZED", message: "Stage credential has expired" } },
+            });
+          } else await route.continue();
+        },
+      );
       await expect(stage.getByRole("status").filter({ hasText: /Reconnecting/ })).toBeVisible();
       await expect(stage.getByText(firstTitle.text, { exact: true })).toBeVisible();
       mode = "online";

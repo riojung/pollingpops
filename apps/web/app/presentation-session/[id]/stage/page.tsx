@@ -188,7 +188,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       let delay = 2_000;
       try {
         const response = await apiFetch<{ snapshot: unknown }>(
-          `/v1/presentation-sessions/${id}/stage`,
+          `/v1/presentation-sessions/${id}/stage?slideTransition=1`,
           {
             credentials: "omit",
             cache: "no-store",
@@ -202,11 +202,20 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
           invalidate();
           return;
         }
-        if (shouldApplyPresentationSnapshot(latest.current, parsed.data)) {
-          const cue = recovering ? undefined : presentationLiveCueFor(latest.current, parsed.data);
-          latest.current = parsed.data;
+        const previous = latest.current;
+        const incoming = parsed.data;
+        if (shouldApplyPresentationSnapshot(previous, incoming)) {
+          // A poll served by an older API may omit a transition already read for this version.
+          if (
+            previous?.slideTransition &&
+            previous.presentationVersionId === incoming.presentationVersionId
+          ) {
+            incoming.slideTransition ??= previous.slideTransition;
+          }
+          const cue = recovering ? undefined : presentationLiveCueFor(previous, incoming);
+          latest.current = incoming;
           receivedAt.current = Date.now();
-          setSnapshot(parsed.data);
+          setSnapshot(incoming);
           if (cue) playPresentationCue(cue);
         }
         recovering = false;
@@ -326,6 +335,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       ? undefined
       : snapshot?.currentBlock?.id;
   const opinionBlockId = slideBlockId ? opinionSummary?.blockId : undefined;
+  const slideTransition = snapshot?.slideTransition;
 
   useLayoutEffect(() => {
     const changedSlide = previousSlide.current !== slideBlockId;
@@ -341,9 +351,9 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     }
     if (reducedMotion) return;
 
-    const entrance = animatePresentationSlideEntrance(slide);
+    const entrance = animatePresentationSlideEntrance(slide, slideTransition);
     return () => entrance?.cancel();
-  }, [slideBlockId, reducedMotion]);
+  }, [slideBlockId, slideTransition, reducedMotion]);
 
   useLayoutEffect(() => {
     const revealedOpinion = previousOpinion.current !== opinionBlockId;

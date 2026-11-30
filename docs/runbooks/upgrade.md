@@ -340,6 +340,16 @@ serving process. Never relabel a stage credential as Companion or host to force 
 Actual screen sharing, physical-device/clicker and managed-browser popup behavior still require
 manual qualification; software tests do not establish those results.
 
+Authored slide transitions use the existing Presentation document versions and need no migration.
+Deploy the server and web together to deliver authored transitions immediately. Older Stage clients
+receive the original snapshot shape. Current clients request `slideTransition=1` and keep the
+published transition they have already read for the room. A fresh Stage uses the Rise default
+until a server supplies the setting. An older API can drop the optional setting while
+rewriting a live room snapshot, for example when inserting a Quick Check. A current server recovers
+the setting from the room's original immutable publication after Stage bearer authorization. Later
+publications and archiving have no effect on a running Stage. Keep the original publication and
+leave existing room snapshots in place during rollout and rollback.
+
 ## Presentation opinion formats compatibility
 
 The first E04 family adds **Presentation document v9**, explicit ordered ranking responses and

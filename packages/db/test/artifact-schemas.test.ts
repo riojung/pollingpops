@@ -124,6 +124,49 @@ describe("persisted artifact schema upcasters", () => {
     expect(() => upcastRoundContent({ title: "Incomplete", questions: [] }, 1)).toThrow();
   });
 
+  it("preserves retained Presentation bytes and only accepts supported authored transitions", () => {
+    const retained = {
+      title: "Historical deck",
+      description: "",
+      experiencePreset: { id: "focus", version: 1 },
+      schemaVersion: 2,
+      blocks: [
+        {
+          id: blockId,
+          kind: "content",
+          layout: "title",
+          textElements: [
+            {
+              id: "title",
+              role: "title",
+              text: "Historical slide",
+              region: "top_center",
+              order: 0,
+            },
+          ],
+          mediaId: null,
+          mediaAlt: null,
+          speakerNotes: "",
+        },
+      ],
+    };
+    for (const read of [
+      upcastPresentationDraft,
+      upcastPresentationContent,
+      upcastPresentationSessionContent,
+    ]) {
+      const result = read(retained, 2);
+      expect(result).not.toHaveProperty("slideTransition");
+      expect(JSON.stringify(result)).toBe(JSON.stringify(retained));
+      for (const slideTransition of ["rise", "fade", "none"]) {
+        const authored = { ...retained, slideTransition };
+        expect(read(authored, 2)).toEqual(authored);
+      }
+      for (const slideTransition of ["zoom", "", null, 1])
+        expect(() => read({ ...retained, slideTransition }, 2)).toThrow();
+    }
+  });
+
   it("upcasts stored v1 drafts, history, and published versions when read", async () => {
     const workspaceId = "00000000-0000-4000-8000-000000000021";
     const presentationId = "00000000-0000-4000-8000-000000000022";

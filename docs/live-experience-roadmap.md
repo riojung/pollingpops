@@ -77,6 +77,8 @@ Rehearsal runs locally with sample responses, outside any live room or report.
 
 ## Presentation stage rehearsal
 
+Merged in [PR #353](https://github.com/riojung/pollingpops/pull/353).
+
 In the Presentation editor, open **Preview**, then **Rehearse stage**. **Replay slide transition**
 uses the live stage entrance on the current draft slide or activity. **Preview result reveal**
 shows a sample multiple-selection poll using the stage's respondent-based bars, exact counts,
@@ -85,6 +87,24 @@ and percentages. The device's reduced-motion settings apply to both effects.
 Choose a sound cue and select **Play sound cue** to hear it locally. The audition uses the stage's
 sounds and keeps live activation and device preferences independent. The preview uses the current
 draft and requires no published version or live session.
+
+## Saved Presentation stage transitions
+
+In the editor, open **Presentation designs** and choose **Stage transition**. The choice applies
+to the whole Presentation and saves with the draft. **Preview → Rehearse stage** uses the draft
+choice. Publishing makes that choice available to future live sessions. Each session uses the
+transition from the version it launched with.
+
+- **Rise** uses the existing 440 ms entrance and is the default for older Presentations.
+- **Fade** uses a 300 ms opacity change.
+- **None** shows the next slide immediately.
+
+Reduced motion takes precedence over the selected entrance. The transition setting applies only to
+the shared stage slide entrance. Result bars, sound cues, and participant effects have their own
+behavior. Older stage clients receive their original snapshot shape. Current stage clients recover
+the original choice from the immutable publication if an older server rewrites the session snapshot.
+An authoring release from before this change can discard the saved choice if used to edit a
+Presentation after rollback.
 
 ## Live Recovery Loop reveal
 
@@ -103,7 +123,7 @@ work and the Wooclap preflight.
 
 | Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                     |
 | ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round and Presentation rehearsal implemented for current effects. Saved Presentation transition styles and authoring controls remain open.                                                                                                                                                     |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsals are merged. Deck-wide Presentation stage transition authoring is implemented on the feature branch.                                                                                                                                                          |
 | 2     | Add response-specific chart choices | Qualify part-to-whole charts only for data with a valid whole. Start with compatible single-choice questions and retain respondent-based bars for multiple selection. Keep exact values and a table available.                                                                                 |
 | 3     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 

@@ -5460,6 +5460,9 @@ function applyPresentationTextAssistanceRules(
   }
 }
 
+export const PresentationSlideTransitionSchema = z.enum(["rise", "fade", "none"]);
+export type PresentationSlideTransition = z.infer<typeof PresentationSlideTransitionSchema>;
+
 export const PresentationDraftSchema = z
   .object({
     title: z.string().trim().max(160),
@@ -5491,6 +5494,8 @@ export const PresentationDraftSchema = z
     sections: z.array(PresentationSectionSchema).max(50).optional(),
     spatial: PresentationSpatialLayoutSchema.optional(),
     recoveryPackInsertions: z.array(RecoveryPackInsertionSchema).max(100).optional(),
+    // The stage supplies the default so retained drafts and mutation hashes stay unchanged.
+    slideTransition: PresentationSlideTransitionSchema.optional(),
   })
   .superRefine((presentation, ctx) => {
     applyPresentationTopology(presentation, ctx, false);
@@ -5573,6 +5578,7 @@ export const PresentationContentSchema = z
       .min(1)
       .max(100)
       .optional(),
+    slideTransition: PresentationSlideTransitionSchema.optional(),
   })
   .superRefine((presentation, ctx) => {
     applyPresentationTopology(presentation, ctx, true);
@@ -6414,6 +6420,7 @@ export const PresentationStageSnapshotSchema = z
   .object({
     ...PresentationSnapshotBaseFields,
     projection: z.literal("stage"),
+    slideTransition: PresentationSlideTransitionSchema.optional(),
     currentBlock: PresentationParticipantCurrentBlockSchema.nullable(),
     revealedAnswer: PresentationRevealedAnswerSchema.nullable(),
     participantCount: z.number().int().nonnegative(),

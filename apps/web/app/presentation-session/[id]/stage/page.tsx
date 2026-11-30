@@ -37,6 +37,10 @@ import { useStageSetupPopup } from "../../../../components/presentation-live/sta
 import { useExperienceMotionReduced } from "../../../../lib/experience-motion";
 import { ExperiencePreferences } from "../../../../components/experience-preferences";
 import { presentationLiveCueFor } from "../../../../lib/presentation-live-cues";
+import {
+  animatePresentationOpinionReveal,
+  animatePresentationSlideEntrance,
+} from "../../../../lib/presentation-stage-effects";
 import { playPresentationCue } from "../../../../lib/sound";
 import display from "../../../../components/presentation-live/stage-display.module.css";
 import styles from "../../../../components/presentation-live/audience-workspace.module.css";
@@ -337,32 +341,17 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     }
     if (reducedMotion) return;
 
-    const entrance = slide.animate?.(
-      [
-        { opacity: 0.76, transform: "translateY(18px) scale(0.985)" },
-        { opacity: 1, transform: "translateY(0) scale(1)" },
-      ],
-      { duration: 440, easing: "cubic-bezier(0.16, 1, 0.3, 1)", id: "presentation-slide-enter" },
-    );
+    const entrance = animatePresentationSlideEntrance(slide);
     return () => entrance?.cancel();
   }, [slideBlockId, reducedMotion]);
 
   useLayoutEffect(() => {
     const revealedOpinion = previousOpinion.current !== opinionBlockId;
     previousOpinion.current = opinionBlockId;
-    if (!opinionBlockId || !revealedOpinion || reducedMotion || !slideRef.current) return;
+    const slide = slideRef.current;
+    if (!opinionBlockId || !revealedOpinion || reducedMotion || !slide) return;
 
-    const bars = slideRef.current.querySelectorAll<HTMLElement>("[data-opinion-result-bar]");
-    const reveals = Array.from(bars, (bar, index) =>
-      bar.animate?.([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], {
-        delay: Math.min(index * 25, 150),
-        duration: 540,
-        easing: "cubic-bezier(0.16, 1, 0.3, 1)",
-        fill: "backwards",
-        id: "presentation-opinion-reveal",
-      }),
-    );
-    return () => reveals.forEach((reveal) => reveal?.cancel());
+    return animatePresentationOpinionReveal(slide);
   }, [opinionBlockId, reducedMotion]);
 
   const questionDesign =

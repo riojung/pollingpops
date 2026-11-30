@@ -937,6 +937,10 @@
   background: var(--ui-canvas);
 }
 
+.previewFlow {
+  display: contents;
+}
+
 .importDialog {
   display: grid;
   width: min(720px, calc(100vw - 32px));
@@ -1038,6 +1042,16 @@
 
 .previewControls {
   border-top: 1px solid var(--ui-border);
+}
+
+.previewRehearsal {
+  flex-shrink: 0;
+  max-height: min(36dvh, 19rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline: clamp(12px, 2vw, 18px);
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-surface-raised);
 }
 
 .previewControls button:last-child svg {
@@ -2283,6 +2297,38 @@
   }
   .activitySettings {
     padding: 14px;
+  }
+}
+
+/* Keep the header and slide navigation outside the shared scrollport on short screens. */
+@media (max-height: 480px), (max-width: 700px) and (max-height: 560px) {
+  .previewFlow {
+    flex: 1 1 0;
+    display: block;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    container-type: size;
+  }
+
+  .previewWorkspace,
+  .previewWorkspacePresenter {
+    padding-block: 8px;
+  }
+
+  .previewWorkspace .previewCanvas,
+  .previewWorkspacePresenter .previewCanvas {
+    display: flex;
+    height: clamp(96px, calc(100cqh - 16px), 208px);
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior-y: auto;
+    container-type: size;
+  }
+
+  .previewRehearsal {
+    max-height: none;
+    overflow: visible;
   }
 }
 

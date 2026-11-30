@@ -21,6 +21,7 @@ vi.mock("react", async (importOriginal) => {
     useRef: <T,>(initial: T) => ({ current: initial }),
     useMemo: <T,>(factory: () => T) => factory(),
     useEffect: vi.fn(),
+    useLayoutEffect: vi.fn(),
     useSyncExternalStore: <T,>(
       _subscribe: (listener: () => void) => () => void,
       getSnapshot: () => T,

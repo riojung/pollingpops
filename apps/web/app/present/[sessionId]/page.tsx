@@ -35,6 +35,7 @@ import {
 } from "../../../lib/realtime";
 import { experienceThemeStyle, experienceColorScheme } from "../../../lib/theme";
 import { playPresenterCue } from "../../../lib/sound";
+import { useRoomAudio } from "../../../lib/use-room-audio";
 import { clientUuid } from "../../../lib/uuid";
 import liveTheme from "../../../components/round-live-theme.module.css";
 import { roundLiveCueFor } from "../../../lib/round-live-cues";
@@ -56,7 +57,7 @@ export default function PresenterPage() {
   const [error, setError] = useState("");
   const [errorIsEnglish, setErrorIsEnglish] = useState(false);
   const [mediaCredential, setMediaCredential] = useState("");
-  const [textReadAuthorized, setTextReadAuthorized] = useState(false);
+  const [presenterSynchronized, setPresenterSynchronized] = useState(false);
   const [textReadEpoch, setTextReadEpoch] = useState(0);
   const [embedded, setEmbedded] = useState(false);
   const [audienceSyncRevision, setAudienceSyncRevision] = useState(0);
@@ -115,9 +116,9 @@ export default function PresenterPage() {
               setSnapshot(next);
             }
             synchronized = true;
-            setTextReadAuthorized(true);
+            setPresenterSynchronized(true);
           } else if (response.error) {
-            setTextReadAuthorized(false);
+            setPresenterSynchronized(false);
             setTextReadEpoch((current) => current + 1);
             setError(response.error.message);
             setErrorIsEnglish(true);
@@ -168,7 +169,7 @@ export default function PresenterPage() {
     socket.on("connect", () => {
       synchronized = false;
       setDistributionReveal(null);
-      setTextReadAuthorized(false);
+      setPresenterSynchronized(false);
       setAudienceSyncRevision((current) => current + 1);
       sync();
     });
@@ -200,7 +201,7 @@ export default function PresenterPage() {
     socket.on("disconnect", () => {
       synchronized = false;
       setDistributionReveal(null);
-      setTextReadAuthorized(false);
+      setPresenterSynchronized(false);
       setTextReadEpoch((current) => current + 1);
     });
     socket.connect();
@@ -222,6 +223,13 @@ export default function PresenterPage() {
     (snapshot?.phase === "leaderboard" || snapshot?.phase === "finished"),
   );
   const distribution = presenterResponseDistribution(snapshot);
+  const roomAudio = useRoomAudio(
+    !embedded &&
+      !error &&
+      presenterSynchronized &&
+      snapshot?.sessionId === sessionId &&
+      snapshot.phase === "lobby",
+  );
 
   return (
     <div
@@ -238,6 +246,7 @@ export default function PresenterPage() {
         <Brand inverted name={snapshot?.brandTheme?.organizationName} />
         <div className="button-row">
           <ExperiencePreferences
+            roomAudio={roomAudio}
             soundCues={Boolean(
               snapshot?.experienceTheme.soundEnabled &&
               snapshot.experienceTheme.soundCue !== "none",
@@ -444,7 +453,7 @@ export default function PresenterPage() {
                 roundId={snapshot.roundId}
                 version={snapshot.version}
                 phase={snapshot.phase}
-                credential={textReadAuthorized ? mediaCredential : ""}
+                credential={presenterSynchronized ? mediaCredential : ""}
                 freshness={textReadEpoch}
                 role="presenter"
               />
@@ -500,7 +509,7 @@ export default function PresenterPage() {
             roundId={snapshot.roundId}
             version={snapshot.version}
             phase={snapshot.phase}
-            credential={textReadAuthorized ? mediaCredential : ""}
+            credential={presenterSynchronized ? mediaCredential : ""}
             freshness={textReadEpoch}
             role="presenter"
             liveWordCloud

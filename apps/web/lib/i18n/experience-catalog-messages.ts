@@ -70,6 +70,10 @@ export const experienceCatalogEnglishMessages = {
   "live.experience.playSoundCue": "Play sound cue",
   "live.experience.silentPreset": "This preset has no sound cues.",
   "live.experience.soundPreviewUnavailable": "Sound playback is unavailable on this device.",
+  "live.experience.playRoomAudio": "Play room audio",
+  "live.experience.stopRoomAudio": "Stop room audio",
+  "live.experience.roomAudioHelp": "Plays on this display while people join.",
+  "live.experience.roomAudioUnavailable": "Room audio is unavailable on this device.",
   "live.experience.usingPublished": "Using the published look: {name}.",
   "live.experience.launchOverride": "This room uses a different look. Published look: {name}.",
   "live.experience.resetPublished": "Use published look",
@@ -154,6 +158,12 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.silentPreset": "Cet aspect ne comporte aucun signal sonore.",
     "live.experience.soundPreviewUnavailable":
       "La lecture audio est indisponible sur cet appareil.",
+    "live.experience.playRoomAudio": "Lancer la musique d’attente",
+    "live.experience.stopRoomAudio": "Arrêter la musique d’attente",
+    "live.experience.roomAudioHelp":
+      "La musique joue sur cet écran pendant que les participants rejoignent la séance.",
+    "live.experience.roomAudioUnavailable":
+      "La musique d’attente est indisponible sur cet appareil.",
     "live.experience.usingPublished": "Aspect publié utilisé : {name}.",
     "live.experience.launchOverride":
       "Cette salle utilise un autre aspect. Aspect publié : {name}.",
@@ -235,6 +245,12 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.silentPreset": "Dieses Design enthält keine Tonsignale.",
     "live.experience.soundPreviewUnavailable":
       "Auf diesem Gerät ist keine Tonwiedergabe verfügbar.",
+    "live.experience.playRoomAudio": "Wartemusik abspielen",
+    "live.experience.stopRoomAudio": "Wartemusik stoppen",
+    "live.experience.roomAudioHelp":
+      "Die Musik läuft auf diesem Bildschirm, während Personen beitreten.",
+    "live.experience.roomAudioUnavailable":
+      "Auf diesem Gerät kann keine Wartemusik abgespielt werden.",
     "live.experience.usingPublished": "Veröffentlichtes Design: {name}.",
     "live.experience.launchOverride":
       "Dieser Raum verwendet ein anderes Design. Veröffentlichtes Design: {name}.",
@@ -316,6 +332,12 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.silentPreset": "Este aspecto no incluye señales sonoras.",
     "live.experience.soundPreviewUnavailable":
       "La reproducción de sonido no está disponible en este dispositivo.",
+    "live.experience.playRoomAudio": "Reproducir música de espera",
+    "live.experience.stopRoomAudio": "Detener la música de espera",
+    "live.experience.roomAudioHelp":
+      "Se reproduce en esta pantalla mientras se unen los participantes.",
+    "live.experience.roomAudioUnavailable":
+      "La música de espera no está disponible en este dispositivo.",
     "live.experience.usingPublished": "Aspecto publicado: {name}.",
     "live.experience.launchOverride": "Esta sala usa otro aspecto. Aspecto publicado: {name}.",
     "live.experience.resetPublished": "Usar el aspecto publicado",
@@ -396,6 +418,12 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.silentPreset": "Questo aspetto non include segnali sonori.",
     "live.experience.soundPreviewUnavailable":
       "La riproduzione audio non è disponibile su questo dispositivo.",
+    "live.experience.playRoomAudio": "Riproduci musica di attesa",
+    "live.experience.stopRoomAudio": "Interrompi la musica di attesa",
+    "live.experience.roomAudioHelp":
+      "La musica viene riprodotta su questo schermo mentre i partecipanti si uniscono.",
+    "live.experience.roomAudioUnavailable":
+      "La musica di attesa non è disponibile su questo dispositivo.",
     "live.experience.usingPublished": "Aspetto pubblicato: {name}.",
     "live.experience.launchOverride":
       "Questa stanza usa un altro aspetto. Aspetto pubblicato: {name}.",
@@ -476,6 +504,11 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.silentPreset": "Este aspeto não inclui sinais sonoros.",
     "live.experience.soundPreviewUnavailable":
       "A reprodução de som não está disponível neste dispositivo.",
+    "live.experience.playRoomAudio": "Reproduzir música de espera",
+    "live.experience.stopRoomAudio": "Parar a música de espera",
+    "live.experience.roomAudioHelp": "A música toca neste ecrã enquanto os participantes entram.",
+    "live.experience.roomAudioUnavailable":
+      "A música de espera não está disponível neste dispositivo.",
     "live.experience.usingPublished": "Aspeto publicado: {name}.",
     "live.experience.launchOverride": "Esta sala usa outro aspeto. Aspeto publicado: {name}.",
     "live.experience.resetPublished": "Usar o aspeto publicado",
@@ -547,6 +580,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.playSoundCue": "効果音を再生",
     "live.experience.silentPreset": "この見た目では効果音は鳴りません。",
     "live.experience.soundPreviewUnavailable": "この端末では音声を再生できません。",
+    "live.experience.playRoomAudio": "待機中の音楽を再生",
+    "live.experience.stopRoomAudio": "待機中の音楽を停止",
+    "live.experience.roomAudioHelp": "参加者が集まる間、この画面で音楽を再生します。",
+    "live.experience.roomAudioUnavailable": "この端末では待機中の音楽を再生できません。",
     "live.experience.usingPublished": "公開済みの見た目を使用：{name}。",
     "live.experience.launchOverride": "このルームでは別の見た目を使用します。公開済み：{name}。",
     "live.experience.resetPublished": "公開済みの見た目を使う",
@@ -625,6 +662,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.playSoundCue": "효과음 재생",
     "live.experience.silentPreset": "이 디자인에는 효과음이 없습니다.",
     "live.experience.soundPreviewUnavailable": "이 기기에서는 소리를 재생할 수 없습니다.",
+    "live.experience.playRoomAudio": "대기 음악 재생",
+    "live.experience.stopRoomAudio": "대기 음악 정지",
+    "live.experience.roomAudioHelp": "참가자가 입장하는 동안 이 화면에서 음악이 재생됩니다.",
+    "live.experience.roomAudioUnavailable": "이 기기에서는 대기 음악을 재생할 수 없습니다.",
     "live.experience.usingPublished": "게시된 디자인 사용: {name}.",
     "live.experience.launchOverride": "이 룸은 다른 디자인을 사용합니다. 게시된 디자인: {name}.",
     "live.experience.resetPublished": "게시된 디자인 사용",
@@ -693,6 +734,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.playSoundCue": "播放提示音",
     "live.experience.silentPreset": "此设计没有提示音。",
     "live.experience.soundPreviewUnavailable": "此设备无法播放声音。",
+    "live.experience.playRoomAudio": "播放等候音乐",
+    "live.experience.stopRoomAudio": "停止等候音乐",
+    "live.experience.roomAudioHelp": "参与者加入期间，音乐会在此屏幕上播放。",
+    "live.experience.roomAudioUnavailable": "此设备无法播放等候音乐。",
     "live.experience.usingPublished": "使用已发布的设计：{name}。",
     "live.experience.launchOverride": "此房间使用其他设计。已发布的设计：{name}。",
     "live.experience.resetPublished": "使用已发布的设计",
@@ -759,6 +804,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.playSoundCue": "播放提示音",
     "live.experience.silentPreset": "此設計沒有提示音。",
     "live.experience.soundPreviewUnavailable": "此裝置無法播放聲音。",
+    "live.experience.playRoomAudio": "播放等候音樂",
+    "live.experience.stopRoomAudio": "停止等候音樂",
+    "live.experience.roomAudioHelp": "參與者加入期間，音樂會在此螢幕上播放。",
+    "live.experience.roomAudioUnavailable": "此裝置無法播放等候音樂。",
     "live.experience.usingPublished": "使用已發布的設計：{name}。",
     "live.experience.launchOverride": "此房間使用其他設計。已發布的設計：{name}。",
     "live.experience.resetPublished": "使用已發布的設計",

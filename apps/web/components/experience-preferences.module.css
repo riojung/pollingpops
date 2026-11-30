@@ -114,9 +114,47 @@
   margin: 0;
 }
 
-.panel input:focus-visible {
+.panel input:focus-visible,
+.roomAudio .roomAudioButton:focus-visible {
   outline: 2px solid var(--round-focus, var(--experience-primary, var(--ui-focus)));
   outline-offset: 3px;
+}
+
+.roomAudio {
+  border-block-start: 1px solid var(--round-border, var(--ui-border));
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+}
+
+.roomAudio .roomAudioButton {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--round-control-radius, 8px);
+  color: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  justify-self: start;
+  line-height: 1.25;
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+  text-align: center;
+  white-space: normal;
+}
+
+.roomAudio .roomAudioButton:hover {
+  background: var(--round-hover, var(--experience-surface-strong, var(--ui-surface-hover)));
+}
+
+.roomAudio p {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  margin: 0;
+  max-inline-size: 27ch;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 560px) {
@@ -136,7 +174,15 @@
   }
 
   .trigger:focus-visible,
-  .panel input:focus-visible {
+  .panel input:focus-visible,
+  .roomAudio .roomAudioButton:focus-visible {
     outline-color: Highlight;
+  }
+
+  .roomAudio .roomAudioButton,
+  .roomAudio .roomAudioButton:hover {
+    background: ButtonFace;
+    border-color: ButtonText;
+    color: ButtonText;
   }
 }

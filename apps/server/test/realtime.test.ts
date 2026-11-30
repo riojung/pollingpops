@@ -540,107 +540,111 @@ describe("realtime authorization", () => {
     expect(sockets[0]?.rooms.has(`session:${sessionId}`)).toBe(false);
   });
 
-  it("disconnects a connected staff socket as soon as its credential is revoked", async () => {
-    const sessionId = crypto.randomUUID();
-    const credentialId = crypto.randomUUID();
-    let auxiliaryListener: ((event: SessionAuxiliaryEvent) => Promise<void> | void) | undefined;
-    const snapshot = {
-      mode: "live" as const,
-      stateSchemaVersion: 3,
-      sessionId,
-      code: "1234567",
-      version: 0,
-      seq: 0,
-      phase: "lobby" as const,
-      roundId: null,
-      roundKind: "main" as const,
-      sourceRoundId: null,
-      questionIndex: null,
-      questionPosition: null,
-      questionCount: 1,
-      question: null,
-      deadline: null,
-      participants: [],
-      answerCount: 0,
-      lobbyLocked: false,
-      settings: {
-        audienceLimit: 20,
-        scoringMode: "accuracy" as const,
-        resultVisibility: "private" as const,
-        allowLateJoin: true,
-        nicknamePolicy: "custom" as const,
-      },
-      brandTheme: null,
-      pausedRemainingMs: null,
-      intervention: null,
-    };
-    const sessions = {
-      subscribe: vi.fn(() => vi.fn()),
-      subscribeAuxiliary: vi.fn(
-        (listener: (event: SessionAuxiliaryEvent) => Promise<void> | void) => {
-          auxiliaryListener = listener;
-          return vi.fn();
+  it.each(["revoked", "expired"])(
+    "disconnects an idle Round Presenter when its credential is %s",
+    async (credentialState) => {
+      const sessionId = crypto.randomUUID();
+      const credentialId = crypto.randomUUID();
+      let auxiliaryListener: ((event: SessionAuxiliaryEvent) => Promise<void> | void) | undefined;
+      const snapshot = {
+        mode: "live" as const,
+        stateSchemaVersion: 3,
+        sessionId,
+        code: "1234567",
+        version: 0,
+        seq: 0,
+        phase: "lobby" as const,
+        roundId: null,
+        roundKind: "main" as const,
+        sourceRoundId: null,
+        questionIndex: null,
+        questionPosition: null,
+        questionCount: 1,
+        question: null,
+        deadline: null,
+        participants: [],
+        answerCount: 0,
+        lobbyLocked: false,
+        settings: {
+          audienceLimit: 20,
+          scoringMode: "accuracy" as const,
+          resultVisibility: "private" as const,
+          allowLateJoin: true,
+          nicknamePolicy: "custom" as const,
         },
-      ),
-      sync: vi.fn().mockResolvedValue({ snapshot, replay: [], replayComplete: true }),
-      realtimeStaffIdentity: vi.fn().mockResolvedValue({
-        credentialId,
-        expiresAtMs: Date.now() + 60_000,
-        tokenHash: "staff-token-hash",
-      }),
-    } as unknown as SessionService;
-    httpServer = createServer();
-    await new Promise<void>((resolve) => httpServer!.listen(0, "127.0.0.1", resolve));
-    const address = httpServer.address();
-    if (!address || typeof address === "string") throw new Error("Test server did not bind a port");
-    const origin = `http://127.0.0.1:${address.port}`;
-    realtime = await attachRealtime(
-      httpServer,
-      sessions,
-      ConfigSchema.parse({
-        NODE_ENV: "test",
-        ALLOW_IN_MEMORY: "true",
-        WEB_ORIGIN: origin,
-        PUBLIC_API_URL: origin,
-        LOG_LEVEL: "silent",
-      }),
-      new MetricsService(),
-    );
-    client = createClient(origin, {
-      transports: ["websocket"],
-      reconnection: false,
-      extraHeaders: { origin },
-    });
-    await new Promise<void>((resolve, reject) => {
-      client!.once("connect", resolve);
-      client!.once("connect_error", reject);
-    });
-    const synchronized = await new Promise<unknown>((resolve) => {
-      client!.emit(
-        "sync.request",
-        {
-          sessionId,
-          role: "presenter",
-          hostToken: "presenter-token-long-enough",
-          lastSeq: 0,
-        },
-        resolve,
+        brandTheme: null,
+        pausedRemainingMs: null,
+        intervention: null,
+      };
+      const sessions = {
+        subscribe: vi.fn(() => vi.fn()),
+        subscribeAuxiliary: vi.fn(
+          (listener: (event: SessionAuxiliaryEvent) => Promise<void> | void) => {
+            auxiliaryListener = listener;
+            return vi.fn();
+          },
+        ),
+        sync: vi.fn().mockResolvedValue({ snapshot, replay: [], replayComplete: true }),
+        realtimeStaffIdentity: vi.fn(async () => ({
+          credentialId,
+          credentialRole: "presenter",
+          expiresAtMs: Date.now() + (credentialState === "expired" ? 250 : 60_000),
+          tokenHash: "staff-token-hash",
+        })),
+      } as unknown as SessionService;
+      httpServer = createServer();
+      await new Promise<void>((resolve) => httpServer!.listen(0, "127.0.0.1", resolve));
+      const address = httpServer.address();
+      if (!address || typeof address === "string")
+        throw new Error("Test server did not bind a port");
+      const origin = `http://127.0.0.1:${address.port}`;
+      realtime = await attachRealtime(
+        httpServer,
+        sessions,
+        ConfigSchema.parse({
+          NODE_ENV: "test",
+          ALLOW_IN_MEMORY: "true",
+          WEB_ORIGIN: origin,
+          PUBLIC_API_URL: origin,
+          LOG_LEVEL: "silent",
+        }),
+        new MetricsService(),
       );
-    });
-    expect(synchronized).toMatchObject({ data: { snapshot: { sessionId } } });
-    const disconnected = new Promise<void>((resolve) =>
-      client!.once("disconnect", () => resolve()),
-    );
+      client = createClient(origin, {
+        transports: ["websocket"],
+        reconnection: false,
+        extraHeaders: { origin },
+      });
+      await new Promise<void>((resolve, reject) => {
+        client!.once("connect", resolve);
+        client!.once("connect_error", reject);
+      });
+      const disconnected = new Promise<string>((resolve) => client!.once("disconnect", resolve));
+      const synchronized = await new Promise<unknown>((resolve) => {
+        client!.emit(
+          "sync.request",
+          {
+            sessionId,
+            role: "presenter",
+            hostToken: "presenter-token-long-enough",
+            lastSeq: 0,
+          },
+          resolve,
+        );
+      });
+      expect(synchronized).toMatchObject({ data: { snapshot: { sessionId } } });
 
-    await auxiliaryListener?.({
-      sessionId,
-      type: "session.staff.revoked",
-      payload: { credentialId },
-    });
-    await disconnected;
-
-    expect(client.connected).toBe(false);
-  });
+      if (credentialState === "revoked") {
+        await auxiliaryListener?.({
+          sessionId,
+          type: "session.staff.revoked",
+          payload: { credentialId },
+        });
+      }
+      expect(await disconnected).toBe("io server disconnect");
+      expect(client.connected).toBe(false);
+    },
+  );
 
   it("revalidates staff credentials before sending private audience events", async () => {
     const sessionId = crypto.randomUUID();

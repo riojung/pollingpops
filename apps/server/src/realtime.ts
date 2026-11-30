@@ -449,6 +449,15 @@ export async function attachRealtime(
   io.on("connection", (socket) => {
     metrics.socketConnected();
     const rateLimits: Record<string, { startedAt: number; count: number }> = {};
+    let presenterExpiry: NodeJS.Timeout | undefined;
+    const setRoundRole = (role: RealtimeRole, expiresAtMs?: number | null) => {
+      clearTimeout(presenterExpiry);
+      presenterExpiry = undefined;
+      socket.data.role = role;
+      if (role !== "presenter" || expiresAtMs == null || !socket.connected) return;
+      presenterExpiry = setTimeout(() => socket.disconnect(true), expiresAtMs - Date.now());
+      presenterExpiry.unref();
+    };
 
     socket.on("session.join", async (raw, acknowledge) => {
       if (typeof acknowledge !== "function") return;
@@ -459,7 +468,7 @@ export async function attachRealtime(
       try {
         const input = JoinRequestSchema.parse(raw);
         const joined = await sessions.join(input);
-        socket.data.role = "participant";
+        setRoundRole("participant");
         socket.data.participantId = joined.participantId;
         socket.data.participantToken = joined.participantToken;
         socket.data.roundClientCapabilities = input.clientCapabilities;
@@ -499,7 +508,7 @@ export async function attachRealtime(
           input.hostToken,
           "host",
         );
-        socket.data.role = "host";
+        setRoundRole("host");
         socket.data.roundClientCapabilities = input.clientCapabilities;
         socket.data.participantId = undefined;
         socket.data.participantToken = undefined;
@@ -527,7 +536,7 @@ export async function attachRealtime(
           input.role !== "participant" && input.hostToken
             ? await sessions.realtimeStaffIdentity(input.sessionId, input.hostToken, input.role)
             : null;
-        socket.data.role = input.role;
+        setRoundRole(input.role, staff?.expiresAtMs);
         socket.data.roundClientCapabilities = input.clientCapabilities;
         socket.data.participantToken = input.participantToken;
         socket.data.participantId = synchronized.snapshot.myParticipantId ?? undefined;
@@ -565,6 +574,7 @@ export async function attachRealtime(
     });
 
     socket.on("disconnect", () => {
+      clearTimeout(presenterExpiry);
       metrics.socketDisconnected();
       const participantToken = socket.data.participantToken as string | undefined;
       if (participantToken && !closing) {

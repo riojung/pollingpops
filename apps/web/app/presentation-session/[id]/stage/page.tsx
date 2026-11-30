@@ -44,6 +44,7 @@ import {
   animatePresentationSlideEntrance,
 } from "../../../../lib/presentation-stage-effects";
 import { playPresentationCue } from "../../../../lib/sound";
+import { useRoomAudio } from "../../../../lib/use-room-audio";
 import display from "../../../../components/presentation-live/stage-display.module.css";
 import styles from "../../../../components/presentation-live/audience-workspace.module.css";
 
@@ -52,6 +53,8 @@ const storage = {
   setItem: (key: string, value: string) => window.sessionStorage.setItem(key, value),
   removeItem: (key: string) => window.sessionStorage.removeItem(key),
 };
+const stagePollIntervalMs = 2_000;
+const roomAudioSnapshotMaxAgeMs = 10_000;
 
 function StageMedia({
   sessionId,
@@ -130,6 +133,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
   });
   const [unavailable, setUnavailable] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [roomAudioRevalidated, setRoomAudioRevalidated] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const receivedAt = useRef(Date.now());
   const [fullScreenSupported, setFullScreenSupported] = useState(false);
@@ -152,12 +156,22 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
   const fullScreenRequest = useRef(0);
   const fullScreenBusy = useRef(false);
   const reducedMotion = useExperienceMotionReduced();
+  const roomAudio = useRoomAudio(
+    !!token &&
+      !unavailable &&
+      !reconnecting &&
+      roomAudioRevalidated &&
+      snapshot?.status === "active" &&
+      snapshot.phase === "lobby" &&
+      now - receivedAt.current < roomAudioSnapshotMaxAgeMs,
+  );
 
   useEffect(() => {
     setSnapshot(null);
     latest.current = null;
     setUnavailable(false);
     setReconnecting(false);
+    setRoomAudioRevalidated(false);
     if (!capturedPass.current.captured) {
       capturedPass.current = {
         captured: true,
@@ -177,8 +191,13 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     }
     let disposed = false;
     let recovering = false;
+    let connectionGeneration = 0;
     let timer: number | undefined;
     const abort = new AbortController();
+    function markRoomAudioStale() {
+      connectionGeneration++;
+      setRoomAudioRevalidated(false);
+    }
     const invalidate = () => {
       rejectPresentationStagePass(storage, id, pass);
       capturedPass.current.pass = null;
@@ -188,7 +207,8 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       setUnavailable(true);
     };
     const poll = async () => {
-      let delay = 2_000;
+      let delay = stagePollIntervalMs;
+      const generation = connectionGeneration;
       try {
         const response = await apiFetch<{ snapshot: unknown }>(
           `/v1/presentation-sessions/${id}/stage?slideTransition=1&singleChoicePollResults=1`,
@@ -219,12 +239,16 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
           latest.current = incoming;
           receivedAt.current = Date.now();
           setSnapshot(incoming);
+          if (generation === connectionGeneration && window.navigator.onLine !== false) {
+            setRoomAudioRevalidated(true);
+          }
           if (cue) playPresentationCue(cue);
         }
         recovering = false;
         setReconnecting(false);
       } catch (caught) {
         if (disposed) return;
+        setRoomAudioRevalidated(false);
         if (caught instanceof ApiClientError && [401, 403, 404, 410].includes(caught.status)) {
           invalidate();
           return;
@@ -236,10 +260,14 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       }
       if (!disposed) timer = window.setTimeout(() => void poll(), delay);
     };
+    window.addEventListener("offline", markRoomAudioStale);
+    window.addEventListener("online", markRoomAudioStale);
     void poll();
     return () => {
       disposed = true;
       abort.abort();
+      window.removeEventListener("offline", markRoomAudioStale);
+      window.removeEventListener("online", markRoomAudioStale);
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [id]);
@@ -430,7 +458,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
         </div>
         {focusView && snapshot ? (
           <div className={display.focusPreferences}>
-            <ExperiencePreferences soundCues appearance="surface" />
+            <ExperiencePreferences soundCues appearance="surface" roomAudio={roomAudio} />
           </div>
         ) : null}
         <p>{screen.focusHelp}</p>
@@ -454,7 +482,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
           </p>
           <div className={styles.theaterMeta}>
             {!focusView && snapshot ? (
-              <ExperiencePreferences soundCues appearance="surface" />
+              <ExperiencePreferences soundCues appearance="surface" roomAudio={roomAudio} />
             ) : null}
             {snapshot ? (
               <>

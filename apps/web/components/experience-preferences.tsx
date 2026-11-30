@@ -1,8 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { EXPERIENCE_PREFERENCES_KEY } from "../lib/experience-motion";
 import { getSoundCuesStatus, subscribeSoundCues, unlockSoundCues } from "../lib/sound";
+import type { RoomAudioControls } from "../lib/use-room-audio";
 import { useLocale } from "./locale-provider";
 import styles from "./experience-preferences.module.css";
 
@@ -28,10 +36,53 @@ function SoundCueActivation({ onActivate }: { onActivate: (button: HTMLButtonEle
   );
 }
 
+function RoomAudioPreference({
+  controls,
+  trigger,
+}: {
+  controls: RoomAudioControls;
+  trigger: RefObject<HTMLElement | null>;
+}) {
+  const { t } = useLocale();
+  const audioRef = useCallback(
+    (audio: HTMLDivElement | null) => {
+      if (!audio) return;
+      return () => {
+        // A room phase change can remove the focused Stop button.
+        if (audio.contains(audio.ownerDocument.activeElement)) {
+          trigger.current?.focus({ preventScroll: true });
+        }
+      };
+    },
+    [trigger],
+  );
+
+  return (
+    <div className={styles.roomAudio} ref={audioRef}>
+      <button className={styles.roomAudioButton} type="button" onClick={controls.toggle}>
+        {t(
+          controls.status === "playing" || controls.status === "starting"
+            ? "live.experience.stopRoomAudio"
+            : "live.experience.playRoomAudio",
+        )}
+      </button>
+      <p>{t("live.experience.roomAudioHelp")}</p>
+      <p className={controls.status === "unavailable" ? undefined : "sr-only"} role="status">
+        {controls.status === "unavailable" ? t("live.experience.roomAudioUnavailable") : ""}
+      </p>
+    </div>
+  );
+}
+
 export function ExperiencePreferences({
   soundCues,
   appearance = "round",
-}: { soundCues?: boolean; appearance?: "round" | "surface" } = {}) {
+  roomAudio,
+}: {
+  soundCues?: boolean;
+  appearance?: "round" | "surface";
+  roomAudio?: RoomAudioControls;
+} = {}) {
   const { t } = useLocale();
   const [preferences, setPreferences] = useState(defaults);
   const [ready, setReady] = useState(false);
@@ -161,6 +212,7 @@ export function ExperiencePreferences({
               <span>{t("live.preferences.muteSound")}</span>
             </label>
           ) : null}
+          {roomAudio ? <RoomAudioPreference controls={roomAudio} trigger={trigger} /> : null}
         </div>
       </details>
     </>

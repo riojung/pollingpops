@@ -127,6 +127,8 @@ live results. Multiple-selection questions continue to use bars with percentages
 
 ## Chart choices for single-choice Presentation polls
 
+Merged in [PR #356](https://github.com/riojung/pollingpops/pull/356).
+
 On the shared stage, reveal a poll that allows one choice per person. Once at least five distinct
 participants have a saved response, **Chart view** offers **Bars**, **Donut**, and **Table only**.
 Each layout keeps the exact counts and response shares in a labeled table, including options that
@@ -137,6 +139,19 @@ open stage and carries over to later eligible polls in the same session.
 The stage requests an aggregate for its current revealed poll using its existing access pass. Older
 clients keep their prior snapshot shape. Multiple-selection polls and rankings continue to use their
 own result bars. Scored questions and participant feedback keep their existing behavior.
+
+## Optional lobby room audio
+
+On the Round projector or shared Presentation stage, open **Display & sound** while people are
+joining and select **Play room audio**. The display plays a quiet original loop. Select **Stop room
+audio** at any time while the lobby is open. The Presentation stage keeps the same playback control
+in Slide-only view and full screen.
+
+Playback starts off on every display and after reload. It stops when the session leaves the lobby,
+the display disconnects or loses access, or its tab is hidden or closed. After a network outage, the
+Presentation stage checks that the lobby is still active before offering **Play room audio** again.
+The loop plays only through the shared display's speakers. Sound cue mute settings remain available
+as their own control.
 
 ## Live Recovery Loop reveal
 
@@ -153,11 +168,11 @@ work and the Wooclap preflight.
 
 ## Follow-up increments
 
-| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                     |
-| ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                            |
-| 2     | Add response-specific chart choices | Single-choice Round chart choices and exact-value tables are merged. Shared stage chart choices for disclosed single-choice Presentation polls are implemented on the feature branch. Multiple-selection and ranking retain their existing chart scales.                                       |
-| 3     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
+| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                                               |
+| ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                                                                      |
+| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                                                                  |
+| 3     | Expand playful moments              | Optional original lobby audio is implemented on the feature branch. Rehearse it in educational and team-building rooms. Team recognition and additional transitions are pending. Public standings and device audio require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the
 visual moment to discuss a misconception, run a targeted recheck, and see the paired evidence

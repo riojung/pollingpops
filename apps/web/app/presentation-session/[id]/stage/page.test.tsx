@@ -225,6 +225,9 @@ function displayHarness({
   vi.stubGlobal("window", {
     location: { href: "https://example.test/presentation-session/session/stage" },
     history: { state: null, replaceState: vi.fn() },
+    navigator: { onLine: true },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
     sessionStorage: { getItem: () => (snapshot ? "stage-pass" : null) },
     setInterval: vi.fn(() => 1),
     clearInterval: vi.fn(),

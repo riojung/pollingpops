@@ -1,12 +1,16 @@
 "use client";
 
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ExperienceThemeSnapshot } from "@openround/contracts";
-import { useExperienceHighContrast, useExperienceMotionReduced } from "../lib/experience-motion";
+import {
+  getExperienceMotionReduced,
+  useExperienceHighContrast,
+  useExperienceMotionReduced,
+} from "../lib/experience-motion";
 import { playPresenterCueSample } from "../lib/sound";
 import { experienceColorScheme, experienceThemeStyle } from "../lib/theme";
 import { useLocale } from "./locale-provider";
-import { ResponseDistributionView } from "./response-distribution";
+import { ResponseDistributionView, type RoundResultChartView } from "./response-distribution";
 import styles from "./round-projector-rehearsal.module.css";
 import liveTheme from "./round-live-theme.module.css";
 
@@ -24,6 +28,8 @@ export function RoundProjectorRehearsal({ theme }: { theme: ExperienceThemeSnaps
   const selectId = useId();
   const [cue, setCue] = useState<SampleCue>("reveal");
   const [revealCount, setRevealCount] = useState(0);
+  const [animateReveal, setAnimateReveal] = useState(false);
+  const [responseChart, setResponseChart] = useState<RoundResultChartView>("bars");
   const [soundUnavailable, setSoundUnavailable] = useState(false);
   const sample = useRef<HTMLElement>(null);
   const soundRequest = useRef<AbortController | null>(null);
@@ -44,6 +50,16 @@ export function RoundProjectorRehearsal({ theme }: { theme: ExperienceThemeSnaps
     }
   }, [revealCount]);
 
+  useEffect(() => {
+    if (!animateReveal) return;
+    if (reducedMotion) {
+      setAnimateReveal(false);
+      return;
+    }
+    const timeout = window.setTimeout(() => setAnimateReveal(false), 600);
+    return () => window.clearTimeout(timeout);
+  }, [animateReveal, revealCount, reducedMotion]);
+
   async function auditionCue() {
     soundRequest.current?.abort();
     const request = new AbortController();
@@ -57,7 +73,10 @@ export function RoundProjectorRehearsal({ theme }: { theme: ExperienceThemeSnaps
     <details
       className={styles.rehearsal}
       onToggle={(event) => {
-        if (!event.currentTarget.open) soundRequest.current?.abort();
+        if (!event.currentTarget.open) {
+          soundRequest.current?.abort();
+          setAnimateReveal(false);
+        }
       }}
     >
       <summary>{t("live.experience.rehearseProjector")}</summary>
@@ -65,7 +84,12 @@ export function RoundProjectorRehearsal({ theme }: { theme: ExperienceThemeSnaps
       <div className={styles.controls}>
         <button
           className="button-quiet small-button"
-          onClick={() => setRevealCount((count) => count + 1)}
+          onClick={() => {
+            setAnimateReveal(
+              responseChart === "bars" && theme.motion !== "calm" && !getExperienceMotionReduced(),
+            );
+            setRevealCount((count) => count + 1);
+          }}
           type="button"
         >
           {t("live.experience.previewReveal")}
@@ -120,7 +144,14 @@ export function RoundProjectorRehearsal({ theme }: { theme: ExperienceThemeSnaps
         >
           <h3>{t("live.experience.sampleResults")}</h3>
           <ResponseDistributionView
-            animate={theme.motion !== "calm" && !reducedMotion}
+            animate={animateReveal && !reducedMotion}
+            chart={{
+              view: responseChart,
+              onChange: (view) => {
+                setAnimateReveal(false);
+                setResponseChart(view);
+              },
+            }}
             distribution={{
               kind: "choice",
               respondents: 5,

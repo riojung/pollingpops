@@ -163,6 +163,15 @@ const messages = {
   "live.avatar.turtle": "Tortue",
   "live.avatar.whale": "Baleine",
   "live.distribution.ariaLabel": "Distribution des réponses après verrouillage",
+  "live.distribution.chart.bars": "Barres",
+  "live.distribution.chart.donut": "Anneau",
+  "live.distribution.chart.table": "Tableau uniquement",
+  "live.distribution.chartLocalHelp": "S’applique à cet affichage.",
+  "live.distribution.chartView": "Type de graphique",
+  "live.distribution.choiceColumn": "Choix",
+  "live.distribution.responsesColumn": "Réponses",
+  "live.distribution.responseShareColumn": "Part des réponses",
+  "live.distribution.resultTable": "Nombre et part des réponses",
   "live.distribution.multipleChoiceNote":
     "· pourcentages sont en pourcentage des répondants et peuvent totaliser plus de 100 %",
   "live.distribution.numericSummary":

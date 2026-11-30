@@ -90,6 +90,8 @@ draft and requires no published version or live session.
 
 ## Saved Presentation stage transitions
 
+Merged in [PR #354](https://github.com/riojung/pollingpops/pull/354).
+
 In the editor, open **Presentation designs** and choose **Stage transition**. The choice applies
 to the whole Presentation and saves with the draft. **Preview → Rehearse stage** uses the draft
 choice. Publishing makes that choice available to future live sessions. Each session uses the
@@ -105,6 +107,21 @@ behavior. Older stage clients receive their original snapshot shape. Current sta
 the original choice from the immutable publication if an older server rewrites the session snapshot.
 An authoring release from before this change can discard the saved choice if used to edit a
 Presentation after rollback.
+
+## Chart choices for single-choice Round results
+
+When the live aggregate is available in the Round Host or Presenter view, **Chart view** offers
+**Bars**, **Donut**, and **Table only** for a complete single-choice distribution. Every view
+includes a labeled table with the count and share for each option, including choices with zero
+responses. Donut segments use counts from the complete total, so rounded percentages in the table
+do not change the geometry. In forced colors, Bars and Donut use the system palette, and patterns
+match the donut segments to the choices in the table.
+
+The chart selection applies to the open display and carries over to its next eligible question.
+The embedded Presenter uses Bars with the same table. **Rehearse projector** also offers all three
+views with sample data. In rehearsal, **Preview result reveal** triggers the bar animation when
+motion preferences allow it. Existing release rules and the five-response minimum still apply to
+live results. Multiple-selection questions continue to use bars with percentages based on respondents.
 
 ## Live Recovery Loop reveal
 
@@ -123,8 +140,8 @@ work and the Wooclap preflight.
 
 | Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                     |
 | ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round and Presentation rehearsals are merged. Deck-wide Presentation stage transition authoring is implemented on the feature branch.                                                                                                                                                          |
-| 2     | Add response-specific chart choices | Qualify part-to-whole charts only for data with a valid whole. Start with compatible single-choice questions and retain respondent-based bars for multiple selection. Keep exact values and a table available.                                                                                 |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                            |
+| 2     | Add response-specific chart choices | Single-choice Round chart choices and exact-value tables are implemented on the feature branch. Retain respondent-based bars for multiple selection. Presentation chart choices require an eligible disclosed single-choice aggregate.                                                         |
 | 3     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the

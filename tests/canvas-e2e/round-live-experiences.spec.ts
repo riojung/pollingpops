@@ -231,12 +231,18 @@ for (const suffix of ["", " @mobile"]) {
       primary: await bar.evaluate((node) => getComputedStyle(node).backgroundColor),
     };
     await expect(chart).toContainText("5 respondents");
-    await expect(chart.getByRole("listitem")).toHaveText([
-      /A new idea\s*3 · 60%/,
-      /A different perspective\s*2 · 40%/,
+    const table = chart.getByRole("table", { name: "Response counts and shares" });
+    await expect(table.getByRole("rowheader")).toHaveText([
+      "A new idea",
+      "A different perspective",
     ]);
+    await expect(table.getByRole("cell")).toHaveText(["3", "60%", "2", "40%"]);
     await expect(chart).not.toHaveAttribute("data-revealing", "true");
     await expect(bar).toHaveCSS("animation-name", "none");
+    await chart.getByRole("combobox", { name: "Chart view" }).selectOption("donut");
+    await expect(chart.locator('[data-result-chart="donut"]')).toBeVisible();
+    await expect(table.getByRole("cell")).toHaveText(["3", "60%", "2", "40%"]);
+    await accessible(host);
 
     await host.getByRole("radio", { name: "Blueprint", exact: true }).check();
     await openProjectorRehearsal(host);
@@ -247,9 +253,16 @@ for (const suffix of ["", " @mobile"]) {
     await expect(chart).toHaveAttribute("data-revealing", "true");
     await expect(bar).toHaveCSS("animation-name", /response-fill/);
     await expect(bar).toHaveCSS("animation-duration", "0.36s");
+    const view = chart.getByRole("combobox", { name: "Chart view" });
+    await view.selectOption("donut");
+    await expect(chart.locator('[data-result-chart="donut"]')).toBeVisible();
+    await view.selectOption("bars");
+    await expect(chart).not.toHaveAttribute("data-revealing", "true");
+    await expect(bar).toHaveCSS("animation-name", "none");
     await reveal.press("Enter");
     await expect(reveal).toBeFocused();
-    await expect(chart.getByRole("listitem")).toHaveCount(2);
+    await expect(bar).toHaveCSS("animation-name", /response-fill/);
+    await expect(table.getByRole("rowheader")).toHaveCount(2);
 
     await host.getByRole("radio", { name: "Spark", exact: true }).check();
     await openProjectorRehearsal(host);

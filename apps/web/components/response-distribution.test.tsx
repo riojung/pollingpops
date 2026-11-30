@@ -7,6 +7,18 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/host/test-session",
 }));
 
+const completeChoices = {
+  kind: "choice",
+  respondents: 7,
+  totalSelections: 7,
+  percentBasis: "responses",
+  buckets: [
+    { value: "a", label: "Discussion", count: 5, percent: 71.43 },
+    { value: "b", label: "Practice", count: 2, percent: 28.57 },
+    { value: "c", label: "Examples", count: 0, percent: 0 },
+  ],
+} as const;
+
 describe("ResponseDistributionView", () => {
   it("shows ranking weights and respondent counts in an accessible table, including unranked options", () => {
     const markup = renderToStaticMarkup(
@@ -57,6 +69,7 @@ describe("ResponseDistributionView", () => {
     const markup = renderToStaticMarkup(
       withEnglishLocale(
         <ResponseDistributionView
+          chart={{ view: "donut", onChange: vi.fn() }}
           distribution={{
             kind: "choice",
             respondents: 5,
@@ -69,6 +82,8 @@ describe("ResponseDistributionView", () => {
     );
     expect(markup).toContain("percent of respondents");
     expect(markup).toContain('<span lang="">Option A</span>');
+    expect(markup).not.toContain("Chart view");
+    expect(markup).not.toContain('data-result-chart="donut"');
   });
 
   it("keeps numeric evidence aggregate-only", () => {
@@ -111,5 +126,56 @@ describe("ResponseDistributionView", () => {
     expect(markup).toContain('style="width:71.43%"');
     expect(markup).toContain("5 · 71.43%");
     expect(markup).toContain("0 · 0%");
+  });
+
+  it.each(["bars", "donut", "table"] as const)(
+    "keeps exact values in the table with %s",
+    (view) => {
+      const markup = renderToStaticMarkup(
+        withEnglishLocale(
+          <ResponseDistributionView
+            chart={{ view, onChange: vi.fn() }}
+            distribution={{ ...completeChoices, buckets: [...completeChoices.buckets] }}
+            variant="presenter"
+          />,
+        ),
+      );
+      expect(markup).toContain("Chart view");
+      expect(markup).toContain("Response counts and shares");
+      expect(markup).toContain('<th scope="col">Responses</th>');
+      expect(markup).toContain('<th scope="col">Share of responses</th>');
+      expect(markup).toContain("Discussion");
+      expect(markup).toContain("71.43%");
+      expect(markup).toContain("Examples");
+      expect(markup).toContain("0%");
+      if (view === "donut") expect(markup).toContain('data-result-chart="donut"');
+      else expect(markup).not.toContain('data-result-chart="donut"');
+    },
+  );
+
+  it.each([
+    { buckets: completeChoices.buckets.slice(1) },
+    { totalSelections: 8 },
+    {
+      buckets: [
+        { ...completeChoices.buckets[0], percent: 70 },
+        ...completeChoices.buckets.slice(1),
+      ],
+    },
+    {
+      buckets: [{ ...completeChoices.buckets[0], value: "b" }, ...completeChoices.buckets.slice(1)],
+    },
+  ])("keeps incomplete or inconsistent distributions in bars %#", (variation) => {
+    const markup = renderToStaticMarkup(
+      withEnglishLocale(
+        <ResponseDistributionView
+          chart={{ view: "donut", onChange: vi.fn() }}
+          distribution={{ ...completeChoices, buckets: [...completeChoices.buckets], ...variation }}
+        />,
+      ),
+    );
+    expect(markup).toContain("distribution-track");
+    expect(markup).not.toContain("Chart view");
+    expect(markup).not.toContain('data-result-chart="donut"');
   });
 });

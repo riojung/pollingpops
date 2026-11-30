@@ -18,7 +18,10 @@ import { useLocale } from "../../../components/locale-provider";
 import { ParticipantIdentity } from "../../../components/participant-avatar";
 import { QuestionMedia } from "../../../components/question-media";
 import { RecoveryPackLiveCardView } from "../../../components/recovery-pack-live-card";
-import { ResponseDistributionView } from "../../../components/response-distribution";
+import {
+  ResponseDistributionView,
+  type RoundResultChartView,
+} from "../../../components/response-distribution";
 import { TextLiveResults } from "../../../components/text-live-results";
 import {
   getExperienceMotionReduced,
@@ -50,6 +53,7 @@ export default function PresenterPage() {
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const snapshotRef = useRef<SessionSnapshot | null>(null);
   const [distributionReveal, setDistributionReveal] = useState<string | null>(null);
+  const [responseChart, setResponseChart] = useState<RoundResultChartView>("bars");
   const reducedMotion = useExperienceMotionReduced();
   const [error, setError] = useState("");
   const [errorIsEnglish, setErrorIsEnglish] = useState(false);
@@ -455,6 +459,9 @@ export default function PresenterPage() {
                   distributionReveal !== null &&
                   distributionReveal === snapshot.roundId &&
                   (snapshot.phase === "question_locked" || snapshot.phase === "question_reveal")
+                }
+                chart={
+                  embedded ? { view: "bars" } : { view: responseChart, onChange: setResponseChart }
                 }
                 distribution={distribution}
                 variant="presenter"

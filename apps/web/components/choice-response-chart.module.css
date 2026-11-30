@@ -1,0 +1,205 @@
+.layout {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: clamp(1rem, 3vw, 2rem);
+  justify-content: center;
+  margin-block-start: 0.75rem;
+}
+
+.results {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+
+.table {
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  inline-size: 100%;
+  table-layout: fixed;
+}
+
+.presenter .table {
+  font-size: clamp(1rem, 1.65vw, 1.4rem);
+}
+
+.table th,
+.table td {
+  border-block-end: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  padding: 0.55em 0.45em;
+  text-align: end;
+  vertical-align: middle;
+}
+
+.table th:first-child {
+  padding-inline-start: 0;
+  text-align: start;
+}
+
+.table thead th:first-child {
+  inline-size: 44%;
+}
+
+.table tr > :last-child {
+  padding-inline-end: 0;
+}
+
+.table thead {
+  font-size: 0.85em;
+}
+
+.table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.track {
+  margin-block-start: 0.35rem;
+}
+
+.donut {
+  aspect-ratio: 1;
+  background: #fff;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  flex: none;
+  inline-size: clamp(8rem, 25%, 14rem);
+  max-inline-size: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+.donut::after {
+  background: var(--experience-surface, var(--ui-surface, #fff));
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  content: "";
+  inset: 27%;
+  position: absolute;
+}
+
+.arc,
+.swatch {
+  --pattern-ink: rgb(255 255 255 / 58%);
+  background-color: var(--chart-mark-fill, var(--chart-choice-fill));
+  background-image: var(--chart-choice-pattern, none);
+}
+
+.arc {
+  /* Keep separators proportional for very small shares. */
+  --arc-gap: min(0.22%, calc((var(--arc-end) - var(--arc-start)) / 8));
+  --arc-inner-start: calc(var(--arc-start) + var(--arc-gap));
+  --arc-inner-end: calc(var(--arc-end) - var(--arc-gap));
+  inset: 0;
+  mask-image: conic-gradient(
+    transparent var(--arc-inner-start),
+    #000 var(--arc-inner-start) var(--arc-inner-end),
+    transparent var(--arc-inner-end)
+  );
+  position: absolute;
+}
+
+.arc:only-child {
+  --arc-gap: 0%;
+}
+
+.swatch {
+  block-size: 0.9em;
+  border: 1px solid currentColor;
+  border-radius: 0.16em;
+  display: inline-block;
+  inline-size: 0.9em;
+  margin-inline-end: 0.45em;
+  vertical-align: -0.05em;
+}
+
+.layout [data-choice-index="1"] {
+  --chart-choice-fill: var(--choice-1, #ac2855);
+}
+
+.layout [data-choice-index="2"] {
+  --chart-choice-fill: var(--choice-2, #146552);
+  --chart-choice-pattern: repeating-linear-gradient(
+    45deg,
+    var(--pattern-ink) 0 1px,
+    transparent 1px 4px
+  );
+}
+
+.layout [data-choice-index="3"] {
+  --chart-choice-fill: var(--choice-3, #695018);
+  --chart-choice-pattern: repeating-linear-gradient(
+    -45deg,
+    var(--pattern-ink) 0 1px,
+    transparent 1px 4px
+  );
+}
+
+.layout [data-choice-index="4"] {
+  --chart-choice-fill: var(--choice-4, #395a96);
+  --chart-choice-pattern: radial-gradient(var(--pattern-ink) 0.8px, transparent 1px);
+  background-size: 5px 5px;
+}
+
+.layout [data-choice-index="5"] {
+  --chart-choice-fill: var(--choice-5, #73448d);
+  --chart-choice-pattern:
+    repeating-linear-gradient(0deg, var(--pattern-ink) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(90deg, var(--pattern-ink) 0 1px, transparent 1px 5px);
+}
+
+.layout [data-choice-index="6"] {
+  --chart-choice-fill: var(--choice-6, #914329);
+  --chart-choice-pattern: repeating-linear-gradient(
+    0deg,
+    var(--pattern-ink) 0 1px,
+    transparent 1px 4px
+  );
+}
+
+:global(html[data-openround-contrast="high"]) .layout,
+:global(.live-shell[data-experience-contrast="high"]) .layout {
+  --chart-mark-fill: #000;
+}
+
+@supports not (mask-image: conic-gradient(#000, transparent)) {
+  .donut,
+  .swatch {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .donut,
+  .swatch,
+  .layout .table .track {
+    forced-color-adjust: none;
+  }
+
+  .donut,
+  .donut::after,
+  .layout .table .track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .arc,
+  .swatch {
+    --chart-mark-fill: CanvasText;
+    --pattern-ink: Canvas;
+  }
+
+  .swatch {
+    border-color: CanvasText;
+  }
+
+  .layout .table .track > span {
+    background: CanvasText;
+  }
+
+  .table th,
+  .table td {
+    border-block-end-color: CanvasText;
+  }
+}

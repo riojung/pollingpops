@@ -156,6 +156,15 @@ const liveDeliveryEnglishMessages = {
   "live.avatar.turtle": "Turtle",
   "live.avatar.whale": "Whale",
   "live.distribution.ariaLabel": "Post-lock response distribution",
+  "live.distribution.chart.bars": "Bars",
+  "live.distribution.chart.donut": "Donut",
+  "live.distribution.chart.table": "Table only",
+  "live.distribution.chartLocalHelp": "Applies to this display.",
+  "live.distribution.chartView": "Chart view",
+  "live.distribution.choiceColumn": "Choice",
+  "live.distribution.responsesColumn": "Responses",
+  "live.distribution.responseShareColumn": "Share of responses",
+  "live.distribution.resultTable": "Response counts and shares",
   "live.distribution.multipleChoiceNote":
     " · percentages are percent of respondents and may total over 100%",
   "live.distribution.numericSummary":

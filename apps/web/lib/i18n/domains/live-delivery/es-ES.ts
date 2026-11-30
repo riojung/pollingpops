@@ -165,6 +165,15 @@ const messages = {
   "live.avatar.turtle": "Tortuga",
   "live.avatar.whale": "Ballena",
   "live.distribution.ariaLabel": "Distribución de la respuesta después del bloqueo",
+  "live.distribution.chart.bars": "Barras",
+  "live.distribution.chart.donut": "Anillo",
+  "live.distribution.chart.table": "Solo tabla",
+  "live.distribution.chartLocalHelp": "Se aplica a esta pantalla.",
+  "live.distribution.chartView": "Vista del gráfico",
+  "live.distribution.choiceColumn": "Opción",
+  "live.distribution.responsesColumn": "Respuestas",
+  "live.distribution.responseShareColumn": "Proporción de respuestas",
+  "live.distribution.resultTable": "Número y proporción de respuestas",
   "live.distribution.multipleChoiceNote":
     "· porcentajes son por ciento de los encuestados y pueden totalizar más del 100%",
   "live.distribution.numericSummary":

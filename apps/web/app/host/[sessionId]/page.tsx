@@ -49,7 +49,10 @@ import {
   RecoveryPackCardPicker,
   RecoveryPackLiveCardView,
 } from "../../../components/recovery-pack-live-card";
-import { ResponseDistributionView } from "../../../components/response-distribution";
+import {
+  ResponseDistributionView,
+  type RoundResultChartView,
+} from "../../../components/response-distribution";
 import { TextModerationPanel } from "../../../components/text-moderation-panel";
 import { TextLiveResults } from "../../../components/text-live-results";
 import { isTextQuestion } from "../../../lib/text-response";
@@ -154,6 +157,7 @@ export default function HostPage() {
   const snapshotRef = useRef<SessionSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [commandPending, setCommandPending] = useState(false);
+  const [responseChart, setResponseChart] = useState<RoundResultChartView>("bars");
   const [pendingConfidence, setPendingConfidence] = useState<boolean | null>(null);
   const [staffPending, setStaffPending] = useState(false);
   const [presenterPending, setPresenterPending] = useState(false);
@@ -1404,7 +1408,10 @@ export default function HostPage() {
                   (snapshot.question?.type === "poll" &&
                     (snapshot.question.maxSelections ?? 1) > 1)) &&
                 snapshot.responseDistribution ? (
-                  <ResponseDistributionView distribution={snapshot.responseDistribution} />
+                  <ResponseDistributionView
+                    chart={{ view: responseChart, onChange: setResponseChart }}
+                    distribution={snapshot.responseDistribution}
+                  />
                 ) : null}
                 {!uxBeta && legacyRecoveryActions.length > 0 ? (
                   <div className="host-controls" lang={locale} style={{ marginBottom: 18 }}>

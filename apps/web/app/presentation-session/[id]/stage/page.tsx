@@ -11,6 +11,7 @@ import {
   type PresentationStageSnapshot,
 } from "@openround/contracts";
 import { apiFetch, ApiClientError } from "../../../../lib/api";
+import type { ResultChartView } from "../../../../components/choice-response-chart";
 import { useLocale } from "../../../../components/locale-provider";
 import { presentationDeliveryCopy } from "../../../../lib/i18n/presentation-delivery-copy";
 import { formatNumber } from "../../../../lib/i18n/format";
@@ -26,6 +27,7 @@ import { PresentationDeliveryBlock } from "../../../../components/presentation-l
 import { PresentationSpatialDelivery } from "../../../../components/presentation-live/presentation-spatial-delivery";
 import { presentationInteractionRuntime } from "../../../../lib/presentation-interaction-runtime";
 import { PresentationOpinionResults } from "../../../../components/presentation-live/opinion-results";
+import { PresentationSingleChoicePollResults } from "../../../../components/presentation-live/single-choice-poll-results";
 import { PresentationTextResults } from "../../../../components/presentation-live/text-results";
 import { isTextQuestion } from "../../../../lib/text-response";
 import { presentationOpinionSummaryFor } from "../../../../lib/presentation-opinion-response";
@@ -135,6 +137,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
   const [fullScreenError, setFullScreenError] = useState(false);
   const [exitError, setExitError] = useState(false);
   const [focusView, setFocusView] = useState(false);
+  const [pollChart, setPollChart] = useState<ResultChartView>("bars");
   const [controlsVisible, setControlsVisible] = useState(true);
   const [requestingFullScreen, setRequestingFullScreen] = useState(false);
   const screen = stageDisplayCopy(locale);
@@ -188,7 +191,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       let delay = 2_000;
       try {
         const response = await apiFetch<{ snapshot: unknown }>(
-          `/v1/presentation-sessions/${id}/stage?slideTransition=1`,
+          `/v1/presentation-sessions/${id}/stage?slideTransition=1&singleChoicePollResults=1`,
           {
             credentials: "omit",
             cache: "no-store",
@@ -330,11 +333,12 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
 
   const remaining = presentationRemainingSeconds(snapshot, receivedAt.current, now);
   const opinionSummary = presentationOpinionSummaryFor(snapshot);
+  const singleChoicePoll = snapshot?.singleChoicePollSummary;
   const slideBlockId =
     snapshot?.phase === "lobby" || snapshot?.phase === "finished"
       ? undefined
       : snapshot?.currentBlock?.id;
-  const opinionBlockId = slideBlockId ? opinionSummary?.blockId : undefined;
+  const opinionBlockId = slideBlockId ? (singleChoicePoll ?? opinionSummary)?.blockId : undefined;
   const slideTransition = snapshot?.slideTransition;
 
   useLayoutEffect(() => {
@@ -547,7 +551,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                   ? snapshot.phase
                   : snapshot.currentBlock?.kind
               }
-              data-results={opinionSummary || textResults ? "true" : undefined}
+              data-results={singleChoicePoll || opinionSummary || textResults ? "true" : undefined}
               tabIndex={0}
             >
               {snapshot.phase === "lobby" ? (
@@ -562,7 +566,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                 </div>
               ) : snapshot.currentBlock ? (
                 <div
-                  className={`${styles.theaterBody} ${display.body}${snapshot.currentBlock.kind === "content" ? ` ${styles.theaterFrame}` : ""}${opinionSummary || textResults ? ` ${styles.theaterResults}` : ""}`}
+                  className={`${styles.theaterBody} ${display.body}${snapshot.currentBlock.kind === "content" ? ` ${styles.theaterFrame}` : ""}${singleChoicePoll || opinionSummary || textResults ? ` ${styles.theaterResults}` : ""}`}
                 >
                   {textResults &&
                   snapshot.currentBlock.kind === "question" &&
@@ -591,10 +595,21 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                         <p lang="">{snapshot.revealedAnswer.explanation}</p>
                       ) : null}
                     </>
-                  ) : opinionSummary && snapshot.currentBlock.kind === "question" ? (
+                  ) : (singleChoicePoll || opinionSummary) &&
+                    snapshot.currentBlock.kind === "question" ? (
                     <>
                       <h1 lang="">{snapshot.currentBlock.question.prompt}</h1>
-                      <PresentationOpinionResults summary={opinionSummary} compact showChart />
+                      {singleChoicePoll ? (
+                        <PresentationSingleChoicePollResults
+                          summary={singleChoicePoll}
+                          choices={snapshot.currentBlock.question.choices}
+                          view={pollChart}
+                          onChange={setPollChart}
+                          focusFallbackRef={displayRef}
+                        />
+                      ) : opinionSummary ? (
+                        <PresentationOpinionResults summary={opinionSummary} compact showChart />
+                      ) : null}
                       <StageMedia
                         key={`${snapshot.currentBlock.id}:${snapshot.currentBlock.question.mediaId}`}
                         sessionId={id}

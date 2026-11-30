@@ -16,6 +16,9 @@ const IdParamsSchema = z.object({ id: z.string().uuid() });
 const PassParamsSchema = IdParamsSchema.extend({ credentialId: z.string().uuid() });
 const MediaParamsSchema = IdParamsSchema.extend({ mediaId: z.string().uuid() });
 const SlideTransitionCapabilitySchema = z.object({ slideTransition: z.literal("1") });
+const SingleChoicePollResultsCapabilitySchema = z.object({
+  singleChoicePollResults: z.literal("1"),
+});
 
 interface StageRouteDependencies {
   auth: Pick<AuthService, "requireCreator">;
@@ -153,6 +156,7 @@ export function registerPresentationStageRoutes(
                 id,
                 token,
                 SlideTransitionCapabilitySchema.safeParse(request.query).success,
+                SingleChoicePollResultsCapabilitySchema.safeParse(request.query).success,
               ),
             );
             return { snapshot };

@@ -281,6 +281,136 @@ function fixture() {
 }
 
 describe("Presentation session projections", () => {
+  it.each([
+    { schemaVersion: 2, uppercaseBlockId: false },
+    { schemaVersion: 2, uppercaseBlockId: true },
+    { schemaVersion: 12, uppercaseBlockId: true },
+  ] as const)(
+    "checks saved poll IDs in v$schemaVersion with uppercase block ID $uppercaseBlockId",
+    ({ schemaVersion, uppercaseBlockId }) => {
+      const { session, participants, currentResponse, previousResponse } = fixture();
+      const choiceIds = ["A", "B", "C"].map(() => randomUUID().toUpperCase());
+      const blockId = uppercaseBlockId ? randomUUID().toUpperCase() : randomUUID();
+      const questionId = randomUUID().toUpperCase();
+      const content = PresentationContentSchema.parse({
+        ...session.content,
+        schemaVersion,
+        blocks: [
+          {
+            kind: "question",
+            id: blockId,
+            question: {
+              type: "poll",
+              id: questionId,
+              prompt: "Which option should we try?",
+              choices: choiceIds.map((id, index) => ({
+                id,
+                label: `Option ${index + 1}`,
+                isCorrect: false,
+              })),
+              ...(schemaVersion === 12 ? { maxSelections: 1 } : {}),
+              timeLimitSeconds: 30,
+              basePoints: 0,
+              explanation: "",
+              mediaId: null,
+              mediaAlt: null,
+            },
+          },
+        ],
+      });
+      const revealed = { ...session, content, phase: "question_reveal" as const };
+      const roster = Array.from({ length: 6 }, (_, index) => ({
+        ...participants[0]!,
+        id: randomUUID(),
+        nickname: `Participant ${index + 1}`,
+      }));
+      const responses = roster.slice(0, 5).map(({ id }, index) => {
+        const choiceId = choiceIds[index < 3 ? 0 : 1]!;
+        return {
+          ...currentResponse,
+          id: randomUUID(),
+          participantId: id,
+          // PostgreSQL lowercases UUID columns. Legacy choice IDs stay in JSON.
+          blockId: blockId.toLowerCase(),
+          questionId: questionId.toLowerCase(),
+          response: { choiceIds: [schemaVersion === 12 ? choiceId.toLowerCase() : choiceId] },
+          score: 0,
+          correct: null,
+        };
+      });
+      const snapshotFor = (rows: PresentationSessionResponseRecord[], snapshotSession = revealed) =>
+        buildPresentationStageSnapshot(
+          snapshotSession,
+          buildPresentationProjectionData(snapshotSession, roster, [...rows, previousResponse]),
+          true,
+        );
+      const valid = snapshotFor(responses);
+      expect(valid.responseCount).toBe(5);
+      expect(valid.singleChoicePollSummary).toEqual({
+        blockId,
+        responseCount: 5,
+        choiceCounts: choiceIds.map((choiceId, index) => ({ choiceId, count: [3, 2, 0][index] })),
+      });
+      expect(snapshotFor(responses.slice(0, 4))).not.toHaveProperty("singleChoicePollSummary");
+      for (const invalid of [
+        { participantId: responses[1]!.participantId.toUpperCase() },
+        { participantId: randomUUID() },
+        { questionId: randomUUID() },
+        { response: { choiceIds: [randomUUID()] } },
+        { response: { choiceIds: [] } },
+        { response: { choiceIds: choiceIds.slice(0, 2) } },
+        { response: { ...responses[0]!.response, orderedChoiceIds: [choiceIds[0]!] } },
+      ]) {
+        const stage = snapshotFor([{ ...responses[0]!, ...invalid }, ...responses.slice(1)]);
+        expect(stage).not.toHaveProperty("singleChoicePollSummary");
+      }
+
+      if (schemaVersion === 2 && uppercaseBlockId) {
+        const poll = content.blocks[0]!;
+        if (poll.kind !== "question" || poll.question.type !== "poll")
+          throw new Error("Expected a poll fixture");
+        const otherChoices = poll.question.choices.map((choice) => ({
+          ...choice,
+          id: randomUUID(),
+        }));
+        const withSecondPoll = (otherQuestionId: string) => ({
+          ...revealed,
+          content: PresentationContentSchema.parse({
+            ...content,
+            blocks: [
+              poll,
+              {
+                ...poll,
+                id: blockId.toLowerCase(),
+                question: { ...poll.question, id: otherQuestionId, choices: otherChoices },
+              },
+            ],
+          }),
+        });
+        const otherQuestionId = randomUUID();
+        const otherVote = {
+          ...responses[0]!,
+          id: randomUUID(),
+          participantId: roster[5]!.id,
+          questionId: otherQuestionId,
+          response: { choiceIds: [otherChoices[0]!.id] },
+        };
+        expect(
+          snapshotFor([...responses, otherVote], withSecondPoll(otherQuestionId)),
+        ).toMatchObject({
+          responseCount: 5,
+          singleChoicePollSummary: valid.singleChoicePollSummary,
+        });
+        expect(
+          snapshotFor([...responses.slice(0, 4), otherVote], withSecondPoll(otherQuestionId)),
+        ).not.toHaveProperty("singleChoicePollSummary");
+        expect(snapshotFor(responses, withSecondPoll(questionId.toLowerCase()))).not.toHaveProperty(
+          "singleChoicePollSummary",
+        );
+      }
+    },
+  );
+
   it("copies nearby frozen scene tokens to every live activity projection without private data", () => {
     const { session, participants, ids } = fixture();
     const activity = session.content.blocks[0]!;

@@ -631,7 +631,9 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
     ).toBeVisible();
     let legacyPolls = 0;
     await stage.route(
-      (url) => url.href === `${roomPath}/stage?slideTransition=1`,
+      (url) =>
+        `${url.origin}${url.pathname}` === `${roomPath}/stage` &&
+        url.searchParams.get("slideTransition") === "1",
       async (route) => {
         const legacy = await route.fetch({ url: `${roomPath}/stage` });
         legacyPolls += 1;

@@ -110,6 +110,8 @@ Presentation after rollback.
 
 ## Chart choices for single-choice Round results
 
+Merged in [PR #355](https://github.com/riojung/pollingpops/pull/355).
+
 When the live aggregate is available in the Round Host or Presenter view, **Chart view** offers
 **Bars**, **Donut**, and **Table only** for a complete single-choice distribution. Every view
 includes a labeled table with the count and share for each option, including choices with zero
@@ -122,6 +124,19 @@ The embedded Presenter uses Bars with the same table. **Rehearse projector** als
 views with sample data. In rehearsal, **Preview result reveal** triggers the bar animation when
 motion preferences allow it. Existing release rules and the five-response minimum still apply to
 live results. Multiple-selection questions continue to use bars with percentages based on respondents.
+
+## Chart choices for single-choice Presentation polls
+
+On the shared stage, reveal a poll that allows one choice per person. Once at least five distinct
+participants have a saved response, **Chart view** offers **Bars**, **Donut**, and **Table only**.
+Each layout keeps the exact counts and response shares in a labeled table, including options that
+received zero responses. Bars and Donut remain distinct in forced colors. Revealing Bars uses the
+stage's result animation when motion preferences allow it. Changing the layout is local to the
+open stage and carries over to later eligible polls in the same session.
+
+The stage requests an aggregate for its current revealed poll using its existing access pass. Older
+clients keep their prior snapshot shape. Multiple-selection polls and rankings continue to use their
+own result bars. Scored questions and participant feedback keep their existing behavior.
 
 ## Live Recovery Loop reveal
 
@@ -141,7 +156,7 @@ work and the Wooclap preflight.
 | Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                     |
 | ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                            |
-| 2     | Add response-specific chart choices | Single-choice Round chart choices and exact-value tables are implemented on the feature branch. Retain respondent-based bars for multiple selection. Presentation chart choices require an eligible disclosed single-choice aggregate.                                                         |
+| 2     | Add response-specific chart choices | Single-choice Round chart choices and exact-value tables are merged. Shared stage chart choices for disclosed single-choice Presentation polls are implemented on the feature branch. Multiple-selection and ranking retain their existing chart scales.                                       |
 | 3     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the

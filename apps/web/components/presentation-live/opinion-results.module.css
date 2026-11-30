@@ -73,6 +73,13 @@
   padding: 6px 8px;
 }
 
+.singleChoice {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  padding: clamp(0.75rem, 2vw, 1.5rem);
+}
+
 .chartTrack {
   display: block;
   height: 6px;

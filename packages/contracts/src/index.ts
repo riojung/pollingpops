@@ -6415,6 +6415,8 @@ export const PresentationHostSnapshotSchema = z
   });
 export type PresentationHostSnapshot = z.infer<typeof PresentationHostSnapshotSchema>;
 
+export const PRESENTATION_SINGLE_CHOICE_POLL_MIN_RESPONSES = 5;
+
 /** A display-only projection: no private presenter, participant or moderation state. */
 export const PresentationStageSnapshotSchema = z
   .object({
@@ -6425,6 +6427,21 @@ export const PresentationStageSnapshotSchema = z
     revealedAnswer: PresentationRevealedAnswerSchema.nullable(),
     participantCount: z.number().int().nonnegative(),
     responseCount: z.number().int().nonnegative(),
+    singleChoicePollSummary: z
+      .object({
+        blockId: z.string().uuid(),
+        responseCount: z.number().int().min(PRESENTATION_SINGLE_CHOICE_POLL_MIN_RESPONSES),
+        choiceCounts: z
+          .array(
+            z
+              .object({ choiceId: z.string().uuid(), count: z.number().int().nonnegative() })
+              .strict(),
+          )
+          .min(2)
+          .max(6),
+      })
+      .strict()
+      .optional(),
     finishedAt: z.string().datetime().nullable(),
   })
   .strict()
@@ -6432,6 +6449,37 @@ export const PresentationStageSnapshotSchema = z
   .superRefine((snapshot, ctx) => {
     validatePresentationRecoveryPackPlayback(snapshot, ctx);
     validatePresentationOpinionSummary(snapshot, ctx);
+    const summary = snapshot.singleChoicePollSummary;
+    const block = snapshot.currentBlock;
+    if (
+      summary &&
+      (snapshot.status !== "active" ||
+        !["question_reveal", "intervention"].includes(snapshot.phase) ||
+        snapshot.acceptingResponses ||
+        block?.kind !== "question" ||
+        block.id !== summary.blockId ||
+        block.question.type !== "poll" ||
+        (block.question.maxSelections ?? 1) !== 1 ||
+        block.question.basePoints !== 0 ||
+        block.question.confidence !== "off" ||
+        summary.responseCount !== snapshot.responseCount ||
+        summary.responseCount > snapshot.participantCount ||
+        summary.choiceCounts.length !== block.question.choices.length ||
+        new Set(summary.choiceCounts.map(({ choiceId }) => choiceId)).size !==
+          summary.choiceCounts.length ||
+        summary.choiceCounts.some(
+          ({ choiceId }, index) => choiceId !== block.question.choices[index]?.id,
+        ) ||
+        summary.choiceCounts.reduce((total, { count }) => total + count, 0) !==
+          summary.responseCount)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "Stage poll results require complete counts for the current revealed single-choice poll",
+        path: ["singleChoicePollSummary"],
+      });
+    }
     if (
       snapshot.revealedAnswer !== null &&
       (snapshot.currentBlock?.kind !== "question" ||

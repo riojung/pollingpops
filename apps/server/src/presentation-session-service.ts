@@ -782,6 +782,7 @@ export class PresentationSessionService {
     sessionId: string,
     stageToken: string,
     includeSlideTransition = true,
+    includeSingleChoicePollResults = false,
   ): Promise<PresentationStageSnapshot> {
     const authorized = await this.authorizeCredential(sessionId, stageToken, "stage");
     const projection = await this.consistentProjection(authorized);
@@ -789,7 +790,7 @@ export class PresentationSessionService {
       throw new PresentationSessionServiceError(401, "UNAUTHORIZED", "Stage credential is invalid");
     }
     const { session, data } = projection;
-    const snapshot = buildPresentationStageSnapshot(session, data);
+    const snapshot = buildPresentationStageSnapshot(session, data, includeSingleChoicePollResults);
     if (!includeSlideTransition) {
       // Older stage clients reject fields beyond their strict snapshot contract.
       delete snapshot.slideTransition;

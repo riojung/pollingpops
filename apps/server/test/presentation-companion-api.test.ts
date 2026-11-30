@@ -371,6 +371,109 @@ describe("Presentation companion API", () => {
 });
 
 describe("Presentation scoped stage API", () => {
+  it("opts in to complete single-choice poll counts independently of slide transitions", async () => {
+    const { app, cookie, presentationService, seedSession } = await fixture();
+    const blockId = randomUUID();
+    const choices = ["Group work", "Individual work", "Demonstration"].map((label) => ({
+      id: randomUUID(),
+      label,
+      isCorrect: false,
+    }));
+    const { session, controlToken } = await seedSession(undefined, "active", [
+      {
+        id: blockId,
+        kind: "question",
+        question: {
+          id: randomUUID(),
+          type: "poll",
+          prompt: "What should we try next?",
+          choices,
+          basePoints: 0,
+          timeLimitSeconds: 30,
+          explanation: "Discuss the result together.",
+          mediaId: null,
+          mediaAlt: null,
+        },
+      },
+    ]);
+    const base = `/v1/presentation-sessions/${session.id}`;
+    const issued = await app.inject({
+      method: "POST",
+      url: `${base}/stage-pass`,
+      headers: { cookie },
+    });
+    expect(issued.statusCode, issued.body).toBe(201);
+    const { stageToken } = issued.json<PresentationStagePassResponse>();
+    const headers = { authorization: `Bearer ${stageToken}` };
+    const capability = "?singleChoicePollResults=1";
+    expect(
+      (await app.inject({ url: `${base}/stage${capability}`, headers: { cookie } })).statusCode,
+    ).toBe(401);
+
+    async function stage(query = capability) {
+      const result = await app.inject({ url: `${base}/stage${query}`, headers });
+      expect(result.statusCode, result.body).toBe(200);
+      expect(result.headers["cache-control"]).toContain("no-store");
+      return result.json<{ snapshot: PresentationStageSnapshot }>().snapshot;
+    }
+    function advance(expectedRevision: number) {
+      return presentationService.command({
+        sessionId: session.id,
+        controlToken,
+        expectedRevision,
+        commandId: randomUUID(),
+        action: "advance",
+      });
+    }
+    const opened = await advance(0);
+    for (let index = 0; index < 5; index++) {
+      const participant = await presentationService.join(
+        session.code,
+        `Poll respondent ${index + 1}`,
+      );
+      const saved = await app.inject({
+        method: "POST",
+        url: `${base}/responses`,
+        payload: {
+          participantToken: participant.participantToken,
+          blockId,
+          expectedRevision: opened.revision,
+          idempotencyKey: randomUUID(),
+          response: {
+            choiceIds: [choices[index < 3 ? 0 : 1]!.id],
+            ...(index === 0 ? { numericValue: "23" } : {}),
+            ...(index === 1 ? { ratingValue: 4 } : {}),
+          },
+        },
+      });
+      expect(saved.statusCode, saved.body).toBe(202);
+    }
+    expect(await stage()).toMatchObject({ phase: "question_open", responseCount: 5 });
+    expect(await stage()).not.toHaveProperty("singleChoicePollSummary");
+    const revealed = await advance(opened.revision);
+    expect(revealed).not.toHaveProperty("singleChoicePollSummary");
+
+    for (const query of [
+      "",
+      "?slideTransition=1",
+      "?slideTransition=1&singleChoicePollResults=0",
+    ]) {
+      expect(await stage(query)).not.toHaveProperty("singleChoicePollSummary");
+    }
+    for (const query of [capability, `${capability}&slideTransition=1`]) {
+      const snapshot = await stage(query);
+      expect(snapshot.singleChoicePollSummary).toEqual({
+        blockId,
+        responseCount: 5,
+        choiceCounts: choices.map(({ id }, index) => ({ choiceId: id, count: [3, 2, 0][index] })),
+      });
+      expect(JSON.stringify(snapshot)).not.toContain("Poll respondent");
+      expect(snapshot).not.toHaveProperty("opinionSummary");
+    }
+    await advance(revealed.revision);
+    expect(await stage()).not.toHaveProperty("singleChoicePollSummary");
+  });
+
   it("delivers the frozen authored transition to compatible stage clients", async () => {
     const { app, cookie } = await fixture();
     const headers = { cookie };

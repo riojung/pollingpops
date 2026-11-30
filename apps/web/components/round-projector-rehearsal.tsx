@@ -10,7 +10,8 @@ import {
 import { playPresenterCueSample } from "../lib/sound";
 import { experienceColorScheme, experienceThemeStyle } from "../lib/theme";
 import { useLocale } from "./locale-provider";
-import { ResponseDistributionView, type RoundResultChartView } from "./response-distribution";
+import { ResponseDistributionView } from "./response-distribution";
+import type { ResultChartView } from "./choice-response-chart";
 import styles from "./round-projector-rehearsal.module.css";
 import liveTheme from "./round-live-theme.module.css";
 
@@ -29,7 +30,7 @@ export function RoundProjectorRehearsal({ theme }: { theme: ExperienceThemeSnaps
   const [cue, setCue] = useState<SampleCue>("reveal");
   const [revealCount, setRevealCount] = useState(0);
   const [animateReveal, setAnimateReveal] = useState(false);
-  const [responseChart, setResponseChart] = useState<RoundResultChartView>("bars");
+  const [responseChart, setResponseChart] = useState<ResultChartView>("bars");
   const [soundUnavailable, setSoundUnavailable] = useState(false);
   const sample = useRef<HTMLElement>(null);
   const soundRequest = useRef<AbortController | null>(null);

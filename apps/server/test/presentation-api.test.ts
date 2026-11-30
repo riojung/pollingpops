@@ -391,6 +391,7 @@ describe("presentation authoring API", () => {
     }>().presentation;
     expect(presentation.draftRevision).toBe(0);
     expect(presentation.draft.blocks).toHaveLength(1);
+    expect(presentation.draft).not.toHaveProperty("slideTransition");
 
     const mutationId = randomUUID();
     const draft = {
@@ -398,6 +399,7 @@ describe("presentation authoring API", () => {
       description: "A grounded interactive deck",
       experiencePreset: { id: "focus", version: 1 },
       schemaVersion: 2,
+      slideTransition: "fade",
       blocks: [
         {
           id: presentation.draft.blocks[0]!.id,
@@ -456,11 +458,17 @@ describe("presentation authoring API", () => {
     });
     expect(saved.statusCode).toBe(200);
     expect(saved.headers.etag).toBe('"draft-1"');
-    expect(saved.json()).toMatchObject({ presentation: { draftRevision: 1 } });
+    expect(saved.json()).toMatchObject({
+      presentation: { draftRevision: 1, draft: { slideTransition: "fade" } },
+    });
     const currentEditorId = saved.json<{ presentation: { lastEditedBy: string } }>().presentation
       .lastEditedBy;
 
-    const interveningDraft = { ...draft, description: "An intervening editor save" };
+    const interveningDraft = {
+      ...draft,
+      description: "An intervening editor save",
+      slideTransition: "none",
+    };
     const intervening = await app.inject({
       method: "PUT",
       url: `/v1/presentations/${presentation.id}/draft`,
@@ -486,7 +494,7 @@ describe("presentation authoring API", () => {
     expect(retried.json()).toMatchObject({
       presentation: {
         draftRevision: 1,
-        draft: { description: "A grounded interactive deck" },
+        draft: { description: "A grounded interactive deck", slideTransition: "fade" },
       },
     });
 
@@ -530,7 +538,9 @@ describe("presentation authoring API", () => {
     });
     expect(restored.statusCode).toBe(200);
     expect(restored.headers.etag).toBe('"draft-3"');
-    expect(restored.json()).toMatchObject({ presentation: { draftRevision: 3 } });
+    expect(restored.json()).toMatchObject({
+      presentation: { draftRevision: 3, draft: { slideTransition: "fade" } },
+    });
     const afterRestore = await app.inject({
       method: "PUT",
       url: `/v1/presentations/${presentation.id}/draft`,
@@ -567,7 +577,7 @@ describe("presentation authoring API", () => {
     });
     expect(published.statusCode).toBe(200);
     expect(published.json()).toMatchObject({
-      version: { version: 1, sourceDraftRevision: 4 },
+      version: { version: 1, sourceDraftRevision: 4, content: { slideTransition: "fade" } },
       presentation: { status: "published", hasUnpublishedChanges: false },
     });
     const publishRetry = await app.inject({

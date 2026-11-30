@@ -42,6 +42,13 @@ export const experienceCatalogEnglishMessages = {
   "live.experience.rehearseStage": "Rehearse stage",
   "live.experience.stageRehearsalHelp":
     "Rehearsal uses sample responses. Sound plays only when you choose to play a cue.",
+  "live.experience.stageTransition": "Stage transition",
+  "live.experience.stageTransition.rise": "Rise",
+  "live.experience.stageTransition.fade": "Fade",
+  "live.experience.stageTransition.none": "None",
+  "live.experience.stageTransitionHelp":
+    "Applies to all slides on the live stage after publishing. Personal reduced motion settings still apply.",
+  "live.experience.stageTransitionPreview": "Stage transition: {transition}",
   "live.experience.replaySlideTransition": "Replay slide transition",
   "live.experience.stageReducedMotion": "Reduced motion is on.",
   "live.experience.previewReveal": "Preview result reveal",
@@ -117,6 +124,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "Répéter sur la scène du public",
     "live.experience.stageRehearsalHelp":
       "La répétition utilise des exemples de réponses. Le son se déclenche uniquement à votre demande.",
+    "live.experience.stageTransition": "Transition sur scène",
+    "live.experience.stageTransition.rise": "Montée",
+    "live.experience.stageTransition.fade": "Fondu",
+    "live.experience.stageTransition.none": "Aucune",
+    "live.experience.stageTransitionHelp":
+      "S’applique à toutes les diapositives sur la scène en direct après publication. Les réglages personnels de réduction des animations restent prioritaires.",
+    "live.experience.stageTransitionPreview": "Transition sur scène : {transition}",
     "live.experience.replaySlideTransition": "Rejouer la transition de la diapositive",
     "live.experience.stageReducedMotion": "La réduction des animations est activée.",
     "live.experience.previewReveal": "Voir l’aperçu de l’affichage des résultats",
@@ -191,6 +205,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "Bühnenprobe",
     "live.experience.stageRehearsalHelp":
       "Für die Probe werden Beispielantworten verwendet. Tonsignale werden nur auf Wunsch abgespielt.",
+    "live.experience.stageTransition": "Bühnenübergang",
+    "live.experience.stageTransition.rise": "Aufsteigen",
+    "live.experience.stageTransition.fade": "Einblenden",
+    "live.experience.stageTransition.none": "Keiner",
+    "live.experience.stageTransitionHelp":
+      "Gilt nach der Veröffentlichung für alle Folien auf der Live-Bühne. Persönliche Einstellungen für reduzierte Bewegung gelten weiterhin.",
+    "live.experience.stageTransitionPreview": "Bühnenübergang: {transition}",
     "live.experience.replaySlideTransition": "Folienübergang erneut abspielen",
     "live.experience.stageReducedMotion": "Reduzierte Bewegung ist aktiviert.",
     "live.experience.previewReveal": "Ergebniseinblendung testen",
@@ -265,6 +286,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "Ensayar en la pantalla del público",
     "live.experience.stageRehearsalHelp":
       "El ensayo usa respuestas de ejemplo. El sonido solo se reproduce cuando lo solicitas.",
+    "live.experience.stageTransition": "Transición en el escenario",
+    "live.experience.stageTransition.rise": "Ascenso",
+    "live.experience.stageTransition.fade": "Fundido",
+    "live.experience.stageTransition.none": "Ninguna",
+    "live.experience.stageTransitionHelp":
+      "Se aplica a todas las diapositivas en el escenario en directo tras la publicación. Se respetan las preferencias personales de reducción de movimiento.",
+    "live.experience.stageTransitionPreview": "Transición en el escenario: {transition}",
     "live.experience.replaySlideTransition": "Volver a reproducir la transición de diapositiva",
     "live.experience.stageReducedMotion": "La reducción de movimiento está activada.",
     "live.experience.previewReveal": "Previsualizar cómo se muestran los resultados",
@@ -338,6 +366,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "Prova la schermata del pubblico",
     "live.experience.stageRehearsalHelp":
       "La prova usa risposte di esempio. L’audio viene riprodotto solo su richiesta.",
+    "live.experience.stageTransition": "Transizione sul palco",
+    "live.experience.stageTransition.rise": "Salita",
+    "live.experience.stageTransition.fade": "Dissolvenza",
+    "live.experience.stageTransition.none": "Nessuna",
+    "live.experience.stageTransitionHelp":
+      "Si applica a tutte le diapositive sul palco dal vivo dopo la pubblicazione. Restano valide le impostazioni personali per la riduzione del movimento.",
+    "live.experience.stageTransitionPreview": "Transizione sul palco: {transition}",
     "live.experience.replaySlideTransition": "Riproduci di nuovo la transizione della diapositiva",
     "live.experience.stageReducedMotion": "La riduzione del movimento è attiva.",
     "live.experience.previewReveal": "Prova la visualizzazione dei risultati",
@@ -411,6 +446,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "Ensaiar no ecrã do público",
     "live.experience.stageRehearsalHelp":
       "O ensaio utiliza respostas de exemplo. O som só é reproduzido a pedido.",
+    "live.experience.stageTransition": "Transição no palco",
+    "live.experience.stageTransition.rise": "Subida",
+    "live.experience.stageTransition.fade": "Esbatimento",
+    "live.experience.stageTransition.none": "Nenhuma",
+    "live.experience.stageTransitionHelp":
+      "Aplica-se a todos os diapositivos no palco em direto após a publicação. As preferências pessoais de redução do movimento continuam a ser respeitadas.",
+    "live.experience.stageTransitionPreview": "Transição no palco: {transition}",
     "live.experience.replaySlideTransition": "Reproduzir novamente a transição do diapositivo",
     "live.experience.stageReducedMotion": "A redução de movimento está ativa.",
     "live.experience.previewReveal": "Pré-visualizar a apresentação dos resultados",
@@ -478,6 +520,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "ステージをリハーサル",
     "live.experience.stageRehearsalHelp":
       "リハーサルにはサンプル回答を使います。効果音は再生を選んだときだけ鳴ります。",
+    "live.experience.stageTransition": "ステージの切り替え効果",
+    "live.experience.stageTransition.rise": "上に移動",
+    "live.experience.stageTransition.fade": "フェード",
+    "live.experience.stageTransition.none": "なし",
+    "live.experience.stageTransitionHelp":
+      "公開後、ライブステージのすべてのスライドに適用されます。動きを減らす個人設定が優先されます。",
+    "live.experience.stageTransitionPreview": "ステージの切り替え効果：{transition}",
     "live.experience.replaySlideTransition": "スライドの切り替えを再生",
     "live.experience.stageReducedMotion": "動きを減らす設定が有効です。",
     "live.experience.previewReveal": "結果の表示をプレビュー",
@@ -547,6 +596,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearseStage": "무대 리허설",
     "live.experience.stageRehearsalHelp":
       "리허설에는 예시 응답이 사용됩니다. 효과음은 재생을 선택할 때만 들립니다.",
+    "live.experience.stageTransition": "무대 전환 효과",
+    "live.experience.stageTransition.rise": "위로 올라오기",
+    "live.experience.stageTransition.fade": "페이드",
+    "live.experience.stageTransition.none": "없음",
+    "live.experience.stageTransitionHelp":
+      "게시 후 라이브 무대의 모든 슬라이드에 적용됩니다. 개인의 움직임 줄이기 설정이 우선 적용됩니다.",
+    "live.experience.stageTransitionPreview": "무대 전환 효과: {transition}",
     "live.experience.replaySlideTransition": "슬라이드 전환 다시 재생",
     "live.experience.stageReducedMotion": "움직임 줄이기가 켜져 있습니다.",
     "live.experience.previewReveal": "결과 공개 미리 보기",
@@ -610,6 +666,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearsalHelp": "使用示例回答试用所选设计。主持前，可在此设备上试听提示音。",
     "live.experience.rehearseStage": "舞台排练",
     "live.experience.stageRehearsalHelp": "排练使用示例回答。只有在你选择播放时才会发出提示音。",
+    "live.experience.stageTransition": "舞台切换效果",
+    "live.experience.stageTransition.rise": "向上移入",
+    "live.experience.stageTransition.fade": "淡入",
+    "live.experience.stageTransition.none": "无",
+    "live.experience.stageTransitionHelp":
+      "发布后应用于直播舞台上的所有幻灯片。个人的降低动态效果设置仍然有效。",
+    "live.experience.stageTransitionPreview": "舞台切换效果：{transition}",
     "live.experience.replaySlideTransition": "重播幻灯片切换效果",
     "live.experience.stageReducedMotion": "降低动态效果已开启。",
     "live.experience.previewReveal": "预览结果揭晓",
@@ -669,6 +732,13 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.rehearsalHelp": "使用範例回答試用所選設計。主持前，可在此裝置上試聽提示音。",
     "live.experience.rehearseStage": "舞台彩排",
     "live.experience.stageRehearsalHelp": "彩排使用範例作答。只有在你選擇播放時才會發出提示音。",
+    "live.experience.stageTransition": "舞台轉場效果",
+    "live.experience.stageTransition.rise": "向上移入",
+    "live.experience.stageTransition.fade": "淡入",
+    "live.experience.stageTransition.none": "無",
+    "live.experience.stageTransitionHelp":
+      "發佈後將套用至即時舞台上的所有投影片。個人減少動態效果設定仍會生效。",
+    "live.experience.stageTransitionPreview": "舞台轉場效果：{transition}",
     "live.experience.replaySlideTransition": "重播投影片轉場效果",
     "live.experience.stageReducedMotion": "減少動態效果已開啟。",
     "live.experience.previewReveal": "預覽結果揭曉",

@@ -1,6 +1,9 @@
 "use client";
 
-import type { PresentationOpinionResultSummary } from "@openround/contracts";
+import type {
+  PresentationOpinionResultSummary,
+  PresentationSlideTransition,
+} from "@openround/contracts";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { animatePresentationOpinionReveal } from "../../lib/presentation-stage-effects";
 import { playPresentationCueSample } from "../../lib/sound";
@@ -19,12 +22,19 @@ type RehearsalProps = {
   onReplayTransition: () => void;
   hasSlide: boolean;
   reducedMotion: boolean;
+  transition: PresentationSlideTransition;
 };
 
-function RehearsalControls({ onReplayTransition, hasSlide, reducedMotion }: RehearsalProps) {
+function RehearsalControls({
+  onReplayTransition,
+  hasSlide,
+  reducedMotion,
+  transition,
+}: RehearsalProps) {
   const { locale, t } = useLocale();
   const sampleId = useId();
   const motionHelpId = useId();
+  const transitionId = useId();
   const [revealCount, setRevealCount] = useState(0);
   const [cue, setCue] = useState<keyof typeof cueLabels>("reveal");
   const [soundUnavailable, setSoundUnavailable] = useState(false);
@@ -90,11 +100,16 @@ function RehearsalControls({ onReplayTransition, hasSlide, reducedMotion }: Rehe
   return (
     <div className={styles.content}>
       <p className={styles.help}>{t("live.experience.stageRehearsalHelp")}</p>
+      <p className={styles.help} id={transitionId}>
+        {t("live.experience.stageTransitionPreview", {
+          transition: t(`live.experience.stageTransition.${transition}`),
+        })}
+      </p>
       <div className={styles.controls}>
         <button
-          aria-describedby={reducedMotion ? motionHelpId : undefined}
+          aria-describedby={reducedMotion ? `${transitionId} ${motionHelpId}` : transitionId}
           className="button-quiet small-button"
-          disabled={!hasSlide || reducedMotion}
+          disabled={!hasSlide || reducedMotion || transition === "none"}
           onClick={onReplayTransition}
           type="button"
         >

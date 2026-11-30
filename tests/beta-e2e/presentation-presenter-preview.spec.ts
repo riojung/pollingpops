@@ -511,3 +511,143 @@ test("stage rehearsal localizes the sample poll and its generated choices", asyn
     await setLocale("en-CA");
   }
 });
+
+test("authored stage transitions autosave, rehearse and freeze at live launch", async ({
+  page,
+  browser,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const previewEffects = await observeLiveEffects(page);
+  await signInBeta(page);
+  const firstTitle = "Make space for a better question";
+  const record = await createE01Deck(page, [
+    e01Slide(firstTitle),
+    e01Slide("Decide the next step"),
+  ]);
+  const basePath = `${e01ApiUrl}/v1/presentations/${record.id}`;
+  const designs = page.getByRole("button", { name: "Presentation designs", exact: true });
+  const designPanel = page.getByRole("region", { name: "Presentation designs", exact: true });
+  const setting = designPanel.getByRole("combobox", { name: "Stage transition", exact: true });
+  const preview = page.getByRole("dialog", { name: "Presentation preview", exact: true });
+  const replay = preview.getByRole("button", { name: "Replay slide transition", exact: true });
+  const savedTransition = async () => (await readE01Record(page, record.id)).draft.slideTransition;
+
+  const rehearse = async () => {
+    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await preview
+      .locator("summary")
+      .filter({ hasText: /^Rehearse stage$/ })
+      .click();
+  };
+  const publish = async () => {
+    const published = page.waitForResponse(
+      (response) =>
+        response.url() === `${basePath}/publish` && response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Publish", exact: true }).click();
+    const response = await published;
+    expect(response.status(), await response.text()).toBe(200);
+    return (await response.json()).version;
+  };
+
+  await enterE01Editor(page, record.id, false);
+  await designs.press("Enter");
+  await expect(
+    designPanel.getByRole("heading", { name: "Presentation designs", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    designPanel.getByRole("button", { name: "Close editor panel", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(setting).toBeFocused();
+  await expect(setting).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Tab");
+  await expect(designPanel.getByRole("searchbox")).toBeFocused();
+  await expect(setting).toHaveValue("rise");
+  expect(await savedTransition()).toBeUndefined();
+  await setting.selectOption("fade");
+  await expect.poll(savedTransition).toBe("fade");
+
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(setting).toHaveValue("rise");
+  await expect.poll(savedTransition).toBeUndefined();
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect.poll(savedTransition).toBe("fade");
+
+  await page.reload();
+  await designs.click();
+  await expect(setting).toHaveValue("fade");
+  await rehearse();
+  await expect(preview.getByText("Stage transition: Fade", { exact: true })).toBeVisible();
+  await replay.click();
+  await expect.poll(previewEffects.slideEntrance).toEqual({ duration: 300, moves: false });
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+
+  const fadeVersion = await publish();
+  expect(fadeVersion.content.slideTransition).toBe("fade");
+  const created = await page.request.post(`${e01ApiUrl}/v1/presentation-sessions`, {
+    data: { presentationId: record.id, timeMode: "flex" },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { snapshot, controlToken } = await created.json();
+  const sessionId = snapshot.sessionId as string;
+  expect(snapshot.presentationVersionId).toBe(fadeVersion.id);
+  const roomPath = `${e01ApiUrl}/v1/presentation-sessions/${sessionId}`;
+
+  await setting.selectOption("none");
+  await expect.poll(savedTransition).toBe("none");
+  await rehearse();
+  await expect(preview.getByText("Stage transition: None", { exact: true })).toBeVisible();
+  await expect(replay).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  const noneVersion = await publish();
+  expect(noneVersion.content.slideTransition).toBe("none");
+  expect(noneVersion.id).not.toBe(fadeVersion.id);
+
+  const passResponse = await page.request.post(`${roomPath}/stage-pass`);
+  expect(passResponse.status(), await passResponse.text()).toBe(201);
+  const { stageToken } = await passResponse.json();
+  const legacyResponse = await page.request.get(`${roomPath}/stage`, {
+    headers: { authorization: `Bearer ${stageToken}` },
+  });
+  expect(legacyResponse.status(), await legacyResponse.text()).toBe(200);
+  expect((await legacyResponse.json()).snapshot).not.toHaveProperty("slideTransition");
+
+  const stageContext = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    reducedMotion: "no-preference",
+  });
+  try {
+    const stage = await stageContext.newPage();
+    const stageEffects = await observeLiveEffects(stage);
+    await stage.goto(
+      `/presentation-session/${sessionId}/stage#pass=${encodeURIComponent(stageToken)}`,
+    );
+    await expect(
+      stage.getByRole("region", { name: "Join this Presentation", exact: true }),
+    ).toBeVisible();
+    let legacyPolls = 0;
+    await stage.route(
+      (url) => url.href === `${roomPath}/stage?slideTransition=1`,
+      async (route) => {
+        const legacy = await route.fetch({ url: `${roomPath}/stage` });
+        legacyPolls += 1;
+        await route.fulfill({ response: legacy });
+      },
+    );
+    await page.evaluate(
+      ({ id, token }) => sessionStorage.setItem(`openround:presentation-host:${id}`, token),
+      { id: sessionId, token: controlToken },
+    );
+    await page.goto(`/presentation-session/${sessionId}/host`);
+    await page.getByRole("button", { name: "Start Presentation", exact: true }).click();
+    await expect(stage.getByRole("heading", { name: firstTitle, exact: true })).toBeVisible();
+    await expect.poll(stageEffects.slideEntrance).toEqual({ duration: 300, moves: false });
+    expect(legacyPolls).toBeGreaterThan(0);
+  } finally {
+    await stageContext.close();
+  }
+});

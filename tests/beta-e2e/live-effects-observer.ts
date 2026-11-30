@@ -13,6 +13,15 @@ export async function observeLiveEffects(page: Page) {
         counts[animation.id] = (counts[animation.id] ?? 0) + 1;
         document.documentElement.dataset.liveAnimations = JSON.stringify(counts);
       }
+      if (
+        animation.id === "presentation-slide-enter" &&
+        animation.effect instanceof KeyframeEffect
+      ) {
+        document.documentElement.dataset.slideEntrance = JSON.stringify({
+          duration: animation.effect.getTiming().duration,
+          moves: animation.effect.getKeyframes().some((keyframe) => "transform" in keyframe),
+        });
+      }
       return animation;
     };
 
@@ -34,6 +43,9 @@ export async function observeLiveEffects(page: Page) {
     },
     async notes() {
       return Number(await root.getAttribute("data-live-cue-notes"));
+    },
+    async slideEntrance() {
+      return JSON.parse((await root.getAttribute("data-slide-entrance")) ?? "null");
     },
   };
 }

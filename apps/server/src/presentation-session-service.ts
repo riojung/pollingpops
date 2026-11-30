@@ -781,13 +781,29 @@ export class PresentationSessionService {
   async getStageSnapshot(
     sessionId: string,
     stageToken: string,
+    includeSlideTransition = true,
   ): Promise<PresentationStageSnapshot> {
     const authorized = await this.authorizeCredential(sessionId, stageToken, "stage");
     const projection = await this.consistentProjection(authorized);
     if (!projection) {
       throw new PresentationSessionServiceError(401, "UNAUTHORIZED", "Stage credential is invalid");
     }
-    return buildPresentationStageSnapshot(projection.session, projection.data);
+    const { session, data } = projection;
+    const snapshot = buildPresentationStageSnapshot(session, data);
+    if (!includeSlideTransition) {
+      // Older stage clients reject fields beyond their strict snapshot contract.
+      delete snapshot.slideTransition;
+    } else if (snapshot.slideTransition === undefined && session.presentationVersionId) {
+      // Older live writers can drop the optional field when rewriting the room snapshot.
+      const transition =
+        await this.dependencies.presentations.getPresentationVersionSlideTransition(
+          session.workspaceId,
+          session.presentationId,
+          session.presentationVersionId,
+        );
+      if (transition !== undefined) snapshot.slideTransition = transition;
+    }
+    return snapshot;
   }
 
   async revokeCompanionPass(input: {

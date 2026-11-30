@@ -207,7 +207,7 @@ describe("durable Presentation navigation", () => {
 
   it("retains original attempts, reveal rosters, anchor and receipt through jumps and revisits", async () => {
     const repository = createPresentationSessionRepository(new MemoryRepository());
-    const content = navigationContent();
+    const content = { ...navigationContent(), slideTransition: "fade" as const };
     const now = new Date("2026-11-04T12:00:00.000Z");
     let session = await repository.createSession({
       id: randomUUID(),
@@ -237,9 +237,15 @@ describe("durable Presentation navigation", () => {
         ...content.blocks.slice(1),
       ],
     };
-    expect(transitionContent(session, { content: insertion }).blocks).toHaveLength(
-      content.blocks.length + 1,
-    );
+    const updated = transitionContent(session, { content: insertion });
+    expect(updated.blocks).toHaveLength(content.blocks.length + 1);
+    expect(updated.slideTransition).toBe("fade");
+    expect(() =>
+      transitionContent(session, { content: { ...insertion, slideTransition: "none" } }),
+    ).toThrow("frozen slide transition");
+    expect(() =>
+      transitionContent(session, { content: { ...insertion, slideTransition: undefined } }),
+    ).toThrow("frozen slide transition");
     expect(() =>
       transitionContent(session, {
         content: { ...content, blocks: [...content.blocks].reverse() },

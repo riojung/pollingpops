@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { CreatePresentationSchema, type PresentationDraft } from "@openround/contracts";
+import {
+  CreatePresentationSchema,
+  PresentationSlideTransitionSchema,
+  type PresentationDraft,
+} from "@openround/contracts";
 import type { PoolClient, QueryResultRow } from "pg";
 import {
   MemoryRepository,
@@ -787,6 +791,17 @@ export class MemoryPresentationRepository
       : null;
   }
 
+  async getPresentationVersionSlideTransition(
+    workspaceId: string,
+    presentationId: string,
+    versionId: string,
+  ) {
+    const version = this.versions.get(versionId);
+    return version?.workspaceId === workspaceId && version.presentationId === presentationId
+      ? version.content.slideTransition
+      : undefined;
+  }
+
   async listPresentationHistory(workspaceId: string, presentationId: string, limit = 20) {
     return [...this.history.values()]
       .filter(
@@ -1451,6 +1466,21 @@ export class PostgresPresentationRepository implements PresentationRepository {
         [workspaceId, versionId],
       );
       return result.rows[0] ? mapPresentationVersion(result.rows[0]) : null;
+    });
+  }
+
+  async getPresentationVersionSlideTransition(
+    workspaceId: string,
+    presentationId: string,
+    versionId: string,
+  ) {
+    return this.transaction(workspaceId, async (client) => {
+      const result = await client.query<{ slide_transition: unknown }>(
+        `SELECT content ->> 'slideTransition' AS slide_transition
+         FROM presentation_versions WHERE workspace_id = $1 AND presentation_id = $2 AND id = $3`,
+        [workspaceId, presentationId, versionId],
+      );
+      return PresentationSlideTransitionSchema.safeParse(result.rows[0]?.slide_transition).data;
     });
   }
 

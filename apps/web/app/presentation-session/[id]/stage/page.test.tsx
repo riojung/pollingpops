@@ -7,6 +7,7 @@ import {
   PresentationStageSnapshotSchema,
   type PresentationStageSnapshot,
 } from "@openround/contracts";
+import { API_URL } from "../../../../lib/api";
 import { withEnglishLocale } from "../../../../test-utils/english-locale";
 import PresentationAudienceStagePage from "./page";
 
@@ -188,11 +189,16 @@ function displayHarness({
     requestFullscreen: vi.fn<(...args: unknown[]) => Promise<void>>(),
   };
   const resultTable = { scrollTo: vi.fn() };
+  const resultBar = { animate: vi.fn() };
+  const cancelEntrance = vi.fn();
   const canvas = {
     scrollTo: vi.fn(),
-    animate: vi.fn(),
-    querySelectorAll: (selector: string) =>
-      selector === "[data-opinion-results-scroll]" ? [resultTable] : [],
+    animate: vi.fn(() => ({ cancel: cancelEntrance })),
+    querySelectorAll: (selector: string) => {
+      if (selector === "[data-opinion-results-scroll]") return [resultTable];
+      if (selector === "[data-opinion-result-bar]") return [resultBar];
+      return [];
+    },
   };
   const document = {
     documentElement: { dataset: { openroundMotion: reducedMotion ? "reduced" : undefined } },
@@ -214,7 +220,8 @@ function displayHarness({
     listeners.get("fullscreenchange")?.();
   });
   vi.stubGlobal("document", document);
-  if (snapshot) vi.stubGlobal("fetch", async () => Response.json({ snapshot }));
+  const fetchStage = vi.fn(async () => Response.json({ snapshot }));
+  if (snapshot) vi.stubGlobal("fetch", fetchStage);
   vi.stubGlobal("window", {
     location: { href: "https://example.test/presentation-session/session/stage" },
     history: { state: null, replaceState: vi.fn() },
@@ -253,6 +260,9 @@ function displayHarness({
     root,
     canvas,
     resultTable,
+    resultBar,
+    cancelEntrance,
+    fetchStage,
     document,
     trigger,
     render,
@@ -309,13 +319,33 @@ function displayHarness({
 }
 
 describe("Presentation audience stage workspace", () => {
-  it.each([false, true])(
-    "resets both result scroll containers on a direct block change with reduced motion %s",
-    async (reducedMotion) => {
-      const initial = revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1);
-      const target = revealedRanking("66666666-6666-4666-8666-666666666666", "Rank formats", 1, 3);
+  it.each([
+    { slideTransition: undefined, reducedMotion: false, duration: 440 },
+    { slideTransition: "rise", reducedMotion: false, duration: 440 },
+    { slideTransition: "fade", reducedMotion: false, duration: 300 },
+    { slideTransition: "none", reducedMotion: false, duration: undefined },
+    { slideTransition: "fade", reducedMotion: true, duration: undefined },
+  ] as const)(
+    "resets slide and results scroll on block change with $slideTransition and reduced motion $reducedMotion",
+    async ({ slideTransition, reducedMotion, duration }) => {
+      const initial = {
+        ...revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1),
+        slideTransition,
+      };
+      const target = {
+        ...revealedRanking("66666666-6666-4666-8666-666666666666", "Rank formats", 1, 3),
+        slideTransition,
+      };
       const stage = displayHarness({ snapshot: initial, reducedMotion });
       const before = await stage.readSnapshot();
+      expect(stage.fetchStage).toHaveBeenCalledExactlyOnceWith(
+        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1`,
+        expect.objectContaining({
+          credentials: "omit",
+          cache: "no-store",
+          headers: { authorization: "Bearer stage-pass" },
+        }),
+      );
       const beforeSlide = elements(before).find((element) => "data-stage-slide" in element.props);
       expect(renderToStaticMarkup(withEnglishLocale(before))).toContain(
         'data-opinion-results-scroll="true"',
@@ -323,10 +353,14 @@ describe("Presentation audience stage workspace", () => {
       stage.canvas.scrollTo.mockClear();
       stage.resultTable.scrollTo.mockClear();
       stage.canvas.animate.mockClear();
+      stage.resultBar.animate.mockClear();
 
       await stage.readSnapshot({ ...initial, seq: 2, participantCount: 3 });
       expect(stage.canvas.scrollTo).not.toHaveBeenCalled();
       expect(stage.resultTable.scrollTo).not.toHaveBeenCalled();
+      expect(stage.canvas.animate).not.toHaveBeenCalled();
+      expect(stage.resultBar.animate).not.toHaveBeenCalled();
+      expect(stage.cancelEntrance).not.toHaveBeenCalled();
 
       const after = await stage.readSnapshot(target);
       const afterSlide = elements(after).find((element) => "data-stage-slide" in element.props);
@@ -338,9 +372,27 @@ describe("Presentation audience stage workspace", () => {
       const origin = { top: 0, left: 0, behavior: "instant" };
       expect(stage.canvas.scrollTo).toHaveBeenCalledExactlyOnceWith(origin);
       expect(stage.resultTable.scrollTo).toHaveBeenCalledExactlyOnceWith(origin);
-      expect(stage.canvas.animate).toHaveBeenCalledTimes(reducedMotion ? 0 : 1);
+      if (duration === undefined) {
+        expect(stage.canvas.animate).not.toHaveBeenCalled();
+      } else {
+        const frames =
+          slideTransition === "fade"
+            ? [{ opacity: 0 }, { opacity: 1 }]
+            : [
+                { opacity: 0.76, transform: "translateY(18px) scale(0.985)" },
+                { opacity: 1, transform: "translateY(0) scale(1)" },
+              ];
+        expect(stage.canvas.animate).toHaveBeenCalledExactlyOnceWith(frames, {
+          duration,
+          easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+          id: "presentation-slide-enter",
+        });
+      }
+      expect(stage.resultBar.animate).toHaveBeenCalledTimes(reducedMotion ? 0 : 1);
+      expect(stage.cancelEntrance).toHaveBeenCalledTimes(duration === undefined ? 0 : 1);
       expect(stage.root.focus).not.toHaveBeenCalled();
       stage.unmount();
+      expect(stage.cancelEntrance).toHaveBeenCalledTimes(duration === undefined ? 0 : 2);
     },
   );
 

@@ -2,6 +2,7 @@ import type {
   PresentationContent,
   PresentationDraft,
   PresentationBlockDraft,
+  PresentationSlideTransition,
   PresentationTextLanguage,
 } from "@openround/contracts";
 import type { LibraryArtifactDeletionResult } from "./types.js";
@@ -112,6 +113,11 @@ export interface PresentationRepository {
     workspaceId: string,
     versionId: string,
   ): Promise<PresentationVersionRecord | null>;
+  getPresentationVersionSlideTransition(
+    workspaceId: string,
+    presentationId: string,
+    versionId: string,
+  ): Promise<PresentationSlideTransition | undefined>;
   listPresentationHistory(
     workspaceId: string,
     presentationId: string,

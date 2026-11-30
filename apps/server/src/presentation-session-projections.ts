@@ -468,6 +468,9 @@ export function buildPresentationStageSnapshot(
     settings: presentationSnapshotSettings(session),
     ...(recoveryPackIntervention ? { recoveryPackIntervention } : {}),
     projection: "stage",
+    ...(session.content.slideTransition === undefined
+      ? {}
+      : { slideTransition: session.content.slideTransition }),
     ...presentationSpatialSnapshotFields(session.content),
     ...(session.content.schemaVersion >= 13
       ? { interactionState: presentationInteractionSnapshot(session) }

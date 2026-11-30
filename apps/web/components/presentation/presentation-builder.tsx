@@ -138,6 +138,7 @@ import { assistanceCopy } from "./assistance-copy";
 import { textAssistanceCopy, textAssistanceFeedback } from "./text-assistance-copy";
 import { PresentationActivitySlide } from "./presentation-activity-slide";
 import { PresentationStageRehearsal } from "./presentation-stage-rehearsal";
+import { PresentationTransitionControl } from "./presentation-transition-control";
 import { SpeakerNotesEditor, PresenterNotesPanel } from "./presentation-speaker-notes";
 import {
   inheritPresentationSceneDesign,
@@ -341,6 +342,7 @@ function PresentationPreview({
   const entrance = useRef<Animation | undefined>(undefined);
   const reducedMotion = useExperienceMotionReduced();
   const block = publication.blocks[index];
+  const transition = publication.slideTransition ?? "rise";
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -363,17 +365,20 @@ function PresentationPreview({
     });
   }, [block?.id, mode]);
 
-  useLayoutEffect(() => () => entrance.current?.cancel(), [block?.id, mode, reducedMotion]);
+  useLayoutEffect(
+    () => () => entrance.current?.cancel(),
+    [block?.id, mode, reducedMotion, transition],
+  );
 
   function replayTransition() {
     const slide = slideRef.current;
     const canvas = canvasRef.current;
-    if (!slide || !canvas || reducedMotion) return;
+    if (!slide || !canvas || reducedMotion || transition === "none") return;
     entrance.current?.cancel();
     canvas.scrollTo({ top: 0, left: 0, behavior: "instant" });
     canvas.focus({ preventScroll: true });
     canvas.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
-    entrance.current = animatePresentationSlideEntrance(slide);
+    entrance.current = animatePresentationSlideEntrance(slide, transition);
   }
 
   return (
@@ -539,6 +544,7 @@ function PresentationPreview({
               hasSlide={Boolean(block)}
               onReplayTransition={replayTransition}
               reducedMotion={reducedMotion}
+              transition={transition}
             />
           </div>
         </div>
@@ -678,14 +684,12 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
   const [designLibraryOpen, setDesignLibraryOpen] = useState(false);
   const designLibraryTrigger = useRef<HTMLButtonElement>(null);
   const designLibraryPanel = useRef<HTMLElement>(null);
+  const designLibraryHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (!designLibraryOpen) return;
     const frame = requestAnimationFrame(() => {
-      const panel = designLibraryPanel.current;
-      panel?.scrollIntoView({ block: "start" });
-      panel
-        ?.querySelector<HTMLInputElement>('input[type="search"]')
-        ?.focus({ preventScroll: true });
+      designLibraryPanel.current?.scrollIntoView({ block: "start" });
+      designLibraryHeading.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [designLibraryOpen]);
@@ -3441,7 +3445,9 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
         >
           <div className={styles.designLibraryHeading}>
             <div>
-              <h2 id="presentation-design-library-title">{designLibraryCopy.title}</h2>
+              <h2 id="presentation-design-library-title" ref={designLibraryHeading} tabIndex={-1}>
+                {designLibraryCopy.title}
+              </h2>
               <p>{designLibraryCopy.description}</p>
             </div>
             <button
@@ -3454,6 +3460,13 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
             >
               <EditorIcon name="close" />
             </button>
+          </div>
+          <div className={styles.designLibraryTransition}>
+            <PresentationTransitionControl
+              value={draft.slideTransition ?? "rise"}
+              onChange={(slideTransition) => commit((current) => ({ ...current, slideTransition }))}
+              disabled={!canEdit || builderMutationBlocked || preparingImport}
+            />
           </div>
           <PresentationDesignGallery
             draft={draft}

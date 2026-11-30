@@ -8,7 +8,8 @@ export async function observeLiveEffects(page: Page) {
       const animation = animate.call(this, keyframes, options);
       if (
         animation.id.startsWith("presentation-") ||
-        animation.id.startsWith("round-participant-")
+        animation.id.startsWith("round-participant-") ||
+        animation.id === "team-recognition"
       ) {
         counts[animation.id] = (counts[animation.id] ?? 0) + 1;
         document.documentElement.dataset.liveAnimations = JSON.stringify(counts);

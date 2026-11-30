@@ -20,6 +20,7 @@ import { QuestionMedia } from "../../../components/question-media";
 import { RecoveryPackLiveCardView } from "../../../components/recovery-pack-live-card";
 import { ResponseDistributionView } from "../../../components/response-distribution";
 import type { ResultChartView } from "../../../components/choice-response-chart";
+import { TeamRecognition } from "../../../components/team-recognition";
 import { TextLiveResults } from "../../../components/text-live-results";
 import {
   getExperienceMotionReduced,
@@ -44,13 +45,14 @@ import { presenterResponseDistribution } from "./presenter-effects";
 type Ack<T> = { data?: T; error?: { message: string } };
 
 export default function PresenterPage() {
-  const { sessionId } = useParams<{ sessionId: string }>();
+  const { sessionId, policyKey } = useParams<{ sessionId: string; policyKey?: string }>();
   const { locale, t } = useLocale();
   const tRef = useRef(t);
   tRef.current = t;
   const socket = useMemo(createRealtimeClient, []);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const snapshotRef = useRef<SessionSnapshot | null>(null);
+  const closePresenterRef = useRef<HTMLButtonElement>(null);
   const [distributionReveal, setDistributionReveal] = useState<string | null>(null);
   const [responseChart, setResponseChart] = useState<ResultChartView>("bars");
   const reducedMotion = useExperienceMotionReduced();
@@ -223,13 +225,9 @@ export default function PresenterPage() {
     (snapshot?.phase === "leaderboard" || snapshot?.phase === "finished"),
   );
   const distribution = presenterResponseDistribution(snapshot);
-  const roomAudio = useRoomAudio(
-    !embedded &&
-      !error &&
-      presenterSynchronized &&
-      snapshot?.sessionId === sessionId &&
-      snapshot.phase === "lobby",
-  );
+  const dedicatedPresenterReady =
+    !embedded && !policyKey && !error && presenterSynchronized && snapshot?.sessionId === sessionId;
+  const roomAudio = useRoomAudio(dedicatedPresenterReady && snapshot.phase === "lobby");
 
   return (
     <div
@@ -245,6 +243,13 @@ export default function PresenterPage() {
       <header className="shell live-topbar">
         <Brand inverted name={snapshot?.brandTheme?.organizationName} />
         <div className="button-row">
+          {dedicatedPresenterReady && snapshot.phase === "finished" ? (
+            <TeamRecognition
+              allowMotion={snapshot.experienceTheme.motion !== "calm"}
+              focusFallbackRef={closePresenterRef}
+              key={snapshot.sessionId}
+            />
+          ) : null}
           <ExperiencePreferences
             roomAudio={roomAudio}
             soundCues={Boolean(
@@ -257,6 +262,7 @@ export default function PresenterPage() {
               className="button-quiet small-button"
               lang="en-CA"
               onClick={() => window.close()}
+              ref={closePresenterRef}
               type="button"
             >
               Close presenter

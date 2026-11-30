@@ -1,13 +1,9 @@
 import type { SessionSnapshot } from "@openround/contracts";
-import { useId } from "react";
 import { formatNumber } from "../lib/i18n/format";
-import { ChoiceResponseChart } from "./choice-response-chart";
+import { ChoiceResponseChart, type ResultChartView } from "./choice-response-chart";
 import { useLocale } from "./locale-provider";
 import { RankingDistribution } from "./ranking-distribution";
 import styles from "./response-distribution.module.css";
-
-const chartViews = ["bars", "donut", "table"] as const;
-export type RoundResultChartView = (typeof chartViews)[number];
 
 type Distribution = NonNullable<SessionSnapshot["responseDistribution"]>;
 
@@ -39,12 +35,11 @@ export function ResponseDistributionView({
   variant = "default",
 }: {
   animate?: boolean;
-  chart?: { view: RoundResultChartView; onChange?: (view: RoundResultChartView) => void };
+  chart?: { view: ResultChartView; onChange?: (view: ResultChartView) => void };
   distribution: Distribution;
   variant?: "default" | "presenter";
 }) {
   const { locale, t } = useLocale();
-  const chartHelpId = useId();
   const presenter = variant === "presenter";
   const sectionProps = {
     "aria-label": t("live.distribution.ariaLabel"),
@@ -84,37 +79,12 @@ export function ResponseDistributionView({
           : ""}
       </p>
       {chart && hasCompleteSingleChoiceDistribution(distribution) ? (
-        <>
-          {chart.onChange ? (
-            <div className={styles.chartControls}>
-              <label>
-                <span>{t("live.distribution.chartView")}</span>
-                <select
-                  aria-describedby={chartHelpId}
-                  className="select"
-                  onChange={(event) =>
-                    chart.onChange?.(event.currentTarget.value as RoundResultChartView)
-                  }
-                  value={chart.view}
-                >
-                  {chartViews.map((view) => (
-                    <option key={view} value={view}>
-                      {t(`live.distribution.chart.${view}`)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <small className="muted" id={chartHelpId}>
-                {t("live.distribution.chartLocalHelp")}
-              </small>
-            </div>
-          ) : null}
-          <ChoiceResponseChart
-            distribution={distribution}
-            view={chart.view}
-            presenter={presenter}
-          />
-        </>
+        <ChoiceResponseChart
+          distribution={distribution}
+          view={chart.view}
+          presenter={presenter}
+          onChange={chart.onChange}
+        />
       ) : (
         <ul className={`distribution-list ${styles.list}`}>
           {distribution.buckets.map((bucket) => (

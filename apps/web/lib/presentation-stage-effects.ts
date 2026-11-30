@@ -21,7 +21,9 @@ export function animatePresentationSlideEntrance(
 }
 
 export function animatePresentationOpinionReveal(element: HTMLElement): () => void {
-  const bars = element.querySelectorAll<HTMLElement>("[data-opinion-result-bar]");
+  const bars = element.querySelectorAll<HTMLElement>(
+    "[data-opinion-result-bar], [data-result-chart-bar]",
+  );
   const reveals = Array.from(bars, (bar, index) =>
     bar.animate?.([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], {
       delay: Math.min(index * 25, 150),

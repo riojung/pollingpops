@@ -1,4 +1,5 @@
 import {
+  PRESENTATION_SINGLE_CHOICE_POLL_MIN_RESPONSES,
   PresentationCompanionSnapshotSchema,
   PresentationHostSnapshotSchema,
   PresentationParticipantSnapshotSchema,
@@ -44,6 +45,7 @@ import {
   presentationBranchSnapshot,
 } from "./presentation-advanced-interactions.js";
 import {
+  presentationAuthoredResponse,
   presentationResponseMatchesBlock,
   presentationResponsesForContent,
 } from "./presentation-response-identifiers.js";
@@ -54,6 +56,7 @@ const PRESENTATION_PARTICIPANT_PRESENCE_WINDOW_MS = 15_000;
 export interface PresentationProjectionData {
   participants: PresentationSessionParticipantRecord[];
   responses: PresentationSessionResponseRecord[];
+  sourceResponses: PresentationSessionResponseRecord[];
   timeline: PresentationSessionTimelineRecord[];
   leaderboard: ReturnType<typeof rankedParticipants>;
   facilitatorLeaderboard: ReturnType<typeof rankedParticipants>;
@@ -300,10 +303,10 @@ function presentationRealtimeBlock(
 export function buildPresentationProjectionData(
   session: PresentationSessionRecord,
   participants: PresentationSessionParticipantRecord[],
-  responses: PresentationSessionResponseRecord[],
+  sourceResponses: PresentationSessionResponseRecord[],
   timeline: PresentationSessionTimelineRecord[] = [],
 ): PresentationProjectionData {
-  responses = presentationResponsesForContent(session.content, responses);
+  const responses = presentationResponsesForContent(session.content, sourceResponses);
   const responseByParticipantAndBlock = new Map<string, PresentationSessionResponseRecord>();
   const latestReceiptByParticipant = new Map<string, PresentationSessionResponseRecord>();
   for (const response of responses) {
@@ -318,6 +321,7 @@ export function buildPresentationProjectionData(
   return {
     participants,
     responses,
+    sourceResponses,
     timeline,
     leaderboard: rankedParticipants(participants, presentationScoredResponses(session, responses)),
     facilitatorLeaderboard: rankedParticipants(
@@ -438,9 +442,86 @@ export function buildPresentationHostSnapshot(
   });
 }
 
+function stageSingleChoicePollSummary(
+  session: PresentationSessionRecord,
+  block: PresentationBlock | null,
+  data: PresentationProjectionData,
+): PresentationStageSnapshot["singleChoicePollSummary"] {
+  if (
+    session.status !== "active" ||
+    (session.phase !== "question_reveal" && session.phase !== "intervention") ||
+    data.participants.length < PRESENTATION_SINGLE_CHOICE_POLL_MIN_RESPONSES ||
+    block?.kind !== "question" ||
+    block.question.type !== "poll" ||
+    (block.question.maxSelections ?? 1) !== 1 ||
+    block.question.basePoints !== 0 ||
+    (block.question.confidence ?? "off") !== "off"
+  ) {
+    return undefined;
+  }
+
+  const question = block.question;
+  const counts = new Map(question.choices.map(({ id }) => [id, 0]));
+  if (counts.size !== question.choices.length) return undefined;
+
+  const blockId = block.id.toLowerCase();
+  const questionId = question.id.toLowerCase();
+  const semanticIds = session.content.schemaVersion >= 12;
+  // PostgreSQL normalizes block and question UUID columns. Older publications can
+  // distinguish authored blocks by case, so use the question ID to disambiguate them.
+  const otherQuestionIds = new Set<string>();
+  if (!semanticIds) {
+    for (const other of session.content.blocks) {
+      if (other === block || other.kind !== "question" || other.id.toLowerCase() !== blockId)
+        continue;
+      otherQuestionIds.add(other.question.id.toLowerCase());
+    }
+    if (otherQuestionIds.has(questionId)) return undefined;
+  }
+
+  const participantIds = new Set(data.participants.map(({ id }) => id.toLowerCase()));
+  const respondents = new Set<string>();
+  for (const saved of data.sourceResponses) {
+    if (saved.blockId.toLowerCase() !== blockId) continue;
+    const savedQuestionId = saved.questionId.toLowerCase();
+    if (otherQuestionIds.has(savedQuestionId)) continue;
+
+    const participantId = saved.participantId.toLowerCase();
+    // Legacy choice IDs were stored in JSON and keep their authored spelling.
+    const { choiceIds, orderedChoiceIds, textValue } = semanticIds
+      ? presentationAuthoredResponse(question, saved.response)
+      : saved.response;
+    const choiceId = choiceIds?.[0];
+    if (
+      saved.sessionId !== session.id ||
+      saved.workspaceId !== session.workspaceId ||
+      savedQuestionId !== questionId ||
+      !participantIds.has(participantId) ||
+      respondents.has(participantId) ||
+      choiceIds?.length !== 1 ||
+      choiceId === undefined ||
+      !counts.has(choiceId) ||
+      orderedChoiceIds !== undefined ||
+      textValue !== undefined
+    ) {
+      return undefined;
+    }
+    respondents.add(participantId);
+    counts.set(choiceId, counts.get(choiceId)! + 1);
+  }
+  if (respondents.size < PRESENTATION_SINGLE_CHOICE_POLL_MIN_RESPONSES) return undefined;
+
+  return {
+    blockId: block.id,
+    responseCount: respondents.size,
+    choiceCounts: Array.from(counts, ([choiceId, count]) => ({ choiceId, count })),
+  };
+}
+
 export function buildPresentationStageSnapshot(
   session: PresentationSessionRecord,
   data: PresentationProjectionData,
+  includeSingleChoicePollResults = false,
 ): PresentationStageSnapshot {
   const block = presentationCurrentBlock(session);
   const recoveryPackIntervention = presentationRecoveryPackPlayback(session);
@@ -448,6 +529,14 @@ export function buildPresentationStageSnapshot(
   const opinionSummary = answerVisible
     ? presentationOpinionSummary(block, data.responses)
     : undefined;
+  const singleChoicePollSummary = includeSingleChoicePollResults
+    ? stageSingleChoicePollSummary(session, block, data)
+    : undefined;
+  const responseCount =
+    singleChoicePollSummary?.responseCount ??
+    (block?.kind === "question"
+      ? data.responses.filter((response) => response.blockId === block.id).length
+      : 0);
   return PresentationStageSnapshotSchema.parse({
     sessionId: session.id,
     artifactType: "presentation",
@@ -481,11 +570,9 @@ export function buildPresentationStageSnapshot(
         ? presentationRevealedAnswer(block.question)
         : null,
     ...(opinionSummary ? { opinionSummary } : {}),
+    ...(singleChoicePollSummary ? { singleChoicePollSummary } : {}),
     participantCount: data.participants.length,
-    responseCount:
-      block?.kind === "question"
-        ? data.responses.filter((response) => response.blockId === block.id).length
-        : 0,
+    responseCount,
     finishedAt: session.finishedAt?.toISOString() ?? null,
   });
 }

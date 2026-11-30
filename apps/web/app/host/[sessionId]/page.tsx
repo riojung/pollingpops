@@ -49,10 +49,8 @@ import {
   RecoveryPackCardPicker,
   RecoveryPackLiveCardView,
 } from "../../../components/recovery-pack-live-card";
-import {
-  ResponseDistributionView,
-  type RoundResultChartView,
-} from "../../../components/response-distribution";
+import { ResponseDistributionView } from "../../../components/response-distribution";
+import type { ResultChartView } from "../../../components/choice-response-chart";
 import { TextModerationPanel } from "../../../components/text-moderation-panel";
 import { TextLiveResults } from "../../../components/text-live-results";
 import { isTextQuestion } from "../../../lib/text-response";
@@ -157,7 +155,7 @@ export default function HostPage() {
   const snapshotRef = useRef<SessionSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [commandPending, setCommandPending] = useState(false);
-  const [responseChart, setResponseChart] = useState<RoundResultChartView>("bars");
+  const [responseChart, setResponseChart] = useState<ResultChartView>("bars");
   const [pendingConfidence, setPendingConfidence] = useState<boolean | null>(null);
   const [staffPending, setStaffPending] = useState(false);
   const [presenterPending, setPresenterPending] = useState(false);

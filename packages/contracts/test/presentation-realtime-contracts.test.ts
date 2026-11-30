@@ -287,6 +287,101 @@ describe("Presentation realtime contracts", () => {
     ).toBe(false);
   });
 
+  it("allows only complete current single-choice poll counts during the stage reveal", () => {
+    const choices = ["First", "Second", "Third"].map((label) => ({ id: randomUUID(), label }));
+    const block = {
+      id: randomUUID(),
+      kind: "question",
+      question: {
+        id: randomUUID(),
+        type: "poll",
+        prompt: "Which option should we try?",
+        choices,
+        timeLimitSeconds: 30,
+        basePoints: 0,
+        mediaId: null,
+        mediaAlt: null,
+      },
+    };
+    const choiceCounts = choices.map(({ id }, index) => ({
+      choiceId: id,
+      count: [3, 2, 0][index]!,
+    }));
+    const summary = { blockId: block.id, responseCount: 5, choiceCounts };
+    const stage = {
+      ...snapshotBase(),
+      projection: "stage",
+      phase: "question_reveal",
+      acceptingResponses: false,
+      questionClosesAt: null,
+      currentBlock: block,
+      revealedAnswer: { kind: "unscored", explanation: "" },
+      participantCount: 6,
+      responseCount: 5,
+      finishedAt: null,
+      singleChoicePollSummary: summary,
+    };
+    expect(PresentationStageSnapshotSchema.parse(stage).singleChoicePollSummary).toEqual(summary);
+    expect(
+      PresentationStageSnapshotSchema.safeParse({
+        ...stage,
+        phase: "intervention",
+        currentBlock: { ...block, question: { ...block.question, maxSelections: 1 } },
+      }).success,
+    ).toBe(true);
+
+    for (const override of [
+      { phase: "question_open", revealedAnswer: null },
+      { phase: "finished", status: "finished", finishedAt: NOW },
+      { acceptingResponses: true },
+      { participantCount: 4 },
+      { responseCount: 6 },
+      { currentBlock: { ...block, question: { ...block.question, maxSelections: 2 } } },
+      { currentBlock: { ...block, question: { ...block.question, type: "single_select" } } },
+      { currentBlock: { ...block, question: { ...block.question, basePoints: 100 } } },
+      { singleChoicePollSummary: { ...summary, blockId: randomUUID() } },
+      {
+        responseCount: 4,
+        singleChoicePollSummary: {
+          ...summary,
+          responseCount: 4,
+          choiceCounts: [{ ...choiceCounts[0], count: 2 }, ...choiceCounts.slice(1)],
+        },
+      },
+      { singleChoicePollSummary: { ...summary, choiceCounts: choiceCounts.slice(0, 2) } },
+      { singleChoicePollSummary: { ...summary, choiceCounts: [...choiceCounts].reverse() } },
+      {
+        singleChoicePollSummary: {
+          ...summary,
+          choiceCounts: [
+            choiceCounts[0],
+            { ...choiceCounts[1], choiceId: choiceCounts[0]!.choiceId },
+            choiceCounts[2],
+          ],
+        },
+      },
+      {
+        singleChoicePollSummary: {
+          ...summary,
+          choiceCounts: [{ ...choiceCounts[0], count: 4 }, ...choiceCounts.slice(1)],
+        },
+      },
+      {
+        singleChoicePollSummary: {
+          ...summary,
+          choiceCounts: [
+            { ...choiceCounts[0], participantId: randomUUID() },
+            ...choiceCounts.slice(1),
+          ],
+        },
+      },
+    ]) {
+      expect(PresentationStageSnapshotSchema.safeParse({ ...stage, ...override }).success).toBe(
+        false,
+      );
+    }
+  });
+
   it.each(["content", "finished"] as const)(
     "already supports content-only %s snapshots without question results or audience standings",
     (phase) => {

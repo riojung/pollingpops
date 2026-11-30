@@ -58,6 +58,14 @@
   margin-block-start: 0.35rem;
 }
 
+.track > span {
+  transform-origin: left center;
+}
+
+.track > span:dir(rtl) {
+  transform-origin: right center;
+}
+
 .donut {
   aspect-ratio: 1;
   background: #fff;
@@ -202,4 +210,28 @@
   .table td {
     border-block-end-color: CanvasText;
   }
+}
+.chartControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px 12px;
+  margin-block: 12px;
+}
+
+.chartControls label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-weight: 650;
+}
+
+.chartControls select {
+  max-width: 100%;
+  min-height: 44px;
+}
+
+.chartControls small {
+  align-self: end;
+  padding-block-end: 8px;
 }

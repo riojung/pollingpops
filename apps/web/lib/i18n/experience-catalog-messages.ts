@@ -54,7 +54,7 @@ export const experienceCatalogEnglishMessages = {
   "live.experience.previewReveal": "Preview result reveal",
   "live.experience.sampleResults": "Sample results",
   "live.experience.samplePoll.region": "Opinion results",
-  "live.experience.samplePoll.title": "Poll results",
+  "live.experience.pollResults": "Poll results",
   "live.experience.samplePoll.respondentsOne": "{count} respondent. These opinions are unscored.",
   "live.experience.samplePoll.respondentsOther":
     "{count} respondents. These opinions are unscored.",
@@ -136,7 +136,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "Voir l’aperçu de l’affichage des résultats",
     "live.experience.sampleResults": "Exemple de résultats",
     "live.experience.samplePoll.region": "Résultats de l’activité d’opinion",
-    "live.experience.samplePoll.title": "Résultats du sondage",
+    "live.experience.pollResults": "Résultats du sondage",
     "live.experience.samplePoll.respondentsOne":
       "{count} répondant. Les réponses à ce sondage ne sont pas notées.",
     "live.experience.samplePoll.respondentsOther":
@@ -217,7 +217,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "Ergebniseinblendung testen",
     "live.experience.sampleResults": "Beispielergebnisse",
     "live.experience.samplePoll.region": "Ergebnisse der Meinungsabfrage",
-    "live.experience.samplePoll.title": "Umfrageergebnisse",
+    "live.experience.pollResults": "Umfrageergebnisse",
     "live.experience.samplePoll.respondentsOne":
       "{count} teilnehmende Person. Die Antworten werden nicht bewertet.",
     "live.experience.samplePoll.respondentsOther":
@@ -298,7 +298,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "Previsualizar cómo se muestran los resultados",
     "live.experience.sampleResults": "Resultados de ejemplo",
     "live.experience.samplePoll.region": "Resultados de la actividad de opinión",
-    "live.experience.samplePoll.title": "Resultados del sondeo",
+    "live.experience.pollResults": "Resultados del sondeo",
     "live.experience.samplePoll.respondentsOne":
       "{count} persona ha respondido. Las respuestas no se puntúan.",
     "live.experience.samplePoll.respondentsOther":
@@ -378,7 +378,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "Prova la visualizzazione dei risultati",
     "live.experience.sampleResults": "Risultati di esempio",
     "live.experience.samplePoll.region": "Risultati dell’attività di opinione",
-    "live.experience.samplePoll.title": "Risultati del sondaggio",
+    "live.experience.pollResults": "Risultati del sondaggio",
     "live.experience.samplePoll.respondentsOne":
       "{count} persona ha risposto. Le risposte non ricevono un punteggio.",
     "live.experience.samplePoll.respondentsOther":
@@ -458,7 +458,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "Pré-visualizar a apresentação dos resultados",
     "live.experience.sampleResults": "Resultados de exemplo",
     "live.experience.samplePoll.region": "Resultados da atividade de opinião",
-    "live.experience.samplePoll.title": "Resultados da sondagem",
+    "live.experience.pollResults": "Resultados da sondagem",
     "live.experience.samplePoll.respondentsOne":
       "{count} pessoa respondeu. As respostas não têm pontuação.",
     "live.experience.samplePoll.respondentsOther":
@@ -532,7 +532,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "結果の表示をプレビュー",
     "live.experience.sampleResults": "サンプル結果",
     "live.experience.samplePoll.region": "意見収集の結果",
-    "live.experience.samplePoll.title": "投票結果",
+    "live.experience.pollResults": "投票結果",
     "live.experience.samplePoll.respondentsOne": "回答者は{count}人です。回答は採点されません。",
     "live.experience.samplePoll.respondentsOther": "回答者は{count}人です。回答は採点されません。",
     "live.experience.samplePoll.percentages":
@@ -608,7 +608,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "결과 공개 미리 보기",
     "live.experience.sampleResults": "예시 결과",
     "live.experience.samplePoll.region": "의견 활동 결과",
-    "live.experience.samplePoll.title": "투표 결과",
+    "live.experience.pollResults": "투표 결과",
     "live.experience.samplePoll.respondentsOne":
       "응답자는 {count}명입니다. 응답에는 점수가 부여되지 않습니다.",
     "live.experience.samplePoll.respondentsOther":
@@ -678,7 +678,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "预览结果揭晓",
     "live.experience.sampleResults": "示例结果",
     "live.experience.samplePoll.region": "意见活动结果",
-    "live.experience.samplePoll.title": "投票结果",
+    "live.experience.pollResults": "投票结果",
     "live.experience.samplePoll.respondentsOne": "共有 {count} 人作答。回答不计分。",
     "live.experience.samplePoll.respondentsOther": "共有 {count} 人作答。回答不计分。",
     "live.experience.samplePoll.percentages":
@@ -744,7 +744,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.previewReveal": "預覽結果揭曉",
     "live.experience.sampleResults": "範例結果",
     "live.experience.samplePoll.region": "意見活動結果",
-    "live.experience.samplePoll.title": "投票結果",
+    "live.experience.pollResults": "投票結果",
     "live.experience.samplePoll.respondentsOne": "共有 {count} 人作答。作答不計分。",
     "live.experience.samplePoll.respondentsOther": "共有 {count} 人作答。作答不計分。",
     "live.experience.samplePoll.percentages":

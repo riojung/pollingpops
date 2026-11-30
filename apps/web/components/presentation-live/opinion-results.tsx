@@ -41,7 +41,7 @@ export function PresentationOpinionResults({
       <h2>
         {summary.kind === "ranking"
           ? "Ranking results"
-          : (samplePoll?.t("live.experience.samplePoll.title") ?? "Poll results")}
+          : (samplePoll?.t("live.experience.pollResults") ?? "Poll results")}
       </h2>
       <p>
         {samplePoll

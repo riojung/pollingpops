@@ -196,7 +196,7 @@ function displayHarness({
     animate: vi.fn(() => ({ cancel: cancelEntrance })),
     querySelectorAll: (selector: string) => {
       if (selector === "[data-opinion-results-scroll]") return [resultTable];
-      if (selector === "[data-opinion-result-bar]") return [resultBar];
+      if (selector === "[data-opinion-result-bar], [data-result-chart-bar]") return [resultBar];
       return [];
     },
   };
@@ -339,7 +339,7 @@ describe("Presentation audience stage workspace", () => {
       const stage = displayHarness({ snapshot: initial, reducedMotion });
       const before = await stage.readSnapshot();
       expect(stage.fetchStage).toHaveBeenCalledExactlyOnceWith(
-        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1`,
+        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&singleChoicePollResults=1`,
         expect.objectContaining({
           credentials: "omit",
           cache: "no-store",

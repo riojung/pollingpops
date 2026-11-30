@@ -728,7 +728,13 @@ for (const suffix of ["", " @mobile"]) {
         stageRequestSafety.push(
           request
             .allHeaders()
-            .then((headers) => !headers.cookie && address.search === "?slideTransition=1"),
+            .then(
+              (headers) =>
+                !headers.cookie &&
+                address.searchParams.size === 2 &&
+                address.searchParams.get("slideTransition") === "1" &&
+                address.searchParams.get("singleChoicePollResults") === "1",
+            ),
         );
       }
     });

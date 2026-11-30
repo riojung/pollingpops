@@ -61,6 +61,8 @@ and bar animations. Result values stay visible.
 
 ## Round projector rehearsal
 
+Merged in [PR #352](https://github.com/riojung/pollingpops/pull/352).
+
 Open **Rehearse projector** below the preset preview in either Round editor or in **Look, motion,
 and sound** during launch setup. Rehearsal applies the workspace branding available to the Round
 and the device's saved High contrast preference. **Preview result reveal** brings the projector
@@ -72,6 +74,17 @@ For presets with sound, choose a cue and select **Play sound cue** to hear it on
 Silent presets show their sound status in the rehearsal. Live sound activation, room sound, and
 device mute settings are independent of the audition.
 Rehearsal runs locally with sample responses, outside any live room or report.
+
+## Presentation stage rehearsal
+
+In the Presentation editor, open **Preview**, then **Rehearse stage**. **Replay slide transition**
+uses the live stage entrance on the current draft slide or activity. **Preview result reveal**
+shows a sample multiple-selection poll using the stage's respondent-based bars, exact counts,
+and percentages. The device's reduced-motion settings apply to both effects.
+
+Choose a sound cue and select **Play sound cue** to hear it locally. The audition uses the stage's
+sounds and keeps live activation and device preferences independent. The preview uses the current
+draft and requires no published version or live session.
 
 ## Live Recovery Loop reveal
 
@@ -90,7 +103,7 @@ work and the Wooclap preflight.
 
 | Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                     |
 | ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round projector rehearsal implemented for existing presets. Presentation-specific style authoring and rehearsal remain open.                                                                                                                                                                   |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsal implemented for current effects. Saved Presentation transition styles and authoring controls remain open.                                                                                                                                                     |
 | 2     | Add response-specific chart choices | Qualify part-to-whole charts only for data with a valid whole. Start with compatible single-choice questions and retain respondent-based bars for multiple selection. Keep exact values and a table available.                                                                                 |
 | 3     | Expand playful moments              | Evaluate optional original room audio, team recognition, and additional transitions in education and team-building rehearsals. Any public standings or device-wide sound require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 

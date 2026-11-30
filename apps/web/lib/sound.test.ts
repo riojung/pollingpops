@@ -163,6 +163,42 @@ describe("presenter sound", () => {
     ]);
   });
 
+  it("auditions the live Presentation motif with an independent, cancellable context", async () => {
+    const { context, contexts, document, notes } = audioBrowser();
+    const { getSoundCuesStatus, playPresentationCue, playPresentationCueSample, unlockSoundCues } =
+      await import("./sound");
+    await unlockSoundCues();
+    document.documentElement.dataset.openroundMuted = "true";
+    const controller = new AbortController();
+
+    await expect(playPresentationCueSample("reveal", controller.signal)).resolves.toBe(true);
+    const sample = contexts[1]!;
+    const motif = (audioNotes: typeof notes) =>
+      audioNotes.map((note) => [note.type, note.frequency.value]);
+    expect(motif(sample.notes)).toEqual([
+      ["sine", 587.33],
+      ["sine", 783.99],
+    ]);
+    expect(
+      sample.context.createGain.mock.results[0]?.value.gain.exponentialRampToValueAtTime,
+    ).toHaveBeenCalledWith(0.032, 2.015);
+    playPresentationCue("reveal");
+    expect(notes).toHaveLength(0);
+
+    controller.abort();
+    expect(sample.context.close).toHaveBeenCalledTimes(1);
+    expect(context.close).not.toHaveBeenCalled();
+    expect(getSoundCuesStatus()).toBe("ready");
+    expect(document.documentElement.dataset.openroundMuted).toBe("true");
+
+    document.documentElement.dataset.openroundMuted = "false";
+    playPresentationCue("reveal");
+    expect(motif(notes)).toEqual(motif(sample.notes));
+    expect(
+      context.createGain.mock.results[0]?.value.gain.exponentialRampToValueAtTime,
+    ).toHaveBeenCalledWith(0.032, 2.015);
+  });
+
   it("plays an explicit preset sample without opting into live projector sound", async () => {
     const { AudioContext, context, document, notes } = audioBrowser();
     const { getSoundCuesStatus, playPresenterCue, playPresenterCueSample, subscribeSoundCues } =

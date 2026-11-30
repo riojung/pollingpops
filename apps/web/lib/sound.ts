@@ -59,13 +59,22 @@ export async function playPresenterCueSample(
   cue: LiveSoundCue,
   signal: AbortSignal,
 ): Promise<boolean> {
-  if (
-    typeof window === "undefined" ||
-    !window.AudioContext ||
-    theme.soundCue === "none" ||
-    document.hidden ||
-    signal.aborted
-  ) {
+  if (theme.soundCue === "none") return false;
+  return playCueSample(signal, (context, close) => playPresenterMotif(context, theme, cue, close));
+}
+
+export function playPresentationCueSample(
+  cue: LiveSoundCue,
+  signal: AbortSignal,
+): Promise<boolean> {
+  return playCueSample(signal, (context, close) => playPresentationMotif(context, cue, close));
+}
+
+async function playCueSample(
+  signal: AbortSignal,
+  playMotif: (context: AudioContext, onEnded: () => void) => boolean,
+): Promise<boolean> {
+  if (typeof window === "undefined" || !window.AudioContext || document.hidden || signal.aborted) {
     return false;
   }
 
@@ -108,7 +117,7 @@ export async function playPresenterCueSample(
       }
       clearTimeout(activationTimeout);
       context.addEventListener("statechange", onStateChange);
-      if (playPresenterMotif(context, theme, cue, close)) resolve(true);
+      if (playMotif(context, close)) resolve(true);
       else close();
     }
 
@@ -145,7 +154,11 @@ export function playRoundParticipantCue(
 
 export function playPresentationCue(cue: LiveSoundCue) {
   const context = getLiveAudioContext();
-  if (context) playCue(context, cue, false, 0.032);
+  if (context) playPresentationMotif(context, cue);
+}
+
+function playPresentationMotif(context: AudioContext, cue: LiveSoundCue, onEnded?: () => void) {
+  return playCue(context, cue, false, 0.032, onEnded);
 }
 
 function getLiveAudioContext() {

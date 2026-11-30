@@ -11,6 +11,7 @@ import {
   readE01Record,
 } from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
+import { observeLiveEffects } from "./live-effects-observer";
 
 test.use({ actionTimeout: 20_000 });
 
@@ -355,4 +356,158 @@ for (const suffix of ["", " @mobile"]) {
       expect(fixture.writes).toEqual([]);
     }
   });
+
+  test(`stage rehearsal previews live effects locally in the Presentation editor${suffix}`, async ({
+    page,
+  }) => {
+    const mobile = Boolean(suffix);
+    await page.setViewportSize(mobile ? { width: 320, height: 640 } : { width: 1280, height: 600 });
+    await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "dark" });
+    const effects = await observeLiveEffects(page);
+    const fixture = await previewFixture(page);
+    await enterE01Editor(page, fixture.record.id, mobile);
+    await closeE01Overlays(page);
+    const preferenceKey = "openround:experience-preferences";
+    const preferences = JSON.stringify({ reducedMotion: false, muted: true });
+    const setPreferences = (value: string) =>
+      page.evaluate(
+        ({ key, value }) => {
+          localStorage.setItem(key, value);
+          window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
+        },
+        { key: preferenceKey, value },
+      );
+    await setPreferences(preferences);
+    const trigger = page.getByRole("button", { name: "Preview", exact: true });
+    await trigger.press("Enter");
+    const preview = page.getByRole("dialog", { name: "Presentation preview", exact: true });
+    const summary = preview.locator("summary").filter({ hasText: /^Rehearse stage$/ });
+    const replay = preview.getByRole("button", { name: "Replay slide transition", exact: true });
+    const reveal = preview.getByRole("button", { name: "Preview result reveal", exact: true });
+    const result = preview.getByRole("region", { name: "Sample results", exact: true });
+    const slide = preview.getByRole("region", { name: "Slide preview", exact: true });
+    const resultTable = result.getByRole("group", { name: "Opinion result table", exact: true });
+    const bars = result.locator("[data-opinion-result-bar]");
+    await expect(replay).toBeHidden();
+    await summary.click();
+    await expect(result).toBeHidden();
+    await expect(slide).toContainText("A clear opening for the review");
+    await replay.press("Enter");
+    await expect(slide).toBeFocused();
+    await expect(slide.locator("[data-preview-slide]")).toBeInViewport();
+    await expect.poll(() => effects.animations("presentation-slide-enter")).toBe(1);
+    await preview.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(slide).toContainText("Evidence before the next decision");
+    await replay.click();
+    await expect.poll(() => effects.animations("presentation-slide-enter")).toBe(2);
+
+    await reveal.press("Enter");
+    await expect(resultTable).toBeFocused();
+    await expect(resultTable).toBeInViewport({ ratio: 0.9 });
+    await expect(resultTable).toHaveCSS("outline-style", "solid");
+    await expect(bars.first()).toBeInViewport();
+    await expect(result).toContainText("5 respondents");
+    await expect(result.getByRole("row").filter({ hasText: "A new idea" })).toHaveText(
+      /A new idea\s*4\s*80%/,
+    );
+    await expect(result.getByRole("row").filter({ hasText: "A different perspective" })).toHaveText(
+      /A different perspective\s*3\s*60%/,
+    );
+    await expect.poll(() => effects.animations("presentation-opinion-reveal")).toBe(2);
+    await reveal.click();
+    await expect.poll(() => effects.animations("presentation-opinion-reveal")).toBe(4);
+    await expectAccessible(preview);
+
+    expect(await effects.notes()).toBe(0);
+    await preview.getByRole("combobox", { name: "Sound cue", exact: true }).selectOption("finish");
+    await preview.getByRole("button", { name: "Play sound cue", exact: true }).click();
+    await expect.poll(effects.notes).toBe(3);
+    expect(await page.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBe(
+      preferences,
+    );
+
+    await setPreferences(JSON.stringify({ reducedMotion: true, muted: true }));
+    await expect(replay).toBeDisabled();
+    await reveal.click();
+    await expect(result.getByText("80%", { exact: true })).toBeVisible();
+    expect(await effects.animations("presentation-opinion-reveal")).toBe(4);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await setPreferences(preferences);
+    await expect(replay).toBeDisabled();
+
+    if (mobile) {
+      await page.setViewportSize({ width: 640, height: 360 });
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const footer = preview.locator("[data-preview-footer]");
+      const path = preview.getByRole("region", { name: "Presentation spatial path", exact: true });
+      await path.locator("summary").click();
+      await expect(path.locator("details")).toHaveAttribute("open", "");
+      await expect(footer).toBeInViewport({ ratio: 1 });
+      await replay.press("Enter");
+      await expect(slide).toBeFocused();
+      await expect(slide.locator("[data-preview-slide]")).toBeInViewport({ ratio: 0.9 });
+      expect((await bounds(slide)).height).toBeGreaterThanOrEqual(96);
+      await expect.poll(() => effects.animations("presentation-slide-enter")).toBe(3);
+      await expect(footer).toBeInViewport({ ratio: 1 });
+      await footer.getByRole("button", { name: "Next", exact: true }).click();
+      await expect(
+        slide.getByRole("heading", { name: activityPrompt, exact: true }),
+      ).toBeInViewport();
+    }
+
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(await readE01Record(page, fixture.record.id)).toEqual(fixture.record);
+    expect(fixture.writes).toEqual([]);
+  });
 }
+
+test("stage rehearsal localizes the sample poll and its generated choices", async ({ page }) => {
+  const { record } = await previewFixture(page);
+  const localeUrl = `${e01ApiUrl}/v1/account/locale`;
+  const origin = new URL(page.url()).origin;
+  const setLocale = async (locale: "fr-FR" | "en-CA") => {
+    expect((await page.request.put(localeUrl, { data: { locale } })).status()).toBe(200);
+    await page
+      .context()
+      .addCookies([{ name: "openround-locale", value: locale, url: origin, sameSite: "Lax" }]);
+  };
+  try {
+    await setLocale("fr-FR");
+    await enterE01Editor(page, record.id, false);
+    await page.getByRole("button", { name: "Aperçu", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: "Aperçu de la présentation", exact: true });
+    await preview
+      .locator("summary")
+      .filter({ hasText: /^Répéter sur la scène du public$/ })
+      .click();
+    await preview
+      .getByRole("button", { name: "Voir l’aperçu de l’affichage des résultats", exact: true })
+      .press("Enter");
+    const result = preview.getByRole("region", { name: "Résultats de l’activité d’opinion" });
+    const group = result.getByRole("group", { name: "Tableau des résultats du sondage" });
+    const table = group.getByRole("table", { name: "Sélections par option" });
+    await expect(group).toBeFocused();
+    await expect(result).toHaveAttribute("lang", "fr-FR");
+    await expect(result.getByRole("heading", { name: "Résultats du sondage" })).toBeVisible();
+    await expect(table.getByRole("columnheader")).toHaveText([
+      "Option",
+      "Sélections",
+      "Répondants (%)",
+    ]);
+    await expect(table.getByRole("rowheader", { name: "Une nouvelle idée" })).toHaveAttribute(
+      "lang",
+      "fr-FR",
+    );
+    await expect(table.getByRole("rowheader", { name: "Une autre perspective" })).toHaveAttribute(
+      "lang",
+      "fr-FR",
+    );
+    await expect(table.getByRole("cell").filter({ hasText: "80 %" })).toBeVisible();
+    await expect(table.getByRole("cell").filter({ hasText: "60 %" })).toBeVisible();
+    await expect(result).toContainText("100 %");
+  } finally {
+    await setLocale("en-CA");
+  }
+});

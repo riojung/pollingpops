@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -48,6 +49,8 @@ import {
   type BuilderRecoverySnapshot,
 } from "../../lib/builder-recovery";
 import { formatDateTime } from "../../lib/i18n/format";
+import { useExperienceMotionReduced } from "../../lib/experience-motion";
+import { animatePresentationSlideEntrance } from "../../lib/presentation-stage-effects";
 import {
   addContentTextElement,
   applyContentSlideLayout,
@@ -134,6 +137,7 @@ import { nativeControlsCopy } from "./native-controls-copy";
 import { assistanceCopy } from "./assistance-copy";
 import { textAssistanceCopy, textAssistanceFeedback } from "./text-assistance-copy";
 import { PresentationActivitySlide } from "./presentation-activity-slide";
+import { PresentationStageRehearsal } from "./presentation-stage-rehearsal";
 import { SpeakerNotesEditor, PresenterNotesPanel } from "./presentation-speaker-notes";
 import {
   inheritPresentationSceneDesign,
@@ -333,6 +337,9 @@ function PresentationPreview({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const slideRef = useRef<HTMLDivElement>(null);
+  const entrance = useRef<Animation | undefined>(undefined);
+  const reducedMotion = useExperienceMotionReduced();
   const block = publication.blocks[index];
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -349,7 +356,26 @@ function PresentationPreview({
   useEffect(() => {
     workspaceRef.current?.scrollTo({ top: 0, left: 0 });
     canvasRef.current?.scrollTo({ top: 0, left: 0 });
+    canvasRef.current?.scrollIntoView?.({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
   }, [block?.id, mode]);
+
+  useLayoutEffect(() => () => entrance.current?.cancel(), [block?.id, mode, reducedMotion]);
+
+  function replayTransition() {
+    const slide = slideRef.current;
+    const canvas = canvasRef.current;
+    if (!slide || !canvas || reducedMotion) return;
+    entrance.current?.cancel();
+    canvas.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    canvas.focus({ preventScroll: true });
+    canvas.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    entrance.current = animatePresentationSlideEntrance(slide);
+  }
+
   return (
     <dialog
       ref={dialogRef}
@@ -404,103 +430,117 @@ function PresentationPreview({
             {authoring.closePreview}
           </button>
         </div>
-        <PresentationSpatialDelivery
-          compact
-          spatial={
-            publication.spatial
-              ? {
-                  schemaVersion: 1,
-                  frames: resolvePresentationSpatialFrames(publication).map(
-                    ({ blockId: removed, ...frame }, blockIndex) => {
-                      void removed;
-                      return { ...frame, blockIndex };
-                    },
-                  ),
-                }
-              : undefined
-          }
-          currentBlockIndex={index}
-          phase="content"
-          sourceKey={`builder-preview:${JSON.stringify(publication.spatial)}:${publication.blocks.map((block) => block.id).join(":")}`}
-        />
-        <div
-          ref={workspaceRef}
-          data-preview-body
-          className={
-            mode === "presenter" ? styles.previewWorkspacePresenter : styles.previewWorkspace
-          }
-        >
-          <div
-            ref={canvasRef}
-            className={styles.previewCanvas}
-            role="region"
-            aria-label="Slide preview"
-            tabIndex={0}
-            data-preview-slide-viewport
-          >
-            <div className={styles.previewSlide} key={block?.id ?? "empty"} data-preview-slide>
-              {!block ? (
-                <p>{authoring.emptyPreview}</p>
-              ) : block.kind === "content" ? (
-                <ContentSlideView
-                  block={block}
-                  media={
-                    block.mediaId ? (
-                      <AuthenticatedMedia altText={block.mediaAlt} mediaId={block.mediaId} />
-                    ) : undefined
-                  }
-                  renderSceneImage={(mediaId, altText) => (
-                    <AuthenticatedMedia key={mediaId} mediaId={mediaId} altText={altText} />
-                  )}
-                  variant="preview"
-                  designOverride={resolvePresentationContentDesign(publication.blocks, block.id)}
-                  interactionRuntime={{
-                    mode: "review",
-                    navigationTargets: presentationInteractionTargets(publication, block.id).map(
-                      (target) => ({ blockId: target.id, available: true, blockedReason: null }),
+        <div className={styles.previewFlow}>
+          <PresentationSpatialDelivery
+            compact
+            spatial={
+              publication.spatial
+                ? {
+                    schemaVersion: 1,
+                    frames: resolvePresentationSpatialFrames(publication).map(
+                      ({ blockId: removed, ...frame }, blockIndex) => {
+                        void removed;
+                        return { ...frame, blockIndex };
+                      },
                     ),
-                    onNavigate: (_nodeId, targetId) => {
-                      const target = publication.blocks.findIndex(
-                        (candidate) => candidate.id.toLowerCase() === targetId.toLowerCase(),
-                      );
-                      if (target >= 0) {
-                        // The link is about to unmount. The surviving region remains in
-                        // the dialog's Tab order, including reverse keyboard navigation.
-                        dialogRef.current
-                          ?.querySelector<HTMLElement>(
-                            '[role="region"][aria-label="Slide preview"]',
-                          )
-                          ?.focus({ preventScroll: true });
-                        setIndex(target);
-                      }
-                    },
-                  }}
-                />
-              ) : (
-                <PresentationActivitySlide
-                  accessibilityContext="preview"
-                  question={block.question}
-                  design={resolvePresentationActivityDesign(publication.blocks, block.id)}
-                  media={
-                    block.question.mediaId ? (
-                      <AuthenticatedMedia
-                        mediaId={block.question.mediaId}
-                        altText={block.question.mediaAlt}
-                      />
-                    ) : undefined
                   }
-                />
-              )}
+                : undefined
+            }
+            currentBlockIndex={index}
+            phase="content"
+            sourceKey={`builder-preview:${JSON.stringify(publication.spatial)}:${publication.blocks.map((block) => block.id).join(":")}`}
+          />
+          <div
+            ref={workspaceRef}
+            data-preview-body
+            className={
+              mode === "presenter" ? styles.previewWorkspacePresenter : styles.previewWorkspace
+            }
+          >
+            <div
+              ref={canvasRef}
+              className={styles.previewCanvas}
+              role="region"
+              aria-label="Slide preview"
+              tabIndex={0}
+              data-preview-slide-viewport
+            >
+              <div
+                ref={slideRef}
+                className={styles.previewSlide}
+                key={block?.id ?? "empty"}
+                data-preview-slide
+              >
+                {!block ? (
+                  <p>{authoring.emptyPreview}</p>
+                ) : block.kind === "content" ? (
+                  <ContentSlideView
+                    block={block}
+                    media={
+                      block.mediaId ? (
+                        <AuthenticatedMedia altText={block.mediaAlt} mediaId={block.mediaId} />
+                      ) : undefined
+                    }
+                    renderSceneImage={(mediaId, altText) => (
+                      <AuthenticatedMedia key={mediaId} mediaId={mediaId} altText={altText} />
+                    )}
+                    variant="preview"
+                    designOverride={resolvePresentationContentDesign(publication.blocks, block.id)}
+                    interactionRuntime={{
+                      mode: "review",
+                      navigationTargets: presentationInteractionTargets(publication, block.id).map(
+                        (target) => ({ blockId: target.id, available: true, blockedReason: null }),
+                      ),
+                      onNavigate: (_nodeId, targetId) => {
+                        const target = publication.blocks.findIndex(
+                          (candidate) => candidate.id.toLowerCase() === targetId.toLowerCase(),
+                        );
+                        if (target >= 0) {
+                          // The link is about to unmount. The surviving region remains in
+                          // the dialog's Tab order, including reverse keyboard navigation.
+                          dialogRef.current
+                            ?.querySelector<HTMLElement>(
+                              '[role="region"][aria-label="Slide preview"]',
+                            )
+                            ?.focus({ preventScroll: true });
+                          setIndex(target);
+                        }
+                      },
+                    }}
+                  />
+                ) : (
+                  <PresentationActivitySlide
+                    accessibilityContext="preview"
+                    question={block.question}
+                    design={resolvePresentationActivityDesign(publication.blocks, block.id)}
+                    media={
+                      block.question.mediaId ? (
+                        <AuthenticatedMedia
+                          mediaId={block.question.mediaId}
+                          altText={block.question.mediaAlt}
+                        />
+                      ) : undefined
+                    }
+                  />
+                )}
+              </div>
             </div>
+            {mode === "presenter" ? (
+              <PresenterNotesPanel
+                key={block?.id ?? "empty"}
+                notes={block?.kind === "content" ? block.speakerNotes : ""}
+                slideNumber={block ? index + 1 : undefined}
+                totalSlides={publication.blocks.length}
+              />
+            ) : null}
           </div>
-          {mode === "presenter" ? (
-            <PresenterNotesPanel
-              key={block?.id ?? "empty"}
-              notes={block?.kind === "content" ? block.speakerNotes : ""}
-              slideNumber={block ? index + 1 : undefined}
-              totalSlides={publication.blocks.length}
+          <div className={styles.previewRehearsal}>
+            <PresentationStageRehearsal
+              hasSlide={Boolean(block)}
+              onReplayTransition={replayTransition}
+              reducedMotion={reducedMotion}
             />
-          ) : null}
+          </div>
         </div>
         <div className={styles.previewControls} data-preview-footer>
           <button

@@ -1,0 +1,72 @@
+.rehearsal {
+  min-width: 0;
+  padding-block: 4px;
+  color: var(--ui-text);
+  font-size: 0.875rem;
+}
+
+.rehearsal > summary {
+  padding: 8px 4px;
+  color: var(--ui-text-strong);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.rehearsal > summary:focus-visible {
+  outline: 3px solid var(--ui-focus);
+  outline-offset: -3px;
+}
+
+.content {
+  display: grid;
+  gap: 8px;
+  padding-block: 4px 10px;
+}
+
+.help {
+  margin: 0;
+  color: var(--ui-text-muted);
+}
+
+.controls,
+.cueLabel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.cueLabel > select {
+  width: auto;
+  max-width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  font: inherit;
+}
+
+.controls > button {
+  max-width: 100%;
+  padding-block: 5px;
+}
+
+.sample {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-surface);
+}
+
+.sampleLabel {
+  margin: 0 0 6px;
+  color: var(--ui-text-muted);
+  font-weight: 650;
+}
+
+@media (pointer: coarse) {
+  .rehearsal > summary,
+  .cueLabel > select {
+    min-height: 44px;
+  }
+}

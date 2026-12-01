@@ -68,8 +68,11 @@ This review did not verify that Kahoot currently provides identical features or 
 
 The dedicated Round projector now has a local [manual finale reveal](live-experience-roadmap.md#manual-round-finale-reveal). It lets the facilitator choose when the display shows the final podium.
 
+[On-demand intermediate standings](live-experience-roadmap.md#host-controlled-intermediate-standings)
+let the host choose when to show standings on the projector and participant devices.
+
 Keep these as separately selected IDEA-016 increments: per-room calm/playful presentation policy,
-host-scheduled intermediate standings; public Presentation
+public Presentation
 podiums with explicit identity policy; richer animated character assets; and optional original audio
 with clear controls. The present increment focuses on graphical feedback and local interaction.
 It does not introduce arcade game modes or alter the comprehension-recovery workflow.

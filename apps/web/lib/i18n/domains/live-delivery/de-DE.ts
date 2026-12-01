@@ -513,6 +513,11 @@ const messages = {
     "Private Ergebnisse und Moderation mit Fokus auf Genauigkeit.",
   "live.roundSetup.recoveryTitle": "Erholung",
   "live.roundSetup.resultVisibility": "Ergebnisse während der Runde",
+  "live.roundSetup.standingsTiming": "Zwischenstand",
+  "live.roundSetup.standingsAutomatic": "Automatisch",
+  "live.roundSetup.standingsOnDemand": "Auf Abruf",
+  "live.roundSetup.standingsOnDemandHelp":
+    "Mit „Auf Abruf“ sehen die Teilnehmenden den Zwischenstand mit Punkten und Platzierungen erst, wenn die Moderation „{command}“ auswählt. Er erscheint dann auch auf dem geteilten Bildschirm und wird beim Weitergehen wieder ausgeblendet.",
   "live.roundSetup.reviewHelp":
     "Das Rezept ist einsatzbereit. Öffnen Sie diesen Abschnitt nur, wenn Sie einen Override benötigen.",
   "live.roundSetup.reviewSettings": "Einstellungen überprüfen",

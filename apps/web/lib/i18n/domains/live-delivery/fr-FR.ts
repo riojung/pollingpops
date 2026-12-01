@@ -513,6 +513,11 @@ const messages = {
   "live.roundSetup.recoveryDescription": "Résultats privés et animation axée sur l’exactitude.",
   "live.roundSetup.recoveryTitle": "Récupération",
   "live.roundSetup.resultVisibility": "Résultats pendant le Round",
+  "live.roundSetup.standingsTiming": "Classement intermédiaire",
+  "live.roundSetup.standingsAutomatic": "Automatique",
+  "live.roundSetup.standingsOnDemand": "À la demande",
+  "live.roundSetup.standingsOnDemandHelp":
+    "Avec l’option « À la demande », le classement, scores et places compris, s’affiche sur l’écran partagé et pour les participants uniquement lorsque l’animateur sélectionne « {command} ». Il disparaît lorsque l’animateur passe à la suite.",
   "live.roundSetup.reviewHelp":
     "La recette est prête à être utilisée. Ouvrez cette section uniquement lorsque vous avez besoin d'une fonction de remplacement.",
   "live.roundSetup.reviewSettings": "Paramètres d'examen",

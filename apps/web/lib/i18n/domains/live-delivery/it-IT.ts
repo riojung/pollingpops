@@ -510,6 +510,11 @@ const messages = {
     "Risultati privati e conduzione orientata all’accuratezza.",
   "live.roundSetup.recoveryTitle": "Recupero",
   "live.roundSetup.resultVisibility": "Risultati durante il round",
+  "live.roundSetup.standingsTiming": "Classifica intermedia",
+  "live.roundSetup.standingsAutomatic": "Automatica",
+  "live.roundSetup.standingsOnDemand": "Su richiesta",
+  "live.roundSetup.standingsOnDemandHelp":
+    "Con «Su richiesta», la classifica con punteggi e posizioni appare sullo schermo condiviso ed è visibile ai partecipanti solo quando il facilitatore seleziona «{command}». La classifica scompare quando il facilitatore prosegue.",
   "live.roundSetup.reviewHelp":
     "La ricetta è pronta all'uso. Apri questa sezione solo quando hai bisogno di un override.",
   "live.roundSetup.reviewSettings": "Impostazioni di valutazione",

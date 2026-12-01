@@ -499,6 +499,11 @@ const liveDeliveryEnglishMessages = {
   "live.roundSetup.recoveryDescription": "Private, accuracy-first facilitation.",
   "live.roundSetup.recoveryTitle": "Recovery",
   "live.roundSetup.resultVisibility": "Results during the round",
+  "live.roundSetup.standingsTiming": "Intermediate standings",
+  "live.roundSetup.standingsAutomatic": "Automatic",
+  "live.roundSetup.standingsOnDemand": "On demand",
+  "live.roundSetup.standingsOnDemandHelp":
+    "With On demand, standings, including scores and ranks, appear on the shared screen and for participants only when the host selects “{command}”. They hide again when the host advances.",
   "live.roundSetup.reviewHelp":
     "The recipe is ready to use. Open this section only when you need an override.",
   "live.roundSetup.reviewSettings": "Review settings",

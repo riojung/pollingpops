@@ -3,8 +3,14 @@ import {
   SessionSnapshotSchema,
   type QuestionDraft,
   type QuizDraft,
+  type SessionSettings,
 } from "@openround/contracts";
-import { applyHostCommand, createGameState, snapshotForRole } from "@openround/game-engine";
+import {
+  addParticipant,
+  applyHostCommand,
+  createGameState,
+  snapshotForRole,
+} from "@openround/game-engine";
 import { describe, expect, it } from "vitest";
 import {
   createHostCommandController,
@@ -33,7 +39,11 @@ function assessedQuestion(value: number): QuestionDraft {
   };
 }
 
-function controllerFor(quiz: QuizDraft, resultVisibility: "private" | "leaderboard") {
+function controllerFor(
+  quiz: QuizDraft,
+  resultVisibility: SessionSettings["resultVisibility"],
+  standingsTiming?: SessionSettings["standingsTiming"],
+) {
   let sequence = 100;
   let state = createGameState({
     sessionId: id(90),
@@ -44,6 +54,7 @@ function controllerFor(quiz: QuizDraft, resultVisibility: "private" | "leaderboa
       audienceLimit: 20,
       scoringMode: "accuracy",
       resultVisibility,
+      ...(standingsTiming ? { standingsTiming } : {}),
       nicknamePolicy: "friendly_only",
       allowLateJoin: true,
     },
@@ -69,8 +80,71 @@ function controllerFor(quiz: QuizDraft, resultVisibility: "private" | "leaderboa
     expect(command).not.toBeNull();
     return controller.execute(command!);
   };
-  return { controller, primary, snapshot };
+  const join = () => {
+    state = addParticipant(state, {
+      id: id(91),
+      nickname: "Fern",
+      score: 0,
+      correctCount: 0,
+      acceptedResponseMs: 0,
+      connected: true,
+      kicked: false,
+    }).state;
+  };
+  return { controller, primary, snapshot, join };
 }
+
+describe("on-demand standings host commands", () => {
+  it.each([
+    ["linked", "on_demand"],
+    ["revote", "on_demand"],
+    ["linked", undefined],
+  ] as const)(
+    "keeps %s recovery primary after a peer discussion (%s)",
+    (recheckMode, standingsTiming) => {
+      const recheck = { ...assessedQuestion(20), delivery: "recheck" as const };
+      const { controller, primary, join } = controllerFor(
+        {
+          title: "Standings after peer discussion",
+          description: "",
+          questions:
+            recheckMode === "linked"
+              ? [{ ...assessedQuestion(10), linkedRecheckQuestionId: recheck.id }, recheck]
+              : [assessedQuestion(10)],
+        },
+        "leaderboard",
+        standingsTiming,
+      );
+      const showStandings = { action: "show_leaderboard", label: "Show standings" } as const;
+      join();
+      primary(); // Start the main checkpoint.
+      primary(); // Lock answers.
+      controller.execute({
+        action: "intervention.start",
+        interventionType: "peer_discussion",
+        label: "Start peer discussion",
+      });
+      expect(isLegalHostPhaseCommand(controller.view(), showStandings)).toBe(false);
+      primary(); // Finish the discussion.
+      expect(isLegalHostPhaseCommand(controller.view(), showStandings)).toBe(false);
+      primary(); // Reveal the main checkpoint.
+
+      const view = controller.view();
+      expect(view.phaseLabel).toBe("Verify recovery");
+      expect(view.primary).toMatchObject({ action: "recheck.open", recheckMode });
+      expect(view.secondary).toEqual(
+        standingsTiming
+          ? [{ action: "next", label: "Finish round" }, showStandings]
+          : [{ action: "next", label: "Finish round" }],
+      );
+      if (standingsTiming) {
+        expect(controller.execute(showStandings).phase).toBe("leaderboard");
+      } else {
+        expect(isLegalHostPhaseCommand(view, showStandings)).toBe(false);
+      }
+    },
+  );
+});
 
 describe("live text host commands", () => {
   for (const type of ["open_text", "word_cloud"] as const) {

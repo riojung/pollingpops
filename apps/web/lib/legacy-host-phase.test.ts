@@ -10,6 +10,13 @@ function snapshot(patch: Partial<SessionSnapshot>): SessionSnapshot {
     questionPosition: null,
     questionCount: 2,
     question: null,
+    settings: {
+      audienceLimit: 20,
+      scoringMode: "accuracy",
+      resultVisibility: "leaderboard",
+      allowLateJoin: true,
+      nicknamePolicy: "friendly_only",
+    },
     ...patch,
   } as SessionSnapshot;
 }
@@ -30,6 +37,23 @@ describe("legacy host phase controls", () => {
       ]),
     );
   });
+
+  it.each(["linked_recheck", "revote"] as const)(
+    "hides Show standings for on-demand rooms during %s recovery",
+    (roundKind) => {
+      const automatic = snapshot({ phase: "question_reveal", roundKind });
+      expect(getLegacyPhaseActions(automatic).map((command) => command.action)).toEqual([
+        "show_leaderboard",
+        "next",
+      ]);
+      expect(
+        getLegacyPhaseActions({
+          ...automatic,
+          settings: { ...automatic.settings, standingsTiming: "on_demand" },
+        }).map((command) => command.action),
+      ).toEqual(["next"]);
+    },
+  );
 
   it("keeps revote and linked recheck available immediately after lock", () => {
     const actions = getLegacyRecoveryActions(

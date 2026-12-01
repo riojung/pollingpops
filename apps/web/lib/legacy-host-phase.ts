@@ -1,4 +1,5 @@
 import type { HostAction, InterventionType, SessionSnapshot } from "@openround/contracts";
+import { getHostPhaseView } from "./host-phase";
 
 export interface LegacyHostCommand {
   action: HostAction;
@@ -31,11 +32,29 @@ export function getLegacyPhaseActions(snapshot: SessionSnapshot): LegacyHostComm
       ];
     case "question_locked":
       return [{ action: "reveal", label: "Reveal answer", className: "button" }];
-    case "question_reveal":
-      return [
-        { action: "show_leaderboard", label: "Show standings", className: "button-quiet" },
-        { action: "next", label: nextLabel(snapshot), className: "button" },
-      ];
+    case "question_reveal": {
+      const onDemand = snapshot.settings.standingsTiming === "on_demand";
+      const next: LegacyHostCommand = {
+        action: "next",
+        label: nextLabel(snapshot),
+        className: "button",
+      };
+      if (onDemand && snapshot.roundKind !== "main") {
+        return [next];
+      }
+      const showStandings: LegacyHostCommand = {
+        action: "show_leaderboard",
+        label: "Show standings",
+        className: "button-quiet",
+      };
+      if (onDemand && getHostPhaseView(snapshot).primary?.action === showStandings.action) {
+        return [
+          { ...showStandings, className: "button" },
+          { ...next, className: "button-quiet" },
+        ];
+      }
+      return [showStandings, next];
+    }
     case "intervention":
       return [
         {

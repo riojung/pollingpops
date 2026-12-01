@@ -297,8 +297,7 @@ export default function PresenterPage() {
               dedicatedPresenterReady &&
               snapshot.phase !== "finished" &&
               snapshot.settings.resultVisibility === "leaderboard" &&
-              standings &&
-              standings.status !== "unscored"
+              (snapshot.intermediateStandingsHeld || (standings && standings.status !== "unscored"))
                 ? {
                     held: mode === "held",
                     setHeld: (held) => updateFinalStandingsDisplay(held ? "held" : "automatic"),
@@ -536,7 +535,8 @@ export default function PresenterPage() {
             ) : null}
             {!snapshot.competitionStandings &&
             snapshot.phase === "leaderboard" &&
-            snapshot.settings.resultVisibility === "leaderboard" ? (
+            snapshot.settings.resultVisibility === "leaderboard" &&
+            snapshot.settings.standingsTiming !== "on_demand" ? (
               <ol style={{ fontSize: "1.4rem", lineHeight: 1.8 }}>
                 {snapshot.participants.slice(0, 5).map((participant) => (
                   <li key={participant.id}>

@@ -329,9 +329,13 @@ describe("realtime authorization", () => {
     });
   });
 
-  it.each(["private", "leaderboard"] as const)(
-    "preserves only each participant's revealed summary in answer-free %s snapshots",
-    (resultVisibility) => {
+  it.each([
+    ["private", undefined],
+    ["leaderboard", undefined],
+    ["leaderboard", "on_demand"],
+  ] as const)(
+    "applies %s / %s timing to participant summaries when answers are cleared",
+    (resultVisibility, standingsTiming) => {
       const participantIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
       let state = createGameState({
         sessionId: crypto.randomUUID(),
@@ -360,6 +364,7 @@ describe("realtime authorization", () => {
           audienceLimit: 20,
           scoringMode: "accuracy",
           resultVisibility,
+          standingsTiming,
           allowLateJoin: true,
           nicknamePolicy: "custom",
         },
@@ -422,11 +427,16 @@ describe("realtime authorization", () => {
       }
       const beforeReveal = assertOwnProjections();
       for (const participantId of participantIds) {
-        expect(beforeReveal("participant", participantId).myScoredResponseSummary).toEqual({
-          answeredScoredQuestions: 0,
-          correctScoredQuestions: 0,
-          revealedScoredQuestions: 0,
-        });
+        const snapshot = beforeReveal("participant", participantId);
+        if (standingsTiming) {
+          expect(snapshot).not.toHaveProperty("myScoredResponseSummary");
+        } else {
+          expect(snapshot.myScoredResponseSummary).toEqual({
+            answeredScoredQuestions: 0,
+            correctScoredQuestions: 0,
+            revealedScoredQuestions: 0,
+          });
+        }
       }
       for (const action of ["lock", "reveal", "next"] as const) {
         state = applyHostCommand(state, {
@@ -461,9 +471,19 @@ describe("realtime authorization", () => {
         },
       ];
       for (const [index, participantId] of participantIds.entries()) {
-        expect(released("participant", participantId).myScoredResponseSummary).toEqual(
-          expectedSummaries[index],
-        );
+        const snapshot = released("participant", participantId);
+        if (standingsTiming) {
+          expect(snapshot).not.toHaveProperty("myScoredResponseSummary");
+          expect(snapshot).not.toHaveProperty("competitionStandings");
+          expect(snapshot).toHaveProperty("intermediateStandingsHeld", true);
+          expect(snapshot.participants).toHaveLength(participantIds.length);
+          expect(snapshot.participants.map(({ id }) => id)).toEqual([...participantIds].sort());
+          expect(
+            snapshot.participants.every(({ score, rank }) => score === 0 && rank === null),
+          ).toBe(true);
+        } else {
+          expect(snapshot.myScoredResponseSummary).toEqual(expectedSummaries[index]);
+        }
       }
       state = applyHostCommand(state, {
         action: "end",

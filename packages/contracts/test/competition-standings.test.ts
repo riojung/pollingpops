@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { CompetitionStandingsSchema } from "../src/index.js";
+import {
+  CompetitionStandingsSchema,
+  CreateSessionSchema,
+  SessionSettingsSchema,
+} from "../src/index.js";
 
 const base = {
   status: "live",
@@ -25,6 +29,32 @@ const base = {
 };
 
 describe("competition standings wire contract", () => {
+  it("freezes the opt-in launch timing and preserves old settings for automatic rooms", () => {
+    const quizId = randomUUID();
+    const settings = {
+      audienceLimit: 20,
+      scoringMode: "accuracy",
+      resultVisibility: "leaderboard",
+      allowLateJoin: true,
+      nicknamePolicy: "custom",
+    };
+    const legacySettings = SessionSettingsSchema.omit({ standingsTiming: true });
+    const automatic = CreateSessionSchema.parse({ quizId, settings }).settings;
+    expect(JSON.stringify(automatic)).toBe(JSON.stringify(legacySettings.parse(settings)));
+    const optIn = { ...settings, resultVisibility: "leaderboard_on_demand" };
+    expect(legacySettings.safeParse(optIn).success).toBe(false);
+    expect(CreateSessionSchema.parse({ quizId, settings: optIn }).settings).toEqual({
+      ...automatic,
+      standingsTiming: "on_demand",
+    });
+    expect(
+      CreateSessionSchema.safeParse({
+        quizId,
+        settings: { ...settings, standingsTiming: "on_demand" },
+      }).success,
+    ).toBe(false);
+  });
+
   it("accepts optional released recognition without requiring it from older rooms", () => {
     expect(CompetitionStandingsSchema.parse(base).entries[0]).not.toHaveProperty("correctStreak");
     const recognized = {

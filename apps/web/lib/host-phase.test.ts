@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSnapshot } from "@openround/contracts";
 import { getHostPhaseView } from "./host-phase";
+import { getLegacyPhaseActions } from "./legacy-host-phase";
 
 function snapshot(patch: Partial<SessionSnapshot>): SessionSnapshot {
   return {
@@ -140,6 +141,39 @@ describe("host phase view", () => {
       expect.objectContaining({ action: "show_leaderboard" }),
     );
   });
+
+  it.each([undefined, "on_demand"] as const)(
+    "promotes Show standings after a scored reveal only for on-demand rooms (%s)",
+    (standingsTiming) => {
+      const initial = snapshot({});
+      const state = snapshot({
+        phase: "question_reveal",
+        settings: { ...initial.settings, resultVisibility: "leaderboard", standingsTiming },
+        competitionStandings: {
+          status: "live",
+          completedScoredQuestions: 1,
+          totalScoredQuestions: 2,
+          totalParticipants: 0,
+          scoringMode: "accuracy",
+          timeMode: "timed",
+          tieBreak: "score_correct",
+          entries: [],
+        },
+      });
+      const view = getHostPhaseView(state);
+      const [primary, secondary] = standingsTiming
+        ? ["show_leaderboard", "next"]
+        : ["next", "show_leaderboard"];
+      expect(view.primary?.action).toBe(primary);
+      expect(view.secondary).toContainEqual(expect.objectContaining({ action: secondary }));
+      expect(getLegacyPhaseActions(state)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ action: primary, className: "button" }),
+          expect.objectContaining({ action: secondary, className: "button-quiet" }),
+        ]),
+      );
+    },
+  );
 
   it("offers only post-reveal interventions before a recheck is legal", () => {
     const view = getHostPhaseView(snapshot({ phase: "question_reveal" }));

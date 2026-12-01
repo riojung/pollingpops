@@ -501,6 +501,11 @@ const messages = {
   "live.roundSetup.recoveryDescription": "結果は非公開で、正確さを重視した進行です。",
   "live.roundSetup.recoveryTitle": "回復重視",
   "live.roundSetup.resultVisibility": "ラウンド中の結果",
+  "live.roundSetup.standingsTiming": "途中順位",
+  "live.roundSetup.standingsAutomatic": "自動",
+  "live.roundSetup.standingsOnDemand": "オンデマンド",
+  "live.roundSetup.standingsOnDemandHelp":
+    "「オンデマンド」では、ホストが「{command}」を選んだときだけ、スコアと順位を含むランキングが共有画面と参加者の画面に表示されます。ホストが次へ進むと非表示になります。",
   "live.roundSetup.reviewHelp":
     "レシピは使いやすいです。 オーバーライドが必要な場合のみ、このセクションを開きます。",
   "live.roundSetup.reviewSettings": "レビュー設定",

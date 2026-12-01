@@ -16,6 +16,8 @@ const definitelyLocalizedKeys = [
   "live.qna.status.pending",
   "live.roundPlay.complete",
   "live.roundSetup.description",
+  "live.roundSetup.standingsTiming",
+  "live.roundSetup.standingsOnDemandHelp",
   "live.protection.toggle",
   "live.protection.required",
   "live.protection.invalid",

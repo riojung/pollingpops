@@ -76,6 +76,7 @@ export function normalizeSession(input: PresentationSessionCreateInput): Present
     joinPasswordHash: input.joinPasswordHash ?? null,
     content,
     settings,
+    showStageFinalStandings: input.showStageFinalStandings ?? false,
     ...(content.schemaVersion >= 10 ? { textModerationSeq: input.textModerationSeq ?? 0 } : {}),
     ...(content.schemaVersion >= 12
       ? {

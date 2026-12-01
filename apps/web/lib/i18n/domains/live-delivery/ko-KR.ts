@@ -372,6 +372,10 @@ const messages = {
     "이 배포 환경의 기능 정책에 따라 이 실시간 프레젠테이션을 시작할 수 없습니다.",
   "live.presentationHost.history": "세션 역사",
   "live.presentationHost.interactiveQuestions": "대화형 질문",
+  "live.presentationHost.stageFinalStandingsTitle": "청중용 스테이지",
+  "live.presentationHost.stageFinalStandings": "청중용 스테이지에 상위 점수 표시 허용",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "세션을 종료하기 전에 스테이지를 여세요. 정답을 공개한 점수제 질문에 5명 이상이 응답했다면 세션 종료 후 이름 없이 상위 점수를 공개할 수 있습니다.",
   "live.presentationHost.live": "실시간 발표",
   "live.presentationHost.publishFirst": "호스팅하기 전에이 프레젠테이션을 게시했습니다.",
   "live.presentationHost.start": "라이브 세션",

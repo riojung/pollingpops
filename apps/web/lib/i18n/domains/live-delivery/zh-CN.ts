@@ -357,6 +357,10 @@ const messages = {
   "live.presentationHost.creationOperatorPolicy": "此部署环境的功能策略不允许启动这场现场演示。",
   "live.presentationHost.history": "会话历史",
   "live.presentationHost.interactiveQuestions": "交互式问题",
+  "live.presentationHost.stageFinalStandingsTitle": "观众舞台",
+  "live.presentationHost.stageFinalStandings": "允许在观众舞台上显示最高分",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "请在结束会话前打开舞台。如果至少有五人回答了已揭晓答案的计分题，会话结束后即可匿名展示最高分。",
   "live.presentationHost.live": "现场演示",
   "live.presentationHost.publishFirst": "在主机前发布此演示文稿 。",
   "live.presentationHost.start": "开始直播会话",

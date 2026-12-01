@@ -210,7 +210,7 @@ describe("Recovery Packs in versioned Presentations", () => {
     );
   });
 
-  it("keeps the v2 draft mutation envelope independent from embedded artifact v3", () => {
+  it("keeps the draft mutation envelope independent from embedded artifact v3", () => {
     const mutation = {
       schemaVersion: 2,
       mutationId: randomUUID(),
@@ -219,7 +219,10 @@ describe("Recovery Packs in versioned Presentations", () => {
     };
     expect(PresentationDraftMutationSchema.parse(mutation).draft.schemaVersion).toBe(3);
     expect(
-      PresentationDraftMutationSchema.safeParse({ ...mutation, schemaVersion: 3 }).success,
+      PresentationDraftMutationSchema.parse({ ...mutation, schemaVersion: 3 }).draft.schemaVersion,
+    ).toBe(3);
+    expect(
+      PresentationDraftMutationSchema.safeParse({ ...mutation, schemaVersion: 4 }).success,
     ).toBe(false);
   });
 

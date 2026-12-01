@@ -356,6 +356,22 @@ after stage bearer authorization. Later publications and archiving have no effec
 stage. Keep the original publication and leave existing room snapshots in place during rollout
 and rollback.
 
+### Presentation stage final standings
+
+Apply `121_presentation_stage_final_standings.sql` before deploying the updated API. The
+creation request uses `showStageFinalStandings: true`. The API freezes the opt-in in a dedicated
+private column. Existing rooms and rooms created without the option default to off.
+
+Keep migration 121 in place during rollback. Earlier API releases can continue reading and
+advancing opted-in rooms because the shared settings JSON keeps its existing shape. The older
+API omits the finale and leaves stored authorization intact. If an older API receives the new
+creation request, it creates the room with the column's default of off.
+
+After completion, a valid stage pass with `finalStandings=1` can read anonymous top-score groups
+if the room opted in and has sufficient revealed scored participation. Older stage clients omit
+the query and receive their existing shape. The reveal and hide controls affect the current
+display. Host, participant, and report data follow their existing access rules.
+
 ## Presentation opinion formats compatibility
 
 The first E04 family adds **Presentation document v9**, explicit ordered ranking responses and

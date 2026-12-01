@@ -188,6 +188,8 @@ completion screen.
 
 ## Host-controlled intermediate standings
 
+Merged in [PR #361](https://github.com/riojung/pollingpops/pull/361).
+
 While setting up a leaderboard Round, open **Review settings** and set **Intermediate standings**
 to **On demand**. The host still sees scores as each scored main answer is revealed. The projector
 and participant standings appear when the host selects **Show standings**. Advancing to the next
@@ -196,6 +198,18 @@ include every released score, even if the host skipped an intermediate display.
 
 **Automatic** is the default for each launch. The timing choice applies to that Round. The
 projector's separate **Hold final standings** choice still controls the final screen on its tab.
+
+## Presentation stage finale
+
+At launch, select **Allow top scores on the audience stage** and open the shared stage before
+finishing. After completion, **Reveal final standings** shows up to three ranks from the revealed
+scored main questions. Tied scores share a place. The control appears when at least five
+distinct participants answered those questions and at least one earned points. The stage receives
+only ranks, scores, and tie indicators. The host retains the private competition view.
+
+The launch choice defaults to off. On an eligible stage, the reveal starts hidden, follows the
+display's reduced-motion setting, and can be hidden again. Reload and loss of current stage access
+return to the unrevealed display. Team recognition remains independently available.
 
 ## Live Recovery Loop reveal
 
@@ -212,11 +226,12 @@ work and the Wooclap preflight.
 
 ## Follow-up increments
 
-| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                                                          |
-| ----- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide stage transitions, including Slide in, are merged.                                                                                                                                                                                                                                                  |
-| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                                                                             |
-| 3     | Expand playful moments              | Optional lobby audio, team recognition, and the manual Round finale reveal are merged. On-demand intermediate standings are implemented on the feature branch. Rehearse these effects and transitions in education and team-building rooms. Public Presentation standings and expanded device audio require explicit visibility and audio controls. |
+| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                          |
+| ----- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide stage transitions, including Slide in, are merged.                                                                                                                                                                                                                  |
+| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                                             |
+| 3     | Expand playful moments              | Optional lobby audio, team recognition, the manual Round finale, and on-demand Round standings are merged. The Presentation stage finale adds an anonymous score reveal. Named Presentation podiums still need a participant identity and consent model. Expanded device audio still needs its own opt-in controls. |
+| 4     | Validate in live rooms              | Observe projector and participant effects, standings, and transitions in education and team-building sessions. Complete the Recovery Loop comparison with facilitators and have an independent reviewer assess the evidence.                                                                                        |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the
 visual moment to discuss a misconception, run a targeted recheck, and see the paired evidence

@@ -289,9 +289,10 @@ export class PostgresPresentationSessionRepository implements PresentationSessio
          join_code, status, phase, current_block_index, revision, settings, trust_mode,
          event_seq, question_opened_at, question_closes_at, created_by,
          created_at, updated_at, finished_at, live_expires_at, retention_expires_at,
-         recovery_pack_cards_enabled, recovery_pack_intervention, join_password_hash, navigation_state, interaction_state)
+         recovery_pack_cards_enabled, recovery_pack_intervention, join_password_hash, navigation_state,
+         interaction_state, show_stage_final_standings)
        SELECT $1, eligible_workspace.id, $3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
-              $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
+              $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28
        FROM eligible_workspace
        RETURNING *`,
       [
@@ -324,6 +325,7 @@ export class PostgresPresentationSessionRepository implements PresentationSessio
         normalized.joinPasswordHash,
         normalized.navigationState ? JSON.stringify(normalized.navigationState) : null,
         normalized.interactionState ? JSON.stringify(normalized.interactionState) : null,
+        normalized.showStageFinalStandings,
       ],
     );
     if (!result.rows[0]) {

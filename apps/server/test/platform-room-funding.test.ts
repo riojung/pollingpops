@@ -913,6 +913,9 @@ describe("live event credit integration", () => {
       idempotencyKey: randomUUID(),
     };
     const room = await service.createSession(createInput);
+    await expect(
+      service.createSession({ ...createInput, showStageFinalStandings: true }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
     expect(
       await roomFeatureEnabled(
         f.repository,

@@ -354,7 +354,7 @@ describe("Presentation audience stage workspace", () => {
       const stage = displayHarness({ snapshot: initial, reducedMotion });
       const before = await stage.readSnapshot();
       expect(stage.fetchStage).toHaveBeenCalledExactlyOnceWith(
-        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1`,
+        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1&finalStandings=1`,
         expect.objectContaining({
           credentials: "omit",
           cache: "no-store",
@@ -430,6 +430,53 @@ describe("Presentation audience stage workspace", () => {
       riseFrames,
       expect.objectContaining({ duration: 440 }),
     );
+    stage.unmount();
+  });
+
+  it("offers final standings only with a fresh eligible stage snapshot and starts hidden", async () => {
+    const finished = PresentationStageSnapshotSchema.parse({
+      ...stageSnapshotBase,
+      status: "finished",
+      phase: "finished",
+      currentBlockIndex: 0,
+      blockCount: 1,
+      currentBlock: null,
+      finishedAt: stageSnapshotBase.serverTime,
+      revision: 4,
+      seq: 4,
+      participantCount: 5,
+      finalStandings: { entries: [{ rank: 1, score: 12_500, tied: true }] },
+    });
+    const stage = displayHarness({ snapshot: finished });
+    const initial = await stage.readSnapshot();
+    let markup = renderToStaticMarkup(withEnglishLocale(initial));
+    expect(markup).toContain("Reveal final standings");
+    expect(markup).toContain("Recognize a team");
+    expect(markup).not.toContain("12,500");
+    expect(markup).not.toContain("data-presentation-final-standings");
+
+    stage.fetchStage.mockRejectedValueOnce(new Error("Synthetic stage disconnect"));
+    const stale = await stage.readSnapshot(finished);
+    markup = renderToStaticMarkup(withEnglishLocale(stale));
+    expect(markup).not.toContain("Reveal final standings");
+    expect(markup).not.toContain("12,500");
+
+    const restored = await stage.readSnapshot({
+      ...finished,
+      serverTime: "2026-11-03T12:00:02.000Z",
+    });
+    markup = renderToStaticMarkup(withEnglishLocale(restored));
+    expect(markup).toContain("Reveal final standings");
+    expect(markup).not.toContain("12,500");
+
+    const withheld = await stage.readSnapshot({
+      ...finished,
+      serverTime: "2026-11-03T12:00:04.000Z",
+      finalStandings: undefined,
+    });
+    markup = renderToStaticMarkup(withEnglishLocale(withheld));
+    expect(markup).not.toContain("Reveal final standings");
+    expect(markup).toContain("Recognize a team");
     stage.unmount();
   });
 

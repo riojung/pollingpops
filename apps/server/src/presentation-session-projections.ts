@@ -36,6 +36,7 @@ import {
   presentationHasQuestions,
   presentationHasParticipantStandings,
   presentationScoredResponses,
+  presentationStageFinalStandings,
 } from "./presentation-competition.js";
 import { presentationOpinionSummary } from "./presentation-opinion-results.js";
 import { presentationNavigationSnapshot } from "./presentation-navigation.js";
@@ -522,7 +523,10 @@ function stageSingleChoicePollSummary(
 export function buildPresentationStageSnapshot(
   session: PresentationSessionRecord,
   data: PresentationProjectionData,
-  includeSingleChoicePollResults = false,
+  {
+    includeSingleChoicePollResults = false,
+    includeFinalStandings = false,
+  }: { includeSingleChoicePollResults?: boolean; includeFinalStandings?: boolean } = {},
 ): PresentationStageSnapshot {
   const block = presentationCurrentBlock(session);
   const recoveryPackIntervention = presentationRecoveryPackPlayback(session);
@@ -532,6 +536,14 @@ export function buildPresentationStageSnapshot(
     : undefined;
   const singleChoicePollSummary = includeSingleChoicePollResults
     ? stageSingleChoicePollSummary(session, block, data)
+    : undefined;
+  const finalStandings = includeFinalStandings
+    ? presentationStageFinalStandings(
+        session,
+        data.participants,
+        data.sourceResponses,
+        data.timeline,
+      )
     : undefined;
   const slideTransition = authoredPresentationSlideTransition(session.content);
   const responseCount =
@@ -571,6 +583,7 @@ export function buildPresentationStageSnapshot(
         : null,
     ...(opinionSummary ? { opinionSummary } : {}),
     ...(singleChoicePollSummary ? { singleChoicePollSummary } : {}),
+    ...(finalStandings ? { finalStandings } : {}),
     participantCount: data.participants.length,
     responseCount,
     finishedAt: session.finishedAt?.toISOString() ?? null,

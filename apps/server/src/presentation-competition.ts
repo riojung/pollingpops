@@ -1,5 +1,8 @@
 import {
+  PRESENTATION_STAGE_FINAL_STANDINGS_MIN_RESPONDENTS,
   type CompetitionStandings,
+  type PresentationBlock,
+  type PresentationStageFinalStandings,
   questionDelivery,
   questionPurpose,
   questionTypeDefinition,
@@ -62,6 +65,125 @@ export function presentationHasParticipantStandings(
     : presentationHasQuestions(session);
 }
 
+function isScoredMainQuestion(
+  block: PresentationBlock,
+): block is Extract<PresentationBlock, { kind: "question" }> {
+  return (
+    block.kind === "question" &&
+    questionTypeDefinition(block.question.type).scored &&
+    questionPurpose(block.question) !== "opinion" &&
+    questionDelivery(block.question) === "main" &&
+    block.question.basePoints > 0
+  );
+}
+
+function presentationPointsByParticipant(
+  responses: PresentationSessionResponseRecord[],
+  include: (response: PresentationSessionResponseRecord) => boolean,
+) {
+  const totals = new Map<string, number>();
+  for (const response of responses) {
+    if (!include(response)) continue;
+    totals.set(response.participantId, (totals.get(response.participantId) ?? 0) + response.score);
+  }
+  return totals;
+}
+
+/** Publish only anonymous score groups backed by an actual scored reveal. */
+export function presentationStageFinalStandings(
+  session: PresentationSessionRecord,
+  participants: PresentationSessionParticipantRecord[],
+  responses: PresentationSessionResponseRecord[],
+  timeline: PresentationSessionTimelineRecord[],
+): PresentationStageFinalStandings | undefined {
+  if (
+    session.status !== "finished" ||
+    session.phase !== "finished" ||
+    !session.finishedAt ||
+    session.trustMode !== "learning" ||
+    session.showStageFinalStandings !== true ||
+    participants.length < PRESENTATION_STAGE_FINAL_STANDINGS_MIN_RESPONDENTS
+  ) {
+    return undefined;
+  }
+  const { blocks, liveQuickCheck, schemaVersion } = session.content;
+  const blocksByUuid = new Map<string, PresentationBlock[]>();
+  for (const block of blocks) {
+    const id = block.id.toLowerCase();
+    const matches = blocksByUuid.get(id);
+    if (matches) matches.push(block);
+    else blocksByUuid.set(id, [block]);
+  }
+  const scoredReveals = new Set<string>();
+  for (const event of timeline) {
+    if (
+      event.type !== "question.revealed" ||
+      !event.blockId ||
+      event.sessionId !== session.id ||
+      event.workspaceId !== session.workspaceId ||
+      event.sequence > session.eventSeq
+    )
+      continue;
+
+    const blockId = event.blockId.toLowerCase();
+    const matches = blocksByUuid.get(blockId);
+    if (!matches) continue;
+    // PostgreSQL normalizes UUID columns. Legacy decks can distinguish authored blocks by
+    // case, so use the recorded position in linear decks. Nonlinear insertions can shift it.
+    const block =
+      schemaVersion < 12 && event.blockIndex !== null
+        ? blocks[event.blockIndex]
+        : matches.length === 1
+          ? matches[0]
+          : undefined;
+    if (
+      !block ||
+      block.id.toLowerCase() !== blockId ||
+      !isScoredMainQuestion(block) ||
+      block.id === liveQuickCheck?.blockId
+    )
+      continue;
+
+    // Response rows have no block index. If the UUID pair collides anywhere in the
+    // deck, even with an unrevealed block, the stored response cannot identify the reveal.
+    const questionId = block.question.id.toLowerCase();
+    if (
+      matches.some(
+        (other) =>
+          other !== block &&
+          other.kind === "question" &&
+          other.question.id.toLowerCase() === questionId,
+      )
+    )
+      continue;
+    scoredReveals.add(`${blockId}:${questionId}`);
+  }
+  if (scoredReveals.size === 0) return undefined;
+  const participantIds = new Set(participants.map(({ id }) => id));
+  const totals = presentationPointsByParticipant(
+    responses,
+    (response) =>
+      response.sessionId === session.id &&
+      response.workspaceId === session.workspaceId &&
+      participantIds.has(response.participantId) &&
+      scoredReveals.has(`${response.blockId.toLowerCase()}:${response.questionId.toLowerCase()}`),
+  );
+  if (totals.size < PRESENTATION_STAGE_FINAL_STANDINGS_MIN_RESPONDENTS) return undefined;
+
+  const groups = new Map<number, number>();
+  for (const score of totals.values()) {
+    if (score > 0) groups.set(score, (groups.get(score) ?? 0) + 1);
+  }
+  const entries: PresentationStageFinalStandings["entries"] = [];
+  let rank = 1;
+  for (const [score, count] of [...groups].sort(([left], [right]) => right - left)) {
+    if (rank > 3) break;
+    entries.push({ rank: rank as 1 | 2 | 3, score, tied: count > 1 });
+    rank += count;
+  }
+  return entries.length ? { entries } : undefined;
+}
+
 /** Staff-only competition view; this does not expand Presentation audience identity access. */
 export function presentationCompetitionStandings(
   session: PresentationSessionRecord,
@@ -70,13 +192,7 @@ export function presentationCompetitionStandings(
   timeline: PresentationSessionTimelineRecord[],
 ): CompetitionStandings {
   const scoredBlocks = session.content.blocks.flatMap((block, index) =>
-    block.kind === "question" &&
-    questionTypeDefinition(block.question.type).scored &&
-    questionPurpose(block.question) !== "opinion" &&
-    questionDelivery(block.question) === "main" &&
-    block.question.basePoints > 0
-      ? [{ id: block.id, index }]
-      : [],
+    isScoredMainQuestion(block) ? [{ id: block.id, index }] : [],
   );
   const revealed = ["question_reveal", "intervention", "finished"].includes(session.phase);
   const nonlinear = session.content.schemaVersion >= 12;
@@ -100,14 +216,9 @@ export function presentationCompetitionStandings(
     blockIds: ReadonlySet<string>,
     roster: PresentationSessionParticipantRecord[] = participants,
   ) {
-    const totals = new Map<string, number>();
-    for (const response of responses) {
-      if (!blockIds.has(key(response.blockId))) continue;
-      totals.set(
-        response.participantId,
-        (totals.get(response.participantId) ?? 0) + response.score,
-      );
-    }
+    const totals = presentationPointsByParticipant(responses, (response) =>
+      blockIds.has(key(response.blockId)),
+    );
     return roster
       .map((participant) => ({ ...participant, score: totals.get(participant.id) ?? 0 }))
       .sort(comparePresentationLeaderboardEntries);

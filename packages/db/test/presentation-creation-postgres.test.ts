@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
+import { PresentationSessionSettingsSchema } from "@openround/contracts";
+import {
+  PostgresRepository,
+  assertRestrictedRuntimeDatabasePrincipal,
+  createPresentationSessionRepository,
+  type PresentationSessionCreateInput,
+} from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
   expectPresentationCreationRecovery,
@@ -10,6 +16,7 @@ import {
   presentationCreationFixture,
 } from "./support/presentation-creation-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
+import { presentationSharingFixture } from "./support/presentation-sharing-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL,
   runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -58,6 +65,95 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       } finally {
         await cluster.close();
       }
+    }
+  });
+  it("keeps the stage finale opt-in through legacy session writes", async () => {
+    const { actor, presentation, version, content, now } = await presentationSharingFixture(
+      repository,
+      "stage-finale",
+    );
+    const sessions = createPresentationSessionRepository(repository);
+    const input: PresentationSessionCreateInput = {
+      id: randomUUID(),
+      workspaceId: actor.workspaceId,
+      presentationId: presentation.id,
+      presentationVersionId: version.id,
+      title: content.title,
+      content,
+      code: "2012101",
+      status: "active",
+      phase: "lobby",
+      currentBlockIndex: -1,
+      revision: 0,
+      createdBy: actor.userId,
+      createdAt: now,
+      updatedAt: now,
+      finishedAt: null,
+      liveExpiresAt: new Date(now.getTime() + 3_600_000),
+      retentionExpiresAt: new Date(now.getTime() + 86_400_000),
+    };
+    const optedIn = await sessions.createSession({ ...input, showStageFinalStandings: true });
+    const defaultRoom = await sessions.createSession({
+      ...input,
+      id: randomUUID(),
+      code: "2012102",
+    });
+    expect(optedIn.showStageFinalStandings).toBe(true);
+    expect(defaultRoom.showStageFinalStandings).toBe(false);
+
+    const legacyId = randomUUID();
+    const legacySettings = { timeMode: "timed" };
+    const client = await repository.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [actor.workspaceId]);
+      // An older binary can still insert a session without naming the new column.
+      const inserted = await client.query(
+        `INSERT INTO presentation_live_sessions
+           (id, workspace_id, presentation_id, presentation_version_id, title, content_snapshot,
+            join_code, settings, created_by)
+         SELECT $1, workspace_id, presentation_id, presentation_version_id, title, content_snapshot,
+                '2012103', settings, created_by
+           FROM presentation_live_sessions WHERE id = $2
+         RETURNING show_stage_final_standings`,
+        [legacyId, optedIn.id],
+      );
+      expect(inserted.rows).toEqual([{ show_stage_final_standings: false }]);
+
+      // Simulate the previous writer's settings serialization and revision update.
+      const updated = await client.query(
+        `UPDATE presentation_live_sessions SET settings = $2::jsonb, revision = revision + 1,
+                                               updated_at = $3
+          WHERE id = $1`,
+        [optedIn.id, JSON.stringify(legacySettings), new Date(now.getTime() + 1_000)],
+      );
+      expect(updated.rowCount).toBe(1);
+      await client.query("COMMIT");
+
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [actor.workspaceId]);
+      await expect(
+        client.query(
+          "UPDATE presentation_live_sessions SET show_stage_final_standings = false WHERE id = $1",
+          [optedIn.id],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+
+    for (const id of [optedIn.id, defaultRoom.id, legacyId]) {
+      const session = await sessions.getSessionById(id);
+      expect(session).toMatchObject({
+        showStageFinalStandings: id === optedIn.id,
+        revision: id === optedIn.id ? 1 : 0,
+      });
+      expect(session?.settings).toEqual(legacySettings);
+      expect(PresentationSessionSettingsSchema.parse(session?.settings)).toEqual({
+        ...legacySettings,
+        trustMode: "learning",
+      });
     }
   });
   it("serializes concurrent creation and recovers current edits/publication without allowance use", async () => {

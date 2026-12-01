@@ -39,6 +39,7 @@ import { useStageSetupPopup } from "../../../../components/presentation-live/sta
 import { useExperienceMotionReduced } from "../../../../lib/experience-motion";
 import { ExperiencePreferences } from "../../../../components/experience-preferences";
 import { TeamRecognition } from "../../../../components/team-recognition";
+import { PresentationFinalStandings } from "../../../../components/presentation-live/presentation-final-standings";
 import { presentationLiveCueFor } from "../../../../lib/presentation-live-cues";
 import {
   animatePresentationOpinionReveal,
@@ -212,7 +213,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       const generation = connectionGeneration;
       try {
         const response = await apiFetch<{ snapshot: unknown }>(
-          `/v1/presentation-sessions/${id}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1`,
+          `/v1/presentation-sessions/${id}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1&finalStandings=1`,
           {
             credentials: "omit",
             cache: "no-store",
@@ -412,6 +413,14 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
     snapshot?.currentBlock?.kind === "question" &&
     isTextQuestion(snapshot.currentBlock.question.type) &&
     ["question_reveal", "intervention"].includes(snapshot.phase);
+  const finishedStageIsCurrent = stageSnapshotIsCurrent && snapshot?.status === "finished";
+  const finalStandings = finishedStageIsCurrent ? snapshot.finalStandings : undefined;
+  const completion = (
+    <>
+      <h1>{copy("complete")}</h1>
+      <p>{copy("thanks")}</p>
+    </>
+  );
   return (
     <main
       ref={displayRef}
@@ -590,9 +599,18 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                 </div>
               ) : snapshot.phase === "finished" ? (
                 <div className={`${styles.theaterBody} ${display.body}`}>
-                  <h1>{copy("complete")}</h1>
-                  <p>{copy("thanks")}</p>
-                  {stageSnapshotIsCurrent && snapshot.status === "finished" ? (
+                  {finalStandings ? (
+                    <PresentationFinalStandings
+                      focusFallbackRef={displayRef}
+                      reducedMotion={reducedMotion}
+                      standings={finalStandings}
+                    >
+                      {completion}
+                    </PresentationFinalStandings>
+                  ) : (
+                    completion
+                  )}
+                  {finishedStageIsCurrent ? (
                     <TeamRecognition focusFallbackRef={displayRef} />
                   ) : null}
                 </div>

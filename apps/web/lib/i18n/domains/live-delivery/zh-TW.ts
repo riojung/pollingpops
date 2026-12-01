@@ -357,6 +357,10 @@ const messages = {
   "live.presentationHost.creationOperatorPolicy": "此部署環境的功能政策不允許啟動這場現場簡報。",
   "live.presentationHost.history": "會話歷史",
   "live.presentationHost.interactiveQuestions": "交互式問題",
+  "live.presentationHost.stageFinalStandingsTitle": "觀眾舞台",
+  "live.presentationHost.stageFinalStandings": "允許在觀眾舞台上顯示最高分",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "請在結束場次前開啟舞台。如果至少有五人回答了已揭曉答案的計分題，場次結束後即可匿名顯示最高分。",
   "live.presentationHost.live": "現場演示",
   "live.presentationHost.publishFirst": "在主機前發佈此演示文稿 。",
   "live.presentationHost.start": "開始直播會話",

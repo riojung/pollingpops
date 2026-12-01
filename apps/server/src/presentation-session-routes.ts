@@ -431,6 +431,7 @@ export async function registerPresentationSessionRoutes(
         userId: creator.userId,
         presentationId: input.presentationId,
         timeMode: input.timeMode,
+        showStageFinalStandings: input.showStageFinalStandings,
         requestId: request.id,
         useEventCredit: input.useEventCredit,
         joinPassword: input.joinPassword,

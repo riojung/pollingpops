@@ -42,6 +42,8 @@ export interface PresentationSessionRecord {
   revision: number;
   settings: PresentationSessionSettings;
   trustMode: PresentationSessionTrustMode;
+  /** Launch-only authorization for the score-only finale on a credentialed stage. */
+  showStageFinalStandings?: boolean;
   /** Creation-time eligibility; absent only on legacy in-process records. */
   recoveryPackCardsEnabled?: boolean;
   /** Frozen aggregate attribution for the intervention currently being presented. */

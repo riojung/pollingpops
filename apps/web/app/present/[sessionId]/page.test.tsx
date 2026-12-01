@@ -1,23 +1,38 @@
 import type * as ReactModule from "react";
 import type * as RealtimeModule from "../../../lib/realtime";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SessionSnapshotSchema, type BrandTheme, type SessionSnapshot } from "@openround/contracts";
+import {
+  SessionSnapshotSchema,
+  type BrandTheme,
+  type CompetitionStandings,
+  type SessionSnapshot,
+} from "@openround/contracts";
 import { resolveExperienceTheme } from "@openround/experience";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import liveTheme from "../../../components/round-live-theme.module.css";
 import { experienceThemeStyle } from "../../../lib/theme";
 import PresenterPage from "./page";
 
-const fixtures = vi.hoisted(() => ({ snapshot: null as SessionSnapshot | null, stateIndex: 0 }));
+const fixtures = vi.hoisted(() => ({
+  snapshot: null as SessionSnapshot | null,
+  stateIndex: 0,
+  sessionId: "11111111-1111-4111-8111-111111111111",
+  holdFinalStandings: false,
+  socketActive: false,
+  policyKey: undefined as string | undefined,
+}));
 
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof ReactModule>();
   return {
     ...react,
-    useState: <T,>(initial: T) => [
-      fixtures.stateIndex++ === 0 ? fixtures.snapshot : initial,
-      vi.fn(),
-    ],
+    useState: <T,>(initial: T) => {
+      const index = fixtures.stateIndex++;
+      if (index === 0) return [fixtures.snapshot, vi.fn()];
+      if (index === 1 && fixtures.holdFinalStandings)
+        return [{ sessionId: fixtures.sessionId, mode: "held" }, vi.fn()];
+      return [initial, vi.fn()];
+    },
     useRef: <T,>(initial: T) => ({ current: initial }),
     useMemo: <T,>(factory: () => T) => factory(),
     useEffect: vi.fn(),
@@ -29,20 +44,22 @@ vi.mock("react", async (importOriginal) => {
     ) => (getServerSnapshot ?? getSnapshot)(),
   };
 });
-vi.mock("next/navigation", () => ({ useParams: () => ({ sessionId: "presenter-room" }) }));
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ sessionId: fixtures.sessionId, policyKey: fixtures.policyKey }),
+}));
 vi.mock("../../../components/locale-provider", () => ({
   useLocale: () => ({ locale: "en-CA", t: (key: string) => key }),
 }));
 vi.mock("../../../lib/realtime", async (importOriginal) => ({
   ...(await importOriginal<typeof RealtimeModule>()),
-  createRealtimeClient: () => ({}),
+  createRealtimeClient: () => ({ active: fixtures.socketActive }),
 }));
 
 function snapshot(brandTheme: BrandTheme | null): SessionSnapshot {
   return SessionSnapshotSchema.parse({
     mode: "live",
     stateSchemaVersion: 4,
-    sessionId: "11111111-1111-4111-8111-111111111111",
+    sessionId: fixtures.sessionId,
     code: "1234567",
     version: 1,
     seq: 1,
@@ -82,6 +99,84 @@ const brand = {
 beforeEach(() => {
   fixtures.snapshot = null;
   fixtures.stateIndex = 0;
+  fixtures.holdFinalStandings = false;
+  fixtures.socketActive = false;
+  fixtures.policyKey = undefined;
+});
+
+describe("presenter final standings hold", () => {
+  const winningResult: CompetitionStandings = {
+    status: "final",
+    completedScoredQuestions: 1,
+    totalScoredQuestions: 1,
+    totalParticipants: 2,
+    scoringMode: "accuracy",
+    timeMode: "timed",
+    tieBreak: "score_correct_time",
+    entries: [100, 0].map((score, index) => ({
+      id: `22222222-2222-4222-8222-22222222222${index}`,
+      nickname: index === 0 ? "First guest" : "Second guest",
+      score,
+      previousRank: null,
+      rank: index + 1,
+      tied: false,
+      pointsToLeader: 100 - score,
+      pointsToNextRank: index === 0 ? null : 100,
+    })),
+  };
+
+  function renderFinal(standings?: Partial<CompetitionStandings>) {
+    const room = snapshot(null);
+    fixtures.holdFinalStandings = true;
+    fixtures.snapshot = {
+      ...room,
+      phase: "finished",
+      settings: { ...room.settings, resultVisibility: standings ? "leaderboard" : "private" },
+      competitionStandings: standings ? { ...winningResult, ...standings } : undefined,
+    };
+    return renderToStaticMarkup(PresenterPage());
+  }
+
+  it("holds the entire competition dashboard and its names on a dedicated display", () => {
+    const html = renderFinal({});
+    expect(html).toContain("live.experience.revealFinalStandings");
+    expect(html).not.toContain('data-testid="competition-dashboard"');
+    expect(html).not.toContain("First guest");
+  });
+
+  it.each([true, false])("allows local reveal only while the socket is active (%s)", (active) => {
+    fixtures.socketActive = active;
+    const html = renderFinal({});
+    const button = html.match(/<button[^>]*>live\.experience\.revealFinalStandings<\/button>/)?.[0];
+    expect(button).toBeDefined();
+    expect(button?.includes('disabled=""')).toBe(!active);
+  });
+
+  it.each([
+    ["a private Round", undefined],
+    ["an opinion Round", { status: "unscored", entries: [], completedScoredQuestions: 0 }],
+    ["a finish before release", { status: "waiting", entries: [], completedScoredQuestions: 0 }],
+    ["a single guest", { entries: [winningResult.entries[0]!] }],
+    [
+      "an all-zero score",
+      { entries: winningResult.entries.map((entry) => ({ ...entry, score: 0 })) },
+    ],
+  ] as const)("keeps the ordinary finish for %s", (_example, standings) => {
+    const html = renderFinal(
+      standings ? { ...standings, entries: [...standings.entries] } : undefined,
+    );
+    expect(html).not.toContain("live.experience.revealFinalStandings");
+    expect(html).toContain(
+      standings ? 'data-testid="competition-dashboard"' : "live.presenter.thankYou",
+    );
+  });
+
+  it("keeps existing standings on embed routes even if the tab has an armed hold", () => {
+    fixtures.policyKey = "fixture-embed-policy";
+    const html = renderFinal({});
+    expect(html).not.toContain("live.experience.revealFinalStandings");
+    expect(html).toContain('data-testid="competition-dashboard"');
+  });
 });
 afterEach(() => vi.unstubAllGlobals());
 

@@ -5,7 +5,7 @@ import type {
   CompetitionStandings,
   SessionSnapshot,
 } from "@openround/contracts";
-import { useId, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useId, useState, useSyncExternalStore, type CSSProperties, type Ref } from "react";
 import {
   competitionPlace,
   competitionText,
@@ -70,6 +70,7 @@ export interface CompetitionDashboardProps {
   compact?: boolean;
   summary?: boolean;
   headingLevel?: 1 | 2 | 3;
+  headingRef?: Ref<HTMLHeadingElement>;
   finished?: boolean;
   variant?: "host" | "presenter" | "participant";
   responseSummary?: SessionSnapshot["myScoredResponseSummary"];
@@ -105,6 +106,7 @@ export function CompetitionDashboard({
   compact = false,
   summary = false,
   headingLevel = 2,
+  headingRef,
   finished = false,
   variant = participantId ? "participant" : "host",
   responseSummary,
@@ -728,7 +730,12 @@ export function CompetitionDashboard({
               <span aria-hidden="true">✦</span> {text(status)}
             </p>
           ) : null}
-          <Heading id={`${id}-title`} className={styles.title}>
+          <Heading
+            id={`${id}-title`}
+            className={styles.title}
+            ref={headingRef}
+            tabIndex={headingRef ? -1 : undefined}
+          >
             {title}
           </Heading>
         </div>

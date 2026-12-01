@@ -1,5 +1,5 @@
 import type * as ReactModule from "react";
-import { isValidElement, type InputHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExperiencePreferences } from "./experience-preferences";
 
@@ -17,6 +17,11 @@ vi.mock("react", async (original) => {
   const react = await original<typeof ReactModule>();
   return {
     ...react,
+    useCallback: <T extends (...args: never[]) => unknown>(
+      callback: T,
+      dependencies: ReactModule.DependencyList,
+    ) => (fixture.hooks ? callback : react.useCallback(callback, dependencies)),
+    useId: () => (fixture.hooks ? "final-standings-help" : react.useId()),
     useRef: <T,>(initial: T) => {
       const hooks = fixture.hooks;
       if (!hooks) return react.useRef(initial);
@@ -97,20 +102,27 @@ function browser(saved: string | null) {
   };
 }
 
-function inputs(node: ReactNode): ReactElement<InputHTMLAttributes<HTMLInputElement>>[] {
-  if (Array.isArray(node)) return node.flatMap(inputs);
+function elementsOfType<T extends keyof ReactModule.JSX.IntrinsicElements>(
+  node: ReactNode,
+  type: T,
+): ReactElement<ComponentProps<T>>[] {
+  if (Array.isArray(node)) return node.flatMap((child) => elementsOfType(child, type));
   if (!isValidElement(node)) return [];
-  if (node.type === "input") return [node as ReactElement<InputHTMLAttributes<HTMLInputElement>>];
-  return inputs((node.props as { children?: ReactNode }).children);
+  if (node.type === type) return [node as ReactElement<ComponentProps<T>>];
+  return elementsOfType((node.props as { children?: ReactNode }).children, type);
+}
+
+function inputs(node: ReactNode) {
+  return elementsOfType(node, "input");
 }
 
 function preferences() {
   const hooks: Hooks = { cursor: 0, slots: [], pending: [], effects: [] };
-  function render() {
+  function render(props?: Parameters<typeof ExperiencePreferences>[0]) {
     hooks.cursor = 0;
     fixture.hooks = hooks;
     try {
-      return ExperiencePreferences();
+      return ExperiencePreferences(props);
     } finally {
       fixture.hooks = null;
     }
@@ -243,5 +255,58 @@ describe("experience preference persistence", () => {
       openroundMotion: "theme",
       openroundMuted: "true",
     });
+  });
+});
+
+describe("final standings preference", () => {
+  it("renders a described checkbox controlled by the presenter without saving it in display preferences", () => {
+    const environment = browser(null);
+    const view = preferences();
+    const setHeld = vi.fn();
+    expect(inputs(view.render())).toHaveLength(3);
+
+    const display = view.render({ finalStandings: { held: false, setHeld } });
+    const hold = inputs(display).at(-1)!;
+    expect(hold.props.type).toBe("checkbox");
+    expect(hold.props.checked).toBe(false);
+    expect(elementsOfType(display, "span").map(({ props }) => props.children)).toContain(
+      "live.experience.holdFinalStandings",
+    );
+    const [help] = elementsOfType(display, "p");
+    expect(help?.props.children).toBe("live.experience.holdFinalStandingsHelp");
+    expect(hold.props["aria-describedby"]).toBe(help?.props.id);
+
+    hold.props.onChange?.({
+      target: { checked: true },
+    } as ReactModule.ChangeEvent<HTMLInputElement>);
+    expect(setHeld).toHaveBeenCalledWith(true);
+    expect(
+      inputs(view.render({ finalStandings: { held: true, setHeld } })).at(-1)?.props.checked,
+    ).toBe(true);
+    expect(environment.setItem).not.toHaveBeenCalled();
+  });
+
+  it("focuses Display & sound when the standings checkbox is removed while focused", () => {
+    const view = preferences();
+    const display = view.render({ finalStandings: { held: true, setHeld: vi.fn() } });
+    const [summary] = elementsOfType(display, "summary");
+    const trigger = summary!.props.ref as ReactModule.RefObject<HTMLElement>;
+    const focus = vi.fn();
+    trigger.current = { focus } as unknown as HTMLElement;
+    const ref = inputs(display).at(-1)!.props.ref as ReactModule.RefCallback<HTMLInputElement>;
+    const ownerDocument = { activeElement: null as HTMLInputElement | null };
+    const input = {
+      ownerDocument,
+      contains: (element: Element | null) => element === input,
+    } as HTMLInputElement;
+
+    const cleanup = ref(input);
+    expect(typeof cleanup).toBe("function");
+    if (typeof cleanup === "function") cleanup();
+    expect(focus).not.toHaveBeenCalled();
+
+    ownerDocument.activeElement = input;
+    if (typeof cleanup === "function") cleanup();
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
   });
 });

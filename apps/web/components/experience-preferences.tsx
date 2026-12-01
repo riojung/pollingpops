@@ -3,10 +3,11 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
-  type RefObject,
+  type RefCallback,
 } from "react";
 import { EXPERIENCE_PREFERENCES_KEY } from "../lib/experience-motion";
 import { getSoundCuesStatus, subscribeSoundCues, unlockSoundCues } from "../lib/sound";
@@ -38,27 +39,15 @@ function SoundCueActivation({ onActivate }: { onActivate: (button: HTMLButtonEle
 
 function RoomAudioPreference({
   controls,
-  trigger,
+  panelRef,
 }: {
   controls: RoomAudioControls;
-  trigger: RefObject<HTMLElement | null>;
+  panelRef: RefCallback<HTMLDivElement>;
 }) {
   const { t } = useLocale();
-  const audioRef = useCallback(
-    (audio: HTMLDivElement | null) => {
-      if (!audio) return;
-      return () => {
-        // A room phase change can remove the focused Stop button.
-        if (audio.contains(audio.ownerDocument.activeElement)) {
-          trigger.current?.focus({ preventScroll: true });
-        }
-      };
-    },
-    [trigger],
-  );
 
   return (
-    <div className={styles.roomAudio} ref={audioRef}>
+    <div className={styles.roomAudio} ref={panelRef}>
       <button className={styles.roomAudioButton} type="button" onClick={controls.toggle}>
         {t(
           controls.status === "playing" || controls.status === "starting"
@@ -78,15 +67,26 @@ export function ExperiencePreferences({
   soundCues,
   appearance = "round",
   roomAudio,
+  finalStandings,
 }: {
   soundCues?: boolean;
   appearance?: "round" | "surface";
   roomAudio?: RoomAudioControls;
+  finalStandings?: { held: boolean; setHeld: (held: boolean) => void };
 } = {}) {
   const { t } = useLocale();
   const [preferences, setPreferences] = useState(defaults);
   const [ready, setReady] = useState(false);
   const trigger = useRef<HTMLElement>(null);
+  const finalStandingsHelpId = useId();
+  const restoreFocusOnRemoval = useCallback((element: HTMLElement | null) => {
+    if (!element) return;
+    return () => {
+      if (element.contains(element.ownerDocument.activeElement)) {
+        trigger.current?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     function load() {
@@ -212,7 +212,26 @@ export function ExperiencePreferences({
               <span>{t("live.preferences.muteSound")}</span>
             </label>
           ) : null}
-          {roomAudio ? <RoomAudioPreference controls={roomAudio} trigger={trigger} /> : null}
+          {finalStandings ? (
+            <div>
+              <label className="checkbox-field">
+                <input
+                  aria-describedby={finalStandingsHelpId}
+                  checked={finalStandings.held}
+                  onChange={(event) => finalStandings.setHeld(event.target.checked)}
+                  ref={restoreFocusOnRemoval}
+                  type="checkbox"
+                />
+                <span>{t("live.experience.holdFinalStandings")}</span>
+              </label>
+              <p className={styles.preferenceHelp} id={finalStandingsHelpId}>
+                {t("live.experience.holdFinalStandingsHelp")}
+              </p>
+            </div>
+          ) : null}
+          {roomAudio ? (
+            <RoomAudioPreference controls={roomAudio} panelRef={restoreFocusOnRemoval} />
+          ) : null}
         </div>
       </details>
     </>

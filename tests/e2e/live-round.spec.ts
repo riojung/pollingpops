@@ -324,7 +324,7 @@ test("incomplete questions autosave with actionable guidance", async ({ page }, 
   await page.reload();
   await expect(page.getByRole("button", { name: /1\. Untitled checkpoint/ })).toBeVisible();
   await page.goto(`${page.url()}/preview`);
-  await expect(page.locator(".live-card .error[role='alert']")).toContainText(
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(
     "Preview unavailable. Checkpoint 1: Enter the checkpoint prompt.",
   );
   await page.getByRole("link", { name: "Return to editor" }).click();

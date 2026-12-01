@@ -67,6 +67,10 @@ import builderStyles from "../../../components/editor/round-builder.module.css";
 import { isChoiceQuestion, type ChoiceQuestionDraft } from "../../../components/editor/types";
 import { ExperiencePicker } from "../../../components/experience-picker";
 import { useLocale } from "../../../components/locale-provider";
+import {
+  canAccessRecoveryRehearsal,
+  type RehearsalWorkspaceRole,
+} from "../../../components/rehearsal/rehearsal-access";
 import { ApiClientError, apiFetch, humanError } from "../../../lib/api";
 import { formatDateTime, formatNumber } from "../../../lib/i18n/format";
 import {
@@ -108,6 +112,7 @@ interface EditorProductFeatures {
   roundExperiences: boolean;
   uxBeta: boolean;
   builderV2: boolean;
+  recoveryRehearsal?: boolean;
   practiceAssignments?: boolean;
   workspaceShell: boolean;
   questionHealth?: boolean;
@@ -189,7 +194,8 @@ export default function QuizEditorPage() {
   const [publishedQuizCount, setPublishedQuizCount] = useState(0);
   const [questionReuseSources, setQuestionReuseSources] = useState<QuestionReuseSource[]>([]);
   const [questionReuseOpen, setQuestionReuseOpen] = useState(false);
-  const [canEdit, setCanEdit] = useState(false);
+  const [workspaceRole, setWorkspaceRole] = useState<RehearsalWorkspaceRole | null>(null);
+  const canEdit = workspaceRole === "owner" || workspaceRole === "editor";
   const {
     draft,
     selectedQuestionId,
@@ -235,8 +241,9 @@ export default function QuizEditorPage() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("build");
   const loaded = useRef(false);
-  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const saveQueue = useRef({ tail: Promise.resolve(), pending: 0, lastWriteFailed: false });
   const latestSaveRevision = useRef(0);
+  const debouncedSaveRevision = useRef<number | null>(null);
   const serverRevision = useRef(0);
   const lastSavedJson = useRef("");
   const latestDraftRef = useRef<QuizDraft | null>(null);
@@ -291,7 +298,9 @@ export default function QuizEditorPage() {
   const enqueueSave = useCallback(
     (candidate: QuizDraft) => {
       const mutationId = clientUuid();
-      const request = saveQueue.current.then(async () => {
+      const queue = saveQueue.current;
+      queue.pending += 1;
+      const request = queue.tail.then(async () => {
         const expectedRevision = serverRevision.current;
         const result = await retryWithBackoff(() => {
           if (!uxBeta) {
@@ -323,9 +332,15 @@ export default function QuizEditorPage() {
         lastSavedJson.current = JSON.stringify(candidate);
         return result;
       });
-      saveQueue.current = request.then(
-        () => undefined,
-        () => undefined,
+      queue.tail = request.then(
+        () => {
+          queue.pending -= 1;
+          queue.lastWriteFailed = false;
+        },
+        () => {
+          queue.pending -= 1;
+          queue.lastWriteFailed = true;
+        },
       );
       return request;
     },
@@ -383,7 +398,7 @@ export default function QuizEditorPage() {
     let adopted = false;
     let preserveLocalDraft = false;
     try {
-      await saveQueue.current;
+      await saveQueue.current.tail;
       if (!isCurrentRound())
         throw new Error("The active Round changed before the revision was sent.");
       if (
@@ -517,7 +532,7 @@ export default function QuizEditorPage() {
     setSaveState("saving");
     let ready = false;
     try {
-      await saveQueue.current;
+      await saveQueue.current.tail;
       if (!isCurrent() || !mayAdoptHealthDraft(latestDraftRef.current, capturedJson)) {
         throw new Error("The active Round or local draft changed before the Pack review.");
       }
@@ -714,7 +729,7 @@ export default function QuizEditorPage() {
     Promise.all([
       apiFetch<{ quiz: QuizRecord }>(`/v1/quizzes/${id}`),
       apiFetch<{
-        creator: { workspaceId: string; role: "owner" | "editor" | "viewer" };
+        creator: { workspaceId: string; role: RehearsalWorkspaceRole };
         entitlements: Entitlements;
         brandTheme: BrandTheme | null;
         businessManagementEnabled: boolean;
@@ -731,6 +746,7 @@ export default function QuizEditorPage() {
         loadDraft(loadedQuiz.draft);
         serverRevision.current = loadedQuiz.draftRevision ?? 0;
         lastSavedJson.current = JSON.stringify(loadedQuiz.draft);
+        saveQueue.current.lastWriteFailed = false;
         setSaveState("saved");
         setEntitlements(account.entitlements);
         setBrandAccount({
@@ -740,7 +756,7 @@ export default function QuizEditorPage() {
             : undefined,
         });
         const editable = account.creator.role === "owner" || account.creator.role === "editor";
-        setCanEdit(editable);
+        setWorkspaceRole(account.creator.role);
         setProductFeatures(account.productFeatures);
         setRoundExperiencesAvailable(account.productFeatures.roundExperiences);
         setUxBeta(account.productFeatures.uxBeta && account.productFeatures.builderV2);
@@ -851,15 +867,35 @@ export default function QuizEditorPage() {
   }, [draft]);
 
   useEffect(() => {
+    const cancelledSaveRevision = debouncedSaveRevision.current;
+    debouncedSaveRevision.current = null;
     if (!loaded.current || !draft || !canEdit) return;
     const serialized = JSON.stringify(draft);
-    if (serialized === lastSavedJson.current) return;
+    // An older queued write can still change the server draft after the user undoes an edit.
+    if (
+      serialized === lastSavedJson.current &&
+      saveQueue.current.pending === 0 &&
+      !saveQueue.current.lastWriteFailed
+    ) {
+      if (
+        cancelledSaveRevision === latestSaveRevision.current &&
+        !draftMutationBusy &&
+        !saveConflict &&
+        !healthMutationBarrier.current
+      ) {
+        setSaveState((state) => (state === "saving" ? "saved" : state));
+        void clearBuilderRecovery(recoveryKey);
+      }
+      return;
+    }
     void saveBuilderRecovery(recoveryKey, serverRevision.current, draft);
     if (healthMutationBarrier.current) return;
     if (saveConflict) return;
     const revision = ++latestSaveRevision.current;
+    debouncedSaveRevision.current = revision;
     setSaveState("saving");
     const timeout = window.setTimeout(() => {
+      debouncedSaveRevision.current = null;
       void enqueueSave(draft)
         .then(({ quiz: saved }) => {
           if (revision !== latestSaveRevision.current) return;
@@ -1150,6 +1186,7 @@ export default function QuizEditorPage() {
       const { quiz: latest } = await apiFetch<{ quiz: QuizRecord }>(`/v1/quizzes/${id}`);
       serverRevision.current = latest.draftRevision ?? 0;
       lastSavedJson.current = JSON.stringify(latest.draft);
+      saveQueue.current.lastWriteFailed = false;
       setQuiz(latest);
       loadDraft(latest.draft);
       setSaveConflict(false);
@@ -1440,6 +1477,22 @@ export default function QuizEditorPage() {
     entitlements?.maxPublishedQuizzes !== undefined &&
     publishedQuizCount >= entitlements.maxPublishedQuizzes,
   );
+  const canRehearse =
+    quiz?.id === id &&
+    workspaceRole !== null &&
+    canAccessRecoveryRehearsal({
+      role: workspaceRole,
+      recoveryRehearsal: productFeatures?.recoveryRehearsal === true,
+      status: quiz.status,
+    });
+  const draftSaved =
+    saveState === "saved" && !saveConflict && JSON.stringify(draft) === lastSavedJson.current;
+  const rehearsalDisabled = !draftSaved || draftMutationBusy || mediaState !== "idle";
+  const openRehearsal = canRehearse
+    ? () => {
+        if (!rehearsalDisabled) router.push(`/quiz/${id}/rehearse`);
+      }
+    : undefined;
   const packUpdatePanels = draft?.recoveryPackInsertions?.map((insertion) => (
     <RecoveryPackUpdatePanel
       locale={locale}
@@ -1452,9 +1505,7 @@ export default function QuizEditorPage() {
       featureEnabled={Boolean(productFeatures?.recoveryPacks)}
       currentDraftRevision={serverRevision.current}
       draftSignature={JSON.stringify(draft)}
-      draftSaved={
-        saveState === "saved" && !saveConflict && JSON.stringify(draft) === lastSavedJson.current
-      }
+      draftSaved={draftSaved}
       mutationBusy={draftMutationBusy}
       receiptRetryable={
         packMutationRetryable &&
@@ -1513,6 +1564,16 @@ export default function QuizEditorPage() {
             >
               {t("delivery.common.preview")}
             </button>
+            {openRehearsal ? (
+              <button
+                className="button-quiet small-button"
+                disabled={rehearsalDisabled}
+                onClick={openRehearsal}
+                type="button"
+              >
+                {t("reportRound.rehearsal.eyebrow")}
+              </button>
+            ) : null}
             {practiceAssignmentsAvailable &&
             quiz?.status === "published" &&
             quiz.currentVersionId ? (
@@ -1914,6 +1975,7 @@ export default function QuizEditorPage() {
         inspectorOpen={!inspectorCollapsed}
         onPreview={() => void openPreview()}
         onPublish={() => void publish()}
+        onRehearse={openRehearsal}
         onRedo={redoStructuralChange}
         onTitleChange={(title) => draft && setDraft({ ...draft, title })}
         onToggleInspector={toggleQuestionTools}
@@ -1925,6 +1987,7 @@ export default function QuizEditorPage() {
         }
         publishLabel={t("delivery.common.publish")}
         productFeatures={productFeatures}
+        rehearsalDisabled={rehearsalDisabled}
         questionMapOpen={!questionMapCollapsed}
         saveState={saveState}
         status={quiz?.status}

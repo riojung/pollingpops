@@ -462,6 +462,378 @@ test("viewer template access remains read-only", async ({ page }) => {
   await expect(page.getByText("Viewers can browse starters.").first()).toBeVisible();
 });
 
+for (const mobile of [false, true]) {
+  test(`Home to Exit ticket Recovery rehearsal${mobile ? " @mobile" : ""}`, async ({ page }) => {
+    await signInBeta(page, betaEmail, { returnTo: "/home" });
+    await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
+
+    const workspaceWrites: string[] = [];
+    page.on("request", (request) => {
+      if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) return;
+      const path = new URL(request.url()).pathname;
+      if (/^\/v1\/(?:starters|sessions|reports)(?:\/|$)/.test(path)) workspaceWrites.push(path);
+    });
+    async function readJson<T>(path: string): Promise<T> {
+      const response = await page.request.get(`${apiUrl}${path}`);
+      expect(response.ok(), path).toBe(true);
+      return response.json();
+    }
+    type StarterPreview = { draft: QuizDraft; guide: unknown; contentVersion: string };
+    type EvidenceList = { items: unknown[] };
+    function starterContent({ draft, guide, contentVersion }: StarterPreview) {
+      return {
+        guide,
+        contentVersion,
+        draft: {
+          ...draft,
+          questions: draft.questions.map((question) => ({
+            ...question,
+            id: undefined,
+            linkedRecheckQuestionId: draft.questions.findIndex(
+              (candidate) => candidate.id === question.linkedRecheckQuestionId,
+            ),
+            ...("choices" in question && {
+              choices: question.choices.map((choice) => ({ ...choice, id: undefined })),
+            }),
+          })),
+        },
+      };
+    }
+
+    const sourcePath = "/v1/starters/exit-ticket?locale=en-CA";
+    const [source, sessions, reports] = await Promise.all([
+      readJson<StarterPreview>(sourcePath),
+      readJson<EvidenceList>("/v1/sessions"),
+      readJson<EvidenceList>("/v1/reports"),
+    ]);
+    const sourceDraft = source.draft;
+    const navigation = page.getByRole("navigation", {
+      name: mobile ? "Workspace sections" : "Workspace",
+      exact: true,
+    });
+    if (mobile)
+      await navigation
+        .locator("summary")
+        .filter({ hasText: /^More$/ })
+        .click();
+    await navigation.getByRole("link", { name: "Templates", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Templates", level: 1 })).toBeVisible();
+    await page.getByLabel("Search templates").fill("Exit ticket");
+    if (mobile) {
+      await expect(
+        page.getByRole("combobox", { name: "Choose a template", exact: true }),
+      ).toHaveValue("exit-ticket");
+    } else {
+      await page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: "Exit ticket", exact: true }) })
+        .getByRole("button", { name: "Preview questions", exact: true })
+        .click();
+    }
+
+    const preview = page.locator("#starter-preview-exit-ticket");
+    await expect(preview).toContainText(sourceDraft.questions[0]!.prompt);
+    await expect(preview).toContainText(sourceDraft.questions[1]!.prompt);
+    expect(workspaceWrites).toEqual([]);
+    const copy = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/v1/starters/exit-ticket/use",
+    );
+    await preview.getByRole("button", { name: "Use this starter", exact: true }).click();
+    const copyResponse = await copy;
+    expect(copyResponse.status()).toBe(201);
+    const { quiz } = (await copyResponse.json()) as { quiz: { id: string; draft: QuizDraft } };
+    const quizPath = `/quiz/${quiz.id}`;
+    await expect(page).toHaveURL(`${webUrl}${quizPath}`);
+    const [diagnostic, recheck] = quiz.draft.questions;
+    expect(diagnostic?.id).not.toBe(sourceDraft.questions[0]?.id);
+    expect(recheck?.id).not.toBe(sourceDraft.questions[1]?.id);
+    expect(diagnostic?.linkedRecheckQuestionId).toBe(recheck?.id);
+
+    const openRehearsal = page.getByRole("button", { name: /^Recovery rehearsal$/i });
+    await expect(openRehearsal).toBeEnabled();
+    if (mobile) {
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        .toBe(true);
+      await openRehearsal.tap();
+    } else {
+      await openRehearsal.focus();
+      await expect(openRehearsal).toBeFocused();
+      await page.keyboard.press("Enter");
+    }
+    await expect(page).toHaveURL(`${webUrl}${quizPath}/rehearse`);
+    await expect(
+      page.getByText(
+        "Read-only Round content. In-memory engine. No session, participant, or answer records.",
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible();
+    const scenario = page.getByTestId("rehearsal-scenario-confident_misconception");
+    await expect(scenario).toHaveAttribute("data-eligible", "true");
+    await scenario.click();
+    await page.getByTestId("rehearsal-start").click();
+    await advanceRehearsal(page, "briefing", "Start round", "question_open");
+    await advanceRehearsal(page, "question_open", "Collect synthetic responses", "responses");
+    await advanceRehearsal(page, "responses", "Lock answers", "diagnosis");
+    await advanceRehearsal(page, "diagnosis", "Reveal answer", "revealed");
+    await advanceRehearsal(page, "revealed", "Explain or reinforce", "intervention");
+    await advanceRehearsal(page, "intervention", "Finish intervention", "verify");
+    await advanceRehearsal(page, "verify", "Open linked recheck", "recheck");
+    await advanceRehearsal(page, "recheck", "Lock answers", "debrief");
+
+    const debrief = page.getByTestId("rehearsal-debrief");
+    await expect(debrief.getByText("3/4", { exact: true })).toBeVisible();
+    await expect(
+      debrief.getByText(/initially incorrect participants with both responses/),
+    ).toBeVisible();
+    await expect(debrief.getByText("Target practice", { exact: true })).toBeVisible();
+    await expect(debrief.getByText(/Synthetic rehearsal data is never saved/)).toBeVisible();
+    if (mobile) {
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        .toBe(true);
+    }
+
+    const [sourceAfter, copyAfter, sessionsAfter, reportsAfter] = await Promise.all([
+      readJson<StarterPreview>(sourcePath),
+      readJson<{ quiz: unknown; currentVersion: unknown }>(`/v1/quizzes/${quiz.id}`),
+      readJson<EvidenceList>("/v1/sessions"),
+      readJson<EvidenceList>("/v1/reports"),
+    ]);
+    expect(starterContent(sourceAfter)).toEqual(starterContent(source));
+    expect(copyAfter.quiz).toMatchObject({ status: "draft", draft: quiz.draft });
+    expect(copyAfter.currentVersion).toBeNull();
+    expect(sessionsAfter.items).toEqual(sessions.items);
+    expect(reportsAfter.items).toEqual(reports.items);
+    expect(workspaceWrites).toEqual(["/v1/starters/exit-ticket/use"]);
+  });
+}
+
+async function copyExitTicketDraft(page: Page) {
+  const copy = await page.request.post(`${apiUrl}/v1/starters/exit-ticket/use`, { data: {} });
+  expect(copy.status()).toBe(201);
+  const { quiz } = (await copy.json()) as {
+    quiz: { id: string; draft: QuizDraft; draftRevision: number };
+  };
+  return quiz;
+}
+
+test("classic editor retains Preview when Recovery rehearsal is unavailable", async ({ page }) => {
+  await signIn(page, betaEmail);
+  const quiz = await copyExitTicketDraft(page);
+  const quizPath = `/quiz/${quiz.id}`;
+
+  let rehearsalEnabled = true;
+  await page.route("**/v1/auth/me", async (route) => {
+    const response = await route.fetch();
+    const account = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...account,
+        productFeatures: {
+          ...account.productFeatures,
+          builderV2: false,
+          recoveryRehearsal: rehearsalEnabled,
+        },
+      },
+    });
+  });
+  await page.goto(quizPath);
+  const openRehearsal = page.getByRole("button", { name: /^Recovery rehearsal$/i });
+  await expect(page.getByText("Checkpoint set editor", { exact: true })).toBeVisible();
+  await openRehearsal.click();
+  await expect(page.getByTestId("rehearsal-setup")).toBeVisible();
+
+  rehearsalEnabled = false;
+  await page.goto(`${quizPath}/rehearse`);
+  const unavailable = page.getByTestId("rehearsal-unavailable");
+  await expect(unavailable.getByText("No session or learner record was created.")).toBeVisible();
+  await unavailable.getByRole("link", { name: "Back to editor", exact: true }).click();
+  const preview = page.getByRole("button", { name: "Preview", exact: true });
+  await expect(preview).toBeEnabled();
+  await expect(openRehearsal).toHaveCount(0);
+  await preview.click();
+  await expect(page).toHaveURL(`${webUrl}${quizPath}/preview`);
+});
+
+test("Recovery rehearsal becomes available after reverting Round edits", async ({ page }) => {
+  await signIn(page, betaEmail);
+  const quiz = await copyExitTicketDraft(page);
+  const quizApi = `${apiUrl}/v1/quizzes/${quiz.id}`;
+  const originalTitle = quiz.draft.title;
+  const inFlightTitle = "Round title submitted to autosave";
+  const submittedTitles: string[] = [];
+  const firstSave = Promise.withResolvers<void>();
+
+  await page.route(`${apiUrl}/v1/auth/me`, async (route) => {
+    const response = await route.fetch();
+    const account = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...account, productFeatures: { ...account.productFeatures, builderV2: false } },
+    });
+  });
+  await page.route(quizApi, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    const { draft } = route.request().postDataJSON() as { draft: QuizDraft };
+    submittedTitles.push(draft.title);
+    if (submittedTitles.length === 1) await firstSave.promise;
+    await route.fulfill({ response: await route.fetch() });
+  });
+
+  try {
+    await page.goto(`/quiz/${quiz.id}`);
+    const rehearsal = page.getByRole("button", { name: "Recovery rehearsal", exact: true });
+    const saveStatus = page.locator("header").getByRole("status");
+    const title = page.getByLabel("Round title (optional for now)", { exact: true });
+    await expect(rehearsal).toBeEnabled();
+    await expect(saveStatus).toHaveText("Saved");
+
+    const pauseTime = new Date();
+    await page.clock.setFixedTime(pauseTime);
+    await page.clock.pauseAt(pauseTime);
+    await title.fill("Round title reverted before autosave");
+    await expect(saveStatus).toHaveText("Saving…");
+    await expect(rehearsal).toBeDisabled();
+    await title.fill(originalTitle);
+    await expect(saveStatus).toHaveText("Saved");
+    await expect(rehearsal).toBeEnabled();
+    await page.clock.runFor(1_000);
+    expect(submittedTitles).toEqual([]);
+
+    // A reverted title still needs to be saved when the first write is already in flight.
+    await title.fill(inFlightTitle);
+    await expect(saveStatus).toHaveText("Saving…");
+    await page.clock.runFor(1_000);
+    await expect.poll(() => submittedTitles).toEqual([inFlightTitle]);
+    await title.fill(originalTitle);
+    await expect(rehearsal).toBeDisabled();
+    firstSave.resolve();
+    await page.clock.resume();
+    await expect(saveStatus).toHaveText("Saved");
+    await expect(rehearsal).toBeEnabled();
+    expect(submittedTitles).toEqual([inFlightTitle, originalTitle]);
+
+    const stored = await page.request.get(quizApi);
+    expect(stored.ok()).toBeTruthy();
+    expect((await stored.json()).quiz).toMatchObject({
+      draft: quiz.draft,
+      draftRevision: quiz.draftRevision + 2,
+    });
+  } finally {
+    firstSave.resolve();
+  }
+});
+
+test("Recovery rehearsal waits for a question image and its draft save", async ({ page }) => {
+  await signIn(page, betaEmail);
+  const quiz = await copyExitTicketDraft(page);
+  const quizApi = `${apiUrl}/v1/quizzes/${quiz.id}`;
+  const questionId = quiz.draft.questions[0]!.id;
+  const altText = "A reference image for the exit ticket";
+  const seeded = await page.request.patch(quizApi, {
+    data: {
+      expectedDraftRevision: quiz.draftRevision,
+      draft: {
+        ...quiz.draft,
+        questions: quiz.draft.questions.map((question) =>
+          question.id === questionId ? { ...question, mediaAlt: altText } : question,
+        ),
+      },
+    },
+  });
+  expect(seeded.ok()).toBeTruthy();
+  let { quiz: persistedQuiz } = (await seeded.json()) as { quiz: typeof quiz };
+
+  const mediaId = randomUUID();
+  const uploadUrl = `${webUrl}/question-image-upload`;
+  const imageUrl = `${webUrl}/question-image.png`;
+  const imageBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const upload = Promise.withResolvers<void>();
+  const scan = Promise.withResolvers<void>();
+  const save = Promise.withResolvers<void>();
+  let submittedDraft: QuizDraft | undefined;
+  await page.route(`${apiUrl}/v1/features`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), mediaUploads: true } });
+  });
+  await page.route(`${apiUrl}/v1/media`, (route) =>
+    route.fulfill({ json: { mediaId, uploadUrl, scanStatus: "pending" } }),
+  );
+  await page.route(uploadUrl, async (route) => {
+    await upload.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await page.route(`${apiUrl}/v1/media/${mediaId}/complete`, async (route) => {
+    await scan.promise;
+    await route.fulfill({
+      json: { media: { id: mediaId, scanStatus: "clean", altText }, downloadUrl: imageUrl },
+    });
+  });
+  await page.route(`${apiUrl}/v1/media/${mediaId}`, (route) =>
+    route.fulfill({ json: { downloadUrl: imageUrl } }),
+  );
+  await page.route(imageUrl, (route) =>
+    route.fulfill({ contentType: "image/png", body: imageBytes }),
+  );
+  // Persist the attachment in the fixture so the editor can reload the draft with the mocked media.
+  await page.route(quizApi, (route) =>
+    route.fulfill({ json: { quiz: persistedQuiz, currentVersion: null } }),
+  );
+  await page.route(`${quizApi}/draft`, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const { draft } = route.request().postDataJSON() as { draft: QuizDraft };
+    submittedDraft = draft;
+    await save.promise;
+    persistedQuiz = { ...persistedQuiz, draft, draftRevision: persistedQuiz.draftRevision + 1 };
+    await route.fulfill({ json: { quiz: persistedQuiz } });
+  });
+
+  try {
+    await page.goto(`/quiz/${quiz.id}`);
+    const rehearsal = page.getByRole("button", { name: "Recovery rehearsal", exact: true });
+    await expect(rehearsal).toBeEnabled();
+    await page.getByText("Add image", { exact: true }).click();
+    const file = page.getByLabel("Choose instructional image", { exact: true });
+    await expect(file).toBeEnabled();
+    await file.setInputFiles({ name: "reference.png", mimeType: "image/png", buffer: imageBytes });
+    await expect(page.getByText("Uploading to quarantine…", { exact: true })).toBeVisible();
+    await expect(rehearsal).toBeDisabled();
+
+    upload.resolve();
+    await expect(page.getByText("Checking image safety…", { exact: true })).toBeVisible();
+    await expect(rehearsal).toBeDisabled();
+    expect(submittedDraft).toBeUndefined();
+
+    scan.resolve();
+    await expect
+      .poll(() => submittedDraft?.questions.find((question) => question.id === questionId))
+      .toMatchObject({ mediaId, mediaAlt: altText });
+    await expect(rehearsal).toBeDisabled();
+    save.resolve();
+    await expect(rehearsal).toBeEnabled();
+
+    await page.reload();
+    await expect(page.getByRole("img", { name: altText, exact: true })).toHaveAttribute(
+      "src",
+      imageUrl,
+    );
+    await expect(rehearsal).toBeEnabled();
+  } finally {
+    upload.resolve();
+    scan.resolve();
+    save.resolve();
+  }
+});
+
 test("starter rehearsal completes privately with bounded telemetry", async ({ page }) => {
   await signIn(page, betaEmail);
 
@@ -1226,12 +1598,21 @@ async function verifyRecoveryKit(browser: Browser, page: Page, kit: "A" | "B") {
       contentType: "application/json",
     });
     await expect(distribution).toContainText("5 respondents");
+    const distributionTable = distribution.getByRole("table", {
+      name: "Response counts and shares",
+    });
     await expect(
-      distribution.getByRole("listitem").filter({ hasText: recovered.label }),
-    ).toContainText("4 · 80%");
+      distributionTable
+        .getByRole("row")
+        .filter({ has: page.getByRole("rowheader", { name: recovered.label, exact: true }) })
+        .getByRole("cell"),
+    ).toHaveText(["4", "80%"]);
     await expect(
-      distribution.getByRole("listitem").filter({ hasText: notRecovered.label }),
-    ).toContainText("1 · 20%");
+      distributionTable
+        .getByRole("row")
+        .filter({ has: page.getByRole("rowheader", { name: notRecovered.label, exact: true }) })
+        .getByRole("cell"),
+    ).toHaveText(["1", "20%"]);
     const liveRecovery = page.getByRole("region", { name: "Live recovery evidence", exact: true });
     await expect(liveRecovery).toHaveCount(0);
     if (kit === "B") {

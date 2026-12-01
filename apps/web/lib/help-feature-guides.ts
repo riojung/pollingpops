@@ -1255,7 +1255,7 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     audience: "Facilitators with rehearsal access",
     requiredFeatures: ["recoveryRehearsal"],
     before: [
-      "Open an eligible Round and its Rehearse action when enabled. This is a simulation, not a participant room.",
+      "Open an eligible Round in the editor. Once the draft is saved, select Recovery rehearsal. You can also choose Rehearse from the Round dashboard. The simulation uses synthetic responses.",
     ],
     steps: [
       {
@@ -1278,7 +1278,7 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     troubleshooting: [
       {
         symptom: "Rehearse is unavailable",
-        fix: "Check editing/hosting permission, eligible content, and the rehearsal deployment/workspace gate. Do not treat preview as a substitute for a real-device network test.",
+        fix: "Check that rehearsal is enabled for your workspace. Restore an archived Round before opening rehearsal. In the editor, wait for Saved. The rehearsal setup lists the content each scenario needs.",
       },
     ],
     action: { target: "library", label: "Choose a Round to rehearse" },

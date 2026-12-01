@@ -735,6 +735,10 @@
   align-items: center;
   gap: 7px;
 }
+.commandActions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .historyActions {
   gap: 0;
   border-right: 1px solid var(--ui-border);
@@ -856,9 +860,7 @@
   }
   .commandActions {
     grid-column: 1 / -1;
-    flex-wrap: wrap;
     min-width: 0;
-    justify-content: flex-end;
     gap: 4px;
   }
   .commandActions .historyActions {

@@ -49,8 +49,8 @@ for work already in another backlog. PM IDs are new, narrowly scoped items from 
 | ---------------------------------------------------------------------------------------------- | --------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | [R2-00](competitor-backlog-2026-10-27.md#r2-00-establish-demand-and-select-the-next-increment) | P0 · S per study run              | Evidence                          | Finish both five-guest Wooclap preflights, execute the matched facilitator protocol, and select an acquisition segment and branch only if the existing rules pass.                 | Research owner + independent reviewer           |
 | [Release ledger](release-readiness.json)                                                       | P0 · by gate                      | Gated                             | Qualify an exact candidate for a real pilot, including staged configuration, production-path smoke, accessibility, capacity and support. Use the ledger's task and owner per gate. | Operations + engineering + specialist reviewers |
-| [PM-01](#pm-01-accurate-product-and-help-claims)                                               | P1 · S                            | Implemented locally               | Read accurate format, reveal, export and capability availability guidance before choosing how to run a session.                                                                    | Product content + design engineering            |
-| [PM-02](#pm-02-first-recovery-loop-path)                                                       | P1 · S then M                     | Ready for rehearsal qualification | Complete one understandable journey from starter or rehearsal to a live recheck and report.                                                                                        | Product design + live delivery                  |
+| [PM-01](#pm-01-accurate-product-and-help-claims)                                               | P1 · S                            | Merged in PR #363                 | Read accurate format, reveal, export and capability availability guidance before choosing how to run a session.                                                                    | Product content + design engineering            |
+| [PM-02](#pm-02-first-recovery-loop-path)                                                       | P1 · S then M                     | Handoff built, validation pending | Complete one understandable journey from starter or rehearsal to a live recheck and report.                                                                                        | Product design + live delivery                  |
 | [R2-01](competitor-backlog-2026-10-27.md#r2-01-participation-recovery-guidance)                | P1 · M                            | Gated by Access decision          | Understand whether a response was saved after a disconnection. Improve a single measured entry, timing or reconnect blocker with the established receipts.                         | Realtime + accessibility                        |
 | [R2-02](competitor-backlog-2026-10-27.md#r2-02-finish-the-existing-deck-recovery-workflow)     | P1 · M                            | Gated by Companion decision       | Keep an existing deck on screen while running one complete eligible intervention and recheck. Improve the browser workflow before testing a native add-in.                         | Presentation + product design                   |
 | [R2-04](competitor-backlog-2026-10-27.md#r2-04-bounded-multi-stage-recovery-trail)             | P1 experiment · S pilot, L engine | Evidence                          | Test a bounded delayed probe using existing Recovery Pack practice, with explicit pairing and attrition rules. Select one software improvement after observing the follow-up task. | Learning evidence + product research            |
@@ -64,10 +64,10 @@ for work already in another backlog. PM IDs are new, narrowly scoped items from 
 
 ### PM-01 Accurate product and Help claims
 
-Implemented December 1, 2026, on `codex/product-market-plan-2026-12`. The public product pages
-and signed-in Help now distinguish the current Round and Presentation workflows. Pricing copy
-separates base entitlements, effective availability, and published offers. The README describes
-the Recovery Loop directly. Changes are ready for review.
+Merged December 1, 2026, in [PR #363](https://github.com/riojung/pollingpops/pull/363). The public
+product pages and signed-in Help now distinguish the current Round and Presentation workflows.
+Pricing copy explains base entitlements, effective availability, and published offers. The README
+describes the Recovery Loop directly.
 
 **Job.** A facilitator can tell whether a workflow is generally available, conditional on their
 workspace, or in evaluation. The hosted product pages, signed-in Help and README describe the same
@@ -89,16 +89,36 @@ Track additional claims as individual content fixes instead of introducing a new
 
 **Job.** A new facilitator can find a complete example, run it safely, and explain the result.
 
-**First checkpoint.** Walk the current Home, Template preview, existing Recovery Rehearsal and
-report with an approved original example. Record the first transition people miss. A software
-slice may add one contextual entry or missing handoff to an existing flow. Preserve independent
-draft copies, frozen publication, the existing rehearsal boundary, and the workspace's feature gates.
+**Technical walkthrough, December 1, 2026.** From Home, open Templates, preview **Exit ticket**,
+and use it to create an independent Round draft. The copy opens in the editor. Before this change,
+reaching Recovery Rehearsal required going back to the Round dashboard or using a direct URL.
+Both editors now offer **Recovery rehearsal** once the Round is saved and the workspace can
+rehearse it, using the existing rehearsal route and its access check.
+With rehearsal disabled, Preview and the existing publication and live setup flow remain available
+under their own checks.
+
+The **Confident misconception** scenario demonstrates the explanation, distinct linked recheck,
+and synthetic debrief. It shows three of four initially incorrect synthetic learners recovered,
+with one remaining incorrect and a suggested next action. The editorial record documents the Exit
+ticket's completed automated review and pending human acceptance. [Editorial record](evidence/workshops-editorial-review-2026-11.md)
+
+Browser checks reached the debrief by keyboard in Chromium and by touch in mobile Chromium and
+WebKit. The classic editor's Preview fallback and the separate Kit A live recheck through the
+saved report passed. Broader classic live qualification remains open. The core live smoke stopped
+at its cohost availability assertion, and the legacy confidence test lost the Submit response
+button after the host turned confidence off. [Core live smoke](../tests/e2e/live-round.spec.ts#L96) · [Legacy confidence test](../tests/e2e/round-confidence.spec.ts#L135)
+
+**Pending facilitator validation.** Observe new facilitators using Home, Templates, rehearsal and
+a separately hosted practice room with an editorially approved example. Record elapsed time,
+retries, assistance, the first missed transition, and whether they can explain the denominator
+and next action. Use the existing [first-use observation rubric](evidence/session-observation.md#first-use-explanation--intervention--different-linked-recheck)
+to decide whether template discovery or another handoff needs the next change.
 
 **Acceptance.** A keyboard or mobile user can reach the eligible starter/rehearsal, tell simulated
 steps from an actual live room, and reach an evidence view showing next actions and a denominator.
-Prove the fallback when rehearsal, advanced authoring, or gated live tools are unavailable. Running
-the rehearsal creates no live participant response or report. Track time, retries, assistance and the
-missed step using the existing study rubric before selecting a larger redesign.
+Prove the fallback when rehearsal, advanced authoring, or gated live tools are unavailable. Preserve
+independent draft copies, frozen publication, and workspace feature gates. The rehearsal creates no
+live participant response or report.
 
 ### PM-03 Next-session warm-up draft
 

@@ -677,13 +677,20 @@ Optional images are private. When an operator enables malware scanning, provide 
 text, select a JPEG, PNG, or WebP file up to 10 MB, and wait for upload and safety checking to
 finish.
 
-Select **Preview** to rehearse the saved draft, including when the Round already has a published
+Select **Preview** to try the saved draft, including when the Round already has a published
 version. For owners and editors, Preview saves the current valid draft before opening; viewers
 preview the server's saved draft. Switch between **Audience view** and **Presenter view**, choose
 **Desktop** or **Phone** width, move between questions, and try local answers for all nine response
 types. Reveal an answer or explanation and use **Reset question** to try again. The authored timer
 is paused; test answers stay on this device and create no live session, participant response, or
 report. Live confidence remains optional.
+
+When Recovery Rehearsal is enabled, wait for **Saved**, then select **Recovery rehearsal** in the
+Round editor. To try a linked recheck, start with **Templates → Exit ticket**, preview its
+questions, and select **Use this starter** to create your own draft. In rehearsal, select
+**Confident misconception**, follow the explanation and recheck steps, then read the synthetic
+debrief. It shows how many of the initially incorrect synthetic learners recovered and suggests
+a next action. The simulation runs in memory and leaves the draft and live reports untouched.
 
 When ready, select **Publish** to create an immutable version. Editing afterward changes only the
 draft until it is published again; an active Round always retains the version it started with.

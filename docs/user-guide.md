@@ -1280,6 +1280,13 @@ here and then revoke it. The older tab cannot silently revoke a different tab's 
 Refreshing the stage retains access in that tab when browser storage is available. On a lost
 connection it labels the last confirmed slide; expired or revoked access clears that content.
 
+To share the top scores at the end of a scored Presentation, select **Allow top scores on the
+audience stage** in the launch settings. Open **Present on another screen** before finishing.
+After completion, use **Reveal final standings** on that stage. The stage shows ranks and scores
+without participant names. At least five participants must answer revealed scored questions, and
+at least one must earn points. Ties share a place. Use **Hide final standings** to return to the
+completion screen. A reload starts with the scores hidden.
+
 The **Presentation timer** measures local elapsed time with **Start**, **Pause** and **Reset**.
 It recovers running/paused time after refresh when tab storage is available. It does not change
 the response deadline or advance the room. Right Arrow, Page Down and Space advance the current

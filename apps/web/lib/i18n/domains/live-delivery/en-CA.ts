@@ -370,6 +370,10 @@ const liveDeliveryEnglishMessages = {
     "The deployment’s feature policy does not allow this live Presentation launch.",
   "live.presentationHost.history": "Session history",
   "live.presentationHost.interactiveQuestions": "Interactive questions",
+  "live.presentationHost.stageFinalStandingsTitle": "Shared stage",
+  "live.presentationHost.stageFinalStandings": "Allow top scores on the audience stage",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "Open the stage before ending the session. You can reveal top scores without names after the session ends if at least five people answered scored questions whose answers you revealed.",
   "live.presentationHost.live": "Live Presentation",
   "live.presentationHost.publishFirst": "Publish this Presentation before hosting it.",
   "live.presentationHost.start": "Start live session",

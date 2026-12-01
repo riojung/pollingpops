@@ -83,4 +83,22 @@ describe("Round experience catalog translations", () => {
       if (locale !== "en-CA") expect(copy[key]).not.toBe(experienceCatalogEnglishMessages[key]);
     }
   });
+
+  it.each(supportedLocales)(
+    "loads final standings controls on the Presentation stage in %s",
+    async (locale) => {
+      const copy = experienceCatalogMessages(locale);
+      const messages = await loadMessages(
+        locale,
+        localeDomainsForPath("/presentation-session/example/stage"),
+      );
+      for (const key of [
+        "live.experience.revealFinalStandings",
+        "live.experience.hideFinalStandings",
+      ] as const) {
+        expect(translate(messages, key)).toBe(copy[key]);
+        if (locale !== "en-CA") expect(copy[key]).not.toBe(experienceCatalogEnglishMessages[key]);
+      }
+    },
+  );
 });

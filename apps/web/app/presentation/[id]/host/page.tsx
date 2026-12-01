@@ -107,6 +107,7 @@ function PresentationHostSetupContent() {
   const [error, setError] = useState("");
   const [errorIsRaw, setErrorIsRaw] = useState(true);
   const [timeMode, setTimeMode] = useState<"timed" | "flex">("timed");
+  const [stageFinalStandingsFor, setStageFinalStandingsFor] = useState<string | null>(null);
   const [useEventCredit, setUseEventCredit] = useState(false);
   const [eventEntitlements, setEventEntitlements] = useState<Entitlements | null>(null);
   const [eventProductFeatures, setEventProductFeatures] = useState<WorkspaceProductFeatures | null>(
@@ -147,6 +148,7 @@ function PresentationHostSetupContent() {
       const body = JSON.stringify({
         presentationId: id,
         ...(launchFeatures?.liveFlexMode && timeMode === "flex" ? { timeMode: "flex" } : {}),
+        ...(stageFinalStandingsFor === id ? { showStageFinalStandings: true } : {}),
         useEventCredit,
         ...roomPasswordFields(passwordAvailable, protectRoom, joinPassword),
       });
@@ -247,6 +249,23 @@ function PresentationHostSetupContent() {
             onEnabledChange={setProtectRoom}
             onPasswordChange={setJoinPassword}
           />
+          {presentation?.currentVersionId ? (
+            <fieldset className="panel" disabled={busy || !liveCreationAvailable}>
+              <legend>{t("live.presentationHost.stageFinalStandingsTitle")}</legend>
+              <label className="checkbox-field">
+                <input
+                  aria-describedby="presentation-stage-final-standings-help"
+                  checked={stageFinalStandingsFor === id}
+                  onChange={(event) => setStageFinalStandingsFor(event.target.checked ? id : null)}
+                  type="checkbox"
+                />
+                {t("live.presentationHost.stageFinalStandings")}
+              </label>
+              <p className="muted" id="presentation-stage-final-standings-help">
+                {t("live.presentationHost.stageFinalStandingsHelp")}
+              </p>
+            </fieldset>
+          ) : null}
         </div>
         <PresentationSessionCreationControls
           busy={busy}

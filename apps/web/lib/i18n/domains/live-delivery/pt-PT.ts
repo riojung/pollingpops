@@ -376,6 +376,10 @@ const messages = {
     "A política de funcionalidades desta implementação não permite iniciar esta apresentação em direto.",
   "live.presentationHost.history": "Histórico da sessão",
   "live.presentationHost.interactiveQuestions": "Questões interactivas",
+  "live.presentationHost.stageFinalStandingsTitle": "Palco para o público",
+  "live.presentationHost.stageFinalStandings": "Permitir as melhores pontuações no palco",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "Abra o palco antes de terminar a sessão. No final, pode mostrar as melhores pontuações sem nomes se pelo menos cinco pessoas tiverem respondido a perguntas pontuadas cujas soluções revelou.",
   "live.presentationHost.live": "Apresentação ao vivo",
   "live.presentationHost.publishFirst": "Publique esta Apresentação antes de a hospedar.",
   "live.presentationHost.start": "Iniciar sessão ao vivo",

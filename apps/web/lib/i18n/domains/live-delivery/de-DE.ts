@@ -378,6 +378,10 @@ const messages = {
     "Die Funktionsrichtlinie dieser Bereitstellung erlaubt den Start dieser Live-Präsentation nicht.",
   "live.presentationHost.history": "Sitzungsgeschichte",
   "live.presentationHost.interactiveQuestions": "Interaktive Fragen",
+  "live.presentationHost.stageFinalStandingsTitle": "Publikumsbühne",
+  "live.presentationHost.stageFinalStandings": "Höchstpunktzahlen auf der Publikumsbühne erlauben",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "Öffne die Bühne vor dem Ende der Sitzung. Nach der Sitzung kannst du Höchstpunktzahlen ohne Namen zeigen, wenn mindestens fünf Personen gewertete Fragen beantwortet haben, deren Lösungen du aufgedeckt hast.",
   "live.presentationHost.live": "Live Präsentation",
   "live.presentationHost.publishFirst":
     "Veröffentlichen Sie diese Präsentation, bevor Sie sie hosten.",

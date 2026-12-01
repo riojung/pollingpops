@@ -21,6 +21,7 @@ const SlideTransitionCapabilitySchema = z
 const SingleChoicePollResultsCapabilitySchema = z.object({
   singleChoicePollResults: z.literal("1"),
 });
+const FinalStandingsCapabilitySchema = z.object({ finalStandings: z.literal("1") });
 
 interface StageRouteDependencies {
   auth: Pick<AuthService, "requireCreator">;
@@ -160,6 +161,8 @@ export function registerPresentationStageRoutes(
                 includeSingleChoicePollResults: SingleChoicePollResultsCapabilitySchema.safeParse(
                   request.query,
                 ).success,
+                includeFinalStandings: FinalStandingsCapabilitySchema.safeParse(request.query)
+                  .success,
               }),
             );
             return { snapshot };

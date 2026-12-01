@@ -380,6 +380,10 @@ const messages = {
     "La politique de ce déploiement en matière de fonctionnalités ne permet pas de lancer cette présentation en direct.",
   "live.presentationHost.history": "Historique de la session",
   "live.presentationHost.interactiveQuestions": "Questions interactives",
+  "live.presentationHost.stageFinalStandingsTitle": "Scène pour le public",
+  "live.presentationHost.stageFinalStandings": "Autoriser les meilleurs scores sur la scène",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "Ouvrez la scène avant de terminer la session. Vous pourrez ensuite afficher les meilleurs scores sans les noms si au moins cinq personnes ont répondu à des questions notées dont vous avez révélé les réponses.",
   "live.presentationHost.live": "Présentation en direct",
   "live.presentationHost.publishFirst": "Publier cette présentation avant de l'accueillir.",
   "live.presentationHost.start": "Démarrer la session en direct",

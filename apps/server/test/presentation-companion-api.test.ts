@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PresentationStageSnapshotSchema,
   type PresentationContent,
   type PresentationDraft,
   type PresentationSlideTransition,
@@ -373,6 +374,167 @@ describe("Presentation companion API", () => {
 });
 
 describe("Presentation scoped stage API", () => {
+  it.each([true, false])(
+    "only delivers authorized final standings (opted in: %s)",
+    async (optIn) => {
+      const { app, cookie, presentationService, presentationSessions } = await fixture();
+      const headers = { cookie };
+      const created = await app.inject({
+        method: "POST",
+        url: "/v1/presentations",
+        headers,
+        payload: { title: "Stage standings" },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const { id, draft } = created.json<{
+        presentation: { id: string; draft: PresentationDraft };
+      }>().presentation;
+      const blockId = randomUUID();
+      const correctChoiceId = randomUUID();
+      const wrongChoiceId = randomUUID();
+      const saved = await app.inject({
+        method: "PUT",
+        url: `/v1/presentations/${id}/draft`,
+        headers,
+        payload: {
+          expectedRevision: 0,
+          mutationId: randomUUID(),
+          schemaVersion: 2,
+          draft: {
+            ...draft,
+            schemaVersion: 2,
+            blocks: [
+              {
+                id: blockId,
+                kind: "question",
+                question: {
+                  id: randomUUID(),
+                  type: "single_select",
+                  prompt: "Which resource is renewable?",
+                  choices: [
+                    { id: correctChoiceId, label: "Sunlight", isCorrect: true },
+                    { id: wrongChoiceId, label: "Coal", isCorrect: false },
+                  ],
+                  confidence: "off",
+                  basePoints: 1_000,
+                  timeLimitSeconds: 30,
+                  explanation: "Sunlight is naturally replenished.",
+                  mediaId: null,
+                  mediaAlt: null,
+                },
+              },
+            ],
+          },
+        },
+      });
+      expect(saved.statusCode, saved.body).toBe(200);
+      const published = await app.inject({
+        method: "POST",
+        url: `/v1/presentations/${id}/publish`,
+        headers,
+        payload: { expectedDraftRevision: 1 },
+      });
+      expect(published.statusCode, published.body).toBe(200);
+      const launch = await app.inject({
+        method: "POST",
+        url: "/v1/presentation-sessions",
+        headers,
+        payload: { presentationId: id, ...(optIn ? { showStageFinalStandings: true } : {}) },
+      });
+      expect(launch.statusCode, launch.body).toBe(201);
+      const { snapshot, controlToken } = launch.json<{
+        snapshot: { id: string; code: string };
+        controlToken: string;
+      }>();
+      const session = (await presentationSessions.getSessionById(snapshot.id))!;
+      expect(session.showStageFinalStandings).toBe(optIn);
+      expect(session.settings).toEqual({ timeMode: "timed" });
+      expect(snapshot).not.toHaveProperty("settings.showStageFinalStandings");
+      const base = `/v1/presentation-sessions/${session.id}`;
+      const pass = await app.inject({ method: "POST", url: `${base}/stage-pass`, headers });
+      expect(pass.statusCode, pass.body).toBe(201);
+      const { stageToken, credentialId } = pass.json<PresentationStagePassResponse>();
+      const stageUrl = `${base}/stage`;
+      const capability = "?finalStandings=1";
+      const readStage = (query: string, token = stageToken) =>
+        app.inject({ url: `${stageUrl}${query}`, headers: { authorization: `Bearer ${token}` } });
+      const advance = (expectedRevision: number) =>
+        presentationService.command({
+          sessionId: session.id,
+          controlToken,
+          expectedRevision,
+          commandId: randomUUID(),
+          action: "advance",
+        });
+
+      const opened = await advance(0);
+      let participantToken = "";
+      for (let index = 0; index < 5; index += 1) {
+        const participant = await presentationService.join(session.code, `Guest nickname ${index}`);
+        participantToken = participant.participantToken;
+        const answer = await app.inject({
+          method: "POST",
+          url: `${base}/responses`,
+          payload: {
+            participantToken,
+            blockId,
+            expectedRevision: opened.revision,
+            idempotencyKey: randomUUID(),
+            response: { choiceIds: [index === 0 ? correctChoiceId : wrongChoiceId] },
+          },
+        });
+        expect(answer.statusCode, answer.body).toBe(202);
+      }
+      expect((await readStage(capability)).json()).not.toHaveProperty("snapshot.finalStandings");
+      const revealed = await advance(opened.revision);
+      expect((await readStage(capability)).json()).not.toHaveProperty("snapshot.finalStandings");
+      expect(await advance(revealed.revision)).toMatchObject({ phase: "finished" });
+
+      const final = await readStage(capability);
+      expect(final.statusCode, final.body).toBe(200);
+      expect(final.headers["cache-control"]).toContain("no-store");
+      const stage = PresentationStageSnapshotSchema.parse(final.json().snapshot);
+      expect(stage.settings).toEqual({ timeMode: "timed", trustMode: "learning" });
+      expect(final.body).not.toContain("Guest nickname");
+      expect(stage).not.toHaveProperty("competitionStandings");
+      if (optIn) {
+        expect(stage.finalStandings?.entries).toEqual([
+          { rank: 1, score: expect.any(Number), tied: false },
+        ]);
+      } else {
+        expect(stage).not.toHaveProperty("finalStandings");
+      }
+      for (const query of ["", "?finalStandings=0"]) {
+        expect((await readStage(query)).json()).not.toHaveProperty("snapshot.finalStandings");
+      }
+      for (const token of [controlToken, participantToken]) {
+        expect((await readStage(capability, token)).statusCode).toBe(401);
+      }
+      const participant = await app.inject({
+        url: `${base}/participant${capability}`,
+        headers: { authorization: `Bearer ${participantToken}` },
+      });
+      expect(participant.statusCode).toBe(200);
+      expect(participant.json()).not.toHaveProperty("snapshot.finalStandings");
+      const listing = await app.inject({ url: "/v1/presentation-sessions", headers });
+      expect(listing.statusCode, listing.body).toBe(200);
+      expect(listing.body).not.toContain("showStageFinalStandings");
+      expect(
+        (await app.inject({ method: "POST", url: `${base}/stage-pass`, headers })).statusCode,
+      ).toBe(409);
+      expect(
+        (
+          await app.inject({
+            method: "DELETE",
+            url: `${base}/stage-passes/${credentialId}`,
+            headers,
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect((await readStage(capability)).statusCode).toBe(401);
+    },
+  );
+
   it("opts in to complete single-choice poll counts independently of slide transitions", async () => {
     const { app, cookie, presentationService, seedSession } = await fixture();
     const blockId = randomUUID();

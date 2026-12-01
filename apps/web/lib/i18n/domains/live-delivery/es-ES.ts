@@ -379,6 +379,10 @@ const messages = {
     "La política de funciones de este despliegue no permite iniciar esta presentación en directo.",
   "live.presentationHost.history": "Historia del período de sesiones",
   "live.presentationHost.interactiveQuestions": "Cuestiones interactivas",
+  "live.presentationHost.stageFinalStandingsTitle": "Escenario para el público",
+  "live.presentationHost.stageFinalStandings": "Permitir las mejores puntuaciones en el escenario",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "Abre el escenario antes de terminar la sesión. Cuando finalice, podrás mostrar las mejores puntuaciones sin nombres si al menos cinco personas respondieron a preguntas puntuables cuyas soluciones mostraste.",
   "live.presentationHost.live": "Presentación en vivo",
   "live.presentationHost.publishFirst": "Publica esta Presentación antes de presentarla.",
   "live.presentationHost.start": "Inicio sesión en vivo",

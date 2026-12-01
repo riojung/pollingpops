@@ -6476,6 +6476,37 @@ export const PresentationHostSnapshotSchema = z
 export type PresentationHostSnapshot = z.infer<typeof PresentationHostSnapshotSchema>;
 
 export const PRESENTATION_SINGLE_CHOICE_POLL_MIN_RESPONSES = 5;
+export const PRESENTATION_STAGE_FINAL_STANDINGS_MIN_RESPONDENTS = 5;
+
+export const PresentationStageFinalStandingsSchema = z
+  .object({
+    entries: z
+      .array(
+        z
+          .object({
+            rank: z.literal([1, 2, 3]),
+            score: z.number().int().positive(),
+            tied: z.boolean(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(3),
+  })
+  .strict()
+  .refine(
+    ({ entries }) =>
+      entries[0]?.rank === 1 &&
+      entries.every((entry, index) => {
+        const previous = entries[index - 1];
+        return (
+          !previous ||
+          (previous.score > entry.score && entry.rank === previous.rank + (previous.tied ? 2 : 1))
+        );
+      }),
+    { message: "Final standings must show descending score groups in competition rank order" },
+  );
+export type PresentationStageFinalStandings = z.infer<typeof PresentationStageFinalStandingsSchema>;
 
 /** A display-only projection: no private presenter, participant or moderation state. */
 export const PresentationStageSnapshotSchema = z
@@ -6502,6 +6533,7 @@ export const PresentationStageSnapshotSchema = z
       })
       .strict()
       .optional(),
+    finalStandings: PresentationStageFinalStandingsSchema.optional(),
     finishedAt: z.string().datetime().nullable(),
   })
   .strict()
@@ -6509,6 +6541,21 @@ export const PresentationStageSnapshotSchema = z
   .superRefine((snapshot, ctx) => {
     validatePresentationRecoveryPackPlayback(snapshot, ctx);
     validatePresentationOpinionSummary(snapshot, ctx);
+    if (
+      snapshot.finalStandings &&
+      (snapshot.status !== "finished" ||
+        snapshot.phase !== "finished" ||
+        !snapshot.finishedAt ||
+        snapshot.acceptingResponses ||
+        snapshot.settings.trustMode !== "learning" ||
+        snapshot.participantCount < PRESENTATION_STAGE_FINAL_STANDINGS_MIN_RESPONDENTS)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Stage final standings are available only for eligible finished sessions",
+        path: ["finalStandings"],
+      });
+    }
     const summary = snapshot.singleChoicePollSummary;
     const block = snapshot.currentBlock;
     if (
@@ -7358,6 +7405,7 @@ export const CreatePresentationSessionSchema = z.object({
   useEventCredit: z.boolean().default(false),
   presentationId: z.string().uuid(),
   timeMode: PresentationTimeModeSchema.default("timed"),
+  showStageFinalStandings: z.literal(true).optional(),
 });
 
 export const AdvancePresentationSessionSchema = z.object({

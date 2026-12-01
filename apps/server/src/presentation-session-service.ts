@@ -308,6 +308,7 @@ export class PresentationSessionService {
     userId: string;
     presentationId: string;
     timeMode?: PresentationTimeMode;
+    showStageFinalStandings?: true;
     requestId: string;
     useEventCredit?: boolean;
     joinPassword?: string;
@@ -360,6 +361,7 @@ export class PresentationSessionService {
             timeMode: input.timeMode ?? "timed",
             useEventCredit: input.useEventCredit ?? false,
             joinPasswordHash,
+            ...(input.showStageFinalStandings ? { showStageFinalStandings: true } : {}),
           })
         : null;
     const replay = async (existing: PresentationSessionRecord) => {
@@ -475,6 +477,7 @@ export class PresentationSessionService {
             currentBlockIndex: -1,
             revision: 0,
             settings: { timeMode: input.timeMode ?? "timed" },
+            showStageFinalStandings: input.showStageFinalStandings ?? false,
             recoveryPackCardsEnabled:
               (await this.dependencies.recoveryPackCardsEnabled?.(
                 input.workspaceId,
@@ -784,7 +787,12 @@ export class PresentationSessionService {
     {
       slideTransitionVersion = 2,
       includeSingleChoicePollResults = false,
-    }: { slideTransitionVersion?: 0 | 1 | 2; includeSingleChoicePollResults?: boolean } = {},
+      includeFinalStandings = false,
+    }: {
+      slideTransitionVersion?: 0 | 1 | 2;
+      includeSingleChoicePollResults?: boolean;
+      includeFinalStandings?: boolean;
+    } = {},
   ): Promise<PresentationStageSnapshot> {
     const authorized = await this.authorizeCredential(sessionId, stageToken, "stage");
     const projection = await this.consistentProjection(authorized);
@@ -792,7 +800,10 @@ export class PresentationSessionService {
       throw new PresentationSessionServiceError(401, "UNAUTHORIZED", "Stage credential is invalid");
     }
     const { session, data } = projection;
-    const snapshot = buildPresentationStageSnapshot(session, data, includeSingleChoicePollResults);
+    const snapshot = buildPresentationStageSnapshot(session, data, {
+      includeSingleChoicePollResults,
+      includeFinalStandings,
+    });
     if (slideTransitionVersion === 0) {
       // Older stage clients reject fields beyond their strict snapshot contract.
       delete snapshot.slideTransition;

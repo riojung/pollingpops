@@ -378,6 +378,11 @@ const messages = {
     "I criteri sulle funzionalità di questa distribuzione non consentono di avviare questa presentazione dal vivo.",
   "live.presentationHost.history": "Storia della sessione",
   "live.presentationHost.interactiveQuestions": "Domande interattive",
+  "live.presentationHost.stageFinalStandingsTitle": "Schermo del pubblico",
+  "live.presentationHost.stageFinalStandings":
+    "Consenti i punteggi migliori sullo schermo del pubblico",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "Apri lo schermo prima di terminare la sessione. Al termine puoi mostrare i punteggi migliori senza nomi se almeno cinque persone hanno risposto a domande con punti di cui hai rivelato le soluzioni.",
   "live.presentationHost.live": "Presentazione dal vivo",
   "live.presentationHost.publishFirst": "Pubblica questa Presentazione prima di ospitarla.",
   "live.presentationHost.start": "Inizia sessione dal vivo",

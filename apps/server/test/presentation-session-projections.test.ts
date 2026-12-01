@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PresentationContentSchema,
   PresentationDraftSchema,
+  PresentationStageSnapshotSchema,
   preparePresentationPublication,
   type PresentationSceneDesign,
 } from "@openround/contracts";
@@ -281,6 +282,247 @@ function fixture() {
 }
 
 describe("Presentation session projections", () => {
+  it("publishes tied score groups only from released main checkpoint responses", () => {
+    const { session, participants, currentResponse } = fixture();
+    const main = session.content.blocks[0]!;
+    if (main.kind !== "question") throw new Error("Expected a scored checkpoint");
+    const hidden = { ...main, id: randomUUID(), question: { ...main.question, id: randomUUID() } };
+    const recheck = {
+      ...main,
+      id: randomUUID(),
+      question: { ...main.question, id: randomUUID(), delivery: "recheck" as const },
+    };
+    const ended: PresentationSessionRecord = {
+      ...session,
+      content: { ...session.content, blocks: [main, hidden, recheck] },
+      status: "finished",
+      phase: "finished",
+      currentBlockIndex: 2,
+      finishedAt: NOW,
+      eventSeq: 50,
+      showStageFinalStandings: true,
+    };
+    const roster = Array.from({ length: 6 }, (_, index) => ({
+      ...participants[0]!,
+      id: randomUUID(),
+      nickname: `Private participant ${index + 1}`,
+    }));
+    const scoreRows = (scores: number[]) =>
+      scores.map((score, index) => ({
+        ...currentResponse,
+        id: randomUUID(),
+        participantId: roster[index]!.id,
+        score,
+      }));
+    const timeline: PresentationSessionTimelineRecord[] = [main, recheck].map((block, index) => ({
+      id: randomUUID(),
+      workspaceId: session.workspaceId,
+      sessionId: session.id,
+      type: "question.revealed",
+      blockId: block.id,
+      blockIndex: index === 0 ? 0 : 2,
+      sequence: index + 5,
+      occurredAt: NOW,
+    }));
+    const otherResponses = [hidden, recheck].map((block) => ({
+      ...currentResponse,
+      id: randomUUID(),
+      participantId: roster[5]!.id,
+      blockId: block.id,
+      questionId: block.question.id,
+      score: 900,
+    }));
+    const getStage = (scores: number[], state = ended, events = timeline) =>
+      buildPresentationStageSnapshot(
+        state,
+        buildPresentationProjectionData(
+          state,
+          roster,
+          [...scoreRows(scores), ...otherResponses],
+          events,
+        ),
+        { includeFinalStandings: true },
+      );
+    const final = getStage([900, 900, 800, 700, 0]);
+    expect(final.finalStandings).toEqual({
+      entries: [
+        { rank: 1, score: 900, tied: true },
+        { rank: 3, score: 800, tied: false },
+      ],
+    });
+    expect(getStage([900, 900, 900, 700, 0]).finalStandings?.entries).toEqual([
+      { rank: 1, score: 900, tied: true },
+    ]);
+    expect(getStage([900, 800, 700, 600, 0]).finalStandings?.entries).toEqual([
+      { rank: 1, score: 900, tied: false },
+      { rank: 2, score: 800, tied: false },
+      { rank: 3, score: 700, tied: false },
+    ]);
+    expect(final).not.toHaveProperty("participants");
+    for (const participant of roster) expect(JSON.stringify(final)).not.toContain(participant.id);
+    expect(getStage([900, 800, 700, 600])).not.toHaveProperty("finalStandings");
+    expect(getStage([0, 0, 0, 0, 0])).not.toHaveProperty("finalStandings");
+    expect(getStage([900, 800, 700, 600, 0], ended, [])).not.toHaveProperty("finalStandings");
+    expect(
+      getStage([900, 800, 700, 600, 0], { ...ended, trustMode: "verified" }),
+    ).not.toHaveProperty("finalStandings");
+
+    for (const unsafe of [
+      { ...final, phase: "question_reveal" },
+      { ...final, participantCount: 4 },
+      {
+        ...final,
+        finalStandings: { entries: [{ rank: 1, score: 900, tied: true, nickname: "Guest" }] },
+      },
+      { ...final, finalStandings: { entries: [{ rank: 1, score: 0, tied: false }] } },
+      {
+        ...final,
+        finalStandings: {
+          entries: [
+            { rank: 1, score: 900, tied: true },
+            { rank: 2, score: 800, tied: false },
+          ],
+        },
+      },
+    ]) {
+      expect(PresentationStageSnapshotSchema.safeParse(unsafe).success).toBe(false);
+    }
+  });
+
+  it("uses the indexed legacy reveal and ignores responses from case-variant blocks", () => {
+    const { session, participants, currentResponse } = fixture();
+    const main = session.content.blocks[0]!;
+    if (main.kind !== "question" || main.question.type !== "single_select")
+      throw new Error("Expected a single-select checkpoint");
+    const blockId = "abcdef02-abcd-4abc-8abc-abcdefabcdef";
+    const questionId = "abcdef03-abcd-4abc-8abc-abcdefabcdef";
+    const otherQuestionId = randomUUID();
+    const revealed = {
+      ...main,
+      id: blockId.toUpperCase(),
+      question: { ...main.question, id: questionId.toUpperCase() },
+    };
+    const unrevealed = {
+      ...main,
+      id: blockId,
+      question: {
+        ...main.question,
+        id: otherQuestionId,
+        choices: main.question.choices.map((choice) => ({ ...choice, id: randomUUID() })),
+      },
+    };
+    const roster = Array.from({ length: 6 }, () => ({ ...participants[0]!, id: randomUUID() }));
+    // Both blocks have the same UUID in PostgreSQL. The question UUID still distinguishes them.
+    const rows = roster.map(({ id }, index) => ({
+      ...currentResponse,
+      id: randomUUID(),
+      participantId: id,
+      blockId,
+      questionId: index === 5 ? otherQuestionId : questionId,
+      score: index === 5 ? 1_000 : 500 - index * 100,
+    }));
+    const event: PresentationSessionTimelineRecord = {
+      id: randomUUID(),
+      workspaceId: session.workspaceId,
+      sessionId: session.id,
+      type: "question.revealed",
+      blockId,
+      blockIndex: 0,
+      sequence: session.eventSeq,
+      occurredAt: NOW,
+    };
+    const stage = (responses = rows, reveal = event, sibling = unrevealed) => {
+      const ended: PresentationSessionRecord = {
+        ...session,
+        content: PresentationContentSchema.parse({
+          ...session.content,
+          blocks: [revealed, sibling],
+        }),
+        status: "finished",
+        phase: "finished",
+        currentBlockIndex: 1,
+        finishedAt: NOW,
+        showStageFinalStandings: true,
+      };
+      return buildPresentationStageSnapshot(
+        ended,
+        buildPresentationProjectionData(ended, roster, responses, [reveal]),
+        { includeFinalStandings: true },
+      );
+    };
+    expect(stage().finalStandings).toEqual({
+      entries: [
+        { rank: 1, score: 500, tied: false },
+        { rank: 2, score: 400, tied: false },
+        { rank: 3, score: 300, tied: false },
+      ],
+    });
+    expect(stage([...rows.slice(0, 4), rows[5]!])).not.toHaveProperty("finalStandings");
+    const unrevealedRows = rows.map((row) => ({ ...row, questionId: otherQuestionId }));
+    expect(stage(unrevealedRows)).not.toHaveProperty("finalStandings");
+    expect(stage(unrevealedRows, { ...event, blockIndex: null })).not.toHaveProperty(
+      "finalStandings",
+    );
+    expect(stage(unrevealedRows, { ...event, blockIndex: 2 })).not.toHaveProperty("finalStandings");
+    expect(
+      stage(rows, event, {
+        ...unrevealed,
+        question: { ...unrevealed.question, id: questionId },
+      }),
+    ).not.toHaveProperty("finalStandings");
+  });
+
+  it("matches nonlinear reveals by UUID and validates the stored question ID", () => {
+    const { session, participants, currentResponse } = fixture();
+    const block = session.content.blocks[0]!;
+    if (block.kind !== "question") throw new Error("Expected a scored checkpoint");
+    const ended: PresentationSessionRecord = {
+      ...session,
+      content: PresentationContentSchema.parse({
+        ...session.content,
+        schemaVersion: 12,
+        blocks: [designSceneBlock(), block],
+      }),
+      status: "finished",
+      phase: "finished",
+      currentBlockIndex: 1,
+      finishedAt: NOW,
+      showStageFinalStandings: true,
+    };
+    const roster = Array.from({ length: 5 }, () => ({ ...participants[0]!, id: randomUUID() }));
+    const rows = roster.map(({ id }) => ({
+      ...currentResponse,
+      id: randomUUID(),
+      participantId: id,
+    }));
+    const reveal: PresentationSessionTimelineRecord = {
+      id: randomUUID(),
+      workspaceId: session.workspaceId,
+      sessionId: session.id,
+      type: "question.revealed",
+      blockId: block.id.toUpperCase(),
+      blockIndex: 0,
+      sequence: session.eventSeq,
+      occurredAt: NOW,
+    };
+    const stage = (responses = rows, event = reveal) =>
+      buildPresentationStageSnapshot(
+        ended,
+        buildPresentationProjectionData(ended, roster, responses, [event]),
+        { includeFinalStandings: true },
+      );
+    expect(stage().finalStandings).toEqual({ entries: [{ rank: 1, score: 1_000, tied: true }] });
+    expect(stage([{ ...rows[0]!, questionId: randomUUID() }, ...rows.slice(1)])).not.toHaveProperty(
+      "finalStandings",
+    );
+    expect(stage(rows, { ...reveal, workspaceId: randomUUID() })).not.toHaveProperty(
+      "finalStandings",
+    );
+    expect(stage(rows, { ...reveal, sequence: session.eventSeq + 1 })).not.toHaveProperty(
+      "finalStandings",
+    );
+  });
+
   it.each([
     { schemaVersion: 2, uppercaseBlockId: false },
     { schemaVersion: 2, uppercaseBlockId: true },
@@ -342,7 +584,7 @@ describe("Presentation session projections", () => {
         buildPresentationStageSnapshot(
           snapshotSession,
           buildPresentationProjectionData(snapshotSession, roster, [...rows, previousResponse]),
-          true,
+          { includeSingleChoicePollResults: true },
         );
       const valid = snapshotFor(responses);
       expect(valid.responseCount).toBe(5);

@@ -103,6 +103,7 @@ export function mapSession(row: QueryResultRow): PresentationSessionRecord {
     revision: Number(row.revision),
     settings: row.settings ?? { timeMode: "timed" },
     trustMode: row.trust_mode ?? "learning",
+    showStageFinalStandings: row.show_stage_final_standings === true,
     recoveryPackCardsEnabled: row.recovery_pack_cards_enabled ?? false,
     recoveryPackIntervention: row.recovery_pack_intervention
       ? PresentationRecoveryPackInterventionSchema.parse(row.recovery_pack_intervention)

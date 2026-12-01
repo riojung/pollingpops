@@ -372,6 +372,10 @@ const messages = {
     "この導入環境の機能ポリシーにより、このライブプレゼンテーションを開始できません。",
   "live.presentationHost.history": "セッション履歴",
   "live.presentationHost.interactiveQuestions": "インタラクティブな質問",
+  "live.presentationHost.stageFinalStandingsTitle": "観客向けステージ",
+  "live.presentationHost.stageFinalStandings": "観客向けステージに上位スコアを表示できるようにする",
+  "live.presentationHost.stageFinalStandingsHelp":
+    "セッションを終了する前にステージを開いてください。正解を公開した得点付きの質問に5人以上が回答した場合、終了後に名前を表示せずに上位スコアを公開できます。",
   "live.presentationHost.live": "ライブプレゼンテーション",
   "live.presentationHost.publishFirst": "ホスティングする前にこのプレゼンテーションを公開します。",
   "live.presentationHost.start": "ライブセッションを開始する",

@@ -20,6 +20,7 @@ function fixture(
   type: "open_text" | "word_cloud" = "open_text",
   audienceLimit = 250,
   wordCloudMode?: "live" | "moderated",
+  onDemandStandings = false,
 ) {
   const question = {
     id: randomUUID(),
@@ -44,7 +45,8 @@ function fixture(
     settings: {
       audienceLimit,
       scoringMode: "speed",
-      resultVisibility: "private",
+      resultVisibility: onDemandStandings ? "leaderboard" : "private",
+      ...(onDemandStandings ? { standingsTiming: "on_demand" as const } : {}),
       nicknamePolicy: "custom",
       allowLateJoin: true,
       ...(wordCloudMode ? { wordCloudMode } : {}),
@@ -181,6 +183,22 @@ describe("moderated text opinion engine", () => {
         responseModeration: { [accepted.answer.answerId]: { ...entry, body: "hidden" } } as never,
       }),
     ).toThrow();
+  });
+  it("preserves text moderation and reveal timing in on-demand standings rooms", () => {
+    const { state } = fixture("open_text", 250, undefined, true);
+    expect(state.stateSchemaVersion).toBe(10);
+    expect(state.rounds[state.roundId!]!.revealedAtMs).toBeNull();
+    const accepted = respond(state);
+    const approved = moderate(accepted.state, accepted.answer.answerId);
+    const restored = upgradeGameState(JSON.parse(JSON.stringify(approved.state)));
+    expect(restored).toEqual(approved.state);
+    expect(() => upgradeGameState({ ...restored, responseModeration: undefined })).toThrow();
+    expect(() =>
+      upgradeGameState({ ...restored, responseModerationReceipts: undefined }),
+    ).toThrow();
+    const revealed = command(command(restored, "lock", 1_300), "reveal", 1_400);
+    expect(revealed.rounds[state.roundId!]!.revealedAtMs).toBe(1_400);
+    expect(revealed.responseModeration?.[accepted.answer.answerId]?.status).toBe("approved");
   });
   it("normalizes a single unscored answer and keeps every live projection body-free", () => {
     const { state, question } = fixture();

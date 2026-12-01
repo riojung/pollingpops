@@ -61,7 +61,8 @@ export const BASE_GAME_STATE_SCHEMA_VERSION = 5;
 export const RECOVERY_PACK_GAME_STATE_SCHEMA_VERSION = 6;
 export const POLL_PROTOCOL_GAME_STATE_SCHEMA_VERSION = 7;
 export const RANKING_GAME_STATE_SCHEMA_VERSION = 8;
-export const CURRENT_GAME_STATE_SCHEMA_VERSION = 9;
+export const TEXT_OPINION_GAME_STATE_SCHEMA_VERSION = 9;
+export const CURRENT_GAME_STATE_SCHEMA_VERSION = 10;
 
 // Keep the original pool and order so catalog additions do not change legacy avatars.
 const FALLBACK_AVATAR_IDS = [
@@ -435,24 +436,34 @@ export function upgradeGameState(input: GameState): GameState {
       EngineRound | { questionId: string; position: number; kind?: RoundKind }
     >;
   };
-  if ((legacy.stateSchemaVersion ?? 1) > CURRENT_GAME_STATE_SCHEMA_VERSION) {
+  const schemaVersion = legacy.stateSchemaVersion ?? 1;
+  if (schemaVersion > CURRENT_GAME_STATE_SCHEMA_VERSION) {
     throw new Error(
       `Game state schema ${legacy.stateSchemaVersion} is newer than supported schema ${CURRENT_GAME_STATE_SCHEMA_VERSION}`,
     );
   }
-  if (
-    (legacy.stateSchemaVersion ?? 1) < 9 &&
-    (hasTextOpinionQuestions(legacy.quiz) ||
-      Object.values(legacy.answers ?? {}).some((answer) => answer.response?.kind === "text") ||
-      legacy.responseModeration !== undefined ||
-      legacy.responseModerationReceipts !== undefined ||
-      legacy.roundProtocol?.requiredCapabilities.some(
-        (capability) => capability === "response.open_text" || capability === "response.word_cloud",
-      ))
-  ) {
+  const onDemandStandings = legacy.settings.standingsTiming === "on_demand";
+  if (onDemandStandings && schemaVersion !== CURRENT_GAME_STATE_SCHEMA_VERSION) {
+    throw new Error("On-demand standings require game state schema 10");
+  }
+  if (schemaVersion === CURRENT_GAME_STATE_SCHEMA_VERSION) {
+    if (!onDemandStandings || legacy.settings.resultVisibility !== "leaderboard")
+      throw new Error("Game state schema 10 requires on-demand leaderboard standings");
+    if (!legacy.competitionState)
+      throw new Error("On-demand standings require the competition release ledger");
+  }
+  const hasTextState =
+    hasTextOpinionQuestions(legacy.quiz) ||
+    legacy.responseModeration !== undefined ||
+    legacy.responseModerationReceipts !== undefined ||
+    legacy.roundProtocol?.requiredCapabilities.some(
+      (capability) => capability === "response.open_text" || capability === "response.word_cloud",
+    ) ||
+    Object.values(legacy.answers ?? {}).some((answer) => answer.response?.kind === "text");
+  if (schemaVersion < TEXT_OPINION_GAME_STATE_SCHEMA_VERSION && hasTextState) {
     throw new Error("Text opinions and moderation metadata require game state schema 9");
   }
-  if (legacy.stateSchemaVersion === 9) {
+  if (schemaVersion === TEXT_OPINION_GAME_STATE_SCHEMA_VERSION || hasTextState) {
     if (legacy.responseModeration === undefined || legacy.responseModerationReceipts === undefined)
       throw new Error("Text moderation metadata is required for game state schema 9");
     TextResponseModerationMapSchema.parse(legacy.responseModeration);
@@ -496,6 +507,7 @@ export function upgradeGameState(input: GameState): GameState {
   const settings = resolvedSettings(legacy.settings);
   if (
     legacy.stateSchemaVersion === CURRENT_GAME_STATE_SCHEMA_VERSION ||
+    legacy.stateSchemaVersion === TEXT_OPINION_GAME_STATE_SCHEMA_VERSION ||
     legacy.stateSchemaVersion === RANKING_GAME_STATE_SCHEMA_VERSION ||
     legacy.stateSchemaVersion === POLL_PROTOCOL_GAME_STATE_SCHEMA_VERSION
   ) {
@@ -578,6 +590,10 @@ export function createGameState(input: {
 }): GameState {
   const brandTheme = input.brandTheme ?? null;
   const textEnabled = hasTextOpinionQuestions(input.quiz);
+  const onDemandStandings = input.settings.standingsTiming === "on_demand";
+  if (onDemandStandings && input.settings.resultVisibility !== "leaderboard") {
+    throw new Error("On-demand standings require leaderboard visibility");
+  }
   if (
     textEnabled &&
     (input.settings.audienceLimit > TEXT_RESPONSE_MAX_PER_ROUND ||
@@ -595,24 +611,28 @@ export function createGameState(input: {
   ) {
     throw new Error("Extended opinion formats require their frozen Round protocol");
   }
+  const roundProtocol =
+    input.roundProtocol ??
+    (onDemandStandings ? deriveRoundProtocol(input.quiz, input.settings) : undefined);
+  const textState =
+    textEnabled ||
+    roundProtocol?.requiredCapabilities.some(
+      (capability) => capability === "response.open_text" || capability === "response.word_cloud",
+    );
   return {
-    stateSchemaVersion: input.roundProtocol
-      ? textEnabled ||
-        input.roundProtocol.requiredCapabilities.some(
-          (capability) =>
-            capability === "response.open_text" || capability === "response.word_cloud",
-        )
-        ? CURRENT_GAME_STATE_SCHEMA_VERSION
-        : hasRankingQuestions(input.quiz) ||
-            input.roundProtocol.requiredCapabilities.includes("response.ranking")
-          ? RANKING_GAME_STATE_SCHEMA_VERSION
-          : POLL_PROTOCOL_GAME_STATE_SCHEMA_VERSION
-      : input.recoveryPackCardsEnabled
-        ? RECOVERY_PACK_GAME_STATE_SCHEMA_VERSION
-        : BASE_GAME_STATE_SCHEMA_VERSION,
-    ...(input.roundProtocol
-      ? { roundProtocol: RoundProtocolSchema.parse(input.roundProtocol) }
-      : {}),
+    stateSchemaVersion: onDemandStandings
+      ? CURRENT_GAME_STATE_SCHEMA_VERSION
+      : textState
+        ? TEXT_OPINION_GAME_STATE_SCHEMA_VERSION
+        : roundProtocol
+          ? hasRankingQuestions(input.quiz) ||
+            roundProtocol.requiredCapabilities.includes("response.ranking")
+            ? RANKING_GAME_STATE_SCHEMA_VERSION
+            : POLL_PROTOCOL_GAME_STATE_SCHEMA_VERSION
+          : input.recoveryPackCardsEnabled
+            ? RECOVERY_PACK_GAME_STATE_SCHEMA_VERSION
+            : BASE_GAME_STATE_SCHEMA_VERSION,
+    ...(roundProtocol ? { roundProtocol: RoundProtocolSchema.parse(roundProtocol) } : {}),
     uxBeta: input.uxBeta,
     recoveryPackCardsEnabled: input.recoveryPackCardsEnabled ?? false,
     sessionId: input.sessionId,
@@ -655,12 +675,7 @@ export function createGameState(input: {
       ranks: {},
       previousRanks: null,
     },
-    ...(textEnabled ||
-    input.roundProtocol?.requiredCapabilities.some(
-      (capability) => capability === "response.open_text" || capability === "response.word_cloud",
-    )
-      ? { responseModeration: {}, responseModerationReceipts: {} }
-      : {}),
+    ...(textState ? { responseModeration: {}, responseModerationReceipts: {} } : {}),
   };
 }
 
@@ -867,7 +882,7 @@ function openQuestion(
           openedAtMs: nowMs,
           deadlineMs,
           lockedAtMs: null,
-          ...(state.stateSchemaVersion === 9 ? { revealedAtMs: null } : {}),
+          ...(state.responseModeration !== undefined ? { revealedAtMs: null } : {}),
         },
       },
     },
@@ -1241,6 +1256,9 @@ export function applyHostCommand(
       if (state.phase !== "question_reveal") {
         throw new EngineError("CONFLICT", "Reveal the answer before showing the leaderboard");
       }
+      if (state.settings.standingsTiming === "on_demand" && state.roundKind !== "main") {
+        throw new EngineError("CONFLICT", "Standings can only be shown after a main checkpoint");
+      }
       result = nextState(state, { phase: "leaderboard" }, ["leaderboard.updated"]);
       break;
     case "next": {
@@ -1525,12 +1543,12 @@ export function acceptAnswer(
   const question = state.quiz.questions[state.questionIndex ?? -1];
   if (!question) throw new EngineError("NOT_FOUND", "Checkpoint not found");
   if (isTextOpinionQuestion(question)) {
-    if (state.roundKind !== "main" || state.stateSchemaVersion !== 9)
+    if (state.roundKind !== "main" || state.responseModeration === undefined)
       throw new EngineError(
         "ANSWER_INVALID",
         "Text opinions require their original main checkpoint",
       );
-    const entries = Object.values(state.responseModeration ?? {});
+    const entries = Object.values(state.responseModeration);
     if (
       entries.length >= TEXT_RESPONSE_MAX_ENTRIES ||
       entries.filter((entry) => entry.roundId === input.roundId).length >=
@@ -1646,6 +1664,15 @@ function competitionScoredQuestion(question: QuestionDraft) {
   );
 }
 
+function intermediateStandingsHeld(state: GameState): boolean {
+  return (
+    state.settings.standingsTiming === "on_demand" &&
+    state.phase !== "finished" &&
+    (state.phase !== "leaderboard" || state.roundKind !== "main") &&
+    state.quiz.questions.some(competitionScoredQuestion)
+  );
+}
+
 function releasedCompetitionParticipants(state: GameState) {
   const metrics = (participant: EngineParticipant): ReleasedCompetitionScore =>
     state.competitionState?.scores[participant.id] ?? {
@@ -1739,7 +1766,13 @@ export function scoredResponseSummaryForParticipant(
   participantId: string | undefined,
 ): ScoredResponseSummary | undefined {
   const history = state.competitionState;
-  if (!history || !participantId || !state.participants[participantId]) return undefined;
+  if (
+    !history ||
+    !participantId ||
+    !state.participants[participantId] ||
+    intermediateStandingsHeld(state)
+  )
+    return undefined;
   const score = history.scores[participantId];
   const revealedScoredQuestions = history.releasedRoundIds.length;
   // Never reconstruct unknown historical response counts from points or the current answer.
@@ -1912,14 +1945,26 @@ export function snapshotForRole(
   const hostRound = options.role === "host" && state.roundId ? state.rounds[state.roundId] : null;
   const question =
     state.questionIndex === null ? undefined : state.quiz.questions[state.questionIndex];
-  const standings = competitionStandings(state);
+  const standingsHeld = options.role !== "host" && intermediateStandingsHeld(state);
+  const standings = standingsHeld ? undefined : competitionStandings(state);
   const myScoredResponseSummary =
     options.role === "participant"
       ? scoredResponseSummaryForParticipant(state, options.participantId)
       : undefined;
   // Sorting by unreleased totals is itself a correctness signal, even if score text is hidden.
-  const projectedParticipants =
-    standings && options.role !== "host"
+  const projectedParticipants = standingsHeld
+    ? Object.values(state.participants)
+        .filter((participant) => !participant.kicked)
+        .sort((left, right) => left.id.localeCompare(right.id))
+        .map((participant) => ({
+          id: participant.id,
+          nickname: participant.nickname,
+          avatarId: participant.avatarId ?? avatarIdForSeed(participant.id),
+          connected: participant.connected,
+          score: 0,
+          rank: null,
+        }))
+    : standings && options.role !== "host"
       ? releasedCompetitionParticipants(state).map((participant, index) => ({
           id: participant.id,
           nickname: participant.nickname,
@@ -2024,6 +2069,7 @@ export function snapshotForRole(
         }
       : {}),
     participants: visibleParticipants,
+    ...(standingsHeld ? { intermediateStandingsHeld: true } : {}),
     ...(standings ? { competitionStandings: standings } : {}),
     ...(myScoredResponseSummary ? { myScoredResponseSummary } : {}),
     answerCount: Object.values(state.answers).filter((answer) => answer.roundId === state.roundId)

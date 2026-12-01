@@ -1854,6 +1854,8 @@ export const SessionSettingsSchema = z.object({
   timeMode: RoundTimeModeSchema.default("timed"),
   scoringMode: ScoringModeSchema,
   resultVisibility: ResultVisibilitySchema,
+  /** Opt-in audience timing. Omission keeps the original automatic display. */
+  standingsTiming: z.literal("on_demand").optional(),
   allowLateJoin: z.boolean(),
   nicknamePolicy: z.enum(["custom", "friendly_only"]),
   trustMode: TrustModeSchema.default("learning"),
@@ -2414,6 +2416,8 @@ export const SessionSnapshotSchema = z.object({
   participants: z.array(ParticipantViewSchema),
   /** Optional for legacy rooms and omitted entirely when public competition is disabled. */
   competitionStandings: CompetitionStandingsSchema.optional(),
+  /** Audience-safe signal for a scored Round whose intermediate standings are held. */
+  intermediateStandingsHeld: z.literal(true).optional(),
   answerCount: z.number().int().nonnegative(),
   lobbyLocked: z.boolean(),
   settings: SessionSettingsSchema,
@@ -3830,12 +3834,22 @@ export const ProductEventBatchSchema = z
   .strict();
 export type ProductEventBatch = z.infer<typeof ProductEventBatchSchema>;
 
+const CreateSessionSettingsSchema = SessionSettingsSchema.extend({
+  // Older APIs reject this launch choice instead of silently treating it as automatic.
+  resultVisibility: ResultVisibilitySchema.or(z.literal("leaderboard_on_demand")),
+  standingsTiming: z.never().optional(),
+}).transform((settings): ResolvedSessionSettings =>
+  settings.resultVisibility === "leaderboard_on_demand"
+    ? { ...settings, resultVisibility: "leaderboard", standingsTiming: "on_demand" }
+    : { ...settings, resultVisibility: settings.resultVisibility },
+);
+
 export const CreateSessionSchema = z.object({
   joinPassword: RoomPasswordSchema.optional(),
   useEventCredit: z.boolean().default(false),
   clientCapabilities: RoundClientCapabilitiesSchema.optional(),
   quizId: z.string().uuid(),
-  settings: SessionSettingsSchema,
+  settings: CreateSessionSettingsSchema,
   experiencePresetOverride: ExperiencePresetIdSchema.optional(),
   presenterSoundEnabled: z.boolean().default(false),
 });

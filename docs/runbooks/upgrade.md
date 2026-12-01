@@ -405,6 +405,19 @@ retry envelopes to fit an older binary. Do not send existing E04 rooms to a lega
 Moderated open text and word clouds use the separate boundary below; migration 091 alone
 does not enable them in Presentation authoring, insertion, responses or reports.
 
+## On-demand Round standings compatibility
+
+Deploy API, realtime, and worker readers that support Round game state version 10 before
+launching **On demand** rooms. The launch request uses `settings.resultVisibility: leaderboard_on_demand`.
+Older APIs reject this value before creating a room. The current API freezes the choice as
+`settings.standingsTiming: on_demand` in the existing state snapshot. Omission means Automatic
+for all existing and newly launched automatic rooms. No database migration is required.
+
+Older engines reject version 10. Keep compatible readers in service while an on-demand room
+or its retained snapshot still needs processing. Preserve the frozen timing choice during
+rollback. Withholding happens in audience projections, so current servers control when
+participant and projector clients receive standings.
+
 ## Live Round Word Cloud compatibility
 
 Deploy matching contracts, API/realtime and web clients before creating live-cloud rooms. Updated

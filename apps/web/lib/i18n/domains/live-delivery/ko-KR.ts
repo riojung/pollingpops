@@ -500,6 +500,11 @@ const messages = {
     "결과를 비공개로 유지하며 정확도를 우선하는 진행 방식입니다.",
   "live.roundSetup.recoveryTitle": "회복 중심",
   "live.roundSetup.resultVisibility": "라운드 중 결과",
+  "live.roundSetup.standingsTiming": "중간 순위",
+  "live.roundSetup.standingsAutomatic": "자동",
+  "live.roundSetup.standingsOnDemand": "필요할 때 표시",
+  "live.roundSetup.standingsOnDemandHelp":
+    "‘필요할 때 표시’를 선택하면 진행자가 ‘{command}’를 선택할 때만 점수와 순위가 공유 화면과 참가자 화면에 표시됩니다. 진행자가 다음 단계로 넘어가면 다시 숨겨집니다.",
   "live.roundSetup.reviewHelp":
     "이 요리법은 사용할 준비가되어 있습니다. 오버라이드가 필요할 때만 이 섹션을 엽니다.",
   "live.roundSetup.reviewSettings": "리뷰 설정",

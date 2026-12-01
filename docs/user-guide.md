@@ -476,6 +476,12 @@ phase; finishing retains the final podium and personal result after refresh. Int
 rechecks pause the audience race view. Private results remain private, and opinion-only polls
 show an unscored explanation without winners. See the [competition dashboard guide](idea-016-competition-dashboard-plan.md).
 
+In **Review settings**, choose **On demand** under **Intermediate standings** to time the audience
+display yourself. After a main checkpoint has been revealed, select **Show standings** when ready.
+The projector and participant standings stay visible for that standings phase and hide when you
+advance. The host can review already-released scores throughout, and the final results include
+all released scores.
+
 After finishing, participant devices show final standings in the main results area, with Q&A
 beside it on a wide screen or below it on a phone. Selecting Q&A cannot hide the final leaderboard.
 The participant's saved-answer receipt remains available below the result stage. Private results

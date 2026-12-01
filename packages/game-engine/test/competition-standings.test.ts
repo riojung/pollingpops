@@ -11,13 +11,20 @@ import {
   applyHostCommand,
   competitionStandings,
   createGameState,
+  scoredResponseSummaryForParticipant,
   snapshotForRole,
   upgradeGameState,
   type GameState,
 } from "../src/index.js";
 
 function fixture(
-  options: { private?: boolean; flex?: boolean; opinion?: boolean; speed?: boolean } = {},
+  options: {
+    private?: boolean;
+    flex?: boolean;
+    opinion?: boolean;
+    speed?: boolean;
+    onDemand?: boolean;
+  } = {},
 ) {
   const correctId = randomUUID();
   const wrongId = randomUUID();
@@ -48,6 +55,7 @@ function fixture(
     settings: {
       audienceLimit: 20,
       resultVisibility: options.private ? "private" : "leaderboard",
+      ...(options.onDemand ? { standingsTiming: "on_demand" as const } : {}),
       scoringMode: options.speed ? "speed" : "accuracy",
       timeMode: options.flex ? "flex" : "timed",
       allowLateJoin: true,
@@ -354,6 +362,199 @@ describe("released competition standings", () => {
       totalScoredQuestions: 0,
       completedScoredQuestions: 0,
     });
+  });
+});
+
+describe("on-demand intermediate standings", () => {
+  const publicRoles = ["participant", "presenter"] as const;
+
+  it("only uses the new stored version for opted-in leaderboard rooms", () => {
+    const automatic = fixture().state;
+    expect(automatic.stateSchemaVersion).toBe(5);
+    expect(automatic.settings).not.toHaveProperty("standingsTiming");
+
+    const optedIn = fixture({ onDemand: true }).state;
+    expect(optedIn.stateSchemaVersion).toBe(10);
+    expect(upgradeGameState(JSON.parse(JSON.stringify(optedIn)))).toEqual(optedIn);
+    expect(() => upgradeGameState({ ...optedIn, stateSchemaVersion: 9 })).toThrow("schema 10");
+    expect(() => upgradeGameState({ ...optedIn, settings: automatic.settings })).toThrow(
+      "requires on-demand leaderboard standings",
+    );
+    expect(() => upgradeGameState({ ...optedIn, competitionState: undefined })).toThrow(
+      "competition release ledger",
+    );
+    expect(() => fixture({ onDemand: true, private: true })).toThrow("leaderboard visibility");
+    expect(() =>
+      upgradeGameState({
+        ...optedIn,
+        settings: { ...optedIn.settings, resultVisibility: "private" },
+      }),
+    ).toThrow("requires on-demand leaderboard standings");
+  });
+
+  it("holds the public roster, standings and personal score summary until the host shows standings", () => {
+    const f = fixture({ onDemand: true });
+    const [firstId, winnerId] = [...f.ids].sort() as [string, string];
+    const started = command(f.state, "start");
+    const answered = answer(started, winnerId, f.correctId);
+    const revealed = reveal(answered);
+    const publicSnapshot = (state: GameState, role: (typeof publicRoles)[number]) =>
+      snapshotForRole(state, {
+        role,
+        participantId: role === "participant" ? winnerId : undefined,
+      });
+
+    for (const state of [
+      f.state,
+      started,
+      answered,
+      command(answered, "pause"),
+      command(answered, "lock"),
+      revealed,
+    ]) {
+      for (const role of publicRoles) {
+        const snapshot = publicSnapshot(state, role);
+        expect(snapshot).toHaveProperty("intermediateStandingsHeld", true);
+        expect(snapshot).not.toHaveProperty("competitionStandings");
+        expect(snapshot).not.toHaveProperty("myScoredResponseSummary");
+        expect(snapshot.participants).toMatchObject([
+          { id: firstId, score: 0, rank: null },
+          { id: winnerId, score: 0, rank: null },
+        ]);
+      }
+      expect(scoredResponseSummaryForParticipant(state, winnerId)).toBeUndefined();
+    }
+    expect(publicSnapshot(revealed, "participant")).toMatchObject({
+      myAnswerChoiceId: f.correctId,
+      myCorrect: true,
+      explanation: "Explanation",
+    });
+    const host = snapshotForRole(revealed, { role: "host" });
+    expect(host).not.toHaveProperty("intermediateStandingsHeld");
+    expect(host.competitionStandings?.entries[0]).toMatchObject({
+      id: winnerId,
+      score: 1_000,
+      rank: 1,
+    });
+    expect(SessionSnapshotSchema.parse(publicSnapshot(revealed, "presenter"))).toHaveProperty(
+      "intermediateStandingsHeld",
+      true,
+    );
+
+    const show = {
+      action: "show_leaderboard" as const,
+      commandId: randomUUID(),
+      expectedVersion: revealed.version,
+      nowMs: revealed.openedAtMs! + 10_000,
+      newRoundId: randomUUID,
+    };
+    const shown = applyHostCommand(revealed, show).state;
+    expect(applyHostCommand(shown, show)).toMatchObject({
+      state: shown,
+      duplicate: true,
+      events: [],
+    });
+    expect(shown.competitionState).toEqual(revealed.competitionState);
+    for (const role of publicRoles) {
+      const snapshot = publicSnapshot(upgradeGameState(JSON.parse(JSON.stringify(shown))), role);
+      expect(snapshot).not.toHaveProperty("intermediateStandingsHeld");
+      expect(snapshot.competitionStandings).toEqual(host.competitionStandings);
+      expect(snapshot.participants[0]).toMatchObject({ id: winnerId, score: 1_000, rank: 1 });
+    }
+    expect(publicSnapshot(shown, "participant").myScoredResponseSummary).toEqual({
+      answeredScoredQuestions: 1,
+      correctScoredQuestions: 1,
+      revealedScoredQuestions: 1,
+      lastResponseStatus: "correct",
+    });
+
+    const next = command(shown, "next");
+    const nextReveal = reveal(answer(next, firstId, f.correctId));
+    for (const state of [next, nextReveal]) {
+      expect(publicSnapshot(state, "presenter")).toHaveProperty("intermediateStandingsHeld", true);
+      expect(publicSnapshot(state, "presenter")).not.toHaveProperty("competitionStandings");
+      expect(scoredResponseSummaryForParticipant(state, winnerId)).toBeUndefined();
+    }
+    const finished = command(nextReveal, "next");
+    for (const role of publicRoles) {
+      const snapshot = publicSnapshot(finished, role);
+      expect(snapshot).not.toHaveProperty("intermediateStandingsHeld");
+      expect(snapshot.competitionStandings).toMatchObject({
+        status: "final",
+        completedScoredQuestions: 2,
+        entries: [
+          { id: firstId, score: 1_000, previousRank: 2 },
+          { id: winnerId, score: 1_000, previousRank: 1 },
+        ],
+      });
+    }
+    expect(publicSnapshot(finished, "participant").myScoredResponseSummary).toMatchObject({
+      correctScoredQuestions: 1,
+      revealedScoredQuestions: 2,
+      lastResponseStatus: "unanswered",
+    });
+  });
+
+  it.each(["linked", "revote"] as const)(
+    "holds standings through a %s recovery branch",
+    (recheckMode) => {
+      const f = fixture({ onDemand: true });
+      const id = f.ids[0]!;
+      const source = reveal(answer(command(f.state, "start"), id, f.correctId));
+      const intervention = applyHostCommand(source, {
+        action: "intervention.start",
+        interventionType: "explain",
+        commandId: randomUUID(),
+        expectedVersion: source.version,
+        nowMs: 21_000,
+        newRoundId: randomUUID,
+      }).state;
+      const returned = command(intervention, "intervention.finish");
+      const recovery = applyHostCommand(returned, {
+        action: "recheck.open",
+        recheckMode,
+        commandId: randomUUID(),
+        expectedVersion: returned.version,
+        nowMs: 30_000,
+        newRoundId: randomUUID,
+      }).state;
+      const review = reveal(answer(recovery, id, f.correctId));
+      for (const state of [intervention, returned, recovery, review]) {
+        for (const role of publicRoles) {
+          const snapshot = snapshotForRole(state, { role, participantId: id });
+          expect(snapshot).toHaveProperty("intermediateStandingsHeld", true);
+          expect(snapshot).not.toHaveProperty("competitionStandings");
+          expect(snapshot).not.toHaveProperty("myScoredResponseSummary");
+        }
+      }
+      expect(review.competitionState).toEqual(source.competitionState);
+      expect(() => command(review, "show_leaderboard")).toThrow("after a main checkpoint");
+      const finished = command(review, "end");
+      expect(snapshotForRole(finished, { role: "presenter" })).toMatchObject({
+        competitionStandings: {
+          status: "final",
+          completedScoredQuestions: 1,
+          entries: [{ id, score: 1_000 }, { score: 0 }],
+        },
+      });
+    },
+  );
+
+  it("retains automatic release and leaves opinion-only rooms unscored", () => {
+    const f = fixture();
+    const id = f.ids[0]!;
+    const revealed = reveal(answer(command(f.state, "start"), id, f.correctId));
+    const automatic = snapshotForRole(revealed, { role: "participant", participantId: id });
+    expect(automatic).not.toHaveProperty("intermediateStandingsHeld");
+    expect(automatic.competitionStandings?.entries[0]).toMatchObject({ id, score: 1_000 });
+    expect(automatic.myScoredResponseSummary?.correctScoredQuestions).toBe(1);
+
+    const opinion = fixture({ onDemand: true, opinion: true });
+    const unscored = snapshotForRole(reveal(command(opinion.state, "start")), {
+      role: "presenter",
+    });
+    expect(unscored).not.toHaveProperty("intermediateStandingsHeld");
+    expect(unscored.competitionStandings).toMatchObject({ status: "unscored", entries: [] });
   });
 });
 

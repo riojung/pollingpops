@@ -103,6 +103,7 @@ export default function HostSetupPage() {
   );
   const creationIntent = useRef<{ body: string; key: string } | null>(null);
   const [settings, setSettings] = useState<SessionSettings | null>(null);
+  const [standingsTiming, setStandingsTiming] = useState<"automatic" | "on_demand">("automatic");
   const [wordCloudMode, setWordCloudMode] = useState<"live" | "moderated">("live");
   const [experienceOverride, setExperienceOverride] = useState<ExperiencePresetId | null>(null);
   const [presenterSoundEnabled, setPresenterSoundEnabled] = useState(false);
@@ -171,6 +172,7 @@ export default function HostSetupPage() {
         setPublishedContent(quizResponse.currentVersion.content);
         setExperienceOverride(null);
         setPresenterSoundEnabled(false);
+        setStandingsTiming("automatic");
         setEntitlements(account.entitlements);
         setWorkspaceBrandTheme(account.entitlements.brandTheme ? account.brandTheme : null);
         setBusinessManagementEnabled(account.businessManagementEnabled);
@@ -213,6 +215,7 @@ export default function HostSetupPage() {
               restoredSettings.timeMode === "flex" && !account.productFeatures.liveFlexMode;
             setSettings({
               ...restoredSettings,
+              standingsTiming: undefined,
               confidenceEnabled: false,
               timeMode: account.productFeatures.liveFlexMode ? restoredSettings.timeMode : "timed",
               audienceLimit: Math.min(
@@ -269,6 +272,7 @@ export default function HostSetupPage() {
     });
     setRecipe(nextRecipe);
     setSettings(resolved.settings);
+    setStandingsTiming("automatic");
     void apiFetch<{ accepted: number }>("/v1/product-events", {
       method: "POST",
       body: JSON.stringify({
@@ -311,6 +315,10 @@ export default function HostSetupPage() {
         quizId: quiz.id,
         settings: {
           ...settings,
+          // Older servers reject this launch-only value before creating the round.
+          ...(settings.resultVisibility === "leaderboard" && standingsTiming === "on_demand"
+            ? { resultVisibility: "leaderboard_on_demand" }
+            : {}),
           ...(publishedContent.questions.some((question) => question.type === "word_cloud")
             ? { wordCloudMode }
             : {}),
@@ -708,12 +716,11 @@ export default function HostSetupPage() {
                       className="select"
                       id="result-visibility"
                       onChange={(event) => {
+                        const resultVisibility = event.target
+                          .value as SessionSettings["resultVisibility"];
                         setRecipe("custom");
-                        setSettings({
-                          ...settings,
-                          resultVisibility: event.target
-                            .value as SessionSettings["resultVisibility"],
-                        });
+                        setSettings({ ...settings, resultVisibility });
+                        if (resultVisibility !== "leaderboard") setStandingsTiming("automatic");
                       }}
                       value={settings.resultVisibility}
                     >
@@ -721,6 +728,33 @@ export default function HostSetupPage() {
                       <option value="leaderboard">{t("live.roundSetup.leaderboardResults")}</option>
                     </select>
                   </label>
+                  {settings.resultVisibility === "leaderboard" ? (
+                    <div className="field">
+                      <label htmlFor="standings-timing">
+                        {t("live.roundSetup.standingsTiming")}
+                      </label>
+                      <select
+                        aria-describedby="standings-timing-help"
+                        className="select"
+                        disabled={busy}
+                        id="standings-timing"
+                        onChange={(event) =>
+                          setStandingsTiming(
+                            event.target.value === "on_demand" ? "on_demand" : "automatic",
+                          )
+                        }
+                        value={standingsTiming}
+                      >
+                        <option value="automatic">{t("live.roundSetup.standingsAutomatic")}</option>
+                        <option value="on_demand">{t("live.roundSetup.standingsOnDemand")}</option>
+                      </select>
+                      <small className="muted" id="standings-timing-help">
+                        {t("live.roundSetup.standingsOnDemandHelp", {
+                          command: t("live.host.command.showStandings"),
+                        })}
+                      </small>
+                    </div>
+                  ) : null}
                 </section>
               </div>
             </SetupReview>

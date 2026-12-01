@@ -508,6 +508,11 @@ const messages = {
   "live.roundSetup.recoveryDescription": "Resultados privados e facilitação centrada na precisão.",
   "live.roundSetup.recoveryTitle": "Recuperação",
   "live.roundSetup.resultVisibility": "Resultados durante o Round",
+  "live.roundSetup.standingsTiming": "Classificação intermédia",
+  "live.roundSetup.standingsAutomatic": "Automática",
+  "live.roundSetup.standingsOnDemand": "A pedido",
+  "live.roundSetup.standingsOnDemandHelp":
+    "Com «A pedido», a classificação, incluindo as pontuações e as posições, só aparece no ecrã partilhado e para os participantes quando o anfitrião seleciona «{command}». Volta a ficar oculta quando o anfitrião avança.",
   "live.roundSetup.reviewHelp":
     "A receita está pronta para ser usada. Abre esta secção apenas quando precisares de uma sobreposição.",
   "live.roundSetup.reviewSettings": "Configurações de revisão",

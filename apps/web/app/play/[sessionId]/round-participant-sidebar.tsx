@@ -1,7 +1,7 @@
 "use client";
 
 import type { SessionSnapshot } from "@openround/contracts";
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AudiencePanel, type AudienceRealtimeBatch } from "../../../components/audience-panel";
 import { CompetitionDashboard } from "../../../components/competition-dashboard";
 import { useLocale } from "../../../components/locale-provider";
@@ -61,8 +61,36 @@ export function RoundParticipantSidebar({
   const id = useId();
   const [selected, setSelected] = useState<ParticipantSidebarTab>("standings");
   const buttons = useRef<Partial<Record<ParticipantSidebarTab, HTMLButtonElement | null>>>({});
+  const restoreStandingsFocus = useRef(false);
   const tabs = participantSidebarTabs(snapshot);
-  const active = tabs.includes(selected) ? selected : tabs[0];
+  const active = tabs.includes(selected) ? selected : "qna";
+  const standingsAvailable = tabs.includes("standings");
+  const trackStandingsFocus = useCallback((element: HTMLElement | null) => {
+    if (!element) return;
+    return () => {
+      if (element.contains(element.ownerDocument.activeElement)) {
+        restoreStandingsFocus.current = true;
+      }
+    };
+  }, []);
+  const standingsTabRef = useCallback(
+    (element: HTMLButtonElement | null) => {
+      buttons.current.standings = element;
+      const captureFocus = trackStandingsFocus(element);
+      return () => {
+        captureFocus?.();
+        buttons.current.standings = null;
+      };
+    },
+    [trackStandingsFocus],
+  );
+  useLayoutEffect(() => {
+    if (!standingsAvailable && restoreStandingsFocus.current) {
+      setSelected(active);
+      buttons.current[active]?.focus({ preventScroll: true });
+    }
+    restoreStandingsFocus.current = false;
+  }, [active, standingsAvailable]);
   // Keep one AudiencePanel mounted when switching Pulse/chat so drafts, signal
   // receipts, moderation overlays and realtime reconciliation remain intact.
   const audienceView = active === "chat" ? "chat" : "pulse";
@@ -95,9 +123,13 @@ export function RoundParticipantSidebar({
             key={tab}
             onClick={() => setSelected(tab)}
             onKeyDown={(event) => onTabKey(event, tab)}
-            ref={(element) => {
-              buttons.current[tab] = element;
-            }}
+            ref={
+              tab === "standings"
+                ? standingsTabRef
+                : (element) => {
+                    buttons.current[tab] = element;
+                  }
+            }
             role="tab"
             tabIndex={active === tab ? 0 : -1}
             type="button"
@@ -106,12 +138,13 @@ export function RoundParticipantSidebar({
           </button>
         ))}
       </div>
-      {tabs.includes("standings") && snapshot.competitionStandings ? (
+      {standingsAvailable && snapshot.competitionStandings ? (
         <div
           aria-labelledby={`${id}-standings-tab`}
           className={styles.sidebarPanel}
           hidden={active !== "standings"}
           id={panelId("standings")}
+          ref={trackStandingsFocus}
           role="tabpanel"
           tabIndex={0}
         >
@@ -129,6 +162,7 @@ export function RoundParticipantSidebar({
         className={styles.sidebarPanel}
         hidden={active !== "qna"}
         id={panelId("qna")}
+        onFocus={() => setSelected("qna")}
         role="tabpanel"
         tabIndex={0}
       >

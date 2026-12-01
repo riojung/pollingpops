@@ -476,6 +476,11 @@ const messages = {
   "live.roundSetup.recoveryDescription": "結果不公開，以準確度為優先的活動引導。",
   "live.roundSetup.recoveryTitle": "恢復",
   "live.roundSetup.resultVisibility": "回合的結果",
+  "live.roundSetup.standingsTiming": "中途排名",
+  "live.roundSetup.standingsAutomatic": "自動",
+  "live.roundSetup.standingsOnDemand": "按需顯示",
+  "live.roundSetup.standingsOnDemandHelp":
+    "選擇「按需顯示」後，只有在主持人選擇「{command}」時，共用畫面和參與者的畫面才會顯示分數和排名。主持人繼續後，排名會再次隱藏。",
   "live.roundSetup.reviewHelp": "食譜已準備好使用。 僅在您需要更改時打開此區域 。",
   "live.roundSetup.reviewSettings": "審查設置",
   "live.roundSetup.room": "會議室",

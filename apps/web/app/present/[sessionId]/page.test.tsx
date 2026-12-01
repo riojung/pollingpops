@@ -18,6 +18,7 @@ const fixtures = vi.hoisted(() => ({
   stateIndex: 0,
   sessionId: "11111111-1111-4111-8111-111111111111",
   holdFinalStandings: false,
+  synchronized: false,
   socketActive: false,
   policyKey: undefined as string | undefined,
 }));
@@ -31,6 +32,7 @@ vi.mock("react", async (importOriginal) => {
       if (index === 0) return [fixtures.snapshot, vi.fn()];
       if (index === 1 && fixtures.holdFinalStandings)
         return [{ sessionId: fixtures.sessionId, mode: "held" }, vi.fn()];
+      if (index === 7) return [fixtures.synchronized, vi.fn()];
       return [initial, vi.fn()];
     },
     useRef: <T,>(initial: T) => ({ current: initial }),
@@ -100,8 +102,59 @@ beforeEach(() => {
   fixtures.snapshot = null;
   fixtures.stateIndex = 0;
   fixtures.holdFinalStandings = false;
+  fixtures.synchronized = false;
   fixtures.socketActive = false;
   fixtures.policyKey = undefined;
+});
+
+describe("presenter on-demand intermediate standings", () => {
+  it.each([true, false])("offers final hold only with an eligibility signal (%s)", (eligible) => {
+    const room = snapshot(null);
+    fixtures.synchronized = true;
+    fixtures.snapshot = {
+      ...room,
+      phase: "question_open",
+      settings: { ...room.settings, resultVisibility: "leaderboard", standingsTiming: "on_demand" },
+      intermediateStandingsHeld: eligible ? true : undefined,
+    };
+    const html = renderToStaticMarkup(PresenterPage());
+    expect(html.includes("live.experience.holdFinalStandings")).toBe(eligible);
+    expect(html).not.toContain('data-testid="competition-dashboard"');
+  });
+
+  it.each([undefined, "on_demand"] as const)(
+    "renders the raw score fallback only for automatic rooms (%s)",
+    (standingsTiming) => {
+      const room = snapshot(null);
+      fixtures.snapshot = {
+        ...room,
+        phase: "leaderboard",
+        settings: { ...room.settings, resultVisibility: "leaderboard", standingsTiming },
+        question: {
+          id: "11111111-1111-4111-8111-111111111112",
+          type: "single_select",
+          prompt: "Which answer fits?",
+          confidence: "off",
+          choices: [],
+          timeLimitSeconds: 30,
+          basePoints: 100,
+          mediaId: null,
+          mediaAlt: null,
+        },
+        participants: [
+          {
+            id: "11111111-1111-4111-8111-111111111113",
+            nickname: "Legacy participant",
+            score: 100,
+            connected: true,
+            rank: 1,
+          },
+        ],
+      };
+      const html = renderToStaticMarkup(PresenterPage());
+      expect(html.includes("Legacy participant")).toBe(standingsTiming === undefined);
+    },
+  );
 });
 
 describe("presenter final standings hold", () => {

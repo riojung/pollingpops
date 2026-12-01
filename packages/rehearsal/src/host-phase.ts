@@ -132,6 +132,15 @@ export function getHostPhaseView(snapshot: SessionSnapshot): HostPhaseView {
           suggestionKind: "none",
         };
       }
+      const showStandings: HostPhaseCommand = {
+        action: "show_leaderboard",
+        label: "Show standings",
+      };
+      const leaderboard = snapshot.settings.resultVisibility === "leaderboard";
+      const onDemandStandingsReady =
+        leaderboard &&
+        snapshot.settings.standingsTiming === "on_demand" &&
+        snapshot.competitionStandings?.status === "live";
       if (snapshot.intervention?.finishedAt) {
         if (snapshot.question?.type === "open_text" || snapshot.question?.type === "word_cloud") {
           return {
@@ -146,7 +155,10 @@ export function getHostPhaseView(snapshot: SessionSnapshot): HostPhaseView {
           primary: snapshot.question?.linkedRecheckAvailable
             ? { action: "recheck.open", label: "Open linked recheck", recheckMode: "linked" }
             : { action: "recheck.open", label: "Recheck by revote", recheckMode: "revote" },
-          secondary: [continueCommand(snapshot)],
+          secondary: [
+            continueCommand(snapshot),
+            ...(onDemandStandingsReady ? [showStandings] : []),
+          ],
           suggestionKind: "none",
         };
       }
@@ -164,13 +176,14 @@ export function getHostPhaseView(snapshot: SessionSnapshot): HostPhaseView {
           label: "Work an example",
         },
       ];
-      const primary = legalSuggestion ?? continueCommand(snapshot);
+      const primary =
+        legalSuggestion ?? (onDemandStandingsReady ? showStandings : continueCommand(snapshot));
       const secondary: HostPhaseCommand[] = interventionOptions.filter(
         (item) =>
           item.action !== primary.action || item.interventionType !== primary.interventionType,
       );
-      if (snapshot.settings.resultVisibility === "leaderboard") {
-        secondary.push({ action: "show_leaderboard", label: "Show standings" });
+      if (leaderboard && primary.action !== "show_leaderboard") {
+        secondary.push(showStandings);
       }
       if (primary.action !== "next") secondary.push(continueCommand(snapshot));
       return {

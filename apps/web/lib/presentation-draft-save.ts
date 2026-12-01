@@ -4,6 +4,50 @@ import {
   type PresentationDraft,
   type PresentationDraftMutation,
 } from "@openround/contracts";
+import { ApiClientError, apiFetch } from "./api";
+
+export const presentationDraftVersionUnavailable = "PRESENTATION_DRAFT_VERSION_UNAVAILABLE";
+
+export function createPresentationDraftMutation(
+  draft: PresentationDraft,
+  expectedRevision: number,
+  mutationId: string,
+): PresentationDraftMutation {
+  // Older APIs only accept version 2 and otherwise strip unknown draft fields.
+  return {
+    draft,
+    expectedRevision,
+    mutationId,
+    schemaVersion: draft.slideTransitionEffect ? 3 : 2,
+  };
+}
+
+export async function putPresentationDraft<T>(
+  presentationId: string,
+  pending: PresentationDraftMutation,
+) {
+  try {
+    return await apiFetch<T>(`/v1/presentations/${presentationId}/draft`, {
+      method: "PUT",
+      body: JSON.stringify(pending),
+    });
+  } catch (error) {
+    if (
+      pending.schemaVersion === 3 &&
+      error instanceof ApiClientError &&
+      error.status === 400 &&
+      error.code === "VALIDATION_ERROR" &&
+      error.message === "Schema version: Invalid input: expected 2"
+    ) {
+      throw new ApiClientError(
+        "This server cannot save Slide in yet. Your draft is still on this device. Retry when the server is updated.",
+        presentationDraftVersionUnavailable,
+        error.status,
+      );
+    }
+    throw error;
+  }
+}
 
 export interface PresentationSaveOperations<T> {
   revision: () => number;
@@ -50,12 +94,9 @@ export class RetainedPresentationSave {
     if (this.attempt) await this.settle(operations);
     if (matchesSaved(candidate, operations.savedJson())) return;
     operations.beforeNewAttempt?.();
-    this.attempt = structuredClone({
-      draft: candidate,
-      expectedRevision: operations.revision(),
-      mutationId: operations.mutationId(),
-      schemaVersion: 2 as const,
-    });
+    this.attempt = structuredClone(
+      createPresentationDraftMutation(candidate, operations.revision(), operations.mutationId()),
+    );
     await this.settle(operations);
   }
 

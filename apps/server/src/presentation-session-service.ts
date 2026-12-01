@@ -781,8 +781,10 @@ export class PresentationSessionService {
   async getStageSnapshot(
     sessionId: string,
     stageToken: string,
-    includeSlideTransition = true,
-    includeSingleChoicePollResults = false,
+    {
+      slideTransitionVersion = 2,
+      includeSingleChoicePollResults = false,
+    }: { slideTransitionVersion?: 0 | 1 | 2; includeSingleChoicePollResults?: boolean } = {},
   ): Promise<PresentationStageSnapshot> {
     const authorized = await this.authorizeCredential(sessionId, stageToken, "stage");
     const projection = await this.consistentProjection(authorized);
@@ -791,7 +793,7 @@ export class PresentationSessionService {
     }
     const { session, data } = projection;
     const snapshot = buildPresentationStageSnapshot(session, data, includeSingleChoicePollResults);
-    if (!includeSlideTransition) {
+    if (slideTransitionVersion === 0) {
       // Older stage clients reject fields beyond their strict snapshot contract.
       delete snapshot.slideTransition;
     } else if (snapshot.slideTransition === undefined && session.presentationVersionId) {
@@ -803,6 +805,9 @@ export class PresentationSessionService {
           session.presentationVersionId,
         );
       if (transition !== undefined) snapshot.slideTransition = transition;
+    }
+    if (slideTransitionVersion === 1 && snapshot.slideTransition === "slide") {
+      delete snapshot.slideTransition;
     }
     return snapshot;
   }

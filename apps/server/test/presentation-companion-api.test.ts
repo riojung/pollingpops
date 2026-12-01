@@ -4,6 +4,8 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type PresentationContent,
+  type PresentationDraft,
+  type PresentationSlideTransition,
   type PresentationStagePassResponse,
   type PresentationStageSnapshot,
 } from "@openround/contracts";
@@ -474,84 +476,140 @@ describe("Presentation scoped stage API", () => {
     expect(await stage()).not.toHaveProperty("singleChoicePollSummary");
   });
 
-  it("delivers the frozen authored transition to compatible stage clients", async () => {
-    const { app, cookie } = await fixture();
-    const headers = { cookie };
-    const created = await app.inject({
-      method: "POST",
-      url: "/v1/presentations",
-      headers,
-      payload: { title: "Stage transition" },
-    });
-    expect(created.statusCode, created.body).toBe(201);
-    const { id, draft } = created.json().presentation;
-    const blocks: PresentationContent["blocks"] = [
-      {
-        id: randomUUID(),
-        kind: "content",
-        layout: "title",
-        textElements: [
-          { id: "title", role: "title", text: "Stage transition", region: "top_center", order: 0 },
-        ],
-        mediaId: null,
-        mediaAlt: null,
-        speakerNotes: "",
-      },
-    ];
-    async function publish(slideTransition: "fade" | "none", expectedRevision: number) {
-      const saved = await app.inject({
-        method: "PUT",
-        url: `/v1/presentations/${id}/draft`,
+  it.each(["rise", "fade", "slide"] as const)(
+    "delivers frozen %s to compatible stage clients",
+    async (transition) => {
+      const { app, cookie } = await fixture();
+      const headers = { cookie };
+      const created = await app.inject({
+        method: "POST",
+        url: "/v1/presentations",
         headers,
-        payload: {
-          draft: { ...draft, blocks, slideTransition },
+        payload: { title: "Stage transition" },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const { id, draft, draftRevision } = created.json<{
+        presentation: { id: string; draft: PresentationDraft; draftRevision: number };
+      }>().presentation;
+      const url = `/v1/presentations/${id}`;
+      const blocks: PresentationContent["blocks"] = [
+        {
+          id: randomUUID(),
+          kind: "content",
+          layout: "title",
+          textElements: [
+            {
+              id: "title",
+              role: "title",
+              text: "Stage transition",
+              region: "top_center",
+              order: 0,
+            },
+          ],
+          mediaId: null,
+          mediaAlt: null,
+          speakerNotes: "",
+        },
+      ];
+      async function publish(
+        slideTransition: PresentationSlideTransition,
+        expectedRevision: number,
+      ) {
+        const authored =
+          slideTransition === "slide"
+            ? { slideTransitionEffect: slideTransition }
+            : { slideTransition };
+        const mutation = {
+          draft: { ...draft, blocks, ...authored },
           expectedRevision,
           mutationId: randomUUID(),
-          schemaVersion: 2,
-        },
-      });
-      expect(saved.statusCode, saved.body).toBe(200);
-      const published = await app.inject({
+        };
+        const save = (schemaVersion: 2 | 3) =>
+          app.inject({
+            method: "PUT",
+            url: `${url}/draft`,
+            headers,
+            payload: { ...mutation, schemaVersion },
+          });
+        if (slideTransition === "slide") {
+          const rejected = await save(2);
+          expect(rejected.statusCode, rejected.body).toBe(400);
+          expect(rejected.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+          const current = await app.inject({ method: "GET", url, headers });
+          expect(current.statusCode, current.body).toBe(200);
+          const { presentation } = current.json();
+          expect(presentation.draftRevision).toBe(draftRevision);
+          expect(presentation.draft).toEqual(draft);
+        }
+
+        const saved = await save(slideTransition === "slide" ? 3 : 2);
+        expect(saved.statusCode, saved.body).toBe(200);
+        const revision = expectedRevision + 1;
+        expect(saved.json()).toMatchObject({
+          presentation: {
+            draftRevision: revision,
+            draft: { schemaVersion: draft.schemaVersion, ...authored },
+          },
+        });
+        if (slideTransition === "slide") {
+          const replayed = await save(3);
+          expect(replayed.statusCode, replayed.body).toBe(200);
+          expect(replayed.json()).toEqual(saved.json());
+        }
+
+        const published = await app.inject({
+          method: "POST",
+          url: `${url}/publish`,
+          headers,
+          payload:
+            slideTransition === "slide"
+              ? { schemaVersion: 3, expectedRevision: revision }
+              : { expectedDraftRevision: revision },
+        });
+        expect(published.statusCode, published.body).toBe(200);
+        const { version } = published.json();
+        expect(version.content).toMatchObject({ schemaVersion: draft.schemaVersion, ...authored });
+        return version.id;
+      }
+
+      const frozenVersionId = await publish(transition, 0);
+      const started = await app.inject({
         method: "POST",
-        url: `/v1/presentations/${id}/publish`,
+        url: "/v1/presentation-sessions",
         headers,
-        payload: { expectedDraftRevision: expectedRevision + 1 },
+        payload: { presentationId: id },
       });
-      expect(published.statusCode, published.body).toBe(200);
-      return published.json().version.id;
-    }
+      expect(started.statusCode, started.body).toBe(201);
+      const { snapshot: host } = started.json();
+      expect(host).not.toHaveProperty("slideTransition");
+      expect(await publish("none", 1)).not.toBe(frozenVersionId);
 
-    const frozenVersionId = await publish("fade", 0);
-    const started = await app.inject({
-      method: "POST",
-      url: "/v1/presentation-sessions",
-      headers,
-      payload: { presentationId: id },
-    });
-    expect(started.statusCode, started.body).toBe(201);
-    const { snapshot: host } = started.json();
-    expect(host).not.toHaveProperty("slideTransition");
-    expect(await publish("none", 1)).not.toBe(frozenVersionId);
-
-    const base = `/v1/presentation-sessions/${host.sessionId}`;
-    const issued = await app.inject({ method: "POST", url: `${base}/stage-pass`, headers });
-    expect(issued.statusCode, issued.body).toBe(201);
-    const { stageToken } = issued.json<PresentationStagePassResponse>();
-    const stageHeaders = { authorization: `Bearer ${stageToken}` };
-    for (const query of ["", "?slideTransition=0", "?slideTransition=1"]) {
-      const read = await app.inject({
-        method: "GET",
-        url: `${base}/stage${query}`,
-        headers: stageHeaders,
-      });
-      expect(read.statusCode, read.body).toBe(200);
-      expect(read.headers["cache-control"]).toContain("no-store");
-      const { snapshot } = read.json<{ snapshot: PresentationStageSnapshot }>();
-      expect(snapshot.presentationVersionId).toBe(frozenVersionId);
-      if (query === "?slideTransition=1") expect(snapshot.slideTransition).toBe("fade");
-      else expect(snapshot).not.toHaveProperty("slideTransition");
-    }
-  });
+      const base = `/v1/presentation-sessions/${host.sessionId}`;
+      const issued = await app.inject({ method: "POST", url: `${base}/stage-pass`, headers });
+      expect(issued.statusCode, issued.body).toBe(201);
+      const { stageToken } = issued.json<PresentationStagePassResponse>();
+      const stageHeaders = { authorization: `Bearer ${stageToken}` };
+      for (const [query, expected] of [
+        ["", undefined],
+        ["?slideTransition=0", undefined],
+        ["?slideTransitionVersion=2", undefined],
+        ["?slideTransition=1", transition === "slide" ? undefined : transition],
+        ["?slideTransition=1&slideTransitionVersion=2", transition],
+      ] as const) {
+        const read = await app.inject({
+          method: "GET",
+          url: `${base}/stage${query}`,
+          headers: stageHeaders,
+        });
+        expect(read.statusCode, read.body).toBe(200);
+        expect(read.headers["cache-control"]).toContain("no-store");
+        const { snapshot } = read.json<{ snapshot: PresentationStageSnapshot }>();
+        expect(snapshot.presentationVersionId).toBe(frozenVersionId);
+        if (expected === undefined) expect(snapshot).not.toHaveProperty("slideTransition");
+        else expect(snapshot.slideTransition).toBe(expected);
+      }
+    },
+  );
 
   it("expires stage reads at the server's one-hour deadline and refuses finished/expired issuance", async () => {
     const { app, cookie, creator, seedSession } = await fixture();

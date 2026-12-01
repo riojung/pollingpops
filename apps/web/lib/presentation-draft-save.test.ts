@@ -116,26 +116,32 @@ describe("retained Presentation draft saves", () => {
     expect(coordinator.pending).toBeNull();
   });
 
-  it("replays a persisted envelope after refresh without changing its serialized fields or creating a redundant save", async () => {
-    const state = harness();
-    const candidate = draft("Recovered");
-    const persisted = {
-      mutationId: randomUUID(),
-      draft: candidate,
-      schemaVersion: 2 as const,
-      expectedRevision: 1,
-    };
-    const coordinator = new RetainedPresentationSave();
-    coordinator.restore(persisted);
-    persisted.draft.title = "Outside mutation";
-    const recoveredCandidate = PresentationDraftSchema.parse(coordinator.pending!.draft);
-    const exactBody = JSON.stringify(coordinator.pending);
-    await coordinator.save(recoveredCandidate, state.operations);
-    expect(JSON.stringify(state.requests[0])).toBe(exactBody);
-    expect(state.requests).toHaveLength(1);
-    expect(state.operations.mutationId).not.toHaveBeenCalled();
-    expect(state.persisted()).toBeNull();
-  });
+  it.each([
+    { schemaVersion: 2, authored: {} },
+    { schemaVersion: 3, authored: { slideTransitionEffect: "slide" } },
+  ] as const)(
+    "replays a persisted v$schemaVersion envelope exactly after refresh",
+    async ({ schemaVersion, authored }) => {
+      const state = harness();
+      const candidate = { ...draft("Recovered"), ...authored };
+      const persisted = {
+        mutationId: randomUUID(),
+        draft: candidate,
+        schemaVersion,
+        expectedRevision: 1,
+      };
+      const coordinator = new RetainedPresentationSave();
+      coordinator.restore(persisted);
+      persisted.draft.title = "Outside mutation";
+      const recoveredCandidate = PresentationDraftSchema.parse(coordinator.pending!.draft);
+      const exactBody = JSON.stringify(coordinator.pending);
+      await coordinator.save(recoveredCandidate, state.operations);
+      expect(JSON.stringify(state.requests[0])).toBe(exactBody);
+      expect(state.requests).toHaveLength(1);
+      expect(state.operations.mutationId).not.toHaveBeenCalled();
+      expect(state.persisted()).toBeNull();
+    },
+  );
 
   it("persists an envelope before any network request, including a retry after local persistence failed", async () => {
     const state = harness();

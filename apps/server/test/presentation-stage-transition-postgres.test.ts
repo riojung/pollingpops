@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { PresentationSlideTransition, PresentationStageSnapshot } from "@openround/contracts";
+import {
+  authoredPresentationSlideTransition,
+  type PresentationSlideTransition,
+  type PresentationStageSnapshot,
+} from "@openround/contracts";
 import { PostgresRepository, type PresentationVersionRecord } from "@openround/db";
 import { preparePostgresTestRuntime } from "../../../packages/db/test/support/postgres-test-runtime.js";
 import { presentationSharingFixture } from "../../../packages/db/test/support/presentation-sharing-conformance.js";
@@ -63,7 +67,11 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
     let revision = 0;
     let code = 2_000_000;
     async function publish(slideTransition: PresentationSlideTransition) {
-      const content = { ...f.content, slideTransition };
+      const authored =
+        slideTransition === "slide"
+          ? { slideTransitionEffect: slideTransition }
+          : { slideTransition };
+      const content = { ...f.content, ...authored };
       const contentHash = createHash("sha256").update(JSON.stringify(content)).digest("hex");
       await f.presentations.updatePresentationDraft({
         workspaceId,
@@ -92,7 +100,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
       version: PresentationVersionRecord,
       slideTransition?: PresentationSlideTransition,
     ) {
-      expect(version.content.slideTransition).toBe(slideTransition);
+      expect(authoredPresentationSlideTransition(version.content)).toBe(slideTransition);
       const session = await presentationSessions.createSession({
         id: randomUUID(),
         workspaceId,
@@ -130,6 +138,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
     const legacyRoom = await startRoom(f.version);
     const fadeRoom = await startRoom(await publish("fade"), "fade");
     const noneRoom = await startRoom(await publish("none"), "none");
+    const slideRoom = await startRoom(await publish("slide"), "slide");
     const latest = await publish("rise");
     expect(
       await f.presentations.archivePresentation(workspaceId, presentationId, true),
@@ -147,6 +156,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
       legacyRoom,
       fadeRoom,
       noneRoom,
+      slideRoom,
     ]) {
       // An earlier API parsed away the unknown field before persisting the mutated snapshot.
       await administrator!.pool.query(
@@ -155,6 +165,9 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
       );
       expect((await presentationSessions.getSessionById(sessionId))?.content).not.toHaveProperty(
         "slideTransition",
+      );
+      expect((await presentationSessions.getSessionById(sessionId))?.content).not.toHaveProperty(
+        "slideTransitionEffect",
       );
       lookup.mockClear();
       expect(
@@ -171,7 +184,10 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
       expect(legacy.json().snapshot).not.toHaveProperty("slideTransition");
       expect(lookup).not.toHaveBeenCalled();
 
-      const current = await app.inject({ url: `${stage}?slideTransition=1`, headers });
+      const current = await app.inject({
+        url: `${stage}?slideTransition=1&slideTransitionVersion=2`,
+        headers,
+      });
       expect(current.statusCode, current.body).toBe(200);
       const { snapshot } = current.json<{ snapshot: PresentationStageSnapshot }>();
       expect(lookup).toHaveBeenCalledExactlyOnceWith(workspaceId, presentationId, versionId);
@@ -181,6 +197,11 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
         expect(snapshot).not.toHaveProperty("slideTransition");
       } else {
         expect(snapshot.slideTransition).toBe(slideTransition);
+      }
+      if (slideTransition === "slide") {
+        const legacy = await app.inject({ url: `${stage}?slideTransition=1`, headers });
+        expect(legacy.statusCode, legacy.body).toBe(200);
+        expect(legacy.json().snapshot).not.toHaveProperty("slideTransition");
       }
     }
   });

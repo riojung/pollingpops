@@ -3,6 +3,7 @@ import { validatePresentationNavigationState } from "./presentation-navigation.j
 import { PresentationTextCapacityError } from "./presentation-text-types.js";
 import {
   PresentationContentSchema,
+  authoredPresentationSlideTransition,
   isPresentationOpinionResultQuestion,
   isPresentationTextResultQuestion,
   normalizeTextResponse,
@@ -150,7 +151,10 @@ export function transitionContent(
 ) {
   if (input.content === undefined) return session.content;
   const content = PresentationContentSchema.parse(input.content);
-  if (content.slideTransition !== session.content.slideTransition)
+  if (
+    authoredPresentationSlideTransition(content) !==
+    authoredPresentationSlideTransition(session.content)
+  )
     throw new Error("Live content must preserve the frozen slide transition");
   if (session.content.schemaVersion >= 12) {
     if (

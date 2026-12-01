@@ -212,7 +212,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       const generation = connectionGeneration;
       try {
         const response = await apiFetch<{ snapshot: unknown }>(
-          `/v1/presentation-sessions/${id}/stage?slideTransition=1&singleChoicePollResults=1`,
+          `/v1/presentation-sessions/${id}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1`,
           {
             credentials: "omit",
             cache: "no-store",

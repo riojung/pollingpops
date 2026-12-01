@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   CreatePresentationSchema,
   PresentationSlideTransitionSchema,
+  authoredPresentationSlideTransition,
   type PresentationDraft,
 } from "@openround/contracts";
 import type { PoolClient, QueryResultRow } from "pg";
@@ -798,7 +799,7 @@ export class MemoryPresentationRepository
   ) {
     const version = this.versions.get(versionId);
     return version?.workspaceId === workspaceId && version.presentationId === presentationId
-      ? version.content.slideTransition
+      ? authoredPresentationSlideTransition(version.content)
       : undefined;
   }
 
@@ -1476,7 +1477,8 @@ export class PostgresPresentationRepository implements PresentationRepository {
   ) {
     return this.transaction(workspaceId, async (client) => {
       const result = await client.query<{ slide_transition: unknown }>(
-        `SELECT content ->> 'slideTransition' AS slide_transition
+        `SELECT COALESCE(content ->> 'slideTransitionEffect', content ->> 'slideTransition')
+           AS slide_transition
          FROM presentation_versions WHERE workspace_id = $1 AND presentation_id = $2 AND id = $3`,
         [workspaceId, presentationId, versionId],
       );

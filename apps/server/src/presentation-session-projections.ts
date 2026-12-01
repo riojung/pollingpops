@@ -4,6 +4,7 @@ import {
   PresentationHostSnapshotSchema,
   PresentationParticipantSnapshotSchema,
   PresentationStageSnapshotSchema,
+  authoredPresentationSlideTransition,
   type PresentationBlock,
   type PresentationCompanionSnapshot,
   type PresentationHostSnapshot,
@@ -532,6 +533,7 @@ export function buildPresentationStageSnapshot(
   const singleChoicePollSummary = includeSingleChoicePollResults
     ? stageSingleChoicePollSummary(session, block, data)
     : undefined;
+  const slideTransition = authoredPresentationSlideTransition(session.content);
   const responseCount =
     singleChoicePollSummary?.responseCount ??
     (block?.kind === "question"
@@ -557,9 +559,7 @@ export function buildPresentationStageSnapshot(
     settings: presentationSnapshotSettings(session),
     ...(recoveryPackIntervention ? { recoveryPackIntervention } : {}),
     projection: "stage",
-    ...(session.content.slideTransition === undefined
-      ? {}
-      : { slideTransition: session.content.slideTransition }),
+    ...(slideTransition === undefined ? {} : { slideTransition }),
     ...presentationSpatialSnapshotFields(session.content),
     ...(session.content.schemaVersion >= 13
       ? { interactionState: presentationInteractionSnapshot(session) }

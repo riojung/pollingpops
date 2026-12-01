@@ -45,6 +45,7 @@ export const experienceCatalogEnglishMessages = {
   "live.experience.stageTransition": "Stage transition",
   "live.experience.stageTransition.rise": "Rise",
   "live.experience.stageTransition.fade": "Fade",
+  "live.experience.stageTransition.slide": "Slide in",
   "live.experience.stageTransition.none": "None",
   "live.experience.stageTransitionHelp":
     "Applies to all slides on the live stage after publishing. Personal reduced motion settings still apply.",
@@ -143,6 +144,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "Transition sur scène",
     "live.experience.stageTransition.rise": "Montée",
     "live.experience.stageTransition.fade": "Fondu",
+    "live.experience.stageTransition.slide": "Glissement latéral",
     "live.experience.stageTransition.none": "Aucune",
     "live.experience.stageTransitionHelp":
       "S’applique à toutes les diapositives sur la scène en direct après publication. Les réglages personnels de réduction des animations restent prioritaires.",
@@ -243,6 +245,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "Bühnenübergang",
     "live.experience.stageTransition.rise": "Aufsteigen",
     "live.experience.stageTransition.fade": "Einblenden",
+    "live.experience.stageTransition.slide": "Seitlich einfahren",
     "live.experience.stageTransition.none": "Keiner",
     "live.experience.stageTransitionHelp":
       "Gilt nach der Veröffentlichung für alle Folien auf der Live-Bühne. Persönliche Einstellungen für reduzierte Bewegung gelten weiterhin.",
@@ -343,6 +346,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "Transición en el escenario",
     "live.experience.stageTransition.rise": "Ascenso",
     "live.experience.stageTransition.fade": "Fundido",
+    "live.experience.stageTransition.slide": "Deslizamiento lateral",
     "live.experience.stageTransition.none": "Ninguna",
     "live.experience.stageTransitionHelp":
       "Se aplica a todas las diapositivas en el escenario en directo tras la publicación. Se respetan las preferencias personales de reducción de movimiento.",
@@ -442,6 +446,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "Transizione sul palco",
     "live.experience.stageTransition.rise": "Salita",
     "live.experience.stageTransition.fade": "Dissolvenza",
+    "live.experience.stageTransition.slide": "Scorrimento laterale",
     "live.experience.stageTransition.none": "Nessuna",
     "live.experience.stageTransitionHelp":
       "Si applica a tutte le diapositive sul palco dal vivo dopo la pubblicazione. Restano valide le impostazioni personali per la riduzione del movimento.",
@@ -541,6 +546,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "Transição no palco",
     "live.experience.stageTransition.rise": "Subida",
     "live.experience.stageTransition.fade": "Esbatimento",
+    "live.experience.stageTransition.slide": "Deslize lateral",
     "live.experience.stageTransition.none": "Nenhuma",
     "live.experience.stageTransitionHelp":
       "Aplica-se a todos os diapositivos no palco em direto após a publicação. As preferências pessoais de redução do movimento continuam a ser respeitadas.",
@@ -633,6 +639,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "ステージの切り替え効果",
     "live.experience.stageTransition.rise": "上に移動",
     "live.experience.stageTransition.fade": "フェード",
+    "live.experience.stageTransition.slide": "横からスライド",
     "live.experience.stageTransition.none": "なし",
     "live.experience.stageTransitionHelp":
       "公開後、ライブステージのすべてのスライドに適用されます。動きを減らす個人設定が優先されます。",
@@ -726,6 +733,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "무대 전환 효과",
     "live.experience.stageTransition.rise": "위로 올라오기",
     "live.experience.stageTransition.fade": "페이드",
+    "live.experience.stageTransition.slide": "옆에서 들어오기",
     "live.experience.stageTransition.none": "없음",
     "live.experience.stageTransitionHelp":
       "게시 후 라이브 무대의 모든 슬라이드에 적용됩니다. 개인의 움직임 줄이기 설정이 우선 적용됩니다.",
@@ -812,6 +820,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "舞台切换效果",
     "live.experience.stageTransition.rise": "向上移入",
     "live.experience.stageTransition.fade": "淡入",
+    "live.experience.stageTransition.slide": "横向滑入",
     "live.experience.stageTransition.none": "无",
     "live.experience.stageTransitionHelp":
       "发布后应用于直播舞台上的所有幻灯片。个人的降低动态效果设置仍然有效。",
@@ -894,6 +903,7 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stageTransition": "舞台轉場效果",
     "live.experience.stageTransition.rise": "向上移入",
     "live.experience.stageTransition.fade": "淡入",
+    "live.experience.stageTransition.slide": "橫向滑入",
     "live.experience.stageTransition.none": "無",
     "live.experience.stageTransitionHelp":
       "發佈後將套用至即時舞台上的所有投影片。個人減少動態效果設定仍會生效。",

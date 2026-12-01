@@ -9,6 +9,7 @@ import {
   recoveryPackContentHash,
   PRESENTATION_TEXT_ASSISTANCE_REVIEW_WARNING,
   type PresentationDraft,
+  type PresentationDraftMutation,
 } from "@openround/contracts";
 import { createNativeContentBlock } from "../../lib/presentation-native-scene";
 import type * as ApiModule from "../../lib/api";
@@ -132,6 +133,7 @@ import { PresentationTextAssistance } from "./presentation-text-assistance";
 import { NativeSceneEditor } from "./native-scene-editor";
 import { PresentationQuestionStarters } from "./presentation-question-starters";
 import { PresentationQuestionSuggestions } from "./presentation-question-suggestions";
+import { PresentationTransitionControl } from "./presentation-transition-control";
 import { createQuestionBlock } from "../../lib/presentation-builder";
 import { createPresentationQuestionStarters } from "../../lib/presentation-question-starters";
 
@@ -332,6 +334,194 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("Stage transition authoring", () => {
+  async function openTransitionDesigns(view: ReturnType<typeof editor>) {
+    await view.settle();
+    const designs = view.nodes.find((node) => "data-presentation-designs" in node.props)!;
+    (designs.props.onClick as () => void)();
+    await view.settle();
+    return () =>
+      view.nodes.find((node) => node.type === PresentationTransitionControl)!
+        .props as unknown as ComponentProps<typeof PresentationTransitionControl>;
+  }
+
+  function runTimer(delay: number) {
+    const [callback] = vi.mocked(window.setTimeout).mock.calls.findLast(([, ms]) => ms === delay)!;
+    (callback as () => void)();
+  }
+
+  it("stores only the active field when switching between legacy transitions and Slide in", async () => {
+    const previous = fixture.request.getMockImplementation()!;
+    fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === `/v1/presentations/${presentationId}`)
+        return {
+          presentation: {
+            id: presentationId,
+            draft: { ...savedDraft, slideTransition: "fade" },
+            draftRevision: 4,
+            status: "draft",
+          },
+        };
+      if (path.endsWith("/draft") && init?.method === "PUT")
+        return {
+          presentation: {
+            id: presentationId,
+            draft: JSON.parse(String(init.body)).draft,
+            draftRevision: 5,
+            status: "draft",
+          },
+        };
+      return previous(path, init);
+    });
+    const view = editor(false);
+    const control = await openTransitionDesigns(view);
+
+    expect(control().value).toBe("fade");
+    control().onChange("slide");
+    await view.settle();
+    expect(control().value).toBe("slide");
+    const slideDraft = deckRecoveryWrites().at(-1)?.[2];
+    expect(slideDraft).toHaveProperty("slideTransitionEffect", "slide");
+    expect(slideDraft).not.toHaveProperty("slideTransition");
+
+    control().onChange("none");
+    await view.settle();
+    expect(control().value).toBe("none");
+    const noneDraft = deckRecoveryWrites().at(-1)?.[2];
+    expect(noneDraft).toHaveProperty("slideTransition", "none");
+    expect(noneDraft).not.toHaveProperty("slideTransitionEffect");
+
+    runTimer(700);
+    await view.settle();
+    const save = fixture.request.mock.calls.find(([, init]) => init?.method === "PUT")!;
+    expect(JSON.parse(save[1].body)).toMatchObject({ schemaVersion: 2, draft: noneDraft });
+  });
+
+  it("keeps Slide in and its exact save available after an older API rejects an uncertain write", async () => {
+    const previous = fixture.request.getMockImplementation()!;
+    const fadeDraft: PresentationDraft = { ...savedDraft, slideTransition: "fade" };
+    let remoteDraft = fadeDraft;
+    let remoteRevision = 4;
+    let compatible = false;
+    const bodies: string[] = [];
+    const rejection = "Schema version: Invalid input: expected 2";
+    fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === `/v1/presentations/${presentationId}/draft` && init?.method === "PUT") {
+        const body = String(init.body);
+        bodies.push(body);
+        const attempt = JSON.parse(body) as PresentationDraftMutation;
+        if (bodies.length === 1) throw new TypeError("Save acknowledgement was lost");
+        if (!compatible && attempt.schemaVersion === 3)
+          throw new ApiClientError(rejection, "VALIDATION_ERROR", 400);
+        remoteDraft = attempt.draft;
+        remoteRevision++;
+      } else if (path !== `/v1/presentations/${presentationId}`) {
+        return previous(path, init);
+      }
+      return {
+        presentation: {
+          id: presentationId,
+          draft: remoteDraft,
+          draftRevision: remoteRevision,
+          status: "draft",
+        },
+      };
+    });
+    const view = editor(false);
+    const control = await openTransitionDesigns(view);
+    const showsStatus = (key: string) =>
+      view.nodes.some((node) => node.props.role === "status" && node.props.children === key);
+    expect(control().value).toBe("fade");
+    control().onChange("slide");
+    await view.settle();
+    expect(showsStatus("delivery.presentationBuilder.unsaved")).toBe(true);
+    runTimer(700);
+    await view.settle();
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0]!;
+    const attempt = JSON.parse(body) as PresentationDraftMutation;
+    expect(attempt).toMatchObject({
+      schemaVersion: 3,
+      expectedRevision: 4,
+      mutationId: expect.any(String),
+      draft: { slideTransitionEffect: "slide" },
+    });
+    expect(attempt.draft).not.toHaveProperty("slideTransition");
+
+    runTimer(180);
+    await view.settle();
+    expect(bodies).toEqual([body, body]);
+    expect(remoteDraft).toEqual(fadeDraft);
+    expect(remoteRevision).toBe(4);
+    expect(control().value).toBe("slide");
+    expect(showsStatus("delivery.builder.saveFailed")).toBe(true);
+    expect(showsStatus("delivery.common.saved")).toBe(false);
+    const recoveryKey = `presentation:${presentationId}`;
+    expect(fixture.save).toHaveBeenCalledWith(recoveryKey, 4, attempt.draft);
+    expect(fixture.save).toHaveBeenCalledWith(`${recoveryKey}:pending-save`, 4, attempt);
+    expect(fixture.clear).not.toHaveBeenCalledWith(recoveryKey);
+    expect(fixture.clear).not.toHaveBeenCalledWith(`${recoveryKey}:pending-save`);
+
+    const alert = view.nodes.find((node) => node.props.role === "alert")!;
+    expect(
+      elements(alert).some(
+        (node) =>
+          node.props.children ===
+          "This server cannot save Slide in yet. Your draft is still on this device. Retry when the server is updated.",
+      ),
+    ).toBe(true);
+    const retry = elements(alert).find(
+      (node) => node.type === "button" && node.props.children === "delivery.builder.retrySave",
+    )!;
+    compatible = true;
+    (retry.props.onClick as () => void)();
+    await view.settle();
+    expect(bodies).toEqual([body, body, body]);
+    expect(remoteDraft).toEqual(attempt.draft);
+    expect(remoteRevision).toBe(5);
+    expect(showsStatus("delivery.common.saved")).toBe(true);
+    expect(fixture.clear).toHaveBeenCalledWith(`${recoveryKey}:pending-save`);
+    expect(fixture.clear).toHaveBeenCalledWith(recoveryKey);
+  });
+
+  it.each([
+    { schemaVersion: 2, transition: { slideTransition: "fade" } },
+    { schemaVersion: 3, transition: { slideTransitionEffect: "slide" } },
+  ] as const)(
+    "uses save schema version $schemaVersion when duplicating a local copy",
+    async ({ schemaVersion, transition }) => {
+      const key = `presentation:${presentationId}`;
+      const localDraft: PresentationDraft = { ...savedDraft, ...transition };
+      fixture.load.mockImplementation(async (recoveryKey: string) =>
+        recoveryKey === key
+          ? { key, revision: 4, savedAt: "2026-11-06T12:00:00Z", draft: localDraft }
+          : null,
+      );
+      const duplicateId = "40000000-0000-4000-8000-000000000001";
+      const previous = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+        if (path === "/v1/presentations" && init?.method === "POST")
+          return { presentation: { id: duplicateId, draftRevision: 0 } };
+        if (path === `/v1/presentations/${duplicateId}/draft` && init?.method === "PUT") return {};
+        return previous(path, init);
+      });
+      const view = editor(false);
+      await view.settle();
+      const duplicate = view.nodes.find(
+        (node) => node.type === "button" && node.props.children === "Duplicate local copy",
+      )!;
+      (duplicate.props.onClick as () => void)();
+      await view.settle();
+      const save = fixture.request.mock.calls.find(
+        ([path, init]) =>
+          path === `/v1/presentations/${duplicateId}/draft` && init?.method === "PUT",
+      )!;
+      expect(JSON.parse(save[1].body)).toMatchObject({ schemaVersion, draft: transition });
+      expect(fixture.router.push).toHaveBeenCalledWith(`/presentation/${duplicateId}`);
+    },
+  );
 });
 
 describe("Question insertion workflows", () => {

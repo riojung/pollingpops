@@ -1,6 +1,7 @@
 .screen {
   position: relative;
   min-width: 0;
+  overflow-x: clip;
 }
 
 .screen:focus {

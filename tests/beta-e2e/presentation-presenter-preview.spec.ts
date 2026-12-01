@@ -530,7 +530,14 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
   const setting = designPanel.getByRole("combobox", { name: "Stage transition", exact: true });
   const preview = page.getByRole("dialog", { name: "Presentation preview", exact: true });
   const replay = preview.getByRole("button", { name: "Replay slide transition", exact: true });
-  const savedTransition = async () => (await readE01Record(page, record.id)).draft.slideTransition;
+  const savedDraft = async () => (await readE01Record(page, record.id)).draft;
+  const slideEntrance = {
+    duration: 420,
+    transforms: [
+      expect.stringMatching(/^translateX\(-24px\)$/i),
+      expect.stringMatching(/^translateX\(0(?:px)?\)$/i),
+    ],
+  };
 
   const rehearse = async () => {
     await page.getByRole("button", { name: "Preview", exact: true }).click();
@@ -565,39 +572,78 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
   await page.keyboard.press("Tab");
   await expect(designPanel.getByRole("searchbox")).toBeFocused();
   await expect(setting).toHaveValue("rise");
-  expect(await savedTransition()).toBeUndefined();
-  await setting.selectOption("fade");
-  await expect.poll(savedTransition).toBe("fade");
+  const initialDraft = await savedDraft();
+  expect(initialDraft).not.toHaveProperty("slideTransition");
+  expect(initialDraft).not.toHaveProperty("slideTransitionEffect");
+  await setting.selectOption({ label: "Slide in" });
+  await expect(setting).toHaveValue("slide");
+  await expect.poll(savedDraft).toMatchObject({ slideTransitionEffect: "slide" });
+  expect(await savedDraft()).not.toHaveProperty("slideTransition");
 
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(setting).toHaveValue("rise");
-  await expect.poll(savedTransition).toBeUndefined();
+  await expect.poll(savedDraft).not.toHaveProperty("slideTransitionEffect");
   await page.getByRole("button", { name: "Redo", exact: true }).click();
-  await expect.poll(savedTransition).toBe("fade");
+  await expect.poll(savedDraft).toMatchObject({ slideTransitionEffect: "slide" });
 
   await page.reload();
   await designs.click();
-  await expect(setting).toHaveValue("fade");
+  await expect(setting).toHaveValue("slide");
   await rehearse();
-  await expect(preview.getByText("Stage transition: Fade", { exact: true })).toBeVisible();
+  await expect(preview.getByText("Stage transition: Slide in", { exact: true })).toBeVisible();
   await replay.click();
-  await expect.poll(previewEffects.slideEntrance).toEqual({ duration: 300, moves: false });
+  await expect.poll(previewEffects.slideEntrance).toEqual(slideEntrance);
   await page.keyboard.press("Escape");
   await expect(preview).toBeHidden();
 
-  const fadeVersion = await publish();
-  expect(fadeVersion.content.slideTransition).toBe("fade");
+  const beforePublish = await readE01Record(page, record.id);
+  await page.route(
+    `${basePath}/publish`,
+    async (route) => {
+      // The prior API requires expectedDraftRevision before looking up the draft.
+      expect(route.request().postDataJSON()).toEqual({
+        schemaVersion: 3,
+        expectedRevision: beforePublish.draftRevision,
+      });
+      await route.fulfill({
+        status: 400,
+        headers: {
+          "access-control-allow-origin": new URL(page.url()).origin,
+          "access-control-allow-credentials": "true",
+        },
+        json: {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Expected draft revision: Invalid input: expected number, received undefined",
+          },
+        },
+      });
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "This server cannot publish Slide in yet." }),
+  ).toBeVisible();
+  const publication = await page.request.get(`${basePath}/publication`);
+  expect(await publication.json()).toEqual({ publication: null });
+  expect(await readE01Record(page, record.id)).toEqual(beforePublish);
+
+  const slideVersion = await publish();
+  expect(slideVersion.content).toHaveProperty("slideTransitionEffect", "slide");
+  expect(slideVersion.content).not.toHaveProperty("slideTransition");
   const created = await page.request.post(`${e01ApiUrl}/v1/presentation-sessions`, {
     data: { presentationId: record.id, timeMode: "flex" },
   });
   expect(created.status(), await created.text()).toBe(201);
   const { snapshot, controlToken } = await created.json();
   const sessionId = snapshot.sessionId as string;
-  expect(snapshot.presentationVersionId).toBe(fadeVersion.id);
+  expect(snapshot.presentationVersionId).toBe(slideVersion.id);
   const roomPath = `${e01ApiUrl}/v1/presentation-sessions/${sessionId}`;
 
   await setting.selectOption("none");
-  await expect.poll(savedTransition).toBe("none");
+  await expect.poll(savedDraft).toMatchObject({ slideTransition: "none" });
+  expect(await savedDraft()).not.toHaveProperty("slideTransitionEffect");
   await rehearse();
   await expect(preview.getByText("Stage transition: None", { exact: true })).toBeVisible();
   await expect(replay).toBeDisabled();
@@ -605,12 +651,13 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
   await expect(preview).toBeHidden();
   const noneVersion = await publish();
   expect(noneVersion.content.slideTransition).toBe("none");
-  expect(noneVersion.id).not.toBe(fadeVersion.id);
+  expect(noneVersion.content).not.toHaveProperty("slideTransitionEffect");
+  expect(noneVersion.id).not.toBe(slideVersion.id);
 
   const passResponse = await page.request.post(`${roomPath}/stage-pass`);
   expect(passResponse.status(), await passResponse.text()).toBe(201);
   const { stageToken } = await passResponse.json();
-  const legacyResponse = await page.request.get(`${roomPath}/stage`, {
+  const legacyResponse = await page.request.get(`${roomPath}/stage?slideTransition=1`, {
     headers: { authorization: `Bearer ${stageToken}` },
   });
   expect(legacyResponse.status(), await legacyResponse.text()).toBe(200);
@@ -623,22 +670,32 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
   try {
     const stage = await stageContext.newPage();
     const stageEffects = await observeLiveEffects(stage);
+    const stagePath = `${roomPath}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1`;
+    const lobbyPoll = stage.waitForResponse(
+      (response) => response.url() === stagePath && response.request().method() === "GET",
+    );
     await stage.goto(
       `/presentation-session/${sessionId}/stage#pass=${encodeURIComponent(stageToken)}`,
     );
+    const lobbyResponse = await lobbyPoll;
+    expect(lobbyResponse.status()).toBe(200);
+    expect((await lobbyResponse.json()).snapshot).toMatchObject({
+      presentationVersionId: slideVersion.id,
+      slideTransition: "slide",
+    });
     await expect(
       stage.getByRole("region", { name: "Join this Presentation", exact: true }),
     ).toBeVisible();
-    let legacyPolls = 0;
-    await stage.route(
-      (url) =>
-        `${url.origin}${url.pathname}` === `${roomPath}/stage` &&
-        url.searchParams.get("slideTransition") === "1",
-      async (route) => {
-        const legacy = await route.fetch({ url: `${roomPath}/stage` });
-        legacyPolls += 1;
-        await route.fulfill({ response: legacy });
-      },
+    await stage.route(stagePath, async (route) => {
+      const legacy = await route.fetch({ url: `${roomPath}/stage` });
+      await route.fulfill({ response: legacy });
+    });
+    const livePoll = stage.waitForResponse(
+      async (response) =>
+        response.url() === stagePath &&
+        response.request().method() === "GET" &&
+        response.ok() &&
+        (await response.json()).snapshot.phase === "content",
     );
     await page.evaluate(
       ({ id, token }) => sessionStorage.setItem(`openround:presentation-host:${id}`, token),
@@ -646,9 +703,11 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
     );
     await page.goto(`/presentation-session/${sessionId}/host`);
     await page.getByRole("button", { name: "Start Presentation", exact: true }).click();
+    const { snapshot: legacySnapshot } = await (await livePoll).json();
+    expect(legacySnapshot.presentationVersionId).toBe(slideVersion.id);
+    expect(legacySnapshot).not.toHaveProperty("slideTransition");
     await expect(stage.getByRole("heading", { name: firstTitle, exact: true })).toBeVisible();
-    await expect.poll(stageEffects.slideEntrance).toEqual({ duration: 300, moves: false });
-    expect(legacyPolls).toBeGreaterThan(0);
+    await expect.poll(stageEffects.slideEntrance).toEqual(slideEntrance);
   } finally {
     await stageContext.close();
   }

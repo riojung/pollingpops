@@ -99,14 +99,15 @@ transition from the version it launched with.
 
 - **Rise** uses the existing 440 ms entrance and is the default for older Presentations.
 - **Fade** uses a 300 ms opacity change.
+- **Slide in** moves the incoming slide horizontally over 420 ms.
 - **None** shows the next slide immediately.
 
 Reduced motion takes precedence over the selected entrance. The transition setting applies only to
 the shared stage slide entrance. Result bars, sound cues, and participant effects have their own
-behavior. Older stage clients receive their original snapshot shape. Current stage clients recover
-the original choice from the immutable publication if an older server rewrites the session snapshot.
-An authoring release from before this change can discard the saved choice if used to edit a
-Presentation after rollback.
+behavior. Older stages use Rise when a deck selects Slide in. Current servers recover the original
+choice from the immutable publication if an older server rewrites the session snapshot. Older APIs
+reject the current editor's Slide in saves and publish requests. The editor keeps the draft and its
+save request available for retry.
 
 ## Chart choices for single-choice Round results
 
@@ -157,6 +158,8 @@ as their own control.
 
 ## Team recognition at the finale
 
+Merged in [PR #358](https://github.com/riojung/pollingpops/pull/358).
+
 At the end of a live Round or Presentation, choose **Recognize a team** on the dedicated Round
 projector or shared Presentation stage. Enter the team's name, choose what it did well, then select
 **Show recognition**. The card stays visible until you close it or recognize another team. The
@@ -181,11 +184,11 @@ work and the Wooclap preflight.
 
 ## Follow-up increments
 
-| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                                                                                                          |
-| ----- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged.                                                                                                                                                                                                                                                                 |
-| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                                                                                             |
-| 3     | Expand playful moments              | Optional lobby audio is merged. Finale team recognition on the shared display is implemented on the feature branch. Rehearse both in education and team-building rooms. Additional transitions are pending. Public standings and device audio require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
+| Order | Increment                           | Acceptance                                                                                                                                                                                                                                                                               |
+| ----- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Author and rehearse display style   | Round and Presentation rehearsals and deck-wide Presentation stage transition authoring are merged. The Slide in choice is implemented on the feature branch.                                                                                                                            |
+| 2     | Add response-specific chart choices | Single-choice Round and Presentation stage chart choices are merged. Multiple-selection and ranking retain their existing chart scales.                                                                                                                                                  |
+| 3     | Expand playful moments              | Optional lobby audio and team recognition are merged. Rehearse them and the new transition in education and team-building rooms. Public standings and device audio require explicit visibility and audio controls. Keep learning feedback and scoring independent of decorative effects. |
 
 The recovery reveal is the clearest opportunity to differentiate. The facilitator can use the
 visual moment to discuss a misconception, run a targeted recheck, and see the paired evidence

@@ -18,6 +18,7 @@ import {
 import {
   InsertRecoveryPackIntoPresentationSchema,
   ApplyPresentationRecoveryPackUpdateSchema,
+  authoredPresentationSlideTransition,
   PresentationRecoveryPackUpdatePreviewSchema,
   PresentationDraftSchema,
   PRESENTATION_SCENE_MAX_NODES,
@@ -83,7 +84,12 @@ import {
 import { reconcilePresentationSpatialBlocks } from "../../lib/presentation-spatial-authoring";
 import { PresentationSpatialDelivery } from "../presentation-live/presentation-spatial-delivery";
 import { PresentationSpatialEditor } from "./presentation-spatial-editor";
-import { RetainedPresentationSave } from "../../lib/presentation-draft-save";
+import {
+  RetainedPresentationSave,
+  createPresentationDraftMutation,
+  presentationDraftVersionUnavailable,
+  putPresentationDraft,
+} from "../../lib/presentation-draft-save";
 import { PresentationShareButton } from "../presentation-sharing/share-dialog";
 import { PresentationAssignmentButton } from "../presentation-assignments/assignment-dialog";
 import { PresentationPracticeButton } from "../presentation-practice/practice-dialog";
@@ -342,7 +348,7 @@ function PresentationPreview({
   const entrance = useRef<Animation | undefined>(undefined);
   const reducedMotion = useExperienceMotionReduced();
   const block = publication.blocks[index];
-  const transition = publication.slideTransition ?? "rise";
+  const transition = authoredPresentationSlideTransition(publication) ?? "rise";
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -1342,15 +1348,14 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
           },
           send: (pending) =>
             retryWithBackoff(() =>
-              apiFetch<{ presentation: PresentationRecord }>(
-                `/v1/presentations/${presentationId}/draft`,
-                { method: "PUT", body: JSON.stringify(pending) },
-              ),
+              putPresentationDraft<{ presentation: PresentationRecord }>(presentationId, pending),
             ),
           definitiveFailure: (error) =>
             error instanceof ApiClientError &&
             error.status >= 400 &&
             error.status < 500 &&
+            // A previous attempt may have committed on a current server. Recover that receipt.
+            error.code !== presentationDraftVersionUnavailable &&
             ![408, 425, 429].includes(error.status),
           accepted: (response, pending) => {
             const acceptedJson = JSON.stringify(response.presentation.draft);
@@ -1990,17 +1995,13 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
         method: "POST",
         body: JSON.stringify({ title, description: source.description ?? "" }),
       });
-      await apiFetch<{ presentation: PresentationRecord }>(
-        `/v1/presentations/${created.presentation.id}/draft`,
-        {
-          method: "PUT",
-          body: JSON.stringify({
-            draft: { ...source, title },
-            expectedRevision: created.presentation.draftRevision,
-            mutationId: clientUuid(),
-            schemaVersion: 2,
-          }),
-        },
+      await putPresentationDraft(
+        created.presentation.id,
+        createPresentationDraftMutation(
+          { ...source, title },
+          created.presentation.draftRevision,
+          clientUuid(),
+        ),
       );
       if (!retainedSave.current.pending && JSON.stringify(source) === latestDraftJson.current) {
         await clearBuilderRecovery(recoveryKey);
@@ -2875,7 +2876,11 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
         `/v1/presentations/${presentationId}/publish`,
         {
           method: "POST",
-          body: JSON.stringify({ expectedDraftRevision: revisionRef.current }),
+          body: JSON.stringify(
+            draft.slideTransitionEffect
+              ? { schemaVersion: 3, expectedRevision: revisionRef.current }
+              : { expectedDraftRevision: revisionRef.current },
+          ),
         },
       );
       if (!alive.current || !publicationAuthorization.current || !assistancePermission.current)
@@ -2884,6 +2889,17 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
       setSaveState("saved");
       return true;
     } catch (caught) {
+      if (
+        draft.slideTransitionEffect &&
+        caught instanceof ApiClientError &&
+        caught.status === 400 &&
+        caught.code === "VALIDATION_ERROR" &&
+        caught.message ===
+          "Expected draft revision: Invalid input: expected number, received undefined"
+      ) {
+        setError("This server cannot publish Slide in yet. Retry when the server is updated.");
+        return false;
+      }
       if (
         caught instanceof ApiClientError &&
         (caught.code === "STALE_DRAFT" || caught.status === 409 || caught.status === 412)
@@ -3463,8 +3479,20 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
           </div>
           <div className={styles.designLibraryTransition}>
             <PresentationTransitionControl
-              value={draft.slideTransition ?? "rise"}
-              onChange={(slideTransition) => commit((current) => ({ ...current, slideTransition }))}
+              value={authoredPresentationSlideTransition(draft) ?? "rise"}
+              onChange={(transition) =>
+                commit((current) => {
+                  const next = { ...current };
+                  if (transition === "slide") {
+                    delete next.slideTransition;
+                    next.slideTransitionEffect = transition;
+                  } else {
+                    delete next.slideTransitionEffect;
+                    next.slideTransition = transition;
+                  }
+                  return next;
+                })
+              }
               disabled={!canEdit || builderMutationBlocked || preparingImport}
             />
           </div>

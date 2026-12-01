@@ -36,6 +36,8 @@ export function BuilderCommandBar({
   onRedo,
   onPreview,
   onPublish,
+  onRehearse,
+  rehearsalDisabled = false,
   onToggleQuestionMap,
   onToggleInspector,
 }: {
@@ -62,6 +64,8 @@ export function BuilderCommandBar({
   onRedo: () => void;
   onPreview: () => void;
   onPublish: () => void;
+  onRehearse?: () => void;
+  rehearsalDisabled?: boolean;
   onToggleQuestionMap: () => void;
   onToggleInspector: () => void;
 }) {
@@ -211,6 +215,16 @@ export function BuilderCommandBar({
         >
           {t("delivery.common.preview")}
         </button>
+        {onRehearse ? (
+          <button
+            className={styles.previewButton}
+            disabled={disabled || rehearsalDisabled}
+            onClick={onRehearse}
+            type="button"
+          >
+            {t("reportRound.rehearsal.eyebrow")}
+          </button>
+        ) : null}
         <button
           className={hostHref ? styles.previewButton : styles.publishButton}
           disabled={mutationDisabled || publishDisabled}

@@ -43,6 +43,11 @@ import { roundLiveCueFor } from "../../../lib/round-live-cues";
 import { presenterResponseDistribution } from "./presenter-effects";
 
 type Ack<T> = { data?: T; error?: { message: string } };
+type FinalStandingsDisplay = "automatic" | "held" | "revealed";
+
+function focusRevealedStandings(heading: HTMLHeadingElement | null) {
+  heading?.focus();
+}
 
 export default function PresenterPage() {
   const { sessionId, policyKey } = useParams<{ sessionId: string; policyKey?: string }>();
@@ -52,6 +57,11 @@ export default function PresenterPage() {
   const socket = useMemo(createRealtimeClient, []);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const snapshotRef = useRef<SessionSnapshot | null>(null);
+  const [finalStandingsDisplay, setFinalStandingsDisplay] = useState<{
+    sessionId: string;
+    mode: FinalStandingsDisplay;
+  } | null>(null);
+  const finalStandingsKey = `openround:presenter-hold-final-standings:${sessionId}`;
   const closePresenterRef = useRef<HTMLButtonElement>(null);
   const [distributionReveal, setDistributionReveal] = useState<string | null>(null);
   const [responseChart, setResponseChart] = useState<ResultChartView>("bars");
@@ -83,6 +93,13 @@ export default function PresenterPage() {
 
   useEffect(() => {
     setEmbedded(window.self !== window.top);
+    let holdFinalStandings = false;
+    try {
+      holdFinalStandings = sessionStorage.getItem(finalStandingsKey) === "held";
+    } catch {
+      // The hold still works in this tab for the current page when storage is restricted.
+    }
+    setFinalStandingsDisplay({ sessionId, mode: holdFinalStandings ? "held" : "automatic" });
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const fragmentCredential = fragment.get("credential");
     if (fragmentCredential) {
@@ -119,6 +136,7 @@ export default function PresenterPage() {
             }
             synchronized = true;
             setPresenterSynchronized(true);
+            setError("");
           } else if (response.error) {
             setPresenterSynchronized(false);
             setTextReadEpoch((current) => current + 1);
@@ -211,10 +229,36 @@ export default function PresenterPage() {
       socket.removeAllListeners();
       socket.disconnect();
     };
-  }, [sessionId, socket]);
+  }, [finalStandingsKey, sessionId, socket]);
 
+  function updateFinalStandingsDisplay(mode: FinalStandingsDisplay) {
+    setFinalStandingsDisplay({ sessionId, mode });
+    try {
+      if (mode === "held") sessionStorage.setItem(finalStandingsKey, mode);
+      else sessionStorage.removeItem(finalStandingsKey);
+    } catch {
+      // Keep the in-page choice when storage is restricted.
+    }
+  }
+
+  const dedicatedPresenter = !embedded && !policyKey && snapshot?.sessionId === sessionId;
+  const dedicatedPresenterReady = dedicatedPresenter && !error && presenterSynchronized;
+  const standings = snapshot?.competitionStandings;
+  const mode = finalStandingsDisplay?.sessionId === sessionId ? finalStandingsDisplay.mode : null;
+  const finalStandingsHeld =
+    dedicatedPresenter &&
+    snapshot.phase === "finished" &&
+    standings?.status === "final" &&
+    standings.completedScoredQuestions > 0 &&
+    standings.entries.length > 1 &&
+    (standings.entries[0]?.score ?? 0) > 0 &&
+    (mode === "held" || mode === null);
+  // A recoverable transport loss keeps the client active. A server disconnect ends access.
+  const canRevealFinalStandings = finalStandingsHeld && mode === "held" && !error && socket.active;
   const showCompetitionDashboard = Boolean(
-    snapshot?.competitionStandings &&
+    snapshot &&
+    standings &&
+    !finalStandingsHeld &&
     snapshot.phase !== "lobby" &&
     (snapshot.phase === "finished" ||
       (snapshot.phase !== "intervention" && snapshot.roundKind === "main")),
@@ -225,8 +269,6 @@ export default function PresenterPage() {
     (snapshot?.phase === "leaderboard" || snapshot?.phase === "finished"),
   );
   const distribution = presenterResponseDistribution(snapshot);
-  const dedicatedPresenterReady =
-    !embedded && !policyKey && !error && presenterSynchronized && snapshot?.sessionId === sessionId;
   const roomAudio = useRoomAudio(dedicatedPresenterReady && snapshot.phase === "lobby");
 
   return (
@@ -251,6 +293,18 @@ export default function PresenterPage() {
             />
           ) : null}
           <ExperiencePreferences
+            finalStandings={
+              dedicatedPresenterReady &&
+              snapshot.phase !== "finished" &&
+              snapshot.settings.resultVisibility === "leaderboard" &&
+              standings &&
+              standings.status !== "unscored"
+                ? {
+                    held: mode === "held",
+                    setHeld: (held) => updateFinalStandingsDisplay(held ? "held" : "automatic"),
+                  }
+                : undefined
+            }
             roomAudio={roomAudio}
             soundCues={Boolean(
               snapshot?.experienceTheme.soundEnabled &&
@@ -497,14 +551,39 @@ export default function PresenterPage() {
             ) : null}
           </section>
         ) : null}
-        {snapshot?.competitionStandings && showCompetitionDashboard ? (
+        {snapshot && standings && showCompetitionDashboard ? (
           <CompetitionDashboard
             variant="presenter"
-            standings={snapshot.competitionStandings}
+            standings={standings}
             finished={snapshot.phase === "finished"}
             compact={snapshot.phase !== "finished" && snapshot.phase !== "leaderboard"}
             headingLevel={resultsStage ? 1 : 2}
+            headingRef={
+              dedicatedPresenter && snapshot.phase === "finished" && mode === "revealed"
+                ? focusRevealedStandings
+                : undefined
+            }
           />
+        ) : null}
+        {finalStandingsHeld ? (
+          <section className="live-card" style={{ textAlign: "center" }}>
+            <h1>{t("live.presenter.roundComplete")}</h1>
+            <p className="lead">
+              {t(
+                canRevealFinalStandings
+                  ? "live.experience.finalStandingsHeld"
+                  : "live.presenter.syncing",
+              )}
+            </p>
+            <button
+              className="button"
+              disabled={!canRevealFinalStandings}
+              onClick={() => updateFinalStandingsDisplay("revealed")}
+              type="button"
+            >
+              {t("live.experience.revealFinalStandings")}
+            </button>
+          </section>
         ) : null}
         {snapshot?.phase === "finished" &&
         snapshot.question?.type === "word_cloud" &&

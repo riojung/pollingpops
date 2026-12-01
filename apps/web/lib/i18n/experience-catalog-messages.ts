@@ -75,6 +75,10 @@ export const experienceCatalogEnglishMessages = {
   "live.experience.stopRoomAudio": "Stop room audio",
   "live.experience.roomAudioHelp": "Plays on this display while people join.",
   "live.experience.roomAudioUnavailable": "Room audio is unavailable on this device.",
+  "live.experience.holdFinalStandings": "Hold final standings",
+  "live.experience.holdFinalStandingsHelp": "Reveal them when you’re ready on this display.",
+  "live.experience.finalStandingsHeld": "Final standings are ready to reveal.",
+  "live.experience.revealFinalStandings": "Reveal final standings",
   "live.experience.teamRecognition.open": "Recognize a team",
   "live.experience.teamRecognition.title": "Team recognition",
   "live.experience.teamRecognition.help": "Use a team name. Recognition appears on this display.",
@@ -178,6 +182,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
       "La musique joue sur cet écran pendant que les participants rejoignent la séance.",
     "live.experience.roomAudioUnavailable":
       "La musique d’attente est indisponible sur cet appareil.",
+    "live.experience.holdFinalStandings": "Retarder l’affichage du classement final",
+    "live.experience.holdFinalStandingsHelp": "Affichez-le sur cet écran quand vous le souhaitez.",
+    "live.experience.finalStandingsHeld": "Le classement final est prêt à être affiché.",
+    "live.experience.revealFinalStandings": "Afficher le classement final",
     "live.experience.teamRecognition.open": "Mettre une équipe à l’honneur",
     "live.experience.teamRecognition.title": "Une équipe à l’honneur",
     "live.experience.teamRecognition.help":
@@ -279,6 +287,11 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
       "Die Musik läuft auf diesem Bildschirm, während Personen beitreten.",
     "live.experience.roomAudioUnavailable":
       "Auf diesem Gerät kann keine Wartemusik abgespielt werden.",
+    "live.experience.holdFinalStandings": "Endrangliste vorerst ausblenden",
+    "live.experience.holdFinalStandingsHelp":
+      "Zeigen Sie sie auf diesem Bildschirm an, sobald Sie bereit sind.",
+    "live.experience.finalStandingsHeld": "Die Endrangliste kann jetzt angezeigt werden.",
+    "live.experience.revealFinalStandings": "Endrangliste anzeigen",
     "live.experience.teamRecognition.open": "Ein Team würdigen",
     "live.experience.teamRecognition.title": "Teamwürdigung",
     "live.experience.teamRecognition.help":
@@ -380,6 +393,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
       "Se reproduce en esta pantalla mientras se unen los participantes.",
     "live.experience.roomAudioUnavailable":
       "La música de espera no está disponible en este dispositivo.",
+    "live.experience.holdFinalStandings": "Ocultar temporalmente la clasificación final",
+    "live.experience.holdFinalStandingsHelp": "Muéstrala en esta pantalla cuando quieras.",
+    "live.experience.finalStandingsHeld": "La clasificación final ya se puede mostrar.",
+    "live.experience.revealFinalStandings": "Mostrar la clasificación final",
     "live.experience.teamRecognition.open": "Reconocer a un equipo",
     "live.experience.teamRecognition.title": "Reconocimiento al equipo",
     "live.experience.teamRecognition.help":
@@ -480,6 +497,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
       "La musica viene riprodotta su questo schermo mentre i partecipanti si uniscono.",
     "live.experience.roomAudioUnavailable":
       "La musica di attesa non è disponibile su questo dispositivo.",
+    "live.experience.holdFinalStandings": "Rimanda la visualizzazione della classifica finale",
+    "live.experience.holdFinalStandingsHelp": "Mostrala su questo schermo quando vuoi.",
+    "live.experience.finalStandingsHeld": "La classifica finale è pronta per essere mostrata.",
+    "live.experience.revealFinalStandings": "Mostra la classifica finale",
     "live.experience.teamRecognition.open": "Premia un gruppo",
     "live.experience.teamRecognition.title": "Riconoscimento al gruppo",
     "live.experience.teamRecognition.help":
@@ -579,6 +600,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.roomAudioHelp": "A música toca neste ecrã enquanto os participantes entram.",
     "live.experience.roomAudioUnavailable":
       "A música de espera não está disponível neste dispositivo.",
+    "live.experience.holdFinalStandings": "Adiar a apresentação da classificação final",
+    "live.experience.holdFinalStandingsHelp": "Mostre-a neste ecrã quando quiser.",
+    "live.experience.finalStandingsHeld": "Já pode apresentar a classificação final.",
+    "live.experience.revealFinalStandings": "Mostrar a classificação final",
     "live.experience.teamRecognition.open": "Reconhecer uma equipa",
     "live.experience.teamRecognition.title": "Reconhecimento à equipa",
     "live.experience.teamRecognition.help":
@@ -668,6 +693,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stopRoomAudio": "待機中の音楽を停止",
     "live.experience.roomAudioHelp": "参加者が集まる間、この画面で音楽を再生します。",
     "live.experience.roomAudioUnavailable": "この端末では待機中の音楽を再生できません。",
+    "live.experience.holdFinalStandings": "最終順位の表示を保留する",
+    "live.experience.holdFinalStandingsHelp": "準備ができたら、この画面で最終順位を表示できます。",
+    "live.experience.finalStandingsHeld": "最終順位を表示できます。",
+    "live.experience.revealFinalStandings": "最終順位を表示",
     "live.experience.teamRecognition.open": "チームを称える",
     "live.experience.teamRecognition.title": "チーム表彰",
     "live.experience.teamRecognition.help":
@@ -764,6 +793,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stopRoomAudio": "대기 음악 정지",
     "live.experience.roomAudioHelp": "참가자가 입장하는 동안 이 화면에서 음악이 재생됩니다.",
     "live.experience.roomAudioUnavailable": "이 기기에서는 대기 음악을 재생할 수 없습니다.",
+    "live.experience.holdFinalStandings": "최종 순위 공개 보류",
+    "live.experience.holdFinalStandingsHelp": "준비가 되면 이 화면에서 최종 순위를 공개하세요.",
+    "live.experience.finalStandingsHeld": "최종 순위를 공개할 수 있습니다.",
+    "live.experience.revealFinalStandings": "최종 순위 공개",
     "live.experience.teamRecognition.open": "팀 칭찬하기",
     "live.experience.teamRecognition.title": "팀 칭찬",
     "live.experience.teamRecognition.help": "팀 이름을 입력하세요. 칭찬은 이 화면에 표시됩니다.",
@@ -849,6 +882,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stopRoomAudio": "停止等候音乐",
     "live.experience.roomAudioHelp": "参与者加入期间，音乐会在此屏幕上播放。",
     "live.experience.roomAudioUnavailable": "此设备无法播放等候音乐。",
+    "live.experience.holdFinalStandings": "暂不显示最终排名",
+    "live.experience.holdFinalStandingsHelp": "准备好后，即可在此屏幕上公布排名。",
+    "live.experience.finalStandingsHeld": "最终排名已就绪，可以公布。",
+    "live.experience.revealFinalStandings": "公布最终排名",
     "live.experience.teamRecognition.open": "表扬团队",
     "live.experience.teamRecognition.title": "团队表扬",
     "live.experience.teamRecognition.help": "请输入团队名称。表扬内容会在当前屏幕上显示。",
@@ -932,6 +969,10 @@ const translations: Record<SupportedLocale, ExperienceCatalogMessages> = {
     "live.experience.stopRoomAudio": "停止等候音樂",
     "live.experience.roomAudioHelp": "參與者加入期間，音樂會在此螢幕上播放。",
     "live.experience.roomAudioUnavailable": "此裝置無法播放等候音樂。",
+    "live.experience.holdFinalStandings": "暫不顯示最終排名",
+    "live.experience.holdFinalStandingsHelp": "準備好後，即可在此螢幕上公布排名。",
+    "live.experience.finalStandingsHeld": "最終排名已就緒，可以公布。",
+    "live.experience.revealFinalStandings": "公布最終排名",
     "live.experience.teamRecognition.open": "表揚團隊",
     "live.experience.teamRecognition.title": "團隊表揚",
     "live.experience.teamRecognition.help": "請輸入團隊名稱。表揚內容會在目前的螢幕上顯示。",

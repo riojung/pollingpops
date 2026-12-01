@@ -69,4 +69,18 @@ describe("Round experience catalog translations", () => {
       copy["live.experience.stageTransitionPreview"].replace("{transition}", transition),
     );
   });
+
+  it.each(supportedLocales)("loads final standings copy on the Presenter in %s", async (locale) => {
+    const copy = experienceCatalogMessages(locale);
+    const messages = await loadMessages(locale, localeDomainsForPath("/present/example"));
+    for (const key of [
+      "live.experience.holdFinalStandings",
+      "live.experience.holdFinalStandingsHelp",
+      "live.experience.finalStandingsHeld",
+      "live.experience.revealFinalStandings",
+    ] as const) {
+      expect(translate(messages, key)).toBe(copy[key]);
+      if (locale !== "en-CA") expect(copy[key]).not.toBe(experienceCatalogEnglishMessages[key]);
+    }
+  });
 });

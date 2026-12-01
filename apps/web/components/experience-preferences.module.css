@@ -149,12 +149,18 @@
   background: var(--round-hover, var(--experience-surface-strong, var(--ui-surface-hover)));
 }
 
-.roomAudio p {
+.roomAudio p,
+.preferenceHelp {
   font-size: 0.8125rem;
   line-height: 1.4;
   margin: 0;
   max-inline-size: 27ch;
   overflow-wrap: anywhere;
+}
+
+.preferenceHelp {
+  margin-block-end: 8px;
+  margin-inline: 38px 8px;
 }
 
 @media (max-width: 560px) {

@@ -280,7 +280,7 @@ const messages = {
   "pages.help.duration": "期間 {duration}",
   "pages.help.enabledBuilder": "有効化されたラウンドビルダーを使用する",
   "pages.help.guides.currentDescription":
-    "Polling Pops は、このワークスペースで有効になっている機能のガイダンスのみを示します。",
+    "利用可否のラベルは、各ガイドで扱う主な機能についてのものです。追加の要件は手順をご確認ください。",
   "pages.help.guides.currentTitle": "現在のワークスペースに関するガイダンス",
   "pages.help.guides.description":
     "クイックスタートに沿って試し、全体の流れを学びましょう。英語の音声、字幕、文字起こしを用意しています。",

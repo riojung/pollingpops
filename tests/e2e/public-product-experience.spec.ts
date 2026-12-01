@@ -110,6 +110,39 @@ test("feature, use-case and guide routes are readable without an account", async
   }
 });
 
+test("updated product guidance is reachable with the keyboard", async ({ page }) => {
+  await signedOutPublicVisit(page);
+  for (const { product, question, answer } of [
+    {
+      product: "quizzes",
+      question: "How do I show standings on demand?",
+      answer: /Advancing hides the audience standings/,
+    },
+    {
+      product: "word-clouds",
+      question: "Do responses appear immediately?",
+      answer: /at least five approved respondents/,
+    },
+    {
+      product: "presentations",
+      question: "Can I export to PowerPoint?",
+      answer: /Offline interactive HTML works in a browser/,
+    },
+  ]) {
+    const response = await page.goto(`/product/${product}`);
+    expect(response?.ok()).toBe(true);
+    const summary = page.locator("main summary").filter({ hasText: question });
+    await summary.focus();
+    await expect(summary).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(summary.locator("..", { hasText: answer })).toHaveAttribute("open", "");
+    await expect(summary.locator("..").getByText(answer)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  }
+});
+
 test("public example filters preserve an honest template destination through sign-in", async ({
   page,
 }) => {

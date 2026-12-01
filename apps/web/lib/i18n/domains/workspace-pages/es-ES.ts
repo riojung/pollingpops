@@ -281,7 +281,7 @@ const messages = {
   "pages.help.duration": "Duración {duration}",
   "pages.help.enabledBuilder": "Utilice el generador de rondas habilitado",
   "pages.help.guides.currentDescription":
-    "Polling Pops muestra solo orientación para las capacidades que están habilitadas en este espacio de trabajo.",
+    "Cada etiqueta de disponibilidad se refiere a la función principal de la guía. Consulta los pasos para conocer los requisitos adicionales.",
   "pages.help.guides.currentTitle": "Orientación para su espacio de trabajo actual",
   "pages.help.guides.description":
     "Siga el inicio rápido y explore el flujo completo. Incluye narración, subtítulos y transcripciones en inglés.",

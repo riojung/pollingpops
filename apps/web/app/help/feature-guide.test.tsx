@@ -75,6 +75,84 @@ describe("feature guide reading page", () => {
     expect(markup).toContain("Watch related chapter");
   });
 
+  it("explains the two Round standings timing options and their audience rules", () => {
+    const markup = renderToStaticMarkup(
+      <FeatureGuideContent guide={findHelpGuide("timing-and-scoring")!} />,
+    );
+    expect(markup).toContain("For a scored Round with Leaderboard results");
+    expect(markup).toContain("Automatic shows updated scores and ranks");
+    expect(markup).toContain("On demand keeps scores and ranks hidden");
+    expect(markup).toContain("Show standings after revealing a main checkpoint");
+    expect(markup).toContain("Standings hide again when you advance");
+    expect(markup).toContain(
+      "participants see eligible final standings at the finish in either mode",
+    );
+    expect(markup).toContain("Display &amp; sound on the dedicated Presenter tab");
+    expect(markup).toContain("select Hold final standings");
+    expect(markup).toContain(
+      "the tab shows Round complete until you select Reveal final standings",
+    );
+    expect(markup).toContain(
+      "This setting affects only that tab and works with either Intermediate standings mode",
+    );
+  });
+
+  it("describes default live Round clouds, opt-in moderation and the report threshold", () => {
+    const markup = renderToStaticMarkup(
+      <FeatureGuideContent guide={findHelpGuide("question-types")!} />,
+    );
+    expect(markup).toContain("Build cloud live is selected by default");
+    expect(markup).toContain("The audience sees phrases as soon as they are saved");
+    expect(markup).toContain("Review before showing at Round launch");
+    expect(markup).toContain(
+      "require reveal and at least five approved respondents to show results in reports",
+    );
+    expect(markup).toContain(
+      "Live Presentations also support single- and multiple-selection polls",
+    );
+    expect(markup).toContain(
+      "Ranking is unscored in both live Rounds and eligible live Presentations",
+    );
+  });
+
+  it("keeps Presentation authoring and offline export distinct from the live rollout", () => {
+    fixtures.productFeatures.presentationRealtime = false;
+    const markup = renderToStaticMarkup(
+      <FeatureGuideContent guide={findHelpGuide("presentations")!} />,
+    );
+    expect(markup).toContain('href="/create/presentation"');
+    expect(markup).toContain("Hosting a new session also requires Live Presentations");
+    expect(markup).toContain(
+      "Live Presentations and additional Round question formats are enabled independently",
+    );
+    expect(markup).toContain("Maximum selections to one for single selection or a higher limit");
+    expect(markup).toContain("Choices to rank for a full order or a shorter list of priorities");
+    expect(markup).toContain("Both formats are unscored");
+    expect(markup).toContain("Presentation Open text and Word cloud collect one unscored response");
+    expect(markup).toContain(
+      "Reveal and close question to show results once there are at least five approved respondents",
+    );
+    expect(markup).toContain("More options → Export, choose Offline interactive HTML");
+    expect(markup).toContain("navigate pages and open detail panels without internet access");
+    expect(markup).toContain("Questions are for reading only");
+  });
+
+  it("keeps the offline copy instructions readable without a restricted Presentation action", () => {
+    const guide = findHelpGuide("presentations")!;
+    fixtures.productFeatures.presentations = false;
+    const unavailableMarkup = renderToStaticMarkup(<FeatureGuideContent guide={guide} />);
+    expect(unavailableMarkup).toContain("not enabled in this workspace");
+    expect(unavailableMarkup).toContain("Offline interactive HTML");
+    expect(unavailableMarkup).not.toContain('href="/create/presentation"');
+
+    fixtures.productFeatures.presentations = true;
+    fixtures.canEdit = false;
+    const viewerMarkup = renderToStaticMarkup(<FeatureGuideContent guide={guide} />);
+    expect(viewerMarkup).toContain("Your workspace role is read-only");
+    expect(viewerMarkup).toContain("Owners and editors can export the published version");
+    expect(viewerMarkup).not.toContain('href="/create/presentation"');
+  });
+
   it("uses the dashboard for classic report guidance", () => {
     fixtures.productFeatures.uxBeta = false;
     fixtures.productFeatures.workspaceShell = false;

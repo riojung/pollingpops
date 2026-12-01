@@ -257,7 +257,8 @@ const messages = {
   "pages.help.classicWorkflow": "使用经典的 Round 工作流程",
   "pages.help.duration": "持续时间 {duration}",
   "pages.help.enabledBuilder": "使用启用的回合生成器",
-  "pages.help.guides.currentDescription": "Polling Pops 仅显示此工作区中启用的功能的指南。",
+  "pages.help.guides.currentDescription":
+    "可用性标签适用于对应指南的主要功能。其他要求请参阅具体步骤。",
   "pages.help.guides.currentTitle": "当前工作空间的指南",
   "pages.help.guides.description": "跟随快速入门，再探索完整流程。提供英语配音、字幕和文字稿。",
   "pages.help.guides.title": "观看，然后自己尝试一下",

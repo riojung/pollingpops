@@ -19,6 +19,8 @@ the new logo assets, palette, Candy Pop preset, and the technical names kept for
 | Position and resize Presentation text, or use layout guides          | [Slide arrangement guide](user-guide.md#arrange-text-on-a-presentation-slide)                |
 | Permanently remove archived work or retained session history         | [Deletion guide](user-guide.md#delete-archived-content-and-session-history)                  |
 | Understand product behavior and interaction choices                  | [Product and experience design](design.md)                                                   |
+| Review current capabilities, offers, and December market evidence    | [December product and market audit](product-market-audit-2026-12.md)                         |
+| Select the next product increment and use issue-ready criteria       | [December implementation plan and backlog](product-market-delivery-plan-2026-12.md)          |
 | Compare current Wayground and Mentimeter workflows and offers        | [November workspace experience benchmark](workspace-experience-benchmark-2026-11.md)         |
 | Plan small workspace polish and compatible feature increments        | [Workspace experience delivery backlog](workspace-experience-backlog-2026-11.md)             |
 | Check Team meetings content, provenance and pending language review  | [Team meetings editorial record](evidence/team-meetings-editorial-review-2026-11.md)         |

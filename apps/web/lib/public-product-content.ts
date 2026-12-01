@@ -175,9 +175,9 @@ export const publicProductPages = [
           "Move between questions in the navigator, preview your content, and choose supported visual themes before you host. Published content keeps the version used by the session.",
       },
       {
-        title: "A reveal worth watching",
+        title: "Choose when the room sees standings",
         description:
-          "Competitive Round standings update when a scored main question is revealed. Race, table, and final podium treatments make the released results easy to follow.",
+          "For a leaderboard Round, Automatic updates standings as you reveal scored main questions. Choose On demand at launch to show intermediate standings on the projector and participant devices only when you select Show standings.",
       },
       {
         title: "Celebrate movement as well as place",
@@ -212,9 +212,9 @@ export const publicProductPages = [
           "No. Opinion-only Rounds do not declare winners, and private result settings are supported. Choose a competitive experience when scoring serves the session.",
       },
       {
-        question: "When does the race move?",
+        question: "How do I show standings on demand?",
         answer:
-          "For competitive Rounds using the released-score ledger, public standings update at scored main-question reveal. Accepting an answer does not immediately publish its score, and ending early does not reveal the active question.",
+          "In On demand mode, reveal the main question first, then select Show standings. Advancing hides the audience standings until you choose to show them again. Final standings still include all released scores, even if you skip an intermediate display.",
       },
       {
         question: "Can I follow up after the live quiz?",
@@ -251,7 +251,7 @@ export const publicProductPages = [
       {
         title: "Choose how words appear",
         description:
-          "At launch, choose live display for an immediate cloud or review-first display when you want to approve responses before reveal.",
+          "Build cloud live is selected by default when launching a new Round with a word cloud. Choose Review before showing to approve responses before they can appear.",
       },
       {
         title: "Explore the language",
@@ -306,7 +306,7 @@ export const publicProductPages = [
       {
         question: "Do responses appear immediately?",
         answer:
-          "In live display mode, saved phrases appear automatically, starting with the first response, and the facilitator can remove them. In review-first mode, responses wait for approval and reveal; public results require five approved respondents. Historical report privacy rules remain separate.",
+          "In a Round using Build cloud live, saved phrases appear automatically from the first response, and the facilitator can remove them. Review before showing and Presentation word clouds require facilitator approval, reveal, and at least five approved respondents. Historical reports follow their own disclosure rules.",
       },
       {
         question: "Is a word cloud the same as a survey result?",
@@ -315,7 +315,7 @@ export const publicProductPages = [
       },
     ],
     availability:
-      "Word clouds require the extended live-response capability. Live and review-first display apply different public visibility rules; avoid asking for private information.",
+      "Round clouds require extended live responses. Presentation clouds require live text activities. Explain what the audience will see and ask people to avoid private information.",
     demoKind: "word-cloud",
     examplesHref: "/examples?type=round",
     relatedSlugs: ["live-polls", "idea-boards", "reports"],
@@ -442,7 +442,7 @@ export const publicProductPages = [
       {
         title: "Present and follow through",
         description:
-          "Publish and launch a live session where enabled. Use host and audience views during delivery, then inspect the retained session's available insights or create a static export.",
+          "Publish and launch a live session where enabled. Use host and audience views during delivery, then review the session insights. You can also download an eligible published deck for offline use.",
       },
     ],
     detailTitle: "A presentation workspace with more than a colour switch.",
@@ -460,7 +460,7 @@ export const publicProductPages = [
       {
         title: "Keep participation in the story",
         description:
-          "Use the supported question and activity blocks, then host with the live and participant companion capabilities enabled for your workspace. Q&A and activity controls follow the session's own permissions.",
+          "In eligible live Presentations, ask for one or multiple choices in an opinion poll, or let participants rank a full list or a fixed number of options. These activities are unscored. Q&A and activity controls follow the session's permissions.",
       },
       {
         title: "Make review part of authoring",
@@ -468,9 +468,9 @@ export const publicProductPages = [
           "Source intake and supported import previews help you inspect material before applying it. Optional AI tools require an operator-configured provider and present proposals for review; ordinary editing and design collections do not require an AI request.",
       },
       {
-        title: "Take a static version with you",
+        title: "Take a published deck offline",
         description:
-          "Published presentations support whole-deck PDF, one-page PNG, and readable HTML exports. These preserve a static recipient-safe version; live controls and editable PowerPoint export are different capabilities.",
+          "With export access, download a whole-deck PDF, single-page PNG, readable HTML, or offline interactive HTML. The interactive file offers page navigation and readable controls for supported reveals, details, and hotspots without an internet connection.",
       },
     ],
     useCases: [
@@ -509,11 +509,11 @@ export const publicProductPages = [
       {
         question: "Can I export to PowerPoint?",
         answer:
-          "The current static export workflow offers PDF, PNG, and readable HTML. Editable PPTX export is not part of that workflow.",
+          "Editable PowerPoint export is unavailable. Offline interactive HTML works in a browser and includes activity previews for reading. Answer submission, scoring, and progress tracking require a supported live or assignment flow.",
       },
     ],
     availability:
-      "Presentation creation, live hosting, companion views, and optional assistance have separate workspace capabilities. Some imported or complex content keeps its original geometry during design application.",
+      "Presentation creation, live hosting, companion views, export, and optional assistance have separate access requirements. Offline interactive HTML uses a published version and requires export access.",
     demoKind: "presentation",
     examplesHref: "/examples?type=presentation",
     relatedSlugs: ["live-qa", "live-polls", "reports"],
@@ -1262,7 +1262,7 @@ export const publicSolutionPages = [
       {
         question: "Can I moderate words and questions before they appear?",
         answer:
-          "Q&A has supported moderation settings. Word clouds offer live display or review-first display; review-first requires approval, reveal, and five approved respondents before public display. Choose the appropriate mode and explain it to participants.",
+          "Q&A has supported moderation settings. Round word clouds can build live or wait for review. Round clouds set to Review before showing and Presentation clouds require approval, reveal, and at least five approved respondents. Explain the chosen mode to participants before collecting responses.",
       },
       {
         question: "How many people can join?",

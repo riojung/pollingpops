@@ -69,6 +69,12 @@ describe("written Help guides", () => {
     );
     expect(filterHelpGuides("an-impossible-search")).toEqual([]);
     expect(filterHelpGuides("   ")).toHaveLength(helpFeatureGuides.length);
+    expect(filterHelpGuides("offline interactive html").map((guide) => guide.id)).toContain(
+      "presentations",
+    );
+    expect(filterHelpGuides("automatic standings").map((guide) => guide.id)).toContain(
+      "timing-and-scoring",
+    );
   });
 
   it("keeps basic documentation readable and marks unavailable optional capabilities", () => {

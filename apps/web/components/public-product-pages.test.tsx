@@ -121,6 +121,41 @@ describe("public feature pages", () => {
     expect(markup).toContain("disabled by default");
     expect(markup).toContain("Conditional page branching is currently unavailable");
   });
+
+  it("explains both standings timing choices and how manual display ends", () => {
+    const markup = renderToStaticMarkup(
+      <ProductFeaturePage page={getPublicProductPage("quizzes")!} />,
+    );
+    expect(markup).toContain("Automatic updates standings as you reveal scored main questions");
+    expect(markup).toContain("Choose On demand at launch");
+    expect(markup).toContain("select Show standings");
+    expect(markup).toContain("Advancing hides the audience standings");
+    expect(markup).toContain("Final standings still include all released scores");
+  });
+
+  it("distinguishes the Round cloud default from reviewed Round and Presentation clouds", () => {
+    const markup = renderToStaticMarkup(
+      <ProductFeaturePage page={getPublicProductPage("word-clouds")!} />,
+    );
+    expect(markup).toContain("Build cloud live is selected by default");
+    expect(markup).toContain("saved phrases appear automatically from the first response");
+    expect(markup).toContain(
+      "Review before showing and Presentation word clouds require facilitator approval, reveal, and at least five approved respondents",
+    );
+  });
+
+  it("explains supported Presentation opinions and the limits of offline export", () => {
+    const markup = renderToStaticMarkup(
+      <ProductFeaturePage page={getPublicProductPage("presentations")!} />,
+    );
+    expect(markup).toContain("one or multiple choices in an opinion poll");
+    expect(markup).toContain("rank a full list or a fixed number of options");
+    expect(markup).toContain("offline interactive HTML");
+    expect(markup).toContain(
+      "Answer submission, scoring, and progress tracking require a supported live or assignment flow",
+    );
+    expect(markup).toContain("a published version and requires export access");
+  });
 });
 
 describe("public solution pages", () => {

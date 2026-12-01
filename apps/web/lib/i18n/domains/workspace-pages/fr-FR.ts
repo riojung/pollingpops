@@ -283,7 +283,7 @@ const messages = {
   "pages.help.duration": "Durée {duration}",
   "pages.help.enabledBuilder": "Utilisez le Round Builder activé",
   "pages.help.guides.currentDescription":
-    "Polling Pops affiche uniquement des conseils pour les fonctionnalités activées dans cet espace de travail.",
+    "Chaque indication de disponibilité concerne la fonctionnalité principale du guide. Consultez les étapes pour connaître les éventuelles conditions supplémentaires.",
   "pages.help.guides.currentTitle": "Conseils pour votre espace de travail actuel",
   "pages.help.guides.description":
     "Suivez le démarrage rapide, puis explorez le parcours complet. Narration, sous-titres et transcriptions en anglais inclus.",

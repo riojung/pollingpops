@@ -276,7 +276,7 @@ export const workspacePageEnglishMessages = {
   "pages.help.duration": "Duration {duration}",
   "pages.help.enabledBuilder": "Use the enabled Round Builder",
   "pages.help.guides.currentDescription":
-    "Polling Pops shows only guidance for capabilities that are enabled in this workspace.",
+    "Each availability label applies to the main feature in that guide. Check the steps for any additional requirements.",
   "pages.help.guides.currentTitle": "Guidance for your current workspace",
   "pages.help.guides.description":
     "Follow the quick start, then explore the full workflow. English narration, captions, and transcripts are included.",

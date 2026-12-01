@@ -28,8 +28,9 @@ live sessions without creating accounts.
 
 ## Why Polling Pops
 
-Most audience-response tools stop after showing whether an answer was right. Polling Pops is built
-around a recovery loop:
+Polling Pops connects a live knowledge check to the facilitator's next teaching decision. Use the
+Recovery Loop to spot a misunderstanding, choose an intervention, and review what changed after a
+recheck.
 
 **Ask → diagnose → intervene → recheck → review**
 
@@ -39,8 +40,8 @@ around a recovery loop:
   intervention, and open a linked recheck or revote.
 - **Reliable live state:** the server owns deadlines, scoring, revisions, and accepted answers;
   idempotency and reconnect flows protect acknowledged work.
-- **Safe publishing:** drafts support six response types, confidence, concepts, rationales, and
-  linked rechecks. Published versions are immutable.
+- **Safe publishing:** eligible Round editors support up to nine response types, with confidence,
+  concepts, rationales, and linked rechecks where supported. Published versions are immutable.
 - **Useful evidence:** asynchronous reports, CSV/JSON exports, self-paced follow-ups, and practice
   assignments preserve the distinction between paired and aggregate evidence.
 - **Self-hostable foundations:** the modular monolith runs with PostgreSQL, Valkey, private object

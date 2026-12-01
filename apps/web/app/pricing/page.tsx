@@ -16,7 +16,8 @@ export default function PricingPage() {
             Start free. Plan for growing audiences.
           </h1>
           <p className="lead">
-            Self-hosting remains free under Apache 2.0. Hosted plans cover operations and support.
+            Compare hosted plan defaults. Deployment limits can lower room capacity. Feature access
+            depends on the policy for your workspace and your role.
           </p>
         </div>
         <div className={`pricing-grid ${styles.plans}`}>
@@ -24,9 +25,9 @@ export default function PricingPage() {
             <span className="status-pill">Free · Personal</span>
             <h2 style={{ marginTop: 28 }}>$0</h2>
             <p>
-              Your own personal workspace. Hosted Free: 20 participants, five published checkpoint
-              sets, the complete Recovery Loop and Q&A, aggregate 30-day reports, and three
-              authoring jobs monthly when enabled.
+              Up to 20 participants per live room, five published items shared across Rounds and
+              Surveys, and 30 days of aggregate reports. Run the core Recovery Loop in a live Round
+              with optional Q&A. When source authoring is enabled, you can run three jobs per month.
             </p>
             <Link className="button-quiet" href="/signin?mode=signup&accountType=personal">
               Create an account
@@ -34,11 +35,12 @@ export default function PricingPage() {
           </article>
           <article className="card">
             <span className="status-pill">Pro · Personal</span>
-            <h2 style={{ marginTop: 28 }}>Pricing will be announced</h2>
+            <h2 style={{ marginTop: 28 }}>Pricing under review</h2>
             <p>
-              A paid plan for your personal workspace. Hosted Pro: 100 participants, unlimited
-              checkpoint sets, cohosting, CSV/JSON/QTI, accountless follow-up, 100 authoring jobs,
-              365-day reports, and one contrast-checked workspace theme.
+              Up to 100 participants per live room, unlimited published Rounds and Surveys, and 365
+              days of report retention. Where enabled, use cohosting, CSV, JSON and QTI
+              checkpoint-set exports, accountless follow-up, workspace branding and up to 100 source
+              authoring jobs per month.
             </p>
             <Link className="button" href="/account#plan">
               Manage personal plan
@@ -46,11 +48,11 @@ export default function PricingPage() {
           </article>
           <article className="card">
             <span className="status-pill">Team · Organization</span>
-            <h2 style={{ marginTop: 28 }}>Pricing will be announced</h2>
+            <h2 style={{ marginTop: 28 }}>Pricing under review</h2>
             <p>
-              For companies and businesses. Organization administrators manage user licenses and
-              roles. Each licensed person receives a separate organization-owned workspace, with
-              organization billing and access management. Personal workspaces stay separate.
+              Organization administrators manage creator licenses and access. Each licensed creator
+              gets a separate organization-owned workspace. Room capacity follows deployment limits,
+              and reports are retained for 365 days by default.
             </p>
             <Link className="button-quiet" href="/account/setup?type=organization">
               Set up an organization
@@ -58,8 +60,14 @@ export default function PricingPage() {
           </article>
         </div>
         <p className="notice" style={{ marginTop: 28 }}>
-          Hosted pricing will be announced after review. Personal users manage Pro from Plan and
-          usage. Organization billing administrators can review organization offers when published.
+          In Account, Plan and usage shows your effective workspace limits and any published
+          personal offers. Organization billing administrators can review published offers in
+          organization billing. Checkout through the offer catalog requires a published offer and
+          enabled checkout. Some deployments offer a direct Stripe upgrade to Pro.
+        </p>
+        <p>
+          Community is free to self-host under Apache 2.0. Your operator configures room capacity,
+          report retention and feature availability.
         </p>
       </main>
       <SiteFooter />

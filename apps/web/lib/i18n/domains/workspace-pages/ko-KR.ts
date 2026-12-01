@@ -274,7 +274,7 @@ const messages = {
   "pages.help.duration": "기간 {duration}",
   "pages.help.enabledBuilder": "활성화된 라운드 빌더 사용",
   "pages.help.guides.currentDescription":
-    "Polling Pops는 이 작업 영역에서 활성화된 기능에 대한 지침만 표시합니다.",
+    "가이드의 이용 가능 여부 표시는 해당 가이드에서 다루는 주요 기능에 적용됩니다. 추가 요건은 각 단계에서 확인하세요.",
   "pages.help.guides.currentTitle": "현재 작업공간에 대한 지침",
   "pages.help.guides.description":
     "빠른 시작을 따라 한 뒤 전체 흐름을 살펴보세요. 영어 음성, 자막, 대본이 제공됩니다.",

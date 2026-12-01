@@ -283,7 +283,7 @@ const messages = {
   "pages.help.duration": "Dauer {duration}",
   "pages.help.enabledBuilder": "Verwenden Sie den aktivierten Round Builder",
   "pages.help.guides.currentDescription":
-    "Polling Pops zeigt nur Anleitungen für Funktionen an, die in diesem Arbeitsbereich aktiviert sind.",
+    "Jeder Hinweis zur Verfügbarkeit bezieht sich auf die Hauptfunktion der jeweiligen Anleitung. Weitere Voraussetzungen finden Sie in den einzelnen Schritten.",
   "pages.help.guides.currentTitle": "Anleitung für Ihren aktuellen Arbeitsplatz",
   "pages.help.guides.description":
     "Folgen Sie dem Schnellstart und erkunden Sie den gesamten Ablauf. Mit englischer Erzählung, Untertiteln und Transkripten.",

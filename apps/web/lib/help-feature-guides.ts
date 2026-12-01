@@ -57,6 +57,7 @@ export interface HelpFeatureGuide {
   notes: readonly string[];
   troubleshooting: readonly { symptom: string; fix: string }[];
   requiredFeatures?: readonly (keyof WorkspaceProductFeatures)[];
+  featureLabel?: string;
   action: { target: ActionTarget; label: string; editorOnly?: boolean };
   video?: { guide: HelpVideoKey; chapter: string };
 }
@@ -169,15 +170,19 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
       },
       {
         title: "Allow several poll selections",
-        body: "When enabled for your workspace, live Round polls offer Maximum selections. Set a limit from one to the number of options. Participants select up to that limit, review their choices, then submit once. Saved selections survive refresh. Results use the percentage of respondents, so percentages can total more than 100%. Presentations and practice currently require single-choice polls.",
+        body: "When richer Round responses are enabled for your workspace, set Maximum selections from one to the number of options. Participants select up to that limit and submit once. Saved selections survive refresh. Results use the percentage of respondents, so percentages can total more than 100%. Live Presentations also support single- and multiple-selection polls under their own workspace policy. Round practice supports single-choice polls.",
       },
       {
         title: "Rank audience priorities",
-        body: "When enabled for your workspace, choose Ranking in a live Round and set Choices to rank. Full-list rankings start in the authored order; top-N rankings start empty. Participants add choices and use Move up/Move down buttons, then submit once. Results show weighted scores, the number who ranked each option, and average rank. Ranking is unscored and currently supported only in live Rounds.",
+        body: "When richer Round responses are enabled for your workspace, choose Ranking and set Choices to rank. Full-list rankings start in the authored order. For a shorter ranking, participants add the requested number of choices. They can use Move up and Move down, then submit once. Results show weighted totals, the number who ranked each option, and average rank. Ranking is unscored in both live Rounds and eligible live Presentations.",
+      },
+      {
+        title: "Build a Round word cloud live",
+        body: "When richer Round responses are enabled for your workspace, add a Word cloud question and publish the Round. Build cloud live is selected by default under Word Cloud responses at launch. The audience sees phrases as soon as they are saved. Matching phrases combine and grow. Open View exact counts for the full tally and use Visible responses to remove an entry from the cloud.",
       },
       {
         title: "Review text before sharing",
-        body: "When enabled for your workspace, Open text and Word cloud collect unscored feedback in live Rounds. Participants submit once, then see a saved-review status without retaining their response on screen. The facilitator reviews Pending responses, chooses Approve or permanent Remove, and can review All questions before finishing. Approved results appear only after reveal with at least five approved respondents. Word clouds include an accessible count table. Use up to ten text questions and 250 participants per Round.",
+        body: "Choose Review before showing at Round launch to moderate word clouds. Open text always uses moderation when enabled. Participants submit once and can see their saved review status. In Text response moderation, review Pending responses and select Approve response or Remove response to erase an entry permanently. Use All questions to review earlier responses before finishing. Approved results appear after reveal when at least five respondents have been approved. The launch choice is fixed for that room.",
       },
       {
         title: "Set delivery and feedback",
@@ -192,6 +197,7 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
       "A participant can tell exactly what to submit, and the scoring rules match your purpose.",
     notes: [
       "Numeric responses use decimal normalization and absolute tolerance, not approximate floating-point comparisons. Ratings and polls cannot be turned into scored diagnostics.",
+      "Open text and word clouds are unscored. A Round supports up to ten text questions and 250 participants. These questions still require reveal and at least five approved respondents to show results in reports, even when a live cloud was visible to a smaller group.",
     ],
     troubleshooting: [
       {
@@ -482,8 +488,9 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     summary: "Combine context slides with questions and a consistent participant layout.",
     audience: "Owners and editors",
     requiredFeatures: ["uxBeta", "workspaceShell", "presentations"],
+    featureLabel: "Presentation authoring",
     before: [
-      "Presentations must be enabled. Live Presentation delivery has an additional realtime rollout gate.",
+      "Presentation authoring must be enabled to create or export a deck. Hosting a new session also requires Live Presentations.",
     ],
     steps: [
       {
@@ -500,16 +507,26 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
       },
       {
         title: "Add interaction",
-        body: "Configure each question's responses, feedback, and recovery details. Content slides provide context; they do not silently change question scoring.",
+        body: "In a question block, set Question type to Poll for an opinion vote. Set Maximum selections to one for single selection or a higher limit for multiple selections, up to the number of choices. Choose Ranking and set Choices to rank for a full order or a shorter list of priorities. Both formats are unscored and their aggregates appear after Reveal and close question in a live session.",
+      },
+      {
+        title: "Moderate open text and word clouds",
+        body: "Presentation Open text and Word cloud collect one unscored response per participant and question. In the live host view, open Text response moderation and approve or remove responses. Use Reveal and close question to show results once there are at least five approved respondents.",
       },
       {
         title: "Preview and publish",
-        body: "Check facilitator, presenter, and phone layouts, then publish. Host the frozen version only when live Presentation delivery is enabled for your workspace.",
+        body: "Check facilitator, presenter, and phone layouts, then publish. Checkpoints can have their own scoring, feedback, and recovery settings. Host the frozen version when Live Presentations is enabled for your workspace. Live Presentations and additional Round question formats are enabled independently.",
+      },
+      {
+        title: "Download an offline interactive copy",
+        body: "After publishing, open More options → Export, choose Offline interactive HTML and select Download export. Open the self-contained .html file in a browser to navigate pages and open detail panels without internet access. Questions are for reading only. Submissions, scores, live results, and progress tracking are unavailable in the file.",
       },
     ],
     check: "Content and question blocks read coherently on both a shared display and a phone.",
     notes: [
-      "This is a structured presentation companion, not a full freeform slide-design application. Native PowerPoint and Google Slides add-ins are not included.",
+      "Owners and editors can export the published version when Presentations is enabled. The offline file includes public details even when a panel is closed. External links may require an internet connection.",
+      "If new live Presentation launches are paused, existing rooms remain accessible under their usual permissions and expiry rules.",
+      "Native PowerPoint and Google Slides add-ins are not included.",
     ],
     troubleshooting: [
       {
@@ -518,7 +535,7 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
       },
       {
         symptom: "You can edit but cannot host a Presentation",
-        fix: "Ask the operator whether the separate presentationRealtime gate is enabled; editing availability alone does not enable live delivery.",
+        fix: "Ask the operator whether Live Presentations is enabled for your workspace and plan. You can still publish and export an offline copy if Presentation authoring is enabled.",
       },
     ],
     action: { target: "presentation", label: "Create a Presentation", editorOnly: true },
@@ -847,7 +864,15 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
       },
       {
         title: "Set visibility and access",
-        body: "Choose private results or a leaderboard, alias policy, and late joining before creating the room. Check the participant experience in Preview and test with a second device.",
+        body: "In Review settings, use Results during the round to choose Private or Leaderboard. Private gives each participant their own results. Set your alias and late-joining policies before creating the room.",
+      },
+      {
+        title: "Choose when the audience sees standings",
+        body: "For a scored Round with Leaderboard results, set Intermediate standings before creating the room. Automatic shows updated scores and ranks after each scored main question is revealed. On demand keeps scores and ranks hidden from the shared screen and participant devices until you choose Show standings after revealing a main checkpoint. Standings hide again when you advance. The host can still see released scores, and participants see eligible final standings at the finish in either mode.",
+      },
+      {
+        title: "Hold final standings on the Presenter display",
+        body: "Before finishing a scored leaderboard Round, open Display & sound on the dedicated Presenter tab and select Hold final standings. When the final standings include multiple participants and a positive score, the tab shows Round complete until you select Reveal final standings. This setting affects only that tab and works with either Intermediate standings mode.",
       },
     ],
     check:

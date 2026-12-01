@@ -1,6 +1,10 @@
+import { supportedLocales } from "@openround/contracts";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LocaleProvider } from "../../components/locale-provider";
+import { loadMessages, localeDomainsForPath } from "../../lib/i18n/catalog";
+import { workspacePageEnglishMessages } from "../../lib/i18n/domains/workspace-pages";
 import { withEnglishLocale } from "../../test-utils/english-locale";
 
 const fixtures = vi.hoisted(() => ({
@@ -108,6 +112,7 @@ describe("Help centre video guides", () => {
     const markup = renderToStaticMarkup(withEnglishLocale(<HelpPage />));
 
     expect(markup).toContain("Use the classic Round workflow");
+    expect(markup).toContain("Each availability label applies to the main feature in that guide");
     expect(markup).toContain("Open the dashboard, name a checkpoint set");
     expect(markup).toContain('href="/dashboard"');
     expect(markup).not.toContain("polling-pops-quick-start.mp4");
@@ -126,6 +131,38 @@ describe("Help centre video guides", () => {
     expect(markup).toContain("polling-pops-quick-start.mp4");
     expect(markup).not.toContain("polling-pops-user-guide.mp4");
     expect(markup).toContain('href="/create?type=custom&amp;start=blank"');
+  });
+
+  it.each(supportedLocales)(
+    "explains guide availability labels in %s alongside readable optional guides",
+    async (locale) => {
+      fixtures.workspace.productFeatures.builderV2 = false;
+      fixtures.workspace.productFeatures.presentations = false;
+      const domains = localeDomainsForPath("/help");
+      const messages = await loadMessages(locale, domains);
+      const key = "pages.help.guides.currentDescription";
+      const description = messages[key];
+      const markup = renderToStaticMarkup(
+        <LocaleProvider initialDomains={domains} initialLocale={locale} initialMessages={messages}>
+          <HelpPage />
+        </LocaleProvider>,
+      );
+
+      expect(description).toBeTruthy();
+      if (locale !== "en-CA") expect(description).not.toBe(workspacePageEnglishMessages[key]);
+      expect(markup).toContain(description);
+      expect(markup).toContain('href="/help/presentations"');
+      expect(markup).toContain("Presentation authoring unavailable");
+      expect(markup).not.toContain('href="/create/presentation"');
+    },
+  );
+
+  it("labels Presentation authoring as enabled when the workspace cannot launch live Presentations", () => {
+    fixtures.workspace.productFeatures.presentationRealtime = false;
+    const markup = renderToStaticMarkup(withEnglishLocale(<HelpPage />));
+
+    expect(markup).toContain("Presentation authoring enabled");
+    expect(markup).not.toContain("Live Presentations enabled");
   });
 
   it("sends read-only members to Library instead of a creation route", () => {

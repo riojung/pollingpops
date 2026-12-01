@@ -33,8 +33,8 @@ export function FeatureGuideCatalog() {
           prerequisites, a success check, and troubleshooting.
         </p>
         <p className={styles.languageNote}>
-          These guides are currently written in English. Optional features are labelled; reading a
-          guide does not enable a feature or change your permissions.
+          These guides are currently written in English. Check the prerequisites and your workspace
+          role before trying a workflow.
         </p>
       </header>
       <div className={styles.filters}>
@@ -99,8 +99,10 @@ export function FeatureGuideCatalog() {
                       data-unavailable={!helpGuideAvailable(guide, productFeatures) || undefined}
                     >
                       {helpGuideAvailable(guide, productFeatures)
-                        ? "Optional feature enabled"
-                        : "Not enabled here"}
+                        ? `${guide.featureLabel ?? "Optional feature"} enabled`
+                        : guide.featureLabel
+                          ? `${guide.featureLabel} unavailable`
+                          : "Not enabled here"}
                     </span>
                   ) : null}
                 </div>

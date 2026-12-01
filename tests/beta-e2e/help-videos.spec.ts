@@ -178,6 +178,14 @@ test("classic workspaces can read optional guides without disabled-feature actio
   await expect(page.locator("#steps")).toContainText("Moderate promptly");
   await expect(page.getByRole("link", { name: "Open session history" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Watch related chapter:/ })).toHaveCount(0);
+  await page.goto("/help/presentations");
+  await expect(
+    page.getByText("This optional feature is not enabled", { exact: false }),
+  ).toBeVisible();
+  await expect(page.locator("#steps")).toContainText("Offline interactive HTML");
+  await expect(page.getByRole("link", { name: "Create a Presentation", exact: true })).toHaveCount(
+    0,
+  );
   await page.goto("/help/first-round");
   await expect(
     page.locator("article").getByRole("link", { name: "Open Round dashboard" }),
@@ -206,4 +214,26 @@ test("@mobile feature guides remain readable and keyboard accessible on phones",
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.getByRole("link", { name: "All feature guides", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Written feature guides" })).toBeVisible();
+
+  await catalog.getByLabel("Search guides").fill("offline interactive HTML");
+  await catalog.getByLabel("Topic", { exact: true }).selectOption("create");
+  const presentationGuide = catalog.getByRole("link", {
+    name: "Build an interactive Presentation",
+  });
+  await presentationGuide.focus();
+  await expect(presentationGuide).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/help\/presentations$/);
+  await expect(page.locator("#steps")).toContainText("Offline interactive HTML");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  const createPresentation = page.getByRole("link", { name: "Create a Presentation", exact: true });
+  await expect(createPresentation).toHaveAttribute("href", "/create/presentation");
+  await createPresentation.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/create\/presentation$/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "How do you want to start?" }),
+  ).toBeVisible();
 });

@@ -1124,7 +1124,7 @@ test("creator assigns immutable practice and manages accountless progress", asyn
     summary.getByText("Completed", { exact: true }).locator("..").getByRole("definition"),
   ).toHaveText("1");
 
-  const accessTab = page.getByRole("tab", { name: "Private access", exact: true });
+  const accessTab = page.getByRole("tab", { name: /^Private access\b/ });
   await accessTab.click();
   await page.getByText("Timing accommodation", { exact: true }).click();
   await expect(page.getByText(/already has unlimited response time/i)).toBeVisible();

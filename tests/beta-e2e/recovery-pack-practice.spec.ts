@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { signInBeta } from "./sign-in";
-import type { FollowupSnapshot } from "@openround/contracts";
+import type { Followup, FollowupSnapshot } from "@openround/contracts";
 
 const apiUrl = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
 
@@ -117,7 +117,7 @@ async function packPracticeWorkflow(page: Page, browser: Browser, testInfo: Test
   const bodies: string[] = [];
   let loseAcknowledgement = true;
   let receipt: {
-    followup: { id: string; recoveryPackSource: { packVersionId: string } };
+    followup: Followup;
     genericUrl: string;
     personalAccess: { id: string; url: string; label: string }[];
   } | null = null;
@@ -146,10 +146,21 @@ async function packPracticeWorkflow(page: Page, browser: Browser, testInfo: Test
   expect(privateInput.accessSeed).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(await page.locator("body").innerText()).not.toContain(privateInput.accessSeed);
   const acknowledged = receipt!;
-  expect(acknowledged.followup.recoveryPackSource.packVersionId).toBe(version.id);
-  await expect(page.getByLabel("Generic anonymous practice link", { exact: true })).toHaveValue(
-    acknowledged.genericUrl,
-  );
+  const frozenProbe = {
+    packId: pack.id,
+    packVersionId: version.id,
+    role: "delayed_probe",
+    sourceItemId: version.content.delayedProbe.id,
+  };
+  expect(acknowledged.followup).toMatchObject({
+    checkpointCount: 1,
+    recoveryPackSource: frozenProbe,
+    sourceReportId: null,
+    sourceSessionId: null,
+  });
+  await expect(
+    page.getByRole("textbox", { name: "Generic anonymous practice link", exact: true }),
+  ).toHaveValue(acknowledged.genericUrl);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download links CSV", exact: true }).click();
@@ -159,22 +170,33 @@ async function packPracticeWorkflow(page: Page, browser: Browser, testInfo: Test
 
   const deleted = await page.request.delete(`${apiUrl}/v1/recovery-packs/${pack.id}`);
   expect(deleted.status()).toBe(204);
-  const participantContext = await browser.newContext({
+  const isMobile = testInfo.project.name.includes("mobile");
+  const assignmentApi = `${apiUrl}/v1/followups/${acknowledged.followup.id}`;
+  const participantOptions = {
     viewport: page.viewportSize() ?? { width: 1280, height: 720 },
-    isMobile: testInfo.project.name.includes("mobile"),
-    hasTouch: testInfo.project.name.includes("mobile"),
-    reducedMotion: "reduce",
-  });
+    isMobile,
+    hasTouch: isMobile,
+    reducedMotion: "reduce" as const,
+  };
+  const participantContext = await browser.newContext(participantOptions);
   try {
+    // Leave one anonymous attempt unfinished so the two Results counts differ.
+    const anonymous = await participantContext.newPage();
+    await anonymous.goto(acknowledged.genericUrl);
+    await expect(anonymous.getByRole("heading", { name: probePrompt, level: 1 })).toBeVisible();
+    await anonymous.close();
+
     const participant = await participantContext.newPage();
-    const snapshots: string[] = [];
-    participant.on("response", async (response) => {
-      if (new URL(response.url()).pathname.endsWith("/start"))
-        snapshots.push(await response.text());
+    let snapshot = "";
+    await participant.route(`${assignmentApi}/start`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const response = await route.fetch();
+      if (response.ok()) snapshot = await response.text();
+      await route.fulfill({ response });
     });
     await participant.goto(acknowledged.personalAccess[0]!.url);
     await expect(participant.getByRole("heading", { name: probePrompt, level: 1 })).toBeVisible();
-    await expect.poll(() => snapshots.length).toBe(1);
+    expect(snapshot).toContain(probePrompt);
     for (const hidden of [
       "isCorrect",
       "The observation supports this conclusion",
@@ -184,7 +206,7 @@ async function packPracticeWorkflow(page: Page, browser: Browser, testInfo: Test
       "packVersionId",
       "recoveryPackSource",
     ])
-      expect(snapshots[0]).not.toContain(hidden);
+      expect(snapshot).not.toContain(hidden);
     expect((await new AxeBuilder({ page: participant }).analyze()).violations).toEqual([]);
     await participant
       .getByRole("button", { name: "Use the observed evidence", exact: true })
@@ -202,7 +224,6 @@ async function packPracticeWorkflow(page: Page, browser: Browser, testInfo: Test
   await page.getByRole("link", { name: "Manage practice", exact: true }).click();
   await expect(page.getByRole("heading", { name: title, level: 2 })).toBeVisible();
   await expect(page.getByText("Published v1", { exact: true })).toBeVisible();
-  await expect(page.getByText("completed", { exact: true }).locator("..")).toContainText("1");
   await expect(page.getByLabel("Generic anonymous practice link")).toHaveCount(0);
   const values = await page
     .locator("input")
@@ -210,6 +231,86 @@ async function packPracticeWorkflow(page: Page, browser: Browser, testInfo: Test
   expect(values).not.toContain(acknowledged.genericUrl);
   expect(values).not.toContain(acknowledged.personalAccess[0]!.url);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  const verifyResults = async () => {
+    await page.getByRole("tab", { name: "Results", exact: true }).click();
+    const results = page.getByRole("tabpanel", { name: "Results", exact: true });
+    await expect(
+      results.getByText("Attempts", { exact: true }).locator("..").getByRole("definition"),
+    ).toHaveText("2");
+    await expect(
+      results.getByText("Completed", { exact: true }).locator("..").getByRole("definition"),
+    ).toHaveText("1");
+    await expect(
+      results.getByText(
+        "Attempts are activity, not a count of unique learners. Anonymous links can be used for multiple attempts.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(
+      results.getByText("Individual completion is not available for these links.", { exact: true }),
+    ).toBeVisible();
+  };
+  await verifyResults();
+
+  const verifyStartDenied = async (url: string, status: number, code: string) => {
+    const freshContext = await browser.newContext(participantOptions);
+    try {
+      const guest = await freshContext.newPage();
+      const starting = guest.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" && response.url() === `${assignmentApi}/start`,
+      );
+      await guest.goto(url);
+      const response = await starting;
+      expect(response.status()).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code } });
+      await expect(guest.getByRole("main").getByRole("alert")).toBeVisible();
+      await expect(guest.getByRole("heading", { name: probePrompt, level: 1 })).toHaveCount(0);
+    } finally {
+      await freshContext.close();
+    }
+  };
+
+  await page.getByRole("tab", { name: "Private access 2", exact: true }).click();
+  const unusedPass = acknowledged.personalAccess.find(({ label }) => label === "Partner B")!;
+  const revoking = page.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" &&
+      response.url() === `${assignmentApi}/access/${unusedPass.id}`,
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Revoke private link: Partner B", exact: true }).click();
+  expect((await revoking).status()).toBe(204);
+  await expect(page.getByRole("row").filter({ hasText: "Partner B" })).toContainText("Revoked");
+  // The browser projects share one loopback IP and one start-request rate limit.
+  if (!isMobile) await verifyStartDenied(unusedPass.url, 401, "UNAUTHORIZED");
+
+  await page.getByRole("tab", { name: "Overview", exact: true }).click();
+  await page.getByText("Close practice", { exact: true }).click();
+  const closing = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && response.url() === `${assignmentApi}/close`,
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Close practice for everyone", exact: true }).click();
+  expect((await closing).status()).toBe(204);
+  await expect(
+    page.getByText("Practice closed for every participant.", { exact: true }),
+  ).toBeVisible();
+  if (!isMobile) await verifyStartDenied(acknowledged.genericUrl, 409, "FOLLOWUP_CLOSED");
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Closed", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: title, level: 2 })).toBeVisible();
+  await expect(page.getByText("Published v1", { exact: true })).toBeVisible();
+  const retained = await page.request.get(assignmentApi);
+  expect(retained.status()).toBe(200);
+  expect(await retained.json()).toMatchObject({
+    followup: { closedAt: expect.any(String), recoveryPackSource: frozenProbe },
+  });
+  await verifyResults();
+
   await page.goto("/assignments");
   await expect(page.locator(`a[href="/practice/${acknowledged.followup.id}"]`)).toBeVisible();
 }

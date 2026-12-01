@@ -229,6 +229,8 @@ to source-session participants. Do not recreate practice or label existing unpai
 one facilitator-selected later window and one delayed transfer probe. This does not select a new
 Trail engine. Start with explicit aggregate/unpaired evidence. Any optional within-Trail pairing
 needs a separately reviewed, purpose-limited access model before implementation; no global learner ID.
+Use the [delayed-probe pilot preflight and private observation record](runbooks/r2-04-delayed-probe-pilot.md)
+to rehearse the current workflow and record the measurement and deletion prerequisites.
 
 **Acceptance criteria:**
 

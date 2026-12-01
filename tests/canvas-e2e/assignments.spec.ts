@@ -41,7 +41,7 @@ test("timed assignment access exposes a private accommodation and readable count
   expect(created.status(), await created.text()).toBe(201);
   const { followup } = await created.json();
   await page.goto(`/practice/${followup.id}`);
-  await page.getByRole("tab", { name: "Private access", exact: true }).click();
+  await page.getByRole("tab", { name: /^Private access\b/ }).click();
   await page.locator("summary").filter({ hasText: "Timing accommodation" }).click();
   await page.getByRole("textbox", { name: "Pass label", exact: true }).fill("Extended time");
   await page.getByRole("combobox", { name: "Time allowance", exact: true }).selectOption("2");
@@ -160,12 +160,12 @@ for (const suffix of ["", " @mobile"]) {
     );
     await accessible(page);
     await page.screenshot({ path: info.outputPath("assignment-overview.png"), fullPage: true });
-    await page.getByRole("tab", { name: "Private access", exact: true }).click();
+    await page.getByRole("tab", { name: /^Private access\b/ }).click();
     await page.getByRole("textbox", { name: "Personal link label", exact: true }).fill("Casey");
     await page.getByRole("button", { name: "Create personal link", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Casey", exact: true })).toBeVisible();
     await page.reload();
-    await page.getByRole("tab", { name: "Private access", exact: true }).click();
+    await page.getByRole("tab", { name: /^Private access\b/ }).click();
     await expect(page.locator("#latest-practice-link")).toHaveCount(0);
     await page.getByRole("searchbox", { name: "Search private links", exact: true }).fill("Casey");
     await expect(

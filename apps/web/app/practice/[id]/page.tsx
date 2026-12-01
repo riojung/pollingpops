@@ -540,15 +540,6 @@ function PracticeManagementController({ id }: { id: string }) {
               {(["overview", "access", "results"] as const).map((value, index) => (
                 <button
                   aria-controls={`practice-panel-${value}`}
-                  aria-label={copy(
-                    (
-                      {
-                        overview: "Overview",
-                        access: "Private access",
-                        results: "Results",
-                      } as const
-                    )[value],
-                  )}
                   aria-selected={section === value}
                   id={`practice-tab-${value}`}
                   key={value}
@@ -568,9 +559,12 @@ function PracticeManagementController({ id }: { id: string }) {
                     )[value],
                   )}
                   {value === "access" ? (
-                    <span aria-hidden="true" className={styles.tabCount}>
-                      {formatNumber(locale, detail.access.length)}
-                    </span>
+                    <>
+                      {" "}
+                      <span className={styles.tabCount}>
+                        {formatNumber(locale, detail.access.length)}
+                      </span>
+                    </>
                   ) : null}
                 </button>
               ))}

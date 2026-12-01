@@ -86,6 +86,8 @@ sort/filter counts, pagination and the boundary with specialized Library managem
   external record or complete a gate.
 - [Phase 0 evidence campaign](runbooks/phase0-evidence-campaign.md) sequences the interviews,
   observed sessions, usability study, independent review, and Phase 1 branch decision.
+- [R2-04 delayed-probe pilot preflight](runbooks/r2-04-delayed-probe-pilot.md) covers one frozen Pack,
+  separate live and delayed evidence, and the prerequisites for enrolling facilitators.
 - [Production readiness](runbooks/production-readiness.md) is the promotion checklist for a public environment.
 - [Build, service, and deployment](runbooks/deployment.md) is the command reference for product
   images, local service lifecycle, safe Docker cleanup and rebuilds, and digest-pinned remote

@@ -763,7 +763,7 @@ describe("focused practice management", () => {
       nodes(tree).find((node) => node.props.id === `practice-panel-${value}`)!;
     expect(panel("overview").props.hidden).toBe(false);
     expect(panel("access").props.hidden).toBe(true);
-    click(tree, "Private access1");
+    click(tree, "Private access 1");
     tree = state.render();
     expect(panel("access").props.hidden).toBe(false);
     change(tree, "personal-pass-label", "Keep this label");

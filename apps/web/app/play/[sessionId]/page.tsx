@@ -127,6 +127,7 @@ export default function PlayerPage() {
   const [textReadAuthorized, setTextReadAuthorized] = useState(false);
   const [textReadEpoch, setTextReadEpoch] = useState(0);
   const [selectedChoiceIds, setSelectedChoiceIds] = useState<string[]>([]);
+  const [choiceDraftRequiresSubmit, setChoiceDraftRequiresSubmit] = useState(false);
   const [rankingChoiceIds, setRankingChoiceIds] = useState<string[]>([]);
   const [textValue, setTextValue] = useState("");
   const [numericValue, setNumericValue] = useState("");
@@ -188,6 +189,7 @@ export default function PlayerPage() {
     setLocalReceipt(null);
     setRetryableSubmission(null);
     setSelectedChoiceIds([]);
+    setChoiceDraftRequiresSubmit(false);
     setTextValue("");
     setRankingChoiceIds(question?.type === "ranking" ? initialRanking(question) : []);
     setNumericValue("");
@@ -525,13 +527,17 @@ export default function PlayerPage() {
     setSelectedChoiceIds([choiceId]);
     setError("");
     setErrorIsEnglish(false);
-    if (snapshot.uxBeta !== true && question.confidence === "off") {
-      submitResponse(
-        question.type === "poll"
-          ? { kind: "poll", choiceIds: [choiceId] }
-          : { kind: "choice", choiceIds: [choiceId] },
-      );
+    if (snapshot.uxBeta === true) return;
+    if (!immediateChoiceSubmission) {
+      // Keep this draft explicit even if the host turns confidence off mid-question.
+      setChoiceDraftRequiresSubmit(true);
+      return;
     }
+    submitResponse(
+      question.type === "poll"
+        ? { kind: "poll", choiceIds: [choiceId] }
+        : { kind: "choice", choiceIds: [choiceId] },
+    );
   }
 
   function submitSelectedResponse() {
@@ -652,7 +658,8 @@ export default function PlayerPage() {
   });
   const uxBeta = snapshot?.uxBeta === true;
   const automaticChoiceSubmission = usesAutomaticChoiceSubmission(snapshot);
-  const immediateChoiceSubmission = usesImmediateChoiceSubmission(snapshot);
+  const immediateChoiceSubmission =
+    usesImmediateChoiceSubmission(snapshot) && !choiceDraftRequiresSubmit;
 
   // Include confidence only if already chosen; it never delays saving an answer.
   // Fence each draft before sending so snapshots/rejections cannot resubmit it.
@@ -685,6 +692,7 @@ export default function PlayerPage() {
     textValue.trim().length > 0 ||
     (automaticChoiceSubmission && displayedConfidence !== null);
   const showSubmitControls = participantResponseFooterVisible(snapshot, {
+    immediateChoiceSubmission,
     saved: responseSaved,
     pending: submitting,
     retryable: Boolean(retryableSubmission),

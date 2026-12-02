@@ -92,12 +92,16 @@ test("creator and participant complete a live round", async ({ browser }, testIn
     creator.getByLabel(new RegExp(`QR code for round ${code.split("").join(" ")}`)),
   ).toBeVisible();
 
-  await creator.getByText("Round staff").click();
-  await expect(
-    creator.getByText("Shareable cohost links are available on Pro, Team, and Community plans."),
-  ).toBeVisible();
-  await expect(creator.getByLabel("Co-host label")).toHaveCount(0);
-  await expect(creator.getByRole("button", { name: "Create cohost link" })).toHaveCount(0);
+  const staff = creator.locator("details.staff-management");
+  await staff.getByText("Round staff", { exact: true }).click();
+  const cohost = staff.getByRole("button", { name: "Create cohost link", exact: true });
+  const cohostHelp = "This Round was started without cohost access.";
+  await expect(staff.getByText(cohostHelp, { exact: true })).toBeVisible();
+  await expect(cohost).toBeVisible();
+  await expect(cohost).toBeDisabled();
+  await expect(cohost).toHaveAccessibleDescription(cohostHelp);
+  await expect(staff.getByRole("textbox", { name: "Co-host label", exact: true })).toHaveCount(0);
+  await expect(staff.getByRole("link", { name: "Compare plans", exact: true })).toHaveCount(0);
 
   const lanJoinUrl = `http://192.168.1.20:8080/join?code=${code}`;
   await creator.getByLabel("Network or public product address").fill("http://192.168.1.20:8080");

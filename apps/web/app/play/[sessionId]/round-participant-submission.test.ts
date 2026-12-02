@@ -10,6 +10,7 @@ const snapshot = {
   question: { type: "single_select", confidence: "off" },
 } as SessionSnapshot;
 const idle = {
+  immediateChoiceSubmission: false,
   saved: false,
   pending: false,
   retryable: false,
@@ -20,8 +21,11 @@ const idle = {
 
 describe("participant response footer", () => {
   it("keeps the immediate-answer instruction in one place before selection", () => {
-    expect(participantResponseFooterVisible(snapshot, idle)).toBe(false);
-    expect(participantResponseFooterVisible(snapshot, { ...idle, hasDraft: true })).toBe(false);
+    const immediate = { ...idle, immediateChoiceSubmission: true };
+    expect(participantResponseFooterVisible(snapshot, immediate)).toBe(false);
+    expect(participantResponseFooterVisible(snapshot, { ...immediate, hasDraft: true })).toBe(
+      false,
+    );
     expect(
       participantResponseFooterVisible(
         {
@@ -29,7 +33,7 @@ describe("participant response footer", () => {
           uxBeta: false,
           settings: { ...snapshot.settings, resultVisibility: "private" },
         },
-        idle,
+        immediate,
       ),
     ).toBe(false);
   });
@@ -41,8 +45,19 @@ describe("participant response footer", () => {
       { failed: true },
       { error: "Connection interrupted" },
     ]) {
-      expect(participantResponseFooterVisible(snapshot, { ...idle, ...state })).toBe(true);
+      expect(
+        participantResponseFooterVisible(snapshot, {
+          ...idle,
+          immediateChoiceSubmission: true,
+          ...state,
+        }),
+      ).toBe(true);
     }
+  });
+
+  it("shows the footer for a legacy choice draft still awaiting explicit submission", () => {
+    const legacy = { ...snapshot, uxBeta: false };
+    expect(participantResponseFooterVisible(legacy, { ...idle, hasDraft: true })).toBe(true);
   });
 
   it("keeps explicit submit controls for private choices and complex responses", () => {

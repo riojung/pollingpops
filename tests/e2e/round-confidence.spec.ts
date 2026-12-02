@@ -126,6 +126,9 @@ test("legacy private answer drafts remain submittable when confidence is turned 
     const correctChoice = participant.getByRole("button", { name: "Four", exact: true });
     await correctChoice.click();
     await expect(correctChoice).toHaveAttribute("aria-pressed", "true");
+    const confidenceChoice = participant.getByRole("button", { name: "Very sure", exact: true });
+    await confidenceChoice.click();
+    await expect(confidenceChoice).toHaveAttribute("aria-pressed", "true");
     await expect(participant.getByText("Answer received and saved.", { exact: true })).toHaveCount(
       0,
     );
@@ -138,6 +141,15 @@ test("legacy private answer drafts remain submittable when confidence is turned 
     await expect(correctChoice).toHaveAttribute("aria-pressed", "true");
     await expect(submit).toBeVisible();
     await expect(submit).toBeEnabled();
+    const otherChoice = participant.getByRole("button", { name: "Five", exact: true });
+    await otherChoice.click();
+    await expect(otherChoice).toHaveAttribute("aria-pressed", "true");
+    await correctChoice.click();
+    await expect(correctChoice).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      participant.getByText("Selection not submitted yet", { exact: true }),
+    ).toBeVisible();
+    expect(await ownSnapshot()).toMatchObject({ myResponse: null, myConfidence: null });
     await submit.click();
     await expect(
       participant.getByText("Answer received and saved.", { exact: true }),

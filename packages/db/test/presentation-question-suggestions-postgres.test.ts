@@ -74,6 +74,72 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
       }
     }
   });
+  it.each(["assistance", "text_assistance", "question_suggestions"] as const)(
+    "refunds a deferred %s attempt under its live lease and retains the retry receipt",
+    async (queue) => {
+      const f = await questionSuggestionsFixture(repository);
+      const { jobs, created } =
+        queue === "assistance"
+          ? { jobs: f.outlineJobs, created: await f.outlineJobs.create(f.outlineCreate()) }
+          : queue === "text_assistance"
+            ? { jobs: f.textJobs, created: await f.textJobs.create(f.textCreate()) }
+            : { jobs: f.jobs, created: await f.jobs.create(f.create()) };
+      const retryAt = new Date(f.now.getTime() + 2_000);
+      const first = (await jobs.claim(f.now, new Date(f.now.getTime() + 10_000)))!;
+      expect(first.id).toBe(created.job.id);
+      await expect(
+        jobs.fail({
+          jobId: first.id,
+          attempt: first.attempt,
+          leaseToken: first.leaseToken,
+          now: f.now,
+          errorCode: "PROVIDER_UNAVAILABLE",
+          terminal: false,
+          availableAt: retryAt,
+        }),
+      ).resolves.toBe(true);
+      const retry = (await jobs.claim(retryAt, new Date(retryAt.getTime() + 10_000)))!;
+      expect(retry).toMatchObject({ attempt: 2, previousErrorCode: "PROVIDER_UNAVAILABLE" });
+      const deferredUntil = new Date(retryAt.getTime() + 5_000);
+      const defer = {
+        jobId: retry.id,
+        attempt: retry.attempt,
+        leaseToken: retry.leaseToken,
+        now: retryAt,
+        availableAt: deferredUntil,
+        previousErrorCode: retry.previousErrorCode,
+      };
+      await rawReject(
+        `UPDATE presentation_${queue}_jobs SET status='pending',attempts=attempts-1,lease_token=NULL,lease_until=NULL,updated_at=lease_until,available_at=lease_until+interval '1 second' WHERE id=$1`,
+        [retry.id],
+        f.actor.workspaceId,
+      );
+      await expect(jobs.defer(defer)).resolves.toBe(true);
+      await expect(jobs.get({ ...f.context, jobId: retry.id })).resolves.toMatchObject({
+        status: "pending",
+        attempts: 1,
+        error: { code: "PROVIDER_UNAVAILABLE" },
+        sourceDigest: created.job.sourceDigest,
+      });
+      await expect(
+        jobs.claim(new Date(deferredUntil.getTime() - 1), retry.leaseUntil),
+      ).resolves.toBeNull();
+      const resumed = (await jobs.claim(deferredUntil, retry.leaseUntil))!;
+      expect(resumed).toMatchObject({ id: retry.id, attempt: retry.attempt });
+      expect(resumed.leaseToken).not.toBe(retry.leaseToken);
+      await expect(jobs.defer({ ...defer, now: deferredUntil })).resolves.toBe(false);
+      await expect(
+        jobs.fail({
+          jobId: resumed.id,
+          attempt: resumed.attempt,
+          leaseToken: resumed.leaseToken,
+          now: deferredUntil,
+          errorCode: "PROVIDER_UNAVAILABLE",
+          terminal: true,
+        }),
+      ).resolves.toBe(true);
+    },
+  );
   it("preserves exact canonical source/proposal bytes, normal insertion and accepted receipts after expiry", async () => {
     const f = await expectQuestionSuggestionsConformance(repository);
     expect(

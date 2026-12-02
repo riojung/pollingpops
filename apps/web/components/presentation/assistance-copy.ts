@@ -1,4 +1,5 @@
 import type { SupportedLocale } from "@openround/contracts";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import { presentationCommandCopy } from "./presentation-command-copy";
 
 const locales = [
@@ -228,18 +229,17 @@ const messages = {
     "每个新提纲提案使用一个任务。",
     "每個新大綱提案使用一個工作。",
   ],
-  "AI assistance is disabled on this deployment. An operator can configure an approved provider. Your outline has not been sent.":
-    [
-      "L’assistance IA est désactivée sur ce déploiement. Un opérateur peut configurer un fournisseur approuvé. Votre plan n’a pas été envoyé.",
-      "KI-Unterstützung ist in dieser Bereitstellung deaktiviert. Ein Betreiber kann einen zugelassenen Anbieter konfigurieren. Ihre Gliederung wurde nicht gesendet.",
-      "La asistencia de IA está desactivada en esta implementación. Un operador puede configurar un proveedor aprobado. Tu esquema no se ha enviado.",
-      "L’assistenza IA è disattivata in questa installazione. Un operatore può configurare un fornitore approvato. La scaletta non è stata inviata.",
-      "A assistência de IA está desativada nesta instalação. Um operador pode configurar um fornecedor aprovado. O seu esquema não foi enviado.",
-      "この環境ではAIアシスタンスが無効です。運用者が承認済みのプロバイダーを設定できます。アウトラインは送信されていません。",
-      "이 배포에서는 AI 지원이 비활성화되어 있습니다. 운영자가 승인된 제공업체를 설정할 수 있습니다. 개요는 전송되지 않았습니다.",
-      "此部署已禁用 AI 辅助。运营方可配置获批准的提供商。提纲尚未发送。",
-      "此部署已停用 AI 輔助。營運方可設定獲核准的供應商。大綱尚未傳送。",
-    ],
+  [AI_AUTHORING_UNAVAILABLE_MESSAGE]: [
+    "La génération avec l’IA est indisponible pour cette demande. Demandez au propriétaire de votre espace de travail de vérifier les paramètres de création avec l’IA, ou contactez la personne responsable du service au sujet du déploiement, des mises en pause ou de la configuration du fournisseur.",
+    "Für diese Anfrage ist die KI-Generierung nicht verfügbar. Bitten Sie den Inhaber des Arbeitsbereichs, die Einstellungen für die KI-gestützte Erstellung zu prüfen, oder fragen Sie den Dienstbetreiber nach der Freigabe, einer möglichen Pause oder der Einrichtung des Anbieters.",
+    "La generación con IA no está disponible para esta solicitud. Pide al propietario del espacio de trabajo que revise los ajustes de creación con IA o consulta al operador del servicio sobre la activación gradual, las pausas o la configuración del proveedor.",
+    "La generazione con l’IA non è disponibile per questa richiesta. Chiedi al proprietario dell’area di lavoro di verificare le impostazioni di creazione con l’IA, oppure chiedi al gestore del servizio informazioni sul rilascio, sulle sospensioni o sulla configurazione del fornitore.",
+    "A geração com IA está indisponível para este pedido. Peça ao proprietário do espaço de trabalho para verificar as definições de criação com IA ou pergunte ao operador do serviço sobre a disponibilização gradual, as pausas ou a configuração do fornecedor.",
+    "このリクエストでは AI 生成を利用できません。ワークスペースの所有者に AI 作成支援の設定を確認してもらうか、サービスの運用者に段階的な提供状況、一時停止、プロバイダー設定について問い合わせてください。",
+    "이 요청에서 AI 생성을 사용할 수 없습니다. 워크스페이스 소유자에게 AI 제작 도구 설정을 확인해 달라고 요청하거나, 서비스 운영자에게 기능 출시 상태, 일시 중지 또는 제공업체 설정을 문의하세요.",
+    "此请求无法使用 AI 生成。请让工作区所有者检查 AI 创作设置，或向服务运营方询问功能上线安排、暂停状态或提供商配置。",
+    "此請求無法使用 AI 生成。請工作區擁有者檢查 AI 創作設定，或向服務營運方詢問功能推出進度、暫停狀態或供應商設定。",
+  ],
   "Your outline": [
     "Votre plan",
     "Ihre Gliederung",
@@ -981,6 +981,7 @@ export const assistanceFeedbackKeys = [
   "Your sign-in changed. Reload the editor before using AI assistance.",
   "AI-generated draft. Claims are unverified; review every slide and exact source citation before inserting.",
   "The AI allowance could not be verified. Retry availability before generating.",
+  AI_AUTHORING_UNAVAILABLE_MESSAGE,
   "AI generation is unavailable with the current allowance. Retry availability later.",
   "Proposal ready. Review the text and exact excerpts before inserting.",
   "The saved request is retained. Retry proposal recovery; no new job is created.",

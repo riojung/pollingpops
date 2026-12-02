@@ -32,7 +32,7 @@ describe("selected text assistance copy", () => {
     const shared = textAssistanceCopyKeys.filter((key) =>
       (assistanceCopyKeys as readonly string[]).includes(key),
     );
-    expect(shared).toHaveLength(16);
+    expect(shared).toHaveLength(17);
     for (const key of textAssistanceCopyKeys) {
       expect(textAssistanceCopy()(key)).toBe(key);
       expect(textAssistanceCopy("unknown" as SupportedLocale)(key)).toBe(key);

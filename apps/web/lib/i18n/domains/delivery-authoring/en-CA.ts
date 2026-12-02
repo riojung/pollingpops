@@ -329,7 +329,9 @@ export const deliveryAuthoringEnglishMessages = {
   "delivery.assistant.retryAvailability": "Retry availability",
   "delivery.assistant.availabilityUnavailable": "Authoring availability needs to be checked.",
   "delivery.assistant.disabled":
-    "New source proposals require an approved provider. Ask your deployment operator to configure one.",
+    "New source proposals are unavailable. Ask your workspace owner to check AI authoring settings, or ask your service operator about rollout, pauses, or provider setup.",
+  "delivery.assistant.fileRequestUnavailable":
+    "This file request was rejected. If file scanning is unavailable, you can try pasting text after checking availability. Ask your workspace owner to check AI authoring settings, or ask your service operator about rollout, pauses, or provider setup.",
   "delivery.assistant.allowanceExhausted":
     "Your monthly allowance for source proposals is used. You can review existing proposals or try again after it resets.",
   "delivery.assistant.sourceType": "Source type",

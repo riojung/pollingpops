@@ -13,6 +13,7 @@ import {
   type PresentationAssistanceJob,
   type PresentationAssistanceProposal,
 } from "@openround/contracts";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import { assistanceCopy } from "./assistance-copy";
 
 interface Slot {
@@ -569,12 +570,46 @@ describe("outline locale changes with the real assistance controller", () => {
           "Only the named outline is sent to the operator-configured provider. Ordinary slide creation and editing remain available without AI.",
         ),
       );
+      const guidance = assistanceCopy("ko-KR")(AI_AUTHORING_UNAVAILABLE_MESSAGE);
+      if (status.enabled) expect(modal.markup()).not.toContain(guidance);
+      else expect(modal.markup()).toContain(guidance);
       expect(fixture.request.mock.calls.every(([path]) => String(path).includes("/status?"))).toBe(
         true,
       );
       modal.unmount();
     },
   );
+
+  it("localizes an admission refusal and keeps the exact outline request for retry", async () => {
+    const ordinary = fixture.request.getMockImplementation()!;
+    const rawRejection = "Outline generation was disabled";
+    let reject = true;
+    fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/jobs") && init?.method === "POST" && reject)
+        throw new ApiClientError(rawRejection, "AUTHORING_DISABLED", 503);
+      return ordinary(path, init);
+    });
+    const copy = assistanceCopy("ko-KR");
+    const modal = await generateProposal();
+    expect(modal.markup()).toContain(copy(AI_AUTHORING_UNAVAILABLE_MESSAGE));
+    expect(modal.markup()).not.toContain(rawRejection);
+    expect(modal.markup()).toContain(
+      copy(
+        "Generation was not confirmed. Retry this request to recover its result without creating a second job.",
+      ),
+    );
+    expect(storage.size).toBe(1);
+
+    reject = false;
+    await modal.generate();
+    const bodies = fixture.request.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([, init]) => init.body);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(modal.review().props.proposal).toBeTruthy();
+    modal.unmount();
+  });
 
   it.each([
     {

@@ -82,6 +82,7 @@ import {
   TextAssistanceProposalReview,
   textAssistanceLanguageDisplay,
 } from "./presentation-text-assistance";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import { textAssistanceCopy } from "./text-assistance-copy";
 const originalText = "  Complete original wording\nwith evidence and a limitation.  ";
 const text = "Shorter wording with a limitation.";
@@ -422,13 +423,11 @@ describe("translation language selection and explicit review", () => {
     vi.unstubAllGlobals();
   });
   it.each(["status", "preflight", "admission"])(
-    "shows localized provider setup guidance after a disabled %s and refreshes availability",
+    "shows localized availability guidance after a disabled %s and refreshes availability",
     async (stage) => {
       const locale = "fr-FR";
       const copy = textAssistanceCopy(locale);
-      const guidance = copy(
-        "New text requests need an approved AI provider. Ask your deployment operator to configure one.",
-      );
+      const guidance = copy(AI_AUTHORING_UNAVAILABLE_MESSAGE);
       const ordinary = fixture.request.getMockImplementation()!;
       let enabled = stage !== "status";
       let reject = stage === "admission";
@@ -445,7 +444,7 @@ describe("translation language selection and explicit review", () => {
             },
           };
         if (path.endsWith("/jobs") && init?.method === "POST" && reject)
-          throw new ApiClientError("Provider failure detail", "AUTHORING_DISABLED", 503);
+          throw new ApiClientError("Private failure detail", "AUTHORING_DISABLED", 503);
         return ordinary(path, init);
       });
 
@@ -522,9 +521,7 @@ describe("translation language selection and explicit review", () => {
     await h.settle();
 
     expect(JSON.stringify(h.nodes)).toContain("0 of 10 AI jobs used this month (10 remaining).");
-    expect(JSON.stringify(h.nodes)).not.toContain(
-      "New text requests need an approved AI provider.",
-    );
+    expect(JSON.stringify(h.nodes)).not.toContain(AI_AUTHORING_UNAVAILABLE_MESSAGE);
     expect(h.button("Discard proposal").props.disabled).toBe(false);
     expect(fixture.request.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });

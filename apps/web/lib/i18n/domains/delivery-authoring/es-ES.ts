@@ -337,7 +337,9 @@ export default {
   "delivery.assistant.availabilityUnavailable":
     "Hay que comprobar la disponibilidad del asistente de creación.",
   "delivery.assistant.disabled":
-    "Las nuevas propuestas basadas en fuentes requieren un proveedor aprobado. Pide al operador de tu despliegue que configure uno.",
+    "No se pueden crear nuevas propuestas a partir de fuentes. Pide al propietario del espacio de trabajo que revise los ajustes de creación con IA o consulta al operador del servicio sobre la activación gradual, las pausas o la configuración del proveedor.",
+  "delivery.assistant.fileRequestUnavailable":
+    "Se ha rechazado esta solicitud de archivo. Si no está disponible el análisis de archivos, puedes intentar pegar el texto después de comprobar la disponibilidad. Pide al propietario del espacio de trabajo que revise los ajustes de creación con IA o consulta al operador del servicio sobre la activación gradual, las pausas o la configuración del proveedor.",
   "delivery.assistant.allowanceExhausted":
     "Has agotado tu cuota mensual de propuestas basadas en fuentes. Puedes revisar las propuestas existentes o volver a intentarlo cuando se restablezca la cuota.",
   "delivery.assistant.sourceType": "Tipo de fuente",

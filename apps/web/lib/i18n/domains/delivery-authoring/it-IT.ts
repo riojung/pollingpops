@@ -338,7 +338,9 @@ export default {
   "delivery.assistant.availabilityUnavailable":
     "Occorre verificare la disponibilità dell’assistente di creazione.",
   "delivery.assistant.disabled":
-    "Per creare nuove proposte basate sulle fonti serve un fornitore approvato. Chiedi all’operatore della tua installazione di configurarne uno.",
+    "Non è possibile creare nuove proposte da fonti. Chiedi al proprietario dell’area di lavoro di verificare le impostazioni di creazione con l’IA, oppure chiedi al gestore del servizio informazioni sul rilascio, sulle sospensioni o sulla configurazione del fornitore.",
+  "delivery.assistant.fileRequestUnavailable":
+    "La richiesta con file è stata rifiutata. Se la scansione dei file non è disponibile, puoi provare a incollare il testo dopo aver verificato la disponibilità. Chiedi al proprietario dell’area di lavoro di verificare le impostazioni di creazione con l’IA, oppure chiedi al gestore del servizio informazioni sul rilascio, sulle sospensioni o sulla configurazione del fornitore.",
   "delivery.assistant.allowanceExhausted":
     "Hai esaurito la quota mensile per le proposte basate sulle fonti. Puoi rivedere le proposte esistenti o riprovare quando la quota verrà ripristinata.",
   "delivery.assistant.sourceType": "Tipo di fonte",

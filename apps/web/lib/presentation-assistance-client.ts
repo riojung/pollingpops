@@ -9,6 +9,10 @@ import {
   type PresentationAssistanceJob,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
+import {
+  AI_AUTHORING_UNAVAILABLE_MESSAGE,
+  isAiAuthoringUnavailable,
+} from "./authoring-ai-availability";
 import { clientUuid } from "./uuid";
 
 export interface PresentationAssistanceStatus {
@@ -319,6 +323,7 @@ export function createPresentationAssistance({
         error: "",
         message: "Creating a review proposal. Your deck is unchanged.",
       });
+      let attemptedPost = false;
       try {
         // A stable-ID read recovers an accepted request before any retry can spend another allowance.
         let result: { job: unknown };
@@ -330,6 +335,7 @@ export function createPresentationAssistance({
         } catch (error) {
           if (!(error instanceof ApiClientError && error.status === 404)) throw error;
           if (!current(captured)) return;
+          attemptedPost = true;
           result = await request<{ job: unknown }>(`${base}/jobs`, {
             method: "POST",
             body: createBody,
@@ -342,7 +348,10 @@ export function createPresentationAssistance({
           publish({
             ...state,
             busy: null,
-            error: humanError(error),
+            error:
+              attemptedPost && isAiAuthoringUnavailable(error)
+                ? AI_AUTHORING_UNAVAILABLE_MESSAGE
+                : humanError(error),
             message:
               "Generation was not confirmed. Retry this request to recover its result without creating a second job.",
           });

@@ -6,10 +6,18 @@ import {
   type CreateAuthoringJob,
   type QuizDraft,
 } from "@openround/contracts";
-import type { AuthoringJobRecord, CreatorContext, QuizRecord, Repository } from "@openround/db";
+import {
+  AuthoringJobAdmissionDisabledError,
+  type AuthoringJobRecord,
+  type CreatorContext,
+  type QuizRecord,
+  type Repository,
+} from "@openround/db";
 import type { MalwareScanner } from "./malware-scanner.js";
 
 const MAX_SOURCE_BYTES = 6_000_000;
+const WORKSPACE_AUTHORING_UNAVAILABLE =
+  "Source-grounded authoring is unavailable for this workspace";
 
 export class AuthoringError extends Error {
   constructor(
@@ -68,14 +76,16 @@ export class AuthoringService {
     private readonly repository: Repository,
     readonly enabled: boolean,
     private readonly scanner: MalwareScanner | null = null,
+    private readonly canGenerate?: (workspaceId: string) => Promise<boolean>,
   ) {}
 
   async status(workspaceId: string, monthlyLimit: number | null, now = new Date()) {
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const used = await this.repository.countAuthoringJobsSince(workspaceId, monthStart);
+    const enabled = this.enabled && (await this.canGenerate?.(workspaceId)) !== false;
     return {
-      enabled: this.enabled,
-      fileUploadAvailable: this.enabled && this.scanner !== null,
+      enabled,
+      fileUploadAvailable: enabled && this.scanner !== null,
       monthlyLimit,
       used,
       remaining: monthlyLimit === null ? null : Math.max(0, monthlyLimit - used),
@@ -89,11 +99,8 @@ export class AuthoringService {
     retentionDays: number,
     now = new Date(),
   ) {
-    if (!this.enabled) {
-      throw new AuthoringError(
-        "AUTHORING_DISABLED",
-        "The source-grounded authoring assistant is not configured on this deployment",
-      );
+    if (!this.enabled || (await this.canGenerate?.(creator.workspaceId)) === false) {
+      throw new AuthoringError("AUTHORING_DISABLED", WORKSPACE_AUTHORING_UNAVAILABLE);
     }
     let sourceText: string | null = null;
     let sourceBlob: Buffer | null = null;
@@ -160,11 +167,13 @@ export class AuthoringService {
       updatedAt: now,
     };
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    const created = await this.repository.createAuthoringJobWithinLimit(
-      job,
-      monthStart,
-      monthlyLimit,
-    );
+    const created = await this.repository
+      .createAuthoringJobWithinLimit(job, monthStart, monthlyLimit)
+      .catch((error: unknown) => {
+        if (error instanceof AuthoringJobAdmissionDisabledError)
+          throw new AuthoringError("AUTHORING_DISABLED", WORKSPACE_AUTHORING_UNAVAILABLE);
+        throw error;
+      });
     if (!created) {
       throw new AuthoringError(
         "AUTHORING_LIMIT",

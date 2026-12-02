@@ -575,6 +575,53 @@ AUTHORING_AI_MODEL=approved-model-name
 AUTHORING_AI_PROVIDER_NAME=approved-provider
 ```
 
+### Manage workspace AI availability
+
+Workspace owners can open **Settings → Overview → AI assistance** to control shared source
+drafting for Rounds, Presentations and Recovery Packs, plus Presentation outlines, text edits,
+and question suggestions. The settings show whether each operation is currently available.
+Provider configuration and credentials stay with the deployment operator. Editors can still
+open existing proposals through their normal access. The worker checks current policy before
+contacting a provider for queued generation. An operator pause holds accepted jobs for retry
+within their existing retention period and preserves their remaining attempts.
+
+Apply database migrations 124 and 125 and deploy matching API and jobs versions before relying
+on the switches. Existing workspaces start with all four preferences enabled. A configured provider,
+the applicable product feature, and the operator's authoring control still govern availability.
+
+For an operator-managed deployment, optionally set `AUTHORING_AI_PROVIDER_PROFILE` to a JSON
+object in both processes. It describes one approved route. The endpoint, provider label and
+model must match the environment values above. Set `credentialRef` to
+`"AUTHORING_AI_API_KEY"` for an authenticated route. Keep the credential in the existing
+environment secret. Fill in the actual model revision and processing and storage regions.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "approved-authoring",
+  "revision": 1,
+  "adapter": "openai_compatible",
+  "endpoint": "https://provider.example/v1/chat/completions",
+  "provider": "approved-provider",
+  "model": "approved-model-name",
+  "modelVersion": "approved-model-release",
+  "processingRegion": "approved-processing-region",
+  "storageRegion": "approved-storage-region",
+  "credentialRef": "AUTHORING_AI_API_KEY",
+  "dataClass": "creator_source",
+  "structuredOutput": true,
+  "operations": ["round_source", "presentation_outline"],
+  "status": "paused"
+}
+```
+
+Use `status: "active"` and explicit `AUTHORING_AI_MODE=openai_compatible` after reviewing the
+exact route, allowed inputs and operations. A missing required key, changed endpoint or model,
+excluded operation, or unavailable structured output prevents generation. Keep the profile
+revision synchronized when deploying updates. The existing development Ollama and
+environment-only Community setups work without a profile.
+[Production approval](runbooks/production-readiness.md)
+
 On the dashboard, expand **Draft checkpoints from a trusted source**. Use pasted text or a PDF,
 DOCX, or PPTX file no larger than 6 MB in a profile with file scanning. The result is a cited
 proposal. Select **Create unpublished review draft**, verify it in the editor, and publish

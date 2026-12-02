@@ -1,5 +1,9 @@
 import { createPresentationQuestionSuggestionsRepository, type Repository } from "@openround/db";
 import { PRESENTATION_QUESTION_SUGGESTIONS_MAX_ATTEMPTS } from "@openround/contracts";
+import {
+  AUTHORING_AI_PAUSE_RETRY_MS,
+  type AuthoringAiGenerationDecision,
+} from "./authoring-ai-policy.js";
 import type { PresentationQuestionSuggestionsService } from "./presentation-question-suggestions-service.js";
 import {
   validatePresentationQuestionSuggestionsOutput,
@@ -17,6 +21,7 @@ export class PresentationQuestionSuggestionsWorker {
     private readonly provider: PresentationQuestionSuggestionsProvider | null,
     private readonly service: PresentationQuestionSuggestionsService,
     private readonly leaseMs: number,
+    private readonly canGenerate?: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>,
   ) {
     this.jobs = createPresentationQuestionSuggestionsRepository(repository);
   }
@@ -29,6 +34,43 @@ export class PresentationQuestionSuggestionsWorker {
     const job = await this.jobs.claim(now, new Date(now.getTime() + this.leaseMs));
     if (!job) return "idle";
     const fence = { jobId: job.id, attempt: job.attempt, leaseToken: job.leaseToken };
+    const failProvider = async (
+      terminal = job.attempt >= PRESENTATION_QUESTION_SUGGESTIONS_MAX_ATTEMPTS,
+    ): Promise<PresentationQuestionSuggestionsWorkerResult> => {
+      const failedAt = currentTime();
+      const updated = await this.jobs.fail({
+        ...fence,
+        now: failedAt,
+        errorCode: "PROVIDER_UNAVAILABLE",
+        terminal,
+        availableAt: new Date(
+          failedAt.getTime() + Math.min(60_000, 2_000 * 2 ** Math.max(0, job.attempt - 1)),
+        ),
+      });
+      return !updated ? "superseded" : terminal ? "failed" : "retry_scheduled";
+    };
+    const checkPolicy = async (): Promise<PresentationQuestionSuggestionsWorkerResult | null> => {
+      let decision: AuthoringAiGenerationDecision | undefined;
+      try {
+        decision = await this.canGenerate?.(job.workspaceId);
+      } catch {
+        return failProvider();
+      }
+      if (decision === "denied") return failProvider(true);
+      if (decision === "paused") {
+        const deferredAt = currentTime();
+        const updated = await this.jobs.defer({
+          ...fence,
+          now: deferredAt,
+          availableAt: new Date(deferredAt.getTime() + AUTHORING_AI_PAUSE_RETRY_MS),
+          previousErrorCode: job.previousErrorCode,
+        });
+        return updated ? "retry_scheduled" : "superseded";
+      }
+      return null;
+    };
+    const claimDecision = await checkPolicy();
+    if (claimDecision) return claimDecision;
     const unavailable = async () =>
       (await this.jobs.fail({
         ...fence,
@@ -48,6 +90,8 @@ export class PresentationQuestionSuggestionsWorker {
     } catch {
       return unavailable();
     }
+    const generationDecision = await checkPolicy();
+    if (generationDecision) return generationDecision;
     let raw: unknown;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -58,18 +102,7 @@ export class PresentationQuestionSuggestionsWorker {
         }),
       ]);
     } catch {
-      const terminal = job.attempt >= PRESENTATION_QUESTION_SUGGESTIONS_MAX_ATTEMPTS;
-      const failedAt = currentTime();
-      const updated = await this.jobs.fail({
-        ...fence,
-        now: failedAt,
-        errorCode: "PROVIDER_UNAVAILABLE",
-        terminal,
-        availableAt: new Date(
-          failedAt.getTime() + Math.min(60_000, 2_000 * 2 ** Math.max(0, job.attempt - 1)),
-        ),
-      });
-      return !updated ? "superseded" : terminal ? "failed" : "retry_scheduled";
+      return failProvider();
     } finally {
       if (deadline) clearTimeout(deadline);
     }

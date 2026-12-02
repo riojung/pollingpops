@@ -3,6 +3,7 @@ import type { StarterCopyIdentity } from "./starter-copies.js";
 import type {
   AudienceSignal,
   BrandTheme,
+  AuthoringAiOperation,
   AuthoringDraft,
   AuthoringSourceType,
   ChatReaction,
@@ -152,6 +153,13 @@ export interface WorkspaceMemberRecord {
   email: string;
   role: CreatorContext["role"];
   joinedAt: Date | null;
+}
+
+export interface WorkspaceAuthoringAiOperationUpdate {
+  workspaceId: string;
+  actorId: string;
+  operation: AuthoringAiOperation;
+  enabled: boolean;
 }
 
 export interface WorkspaceInvitationRecord {
@@ -605,6 +613,19 @@ export interface AuthoringJobRecord {
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface AuthoringJobClaim {
+  jobId: string;
+  attempts: number;
+  claimedAt: Date;
+}
+
+export class AuthoringJobAdmissionDisabledError extends Error {
+  constructor() {
+    super("Round source authoring is disabled for this workspace");
+    this.name = "AuthoringJobAdmissionDisabledError";
+  }
 }
 
 export interface AnswerLookup {
@@ -1177,6 +1198,8 @@ export interface Repository {
   ): Promise<CreatorSessionRecord | null>;
   getWorkspaceSessionPolicy(workspaceId: string): Promise<SessionPolicy>;
   updateWorkspaceSessionPolicy(workspaceId: string, policy: SessionPolicy): Promise<void>;
+  getWorkspaceAuthoringAiDisabledOperations(workspaceId: string): Promise<AuthoringAiOperation[]>;
+  setWorkspaceAuthoringAiOperation(input: WorkspaceAuthoringAiOperationUpdate): Promise<boolean>;
   getCreatorBySession(tokenHash: string, now: Date): Promise<CreatorContext | null>;
   getUserPrincipalBySession(tokenHash: string, now: Date): Promise<UserPrincipal | null>;
   getUserPrincipalById(userId: string): Promise<UserPrincipal | null>;
@@ -1786,8 +1809,7 @@ export interface Repository {
   listAuthoringJobs(workspaceId: string, limit: number): Promise<AuthoringJobRecord[]>;
   claimAuthoringJob(now: Date, leaseUntil: Date): Promise<AuthoringJobRecord | null>;
   completeAuthoringJob(
-    jobId: string,
-    expectedAttempts: number,
+    claim: AuthoringJobClaim,
     output: AuthoringDraft,
     completedAt: Date,
   ): Promise<boolean>;
@@ -1797,12 +1819,12 @@ export interface Repository {
     quiz: QuizRecord,
   ): Promise<QuizRecord | null>;
   retryAuthoringJob(
-    jobId: string,
-    expectedAttempts: number,
+    claim: AuthoringJobClaim,
     error: string,
     availableAt: Date,
     failed: boolean,
   ): Promise<boolean>;
+  deferAuthoringJob(claim: AuthoringJobClaim, availableAt: Date): Promise<boolean>;
   getPlan(workspaceId: string): Promise<Plan>;
   getBillingProfile(workspaceId: string): Promise<BillingProfile>;
   setPlan(

@@ -1,4 +1,5 @@
 import type { SupportedLocale } from "@openround/contracts";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import { assistanceCopy, type AssistanceCopyKey } from "./assistance-copy";
 import { nativeControlsCopy, type NativeControlsCopyKey } from "./native-controls-copy";
 
@@ -29,6 +30,7 @@ const assistanceKeys = [
   "Close",
   "Checking AI availability and allowance…",
   "Retry availability",
+  AI_AUTHORING_UNAVAILABLE_MESSAGE,
   "{used} AI jobs used this month; operator-configured allowance.",
   "{used} of {limit} AI jobs used this month ({remaining} remaining).",
   "Ready for review.",
@@ -424,18 +426,6 @@ const messages = {
     "每次生成使用一个 AI 任务。审阅和插入不会额外消耗任务。",
     "每次產生使用一個 AI 工作。審閱和插入不會額外消耗工作。",
   ],
-  "New question suggestions need an approved AI provider. Ask your deployment operator to configure one.":
-    [
-      "Les nouvelles suggestions de questions nécessitent un fournisseur d’IA approuvé. Demandez à la personne responsable de votre déploiement d’en configurer un.",
-      "Für neue Fragenvorschläge ist ein zugelassener KI-Anbieter erforderlich. Bitten Sie den Betreiber Ihrer Installation, einen Anbieter einzurichten.",
-      "Para generar nuevas sugerencias de preguntas, se necesita un proveedor de IA aprobado. Pide al operador de tu instalación que configure uno.",
-      "Per generare nuovi suggerimenti di domande serve un fornitore di IA approvato. Chiedi all’operatore della tua installazione di configurarne uno.",
-      "As novas sugestões de perguntas requerem um fornecedor de IA aprovado. Peça ao operador da sua instalação para configurar um fornecedor.",
-      "新しい質問の提案を生成するには、承認済みのAIプロバイダーが必要です。この環境の運用者に設定を依頼してください。",
-      "새 질문 제안을 받으려면 승인된 AI 제공업체가 필요합니다. 배포 환경 운영자에게 설정을 요청하세요.",
-      "生成新问题建议需要获批准的 AI 提供商。请联系部署运营方配置提供商。",
-      "產生新的問題建議需要經核准的 AI 供應商。請聯絡部署營運方設定供應商。",
-    ],
   "Close this dialog and choose {addQuestion}, or use a free question starter.": [
     "Fermez cette boîte de dialogue et choisissez « {addQuestion} », ou utilisez une amorce de question gratuite.",
     "Schließen Sie dieses Dialogfeld und wählen Sie „{addQuestion}“ oder verwenden Sie eine kostenlose Fragevorlage.",
@@ -1038,6 +1028,7 @@ export const questionSuggestionsFeedbackKeys = [
   "The saved recovery record changed while loading. Review the warning and try again.",
   "The invalid recovery record could not be cleared. Allow tab storage and retry.",
   "The AI allowance could not be verified. Retry availability before generating.",
+  AI_AUTHORING_UNAVAILABLE_MESSAGE,
   "The saved discussion suggestion request could not be verified. No request was sent.",
   "The discussion proposal does not match the saved source request.",
   "The discussion proposal receipt could not be verified. Recover the saved request.",

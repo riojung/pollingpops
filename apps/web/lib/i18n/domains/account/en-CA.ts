@@ -1,4 +1,21 @@
 export const accountEnglishMessages = {
+  "account.ai.title": "AI authoring",
+  "account.ai.description":
+    "Choose which AI authoring tools can start new requests in this workspace.",
+  "account.ai.sourceDrafting":
+    "Draft from source material for Rounds, Presentations and Recovery Packs",
+  "account.ai.presentationOutline": "Draft a Presentation outline",
+  "account.ai.presentationText": "Edit Presentation text",
+  "account.ai.presentationQuestions": "Draft Presentation questions",
+  "account.ai.available": "Available",
+  "account.ai.workspaceDisabled": "Turned off in this workspace.",
+  "account.ai.providerUnavailable": "No approved AI provider is available.",
+  "account.ai.operationUnavailable": "The AI service does not currently offer this operation.",
+  "account.ai.operatorPaused": "Paused by the service operator.",
+  "account.ai.unavailable": "Unavailable",
+  "account.ai.saved": "AI setting saved.",
+  "account.ai.saveUnconfirmed":
+    "We couldn’t confirm the change. Check the current setting before trying again.",
   "account.load.unavailable": "Workspace settings are unavailable",
   "account.section.loading": "Loading this section…",
   "account.section.unavailable": "This section is unavailable.",

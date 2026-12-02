@@ -197,6 +197,7 @@ function fence(row: Row | undefined | null, input: PresentationTextAssistanceFen
   );
 }
 function claimRow(row: Row, now: Date, leaseUntil: Date): PresentationTextAssistanceClaim {
+  const previousErrorCode = row.job.error?.code ?? null;
   row.job.status = "processing";
   row.job.attempts += 1;
   row.job.updatedAt = now.toISOString();
@@ -212,6 +213,7 @@ function claimRow(row: Row, now: Date, leaseUntil: Date): PresentationTextAssist
     attempt: row.job.attempts,
     leaseToken: row.leaseToken,
     leaseUntil: new Date(row.leaseUntil),
+    previousErrorCode,
   };
 }
 function completeRow(
@@ -264,6 +266,29 @@ function failRow(row: Row, input: Parameters<PresentationTextAssistanceRepositor
   };
   row.job.updatedAt = now.toISOString();
   row.availableAt = availableAt;
+  row.leaseToken = null;
+  row.leaseUntil = null;
+}
+function deferRow(row: Row, input: Parameters<PresentationTextAssistanceRepository["defer"]>[0]) {
+  const now = input.now ?? new Date();
+  const delayMs = input.availableAt.getTime() - now.getTime();
+  if (
+    !Number.isFinite(delayMs) ||
+    delayMs <= 0 ||
+    delayMs > 60_000 ||
+    now.getTime() < Date.parse(row.job.updatedAt)
+  )
+    throw new PresentationTextAssistanceError("CONFLICT");
+  row.job.status = "pending";
+  row.job.attempts -= 1;
+  row.job.error = input.previousErrorCode
+    ? {
+        code: input.previousErrorCode,
+        message: PRESENTATION_TEXT_ASSISTANCE_ERROR_MESSAGES[input.previousErrorCode],
+      }
+    : null;
+  row.job.updatedAt = now.toISOString();
+  row.availableAt = input.availableAt;
   row.leaseToken = null;
   row.leaseUntil = null;
 }
@@ -473,27 +498,25 @@ export class MemoryPresentationTextAssistanceRepository
     }
     return null;
   }
-  async complete(input: Parameters<PresentationTextAssistanceRepository["complete"]>[0]) {
+  private finish(input: PresentationTextAssistanceFence, mutate: (row: Row) => void) {
     input = fenceIds(input);
-    const row = this.rows.get(input.jobId.toLowerCase());
+    const row = this.rows.get(input.jobId);
     if (!fence(row, input)) return false;
     if (!this.creatorEligible(row)) {
       error(row, "SOURCE_UNAVAILABLE", input.now ?? new Date(), true);
       return false;
     }
-    completeRow(row, input);
+    mutate(row);
     return true;
   }
+  async complete(input: Parameters<PresentationTextAssistanceRepository["complete"]>[0]) {
+    return this.finish(input, (row) => completeRow(row, input));
+  }
   async fail(input: Parameters<PresentationTextAssistanceRepository["fail"]>[0]) {
-    input = fenceIds(input);
-    const row = this.rows.get(input.jobId.toLowerCase());
-    if (!fence(row, input)) return false;
-    if (!this.creatorEligible(row)) {
-      error(row, "SOURCE_UNAVAILABLE", input.now ?? new Date(), true);
-      return false;
-    }
-    failRow(row, input);
-    return true;
+    return this.finish(input, (row) => failRow(row, input));
+  }
+  async defer(input: Parameters<PresentationTextAssistanceRepository["defer"]>[0]) {
+    return this.finish(input, (row) => deferRow(row, input));
   }
   async purgeExpired(now: Date) {
     const ids: string[] = [];
@@ -934,6 +957,9 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
   }
   fail(input: Parameters<PresentationTextAssistanceRepository["fail"]>[0]) {
     return this.finish(input, (row) => failRow(row, input));
+  }
+  defer(input: Parameters<PresentationTextAssistanceRepository["defer"]>[0]) {
+    return this.finish(input, (row) => deferRow(row, input));
   }
   async purgeExpired(now: Date) {
     return this.tx(null, async (client) =>

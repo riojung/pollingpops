@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { AuthoringJob, AuthoringSourceType } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "../lib/api";
+import { isAiAuthoringUnavailable } from "../lib/authoring-ai-availability";
 import { clientUuid } from "../lib/uuid";
 import {
   authoringProposalSelectionCount,
@@ -34,6 +35,7 @@ interface AuthoringStatus {
 type AuthoringAvailability =
   | { kind: "checking" }
   | { kind: "ready"; status: AuthoringStatus }
+  | { kind: "request-unavailable"; sourceMode: SourceMode }
   | { kind: "needs-check"; detail: string };
 type SourceMode = "pasted_text" | "file";
 
@@ -274,13 +276,14 @@ function WorkspaceAuthoringAssistant({
         sourcePermission.current &&
         generation === submissionGeneration.current
       ) {
-        if (
+        if (isAiAuthoringUnavailable(caught)) {
+          availabilityGeneration.current += 1;
+          publishAvailability({ kind: "request-unavailable", sourceMode });
+        } else if (
           caught instanceof ApiClientError &&
-          ((caught.status === 503 && caught.code === "AUTHORING_DISABLED") ||
-            (caught.status === 402 && caught.code === "AUTHORING_LIMIT"))
+          caught.status === 402 &&
+          caught.code === "AUTHORING_LIMIT"
         ) {
-          // The same disabled error can describe a provider or a file scanner. Recheck
-          // availability without replaying the submitted source or guessing the restriction.
           availabilityGeneration.current += 1;
           publishAvailability({ kind: "needs-check", detail: humanError(caught) });
         } else {
@@ -376,7 +379,7 @@ function WorkspaceAuthoringAssistant({
   }
 
   let availabilityMessage = t("delivery.assistant.loadingAvailability");
-  if (availability.kind === "needs-check") {
+  if (availability.kind === "needs-check" || availability.kind === "request-unavailable") {
     availabilityMessage = t("delivery.assistant.availabilityUnavailable");
   } else if (status?.enabled === false) {
     availabilityMessage = t("delivery.assistant.disabled");
@@ -447,6 +450,14 @@ function WorkspaceAuthoringAssistant({
           {availability.kind === "needs-check" ? (
             <p className="error" lang="en-CA" role="alert">
               {availability.detail}
+            </p>
+          ) : availability.kind === "request-unavailable" ? (
+            <p className="error" role="alert">
+              {t(
+                availability.sourceMode === "file"
+                  ? "delivery.assistant.fileRequestUnavailable"
+                  : "delivery.assistant.disabled",
+              )}
             </p>
           ) : null}
           <button

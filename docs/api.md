@@ -999,10 +999,23 @@ defaults and historical document meanings are unchanged. See the
 
 ## Source-grounded authoring APIs
 
+Workspace owners can read `GET /v1/account/workspace/ai?expectedWorkspaceId={id}` and update one
+preference at a time with `PATCH` on the same URL. The request is
+`{ "operation": "round_source", "enabled": false }`. Both methods return an `operations` map for
+`round_source`, `presentation_outline`, `presentation_text`, and `presentation_questions`.
+Each entry has the saved `enabled` preference, effective `available`, and an optional reason
+of `workspace_disabled`, `provider_unavailable`, `operation_unavailable`, or
+`operator_paused`. Responses use `Cache-Control: private, no-store`. A preference switch applies
+to new generation. Existing jobs, saved proposals and exact accepted retries use their existing
+access and lifecycle rules. The `round_source` preference controls the shared draft generator
+for Rounds, Presentations from sources, and Recovery Packs. Its current setting is checked when
+the API stores a source and charges the job allowance. Operator pauses defer accepted jobs
+without spending a generation attempt.
+
 - `GET /v1/authoring/status` — authenticated workspace status with `enabled`,
   `fileUploadAvailable`, `monthlyLimit`, `used`, and `remaining`. Responses use
-  `Cache-Control: private, no-store`. `fileUploadAvailable` is true when the authoring provider
-  and malware scanner are configured. The field reflects deployment configuration. File
+  `Cache-Control: private, no-store`. `fileUploadAvailable` is true when workspace authoring is
+  available and a malware scanner is configured. File
   submissions still require a successful scan, and pasted text remains available when the
   provider is configured and the scanner is absent.
 - `GET /v1/authoring/jobs`
@@ -1017,7 +1030,7 @@ defaults and historical document meanings are unchanged. See the
   revision, and mutation ID; retries are idempotent and every inserted block/question/choice gets
   a fresh ID with Recovery links remapped inside the inserted selection.
 
-Uploaded files are limited to 6 MB. Arbitrary URLs are rejected. A disabled deployment returns
+Uploaded files are limited to 6 MB. Arbitrary URLs are rejected. Unavailable workspace authoring returns
 `AUTHORING_DISABLED` before storing the source. Hosted monthly limits return `AUTHORING_LIMIT`.
 Jobs expose no retained raw source through ordinary API views. Output is schema- and
 citation-validated and includes bounded, reviewable content-slide excerpts derived directly from

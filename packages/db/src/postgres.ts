@@ -30,6 +30,7 @@ import { upgradeGameState, type EngineAnswer, type GameState } from "@openround/
 import { roundAnswerExportAllowed, roundStateForExport } from "./response-export.js";
 import { reportHistoryInitialAccuracyPercent } from "./report-history.js";
 import {
+  authoringAiOperations,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
   MAX_SESSION_DECISION_EVENTS,
@@ -47,6 +48,7 @@ import {
   TrustModeSchema,
   questionDelivery,
   QuestionSchema,
+  type AuthoringAiOperation,
   type BrandTheme,
   type FollowupHistoryAnalytics,
   type FollowupHistorySources,
@@ -60,6 +62,7 @@ import {
 } from "@openround/contracts";
 import {
   AudienceStoreError,
+  AuthoringJobAdmissionDisabledError,
   FollowupAccessLimitError,
   FollowupVersionConflictError,
   MEDIA_DELETION_TOMBSTONE_HOLD_MS,
@@ -183,6 +186,7 @@ import type {
   SessionHistoryRecord,
   SessionInvalidationTarget,
   StoredSession,
+  WorkspaceAuthoringAiOperationUpdate,
   WorkspaceInvitationRecord,
   WorkspaceMediaDeletionJobRecord,
   WorkspaceMemberRecord,
@@ -1932,6 +1936,51 @@ export class PostgresRepository implements Repository {
         );
       },
       { system: true },
+    );
+  }
+
+  async getWorkspaceAuthoringAiDisabledOperations(
+    workspaceId: string,
+  ): Promise<AuthoringAiOperation[]> {
+    const result = await this.workspaceQuery(
+      workspaceId,
+      "SELECT authoring_ai_disabled_operations FROM workspaces WHERE id = $1",
+      [workspaceId],
+    );
+    const disabled: AuthoringAiOperation[] = result.rows[0]?.authoring_ai_disabled_operations ?? [];
+    return authoringAiOperations.filter((operation) => disabled.includes(operation));
+  }
+
+  async setWorkspaceAuthoringAiOperation({
+    workspaceId,
+    actorId,
+    operation,
+    enabled,
+  }: WorkspaceAuthoringAiOperationUpdate): Promise<boolean> {
+    return this.transaction(
+      async (client) => {
+        // Lock the workspace against deletion before locking the membership used for authorization.
+        const workspace = await client.query(
+          "SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE",
+          [workspaceId],
+        );
+        if (!workspace.rowCount) return false;
+        const result = await client.query(
+          `UPDATE workspaces SET authoring_ai_disabled_operations = CASE
+           WHEN $4::boolean THEN array_remove(authoring_ai_disabled_operations, $3::text)
+           WHEN $3::text = ANY(authoring_ai_disabled_operations) THEN authoring_ai_disabled_operations
+           ELSE array_append(authoring_ai_disabled_operations, $3::text)
+         END
+         WHERE id = $1 AND EXISTS (
+           SELECT 1 FROM workspace_members
+           WHERE workspace_id = $1 AND user_id = $2 AND role = 'owner'
+           FOR SHARE
+         )`,
+          [workspaceId, actorId, operation, enabled],
+        );
+        return result.rowCount === 1;
+      },
+      { workspaceId },
     );
   }
 
@@ -7794,9 +7843,13 @@ export class PostgresRepository implements Repository {
   ) {
     return this.transaction(
       async (client) => {
-        await client.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [
-          input.workspaceId,
-        ]);
+        // Check the preference under the same row lock that serializes authoring quota.
+        const workspace = await client.query<{ disabled: boolean }>(
+          `SELECT 'round_source' = ANY(authoring_ai_disabled_operations) AS disabled
+           FROM workspaces WHERE id = $1 FOR NO KEY UPDATE`,
+          [input.workspaceId],
+        );
+        if (workspace.rows[0]?.disabled) throw new AuthoringJobAdmissionDisabledError();
         if (monthlyLimit !== null) {
           const usage = await client.query(
             `SELECT count(*)::integer AS count FROM authoring_admission_receipts
@@ -7893,16 +7946,15 @@ export class PostgresRepository implements Repository {
   }
 
   async completeAuthoringJob(
-    jobId: string,
-    expectedAttempts: number,
+    { jobId, attempts, claimedAt }: Parameters<Repository["completeAuthoringJob"]>[0],
     output: NonNullable<AuthoringJobRecord["output"]>,
     completedAt: Date,
   ) {
     const result = await this.systemQuery(
-      `UPDATE authoring_jobs SET status = 'ready', output = $3, source_text = NULL,
-         source_blob = NULL, last_error = NULL, updated_at = $4
-       WHERE id = $1 AND status = 'processing' AND attempts = $2 RETURNING id`,
-      [jobId, expectedAttempts, JSON.stringify(output), completedAt],
+      `UPDATE authoring_jobs SET status = 'ready', output = $4, source_text = NULL,
+         source_blob = NULL, last_error = NULL, updated_at = $5
+       WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3 RETURNING id`,
+      [jobId, attempts, claimedAt, JSON.stringify(output), completedAt],
     );
     return result.rowCount === 1;
   }
@@ -7954,19 +8006,39 @@ export class PostgresRepository implements Repository {
   }
 
   async retryAuthoringJob(
-    jobId: string,
-    expectedAttempts: number,
+    { jobId, attempts, claimedAt }: Parameters<Repository["retryAuthoringJob"]>[0],
     error: string,
     availableAt: Date,
     failed: boolean,
   ) {
     const result = await this.systemQuery(
-      `UPDATE authoring_jobs SET status = $3, last_error = $4, available_at = $5,
-         source_text = CASE WHEN $3 = 'failed' THEN NULL ELSE source_text END,
-         source_blob = CASE WHEN $3 = 'failed' THEN NULL ELSE source_blob END,
+      `UPDATE authoring_jobs SET status = $4, last_error = $5, available_at = $6,
+         source_text = CASE WHEN $4 = 'failed' THEN NULL ELSE source_text END,
+         source_blob = CASE WHEN $4 = 'failed' THEN NULL ELSE source_blob END,
          updated_at = now()
-       WHERE id = $1 AND status = 'processing' AND attempts = $2 RETURNING id`,
-      [jobId, expectedAttempts, failed ? "failed" : "pending", error.slice(0, 2_000), availableAt],
+       WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3 RETURNING id`,
+      [
+        jobId,
+        attempts,
+        claimedAt,
+        failed ? "failed" : "pending",
+        error.slice(0, 2_000),
+        availableAt,
+      ],
+    );
+    return result.rowCount === 1;
+  }
+
+  async deferAuthoringJob(
+    { jobId, attempts, claimedAt }: Parameters<Repository["deferAuthoringJob"]>[0],
+    availableAt: Date,
+  ) {
+    if (availableAt <= claimedAt) return false;
+    const result = await this.systemQuery(
+      `UPDATE authoring_jobs SET status = 'pending', attempts = attempts - 1,
+         available_at = $4, updated_at = now()
+       WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3 RETURNING id`,
+      [jobId, attempts, claimedAt, availableAt],
     );
     return result.rowCount === 1;
   }

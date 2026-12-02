@@ -10,6 +10,7 @@ import {
   type SupportedLocale,
 } from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
   createPresentationTextAssistance,
   fetchTextAssistanceStatus,
@@ -213,9 +214,9 @@ export function PresentationTextAssistance(props: Props) {
   const storageKey = `presentation-text-assistance:v1:${actorKey}:${presentationId}`;
   const [state, setState] = useState<TextAssistanceState>(initialTextAssistanceState);
   const [availability, setAvailability] = useState<
-    TextAssistanceStatus | "provider-unavailable" | null
+    TextAssistanceStatus | "generation-unavailable" | null
   >(null);
-  const status = availability === "provider-unavailable" ? null : availability;
+  const status = availability === "generation-unavailable" ? null : availability;
   const availabilityRead = useRef<AbortController | null>(null);
   const [availabilityError, setAvailabilityError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -515,13 +516,9 @@ export function PresentationTextAssistance(props: Props) {
             copy("Editor permission is required.")
           ) : authInvalid ? (
             copy("Reload the editor after a sign-in change.")
-          ) : availability === "provider-unavailable" || status?.enabled === false ? (
+          ) : availability === "generation-unavailable" || status?.enabled === false ? (
             <>
-              <p>
-                {copy(
-                  "New text requests need an approved AI provider. Ask your deployment operator to configure one.",
-                )}
-              </p>
+              <p>{copy(AI_AUTHORING_UNAVAILABLE_MESSAGE)}</p>
               {!disabled && !state.pending && !invalidRecovery ? (
                 <p>{copy("You can edit the text directly.")}</p>
               ) : null}

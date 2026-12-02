@@ -29,6 +29,7 @@ import {
 } from "../../components/workspace/workspace-provider";
 import { SettingsNavigation } from "./settings-navigation";
 import { IdleTimeoutSettings } from "./idle-timeout-settings";
+import { WorkspaceAiSettings, useWorkspaceAiSettings } from "./workspace-ai-settings";
 import { PersonalInstitutionIdentities } from "./personal-institution-identities";
 import { PersonalSubscriptionOptions } from "./personal-subscription-options";
 import { PersonalBillingNotice } from "./personal-billing-notice";
@@ -744,6 +745,11 @@ export default function AccountPage() {
     loadLtiRegistrations,
     reportWorkspaceRequestFailure,
   );
+  const workspaceAiSettings = useWorkspaceAiSettings(
+    ownerAuthority,
+    selectedSection === "overview",
+    reportWorkspaceRequestFailure,
+  );
   const ltiDetails = ltiRegistrations.state.status === "ready" ? ltiRegistrations.state.data : null;
   const ltiAvailability =
     ltiDetails?.availability ??
@@ -1157,6 +1163,9 @@ export default function AccountPage() {
                 </Link>
               ) : null}
             </section>
+          ) : null}
+          {selectedSection === "overview" && ownerAuthority ? (
+            <WorkspaceAiSettings {...workspaceAiSettings} />
           ) : null}
           {selectedSection === "security" && settingsAuthority ? (
             <IdleTimeoutSettings

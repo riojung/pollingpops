@@ -171,6 +171,12 @@ const jobs =
                 : name === "billing"
                   ? "billing-reconciliation"
                   : name;
+          if (
+            controlId === "authoring" &&
+            name !== "visual-imports" &&
+            config.AUTHORING_AI_PROVIDER_PROFILE?.status === "paused"
+          )
+            return false;
           return !(await platform.getWorkerControl(controlId))?.paused;
         },
       )

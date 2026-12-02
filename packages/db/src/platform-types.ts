@@ -250,6 +250,7 @@ export interface PlatformCommandReceipt {
   error: string | null;
   createdAt: Date;
   updatedAt: Date;
+  lease?: { token: string; expiresAt: Date };
 }
 export interface PlatformIntegrationJob {
   id: string;
@@ -695,9 +696,14 @@ export interface PlatformRepository {
     actorId: string;
     idempotencyKey: string;
     requestHash: string;
+    leaseMs?: number;
   }): Promise<{ receipt: PlatformCommandReceipt; created: boolean }>;
-  completeCommand(id: string, result: unknown): Promise<PlatformCommandReceipt>;
-  failCommand(id: string, error: string): Promise<PlatformCommandReceipt>;
+  completeCommand(
+    id: string,
+    result: unknown,
+    leaseToken?: string,
+  ): Promise<PlatformCommandReceipt>;
+  failCommand(id: string, error: string, leaseToken?: string): Promise<PlatformCommandReceipt>;
   enqueueIntegrationJob(input: {
     integration: string;
     organizationId: string | null;

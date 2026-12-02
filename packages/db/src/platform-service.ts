@@ -134,6 +134,15 @@ const emptySubscription = (organizationId: string): P.PlatformSubscription => ({
   updatedAt: new Date(),
 });
 
+export function assertPlatformAuditDetails({
+  actorId,
+  reason,
+  requestId,
+}: Pick<P.PlatformAuditEvent, "actorId" | "reason" | "requestId">) {
+  if (!reason.trim() || !actorId || !requestId)
+    throw new PlatformError("VALIDATION_ERROR", "Audit events require actor, request, and reason");
+}
+
 /** Domain methods authorize customer operations explicitly. Trusted operator/worker methods
  * are deliberately distinct and must only be exposed through the operator authorization layer. */
 export class PlatformService implements P.PlatformRepository {
@@ -2475,11 +2484,7 @@ export class PlatformService implements P.PlatformRepository {
     });
   }
   async appendAuditEvent(input: Omit<P.PlatformAuditEvent, "id" | "createdAt">) {
-    if (!input.reason.trim() || !input.actorId || !input.requestId)
-      throw new PlatformError(
-        "VALIDATION_ERROR",
-        "Audit events require actor, request, and reason",
-      );
+    assertPlatformAuditDetails(input);
     const event: P.PlatformAuditEvent = { ...input, id: randomUUID(), createdAt: new Date() };
     await this.store.put("audit", event.id, input.organizationId, event);
     return event;
@@ -2489,7 +2494,15 @@ export class PlatformService implements P.PlatformRepository {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, limit);
   }
-  async beginCommand(input: { actorId: string; idempotencyKey: string; requestHash: string }) {
+  async beginCommand({
+    leaseMs,
+    ...input
+  }: {
+    actorId: string;
+    idempotencyKey: string;
+    requestHash: string;
+    leaseMs?: number;
+  }) {
     return this.run("operator", async (store) => {
       if (!input.idempotencyKey || !input.requestHash)
         throw new PlatformError(
@@ -2498,49 +2511,67 @@ export class PlatformService implements P.PlatformRepository {
         );
       const id = hash(`${input.actorId}:${input.idempotencyKey}`);
       const previous = await store.get<P.PlatformCommandReceipt>("command", id);
+      const now = new Date();
       if (previous) {
         if (previous.requestHash !== input.requestHash)
           throw new PlatformError(
             "IDEMPOTENCY_CONFLICT",
             "Command key was used with a different request",
           );
-        return { receipt: previous, created: false };
+        // Older asynchronous commands may have a running receipt without a lease.
+        const leaseExpired =
+          leaseMs !== undefined &&
+          previous.state === "running" &&
+          (previous.lease?.expiresAt.getTime() ?? previous.updatedAt.getTime() + leaseMs) <=
+            now.getTime();
+        if (!leaseExpired) return { receipt: previous, created: false };
       }
-      const now = new Date();
       const receipt: P.PlatformCommandReceipt = {
         id,
         ...input,
         state: "running",
         result: null,
         error: null,
-        createdAt: now,
+        createdAt: previous?.createdAt ?? now,
         updatedAt: now,
+        ...(leaseMs === undefined
+          ? {}
+          : { lease: { token: randomUUID(), expiresAt: new Date(now.getTime() + leaseMs) } }),
       };
       await store.put("command", id, null, receipt);
       return { receipt, created: true };
     });
   }
-  private async finishCommand(id: string, result: unknown, error: string | null) {
+  private async finishCommand(
+    id: string,
+    result: unknown,
+    error: string | null,
+    leaseToken?: string,
+  ) {
     return this.run("operator", async (store) => {
       const receipt = await store.get<P.PlatformCommandReceipt>("command", id);
       if (!receipt) throw new PlatformError("NOT_FOUND", "Command receipt not found");
+      const { lease, ...current } = receipt;
+      const now = new Date();
+      if (leaseToken !== lease?.token || (lease && lease.expiresAt <= now))
+        throw new PlatformError("COMMAND_LEASE_LOST", "The command attempt has expired");
       if (receipt.state !== "running") return receipt;
       const next: P.PlatformCommandReceipt = {
-        ...receipt,
+        ...current,
         state: error ? "failed" : "complete",
         result,
         error: error?.slice(0, 500) ?? null,
-        updatedAt: new Date(),
+        updatedAt: now,
       };
       await store.put("command", id, null, next);
       return next;
     });
   }
-  async completeCommand(id: string, result: unknown) {
-    return this.finishCommand(id, result, null);
+  async completeCommand(id: string, result: unknown, leaseToken?: string) {
+    return this.finishCommand(id, result, null, leaseToken);
   }
-  async failCommand(id: string, error: string) {
-    return this.finishCommand(id, null, error);
+  async failCommand(id: string, error: string, leaseToken?: string) {
+    return this.finishCommand(id, null, error, leaseToken);
   }
   async enqueueIntegrationJob(input: {
     integration: string;

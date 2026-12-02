@@ -1540,6 +1540,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 123, name: "presentation_qna_spotlight" },
       { version: 124, name: "workspace_authoring_ai_preferences" },
       { version: 125, name: "presentation_generation_defer" },
+      { version: 126, name: "authoring_ai_provider_registry" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.
@@ -12805,7 +12806,11 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
     expect(resumed).toMatchObject({ id: jobId, attempts: 1 });
     expect(await repository.completeAuthoringJob(firstClaim, output, resumedAt)).toBe(false);
     expect(
-      await repository.completeAuthoringJob({ ...firstClaim, claimedAt: resumedAt }, output, resumedAt),
+      await repository.completeAuthoringJob(
+        { ...firstClaim, claimedAt: resumedAt },
+        output,
+        resumedAt,
+      ),
     ).toBe(true);
     expect(await repository.getAuthoringJob(first.workspaceId, jobId)).toMatchObject({
       status: "ready",

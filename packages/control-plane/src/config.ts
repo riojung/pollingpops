@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OptionalAuthoringAiProviderProfileSchema } from "./authoring-ai-provider-profile.js";
 
 const configuredList = z
   .string()
@@ -128,6 +129,12 @@ const configSchema = z
       }),
     OPERATOR_CREDENTIAL_KEY: optionalValue,
     INTEGRATION_SECRET_KEY: optionalValue,
+    AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    AUTHORING_AI_PROBE_API_KEY: optionalValue,
   })
   .superRefine((config, context) => {
     if (config.CONTROL_AUTH_MODE === "password") {

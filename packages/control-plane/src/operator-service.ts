@@ -9,6 +9,8 @@ import {
 import { OperatorError, requireFreshOperator, tokenHash, type OperatorContext } from "./auth.js";
 import { encryptIntegrationSecret } from "./integrations.js";
 import { AccountingMappingSchema } from "./accounting.js";
+import { authoringAiRegistryCommandSchemas } from "./authoring-ai-registry-commands.js";
+import type { AuthoringAiRegistryService } from "./authoring-ai-registry.js";
 
 export type OperatorView =
   | "organizations"
@@ -18,7 +20,8 @@ export type OperatorView =
   | "support"
   | "integrations"
   | "audit"
-  | "features";
+  | "features"
+  | "ai-providers";
 const roleCapabilities: Record<string, readonly string[]> = {
   founder: [
     "organizations.read",
@@ -37,6 +40,9 @@ const roleCapabilities: Record<string, readonly string[]> = {
     "operators.write",
     "features.read",
     "features.write",
+    "ai-providers.read",
+    "ai-providers.test",
+    "ai-providers.approve",
   ],
   support: ["organizations.read", "support.read", "support.write"],
   billing: [
@@ -58,6 +64,8 @@ const roleCapabilities: Record<string, readonly string[]> = {
     "audit.read",
     "features.read",
     "features.write",
+    "ai-providers.read",
+    "ai-providers.test",
   ],
   readonly: ["organizations.read", "operations.read", "features.read"],
 };
@@ -74,6 +82,7 @@ export function requireOperatorCapability(context: OperatorContext, capability: 
 }
 const envelope = { idempotencyKey: z.string().uuid(), reason: z.string().trim().min(10).max(500) };
 export const OperatorCommandSchema = z.discriminatedUnion("action", [
+  ...authoringAiRegistryCommandSchemas,
   z
     .object({
       ...envelope,
@@ -300,9 +309,15 @@ export class OperatorService {
     private readonly platform: PlatformRepository,
     private readonly integrationSecretKey?: string,
     private readonly feedbackReader?: () => Promise<Record<string, unknown>[]>,
+    private readonly authoringAiRegistry?: AuthoringAiRegistryService,
   ) {}
   async view(context: OperatorContext, view: OperatorView, organizationId?: string) {
     requireOperatorCapability(context, `${view}.read`);
+    if (view === "ai-providers") {
+      if (!this.authoringAiRegistry)
+        throw new OperatorError(503, "UNAVAILABLE", "Provider registry is unavailable");
+      return this.authoringAiRegistry.view();
+    }
     if (view === "features")
       return {
         policy: (await this.platform.getFeaturePolicy()) ?? {
@@ -510,6 +525,16 @@ export class OperatorService {
   }
   async command(context: OperatorContext, body: unknown, requestId: string) {
     const command = OperatorCommandSchema.parse(body);
+    if (
+      command.action === "ai-providers.register" ||
+      command.action === "ai-providers.test" ||
+      command.action === "ai-providers.approve" ||
+      command.action === "ai-providers.revoke"
+    ) {
+      if (!this.authoringAiRegistry)
+        throw new OperatorError(503, "UNAVAILABLE", "Provider registry is unavailable");
+      return this.authoringAiRegistry.command(context, command, requestId);
+    }
     const capability =
       command.action === "features.update"
         ? "features.write"

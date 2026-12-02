@@ -1,0 +1,323 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  createAuthoringAiRegistryRepository,
+  createPlatformRepository,
+  MemoryRepository,
+} from "@openround/db";
+import { describe, expect, it, vi } from "vitest";
+import type { OperatorContext } from "../src/auth.js";
+import { AuthoringAiRegistryService } from "../src/authoring-ai-registry.js";
+import type { runAuthoringAiProviderProbe } from "../src/authoring-ai-probe.js";
+import { AuthoringAiProviderProfileSchema } from "../src/authoring-ai-provider-profile.js";
+import { OperatorService } from "../src/operator-service.js";
+
+const profile = AuthoringAiProviderProfileSchema.parse({
+  schemaVersion: 1,
+  id: "synthetic-authoring",
+  revision: 1,
+  adapter: "openai_compatible",
+  endpoint: "https://private-endpoint.example/v1/chat/completions",
+  provider: "Synthetic Provider",
+  model: "fixture-model",
+  modelVersion: "fixture-v1",
+  processingRegion: "development",
+  storageRegion: "development",
+  credentialRef: "AUTHORING_AI_API_KEY",
+  dataClass: "creator_source",
+  structuredOutput: true,
+  operations: ["round_source"],
+  status: "paused",
+});
+
+async function fixture() {
+  const repository = new MemoryRepository();
+  const platform = createPlatformRepository(repository);
+  const registry = createAuthoringAiRegistryRepository(repository);
+  const probe = vi.fn<typeof runAuthoringAiProviderProbe>();
+  probe.mockResolvedValue("passed");
+  const config = {
+    profile,
+    requireApproval: true,
+    probeApiKey: "synthetic-probe-key",
+    allowLocalHttp: false,
+  };
+  const operators = new OperatorService(
+    platform,
+    undefined,
+    undefined,
+    new AuthoringAiRegistryService(registry, config, probe),
+  );
+  async function actor(
+    role: OperatorContext["operator"]["role"],
+    age = 0,
+  ): Promise<OperatorContext> {
+    const operator = await platform.provisionOperator({
+      issuer: "https://operator.example.test",
+      subject: randomUUID(),
+      name: "Test operator",
+      role,
+      active: true,
+      capabilities: [],
+    });
+    const now = new Date();
+    const tokenHash = randomUUID();
+    const session = {
+      id: randomUUID(),
+      operatorId: operator.id,
+      tokenHash,
+      createdAt: now,
+      authenticatedAt: new Date(now.getTime() - age),
+      lastSeenAt: now,
+      expiresAt: new Date(now.getTime() + 60_000),
+      revokedAt: null,
+    };
+    await platform.createOperatorSession(session);
+    return { operator, session, tokenHash };
+  }
+  return { platform, registry, operators, actor, config, probe };
+}
+
+function command(action: string, expectedVersion?: number) {
+  return {
+    action,
+    id: profile.id,
+    revision: profile.revision,
+    reason: "Review the synthetic development provider qualification",
+    idempotencyKey: randomUUID(),
+    ...(expectedVersion === undefined ? {} : { expectedVersion }),
+  };
+}
+
+function deferredProbe<T>() {
+  let reportStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    reportStarted = resolve;
+  });
+  let finish!: (value: T) => void;
+  const result = new Promise<T>((resolve) => {
+    finish = resolve;
+  });
+  return {
+    started,
+    finish,
+    run() {
+      reportStarted();
+      return result;
+    },
+  };
+}
+
+describe("operator authoring AI provider registry", () => {
+  it("qualifies the exact paused deployment, records separate approval, and supports revocation", async () => {
+    const { actor, operators, platform, probe } = await fixture();
+    const tester = await actor("operations");
+    const reviewer = await actor("founder");
+    const requestId = randomUUID();
+    const run = (context: OperatorContext, action: string, version?: number) =>
+      operators.command(context, command(`ai-providers.${action}`, version), requestId);
+    expect(await operators.view(reviewer, "ai-providers")).toMatchObject({
+      requireApproval: true,
+      current: { state: "paused", registration: "unregistered", probeAvailable: true },
+    });
+    expect(await run(tester, "register")).toMatchObject({ status: "registered", version: 1 });
+    await expect(run(reviewer, "approve", 1)).rejects.toMatchObject({ status: 409 });
+    expect(await run(tester, "test", 1)).toMatchObject({ version: 2, test: { result: "passed" } });
+    expect(probe).toHaveBeenCalledOnce();
+    expect(probe.mock.calls[0]?.[0]).toMatchObject({
+      endpoint: profile.endpoint,
+      model: profile.model,
+      apiKey: "synthetic-probe-key",
+    });
+    await expect(run(tester, "approve", 2)).rejects.toMatchObject({ status: 403 });
+    expect(await run(reviewer, "approve", 2)).toMatchObject({
+      status: "approved",
+      version: 3,
+      approved: { actorId: reviewer.operator.id },
+    });
+    expect(await run(reviewer, "revoke", 3)).toMatchObject({ status: "revoked", version: 4 });
+    await expect(run(reviewer, "approve", 4)).rejects.toMatchObject({ status: 409 });
+    const view = JSON.stringify(await operators.view(reviewer, "ai-providers"));
+    const events = await platform.listAuditEvents();
+    expect(events).toHaveLength(4);
+    for (const privateValue of [
+      profile.endpoint,
+      "synthetic-probe-key",
+      "fingerprint",
+      "credentialRef",
+    ]) {
+      expect(view).not.toContain(privateValue);
+      expect(JSON.stringify(events)).not.toContain(privateValue);
+    }
+  });
+
+  it("checks capabilities, recent authentication, same-actor approval, and request shape", async () => {
+    const { actor, operators, probe } = await fixture();
+    const founder = await actor("founder");
+    const stale = await actor("founder", 360_000);
+    const support = await actor("support");
+    const requestId = randomUUID();
+    await expect(operators.view(support, "ai-providers")).rejects.toMatchObject({ status: 403 });
+    const register = command("ai-providers.register");
+    await expect(operators.command(stale, register, requestId)).rejects.toMatchObject({
+      code: "REAUTHENTICATION_REQUIRED",
+    });
+    await expect(
+      operators.command(founder, { ...register, endpoint: profile.endpoint }, requestId),
+    ).rejects.toHaveProperty("issues");
+    await operators.command(founder, register, requestId);
+    const test = command("ai-providers.test", 1);
+    const first = await operators.command(founder, test, requestId);
+    expect(await operators.command(founder, test, requestId)).toEqual(first);
+    await expect(
+      operators.command(
+        founder,
+        { ...test, reason: "A mismatched test command reason" },
+        requestId,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "IDEMPOTENCY_CONFLICT" });
+    expect(probe).toHaveBeenCalledOnce();
+    await expect(
+      operators.command(founder, command("ai-providers.approve", 2), requestId),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining("different operator"),
+    });
+  });
+
+  it.each([command("ai-providers.register"), command("ai-providers.test", 1)])(
+    "replays receipts written before the registry-specific digest for $action",
+    async (input) => {
+      const { actor, operators, platform, probe } = await fixture();
+      const tester = await actor("operations");
+      const requestHash = createHash("sha256")
+        .update(JSON.stringify(input, Object.keys(input).sort()))
+        .digest("hex");
+      const { receipt } = await platform.beginCommand({
+        actorId: tester.operator.id,
+        idempotencyKey: input.idempotencyKey,
+        requestHash,
+      });
+      const result = { profile: { id: input.id, revision: input.revision } };
+      await platform.completeCommand(receipt.id, result);
+
+      expect(await operators.command(tester, input, randomUUID())).toEqual(result);
+      expect(probe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("discards test evidence when the initiating operator session is revoked during the call", async () => {
+    const { actor, operators, platform, probe, registry } = await fixture();
+    const tester = await actor("operations");
+    const requestId = randomUUID();
+    const original = deferredProbe<"passed">();
+    probe.mockImplementationOnce(original.run);
+    await operators.command(tester, command("ai-providers.register"), requestId);
+    const test = command("ai-providers.test", 1);
+    const pending = operators.command(tester, test, requestId);
+    await original.started;
+    await expect(operators.command(tester, test, requestId)).rejects.toMatchObject({
+      status: 409,
+      code: "COMMAND_PENDING",
+    });
+    await platform.revokeOperatorSession(tester.tokenHash);
+    original.finish("passed");
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(await registry.get(profile.id, profile.revision)).toMatchObject({
+      status: "registered",
+      test: null,
+      version: 1,
+    });
+    expect(await platform.listAuditEvents()).toHaveLength(1);
+    const session = { ...tester.session, id: randomUUID(), tokenHash: randomUUID() };
+    await platform.createOperatorSession(session);
+    const renewed = { ...tester, session, tokenHash: session.tokenHash };
+    await expect(operators.command(renewed, test, requestId)).rejects.toMatchObject({
+      status: 409,
+      code: "COMMAND_FAILED",
+    });
+    await expect(
+      operators.command(renewed, command("ai-providers.test", 1), requestId),
+    ).resolves.toMatchObject({ status: "tested", version: 2 });
+  });
+
+  it("reclaims an expired probe receipt and fences the old attempt's evidence and failure", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { actor, operators, platform, probe, registry } = await fixture();
+      const tester = await actor("operations");
+      const requestId = randomUUID();
+      const original = deferredProbe<"passed">();
+      const replacement = deferredProbe<"invalid_response">();
+      probe.mockImplementationOnce(original.run).mockImplementationOnce(replacement.run);
+
+      await operators.command(tester, command("ai-providers.register"), requestId);
+      const test = command("ai-providers.test", 1);
+      const pending = operators.command(tester, test, requestId);
+      await original.started;
+
+      vi.setSystemTime(Date.now() + 46_000);
+      const retry = operators.command(tester, test, requestId);
+      await Promise.race([replacement.started, retry]);
+      expect(probe).toHaveBeenCalledTimes(2);
+
+      original.finish("passed");
+      await expect(pending).rejects.toMatchObject({ status: 409, code: "COMMAND_PENDING" });
+      expect(await registry.get(profile.id, profile.revision)).toMatchObject({
+        status: "registered",
+        test: null,
+        version: 1,
+      });
+      expect(await platform.listAuditEvents()).toHaveLength(1);
+      await expect(operators.command(tester, test, requestId)).rejects.toMatchObject({
+        status: 409,
+        code: "COMMAND_PENDING",
+      });
+
+      replacement.finish("invalid_response");
+      const result = await retry;
+      expect(result).toMatchObject({ version: 2, test: { result: "invalid_response" } });
+      expect(await operators.command(tester, test, requestId)).toEqual(result);
+      expect(await platform.listAuditEvents()).toHaveLength(2);
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects stale evidence and a route that reuses a registered revision", async () => {
+    const { actor, config, operators, registry, platform, probe } = await fixture();
+    const tester = await actor("operations");
+    const reviewer = await actor("founder");
+    const requestId = randomUUID();
+    await operators.command(tester, command("ai-providers.register"), requestId);
+    probe.mockResolvedValueOnce("invalid_response");
+    await operators.command(tester, command("ai-providers.test", 1), requestId);
+    await expect(
+      operators.command(reviewer, command("ai-providers.approve", 2), requestId),
+    ).rejects.toMatchObject({ status: 409 });
+    await operators.command(tester, command("ai-providers.test", 2), requestId);
+    await expect(
+      operators.command(reviewer, command("ai-providers.approve", 2), requestId),
+    ).rejects.toMatchObject({ status: 409 });
+    const modified = new OperatorService(
+      platform,
+      undefined,
+      undefined,
+      new AuthoringAiRegistryService(
+        registry,
+        {
+          ...config,
+          profile: { ...profile, modelVersion: "new-version" },
+        },
+        probe,
+      ),
+    );
+    expect(await modified.view(reviewer, "ai-providers")).toMatchObject({
+      current: { registration: "conflict" },
+    });
+    await expect(
+      modified.command(reviewer, command("ai-providers.approve", 3), requestId),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+});

@@ -439,6 +439,100 @@ describe("production configuration", () => {
     ).toThrow(/Must exceed AUTHORING_EXTRACTION_TIMEOUT_MS/);
   });
 
+  it("resolves the development mode fallback to the complete unauthenticated local preset", () => {
+    expect(
+      ConfigSchema.parse({
+        ...productionConfig,
+        COMMUNITY_MODE: "true",
+        WEB_ORIGIN: "http://localhost:8080",
+        PUBLIC_API_URL: "http://localhost:8080",
+        COOKIE_SECURE: "false",
+        ALLOW_INSECURE_LOCAL_HTTP: "true",
+        OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+        AUTHORING_AI_MODE: "local_ollama_default",
+        AUTHORING_AI_ENDPOINT: "",
+        AUTHORING_AI_API_KEY: "",
+        AUTHORING_AI_MODEL: "operator-configured",
+        AUTHORING_AI_PROVIDER_NAME: "operator",
+      }),
+    ).toMatchObject({
+      AUTHORING_AI_MODE: "openai_compatible",
+      AUTHORING_AI_ENDPOINT: "http://host.docker.internal:11434/v1/chat/completions",
+      AUTHORING_AI_API_KEY: undefined,
+      AUTHORING_AI_MODEL: "qwen3:8b",
+      AUTHORING_AI_PROVIDER_NAME: "ollama",
+    });
+  });
+
+  it.each([
+    { AUTHORING_AI_ENDPOINT: "https://approved-provider.example.ca/v1/chat/completions" },
+    { AUTHORING_AI_API_KEY: "configured-key" },
+    { AUTHORING_AI_MODEL: "custom-model" },
+    { AUTHORING_AI_PROVIDER_NAME: "custom-provider" },
+  ])("requires explicit activation when provider settings exist: %j", (providerSettings) => {
+    const config = ConfigSchema.parse({
+      ...productionConfig,
+      ...providerSettings,
+      OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+      AUTHORING_AI_MODE: "local_ollama_default",
+    });
+
+    expect(config).toMatchObject({ ...providerSettings, AUTHORING_AI_MODE: "disabled" });
+    if (!("AUTHORING_AI_ENDPOINT" in providerSettings)) {
+      expect(config.AUTHORING_AI_ENDPOINT).toBeUndefined();
+    }
+  });
+
+  it("rejects the local preset outside the development deployment environment", () => {
+    expect(() =>
+      ConfigSchema.parse({
+        ...productionConfig,
+        OPENROUND_DEPLOYMENT_ENVIRONMENT: "staging",
+        AUTHORING_AI_MODE: "local_ollama_default",
+      }),
+    ).toThrow(/AUTHORING_AI_MODE/);
+  });
+
+  it.each(["host.docker.internal", "host.lima.internal"])(
+    "allows the Ollama bridge on %s only with the development HTTP opt-in",
+    (host) => {
+      const local = {
+        ...productionConfig,
+        COMMUNITY_MODE: "true",
+        WEB_ORIGIN: "http://localhost:8080",
+        PUBLIC_API_URL: "http://localhost:8080",
+        COOKIE_SECURE: "false",
+        OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+        AUTHORING_AI_MODE: "openai_compatible",
+        AUTHORING_AI_ENDPOINT: `http://${host}:11434/v1/chat/completions`,
+        AUTHORING_AI_API_KEY: "custom-proxy-key",
+        AUTHORING_AI_PROVIDER_NAME: "custom-proxy",
+        AUTHORING_AI_MODEL: "custom-model",
+        ALLOW_INSECURE_LOCAL_HTTP: "true",
+      };
+
+      expect(ConfigSchema.parse(local)).toMatchObject({
+        AUTHORING_AI_MODE: "openai_compatible",
+        AUTHORING_AI_API_KEY: "custom-proxy-key",
+      });
+      for (const override of [
+        { OPENROUND_DEPLOYMENT_ENVIRONMENT: "production" },
+        { ALLOW_INSECURE_LOCAL_HTTP: "false" },
+        { AUTHORING_AI_ENDPOINT: `${local.AUTHORING_AI_ENDPOINT}/other` },
+      ]) {
+        expect(() => ConfigSchema.parse({ ...local, ...override })).toThrow(
+          /Must use HTTPS in production/,
+        );
+      }
+      expect(
+        ConfigSchema.parse({
+          ...local,
+          AUTHORING_AI_ENDPOINT: "https://approved-provider.example.ca/v1/chat/completions",
+        }).AUTHORING_AI_API_KEY,
+      ).toBe(local.AUTHORING_AI_API_KEY);
+    },
+  );
+
   it("requires complete, secure OIDC configuration when generic federation is enabled", () => {
     expect(() => ConfigSchema.parse({ ...productionConfig, OIDC_MODE: "generic" })).toThrow(
       /Required for OIDC/,

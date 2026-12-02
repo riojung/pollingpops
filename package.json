@@ -24,6 +24,7 @@
     }
   },
   "scripts": {
+    "ai:evaluate": "tsx scripts/ai-eval/run.mts",
     "admin:setup": "node scripts/ops/admin-setup.mjs",
     "admin:build": "pnpm build:admin",
     "brand:assets": "node scripts/generate-brand-assets.mjs",

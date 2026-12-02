@@ -1,0 +1,288 @@
+# AI implementation backlog
+
+December 2, 2026. Sequence from the [AI product strategy](ai-product-strategy-2026-12.md).
+The current source-grounded and Presentation capabilities are the baseline for reuse. The AI-01
+local evaluation slice is implemented. The [release ledger](release-readiness.json) remains the source for hosted
+qualification. The [product delivery plan](product-market-delivery-plan-2026-12.md) records the
+decisions for Recovery Loop research, disclosure, and commercial rollout.
+
+## Delivery order
+
+| Milestone               | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                    |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Foundation              | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Start with AI-01 and the configuration contract in AI-02. Synthetic implementation can proceed while approval is pending. |
+| First creation feature  | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. First pilot after the foundation passes.                                                                              |
+| Four-format creation    | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                  |
+| Evidence after delivery | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                 |
+| Expanded assistance     | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                      |
+
+Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
+changes, and **L** should ship as the listed checkpoints. Owners below are responsible roles.
+
+## Foundation and first creation feature
+
+### AI-01 Provider evaluation and release evidence
+
+**P0 · M · Local baseline measured · AI engineering, product research and privacy.** Start with a synthetic
+fixture pack for the existing authoring tasks. Run the same scored and unscored outputs
+through two capability tiers. Use an independent rubric for source entailment, answer accuracy,
+distinct rechecks, teaching usefulness, neutral wording and language quality. Report first-pass
+validity, correction time, accepted artifacts, p50/p95 latency and measured cost. Include long,
+conflicting, scanned and multilingual sources, as well as transient failures. Keep exact
+model/endpoint/region settings and sources for per-model rates in the evaluation record.
+
+**Acceptance.** One reproducible synthetic run compares the existing pathway and at least two
+qualified candidate configurations or records the rejected configuration and reason. Failures
+classify schema shape, unsupported claims, policy/availability, and cost separately. Show where a
+cheap model is sufficient and where escalation helps. Complete the provider approval record for
+the exact allowed data class before enabling hosted requests with real materials.
+[Existing approval record](evidence/privacy-legal-approval.md)
+
+**Current progress.** The reusable runner and nine synthetic cases are available through
+`pnpm ai:evaluate`. The local Qwen3 8B run exercises existing Round and Presentation adapters,
+their validators, and the source extractor. Independent scoring, correction and acceptance
+measurements, qualified candidate comparisons, and hosted provider approval are still pending.
+[Evaluation instructions, rubric, and baseline](evidence/ai-01-evaluation.md)
+
+### AI-02 Approved provider registry and workspace controls
+
+**P0 · L · Ready for design and fixtures · Platform, security and workspace UX.** Add one
+server-side resolver consumed by both HTTP admission and worker execution. Register approved
+deployments by stable ID, adapter, model version, processing and storage region, capabilities,
+secret reference, allowed data class, and status. Add an operator-only synthetic test and
+versioned approval action. Give a workspace owner a use-case switch and a clear reason if an
+operation is unavailable. Input/provider settings remain server-owned. The community profile
+continues to accept its existing deployment-managed endpoint.
+
+**Checkpoints.** (1) Compatibility adapter and policy resolution. (2) One native adapter if the
+evaluation selects it. (3) Operator and workspace settings with audit and activation controls.
+
+**Acceptance.** Configuration and capability checks match in both processes. Missing credentials,
+unsupported structured output, paused operations, and revoked workspace policy fail before egress.
+Recheck policy and the selected deployment on job claim and immediately before outbound send.
+Existing drafts and accepted receipts remain accessible through normal permissions. Only eligible,
+operator-approved fallbacks can execute. Verify role changes, secret rotation and pause behavior
+against synthetic transport fixtures. [Current production gate](runbooks/production-readiness.md)
+
+### AI-03 Job budgets, observability and independent pause
+
+**P0 · M · Ready · Platform and operations.** Reuse the shared monthly admission ledger. Add
+atomic per-workspace operation concurrency and budget reservation with per-call timeout,
+input/output token and response-size ceilings. Reconcile billed attempts independently of the
+single customer request charge. Surface queue age, approved route, sanitized failure and retry
+reason, and usage for existing and new queues. Separate the AI outbound pause from deterministic
+visual conversion.
+
+**Acceptance.** Concurrent submissions and worker retries cannot exceed the authorized budget.
+Canceled, failed and abandoned jobs reconcile their reservation. The service exposes bounded
+queue and outcome metrics with no sensitive identifiers or text. Simulate 429, timeout, missing
+usage, outage, and paused-provider recovery. An author can continue manually with their saved
+draft. See the [existing queue health implementation](../packages/db/src/platform-postgres.ts).
+
+### AI-04 Shared authoring job and receipt contract
+
+**P0 · M · Ready · Contracts, data and editor engineering.** Use the newer Presentation queues
+and Recovery Pack apply flow as references. Add typed, versioned requests for operation and
+destination, stable request identity, selected immutable source digest, input and output locale,
+prompt/schema/model version, and accepted apply receipt. Use the existing artifact mutation
+paths. Close duplicate-request risks in legacy source submission and new Presentation apply
+when migrating those entry points.
+
+**Acceptance.** Repeat the same request or apply after a lost acknowledgement and get the
+original receipt. A changed request with the same key returns a conflict. Draft revisions fence
+concurrent edits. Cancel, source expiry, account erasure and workspace change stop late output
+and block new apply. Preserve historical drafts and replay semantics using compatibility
+readers. [Recovery Pack request binding](../apps/server/src/recovery-pack-source-routes.ts)
+
+### AI-05 Source brief and cited summary
+
+**P1 · M · After AI-01–04 for live provider use · Source authoring and UX.** Add a unified Create
+entry with a brief-only path and a document-backed path. Reuse approved pasted text and scanned
+PDF/DOCX/PPTX with the current size bound. Show extraction status, selected sections, omissions
+and exact source excerpts. Generate a concise editable summary, objectives, and where more
+evidence is needed. Carry this brief into the destination editor. Run previews and scan/error
+recovery against synthetic sources while production approvals are pending.
+
+**Acceptance.** The provider receives only the displayed selection and task parameters. Citation
+IDs and matching excerpts must come from the exact outbound selection. Empty/encrypted/failed or
+truncated extraction receives a specific recovery action. Prompt-only output labels assumptions.
+A creator can inspect, regenerate one section, discard, retry, or apply with keyboard and on
+mobile. Validate scan failure, long-source coverage, source deletion and untrusted instructions
+embedded in a document. [Current source flow](quick-start.md#optional-enable-source-grounded-authoring)
+
+### AI-06 Create a Round and Recovery Loop
+
+**P1 · L · After AI-05 · Round authoring, learning evidence and product research.** Start with a
+small set of ordinary assessed items and one reviewed diagnostic → intervention → distinct
+recheck. Add an unscored poll-only option after its schema and editor fixtures pass. Preview each
+proposed purpose, key, distractor rationale, confidence policy and source citation. Let the
+facilitator choose which items to apply to a new draft. Reuse the existing Recovery Pack path
+for a selected plan where eligible.
+
+**Checkpoints.** (1) Cited Round proposal and apply to a new draft. (2) Reviewed intervention and
+distinct recheck using existing concepts and rehearsal. (3) Pilot the full publish, rehearse,
+live delivery and retained report workflow.
+
+**Acceptance.** Existing validators enforce supported formats, distinct choices, numeric units,
+valid keys and linkage. A human checks whether the recheck tests the same concept with a
+different scenario. Prompt-only assessment drafts clearly request key verification. The
+rehearsal uses synthetic data, and the normal report reconciles eligible, paired, recovered and
+unresolved counts. Compare time and substantive corrections to the manual baseline before
+extending scored formats. [First Recovery Loop path](product-market-delivery-plan-2026-12.md#pm-02-first-recovery-loop-path)
+
+## Four-format creation and assistance
+
+### AI-07 Create an editable Presentation
+
+**P1 · L · After AI-05, independently qualified from AI-06 · Presentation authoring.** Build an
+outline, a small set of native editable slides, speaker cue drafts and appropriately placed
+interactions from the reviewed brief. Use current templates and deterministic scene layout. Offer
+preservation of original slides through the current visual import flow. Support an explicit insert
+position in an existing saved draft.
+
+**Acceptance.** Approve individual slides and interactions. Text boxes fit or surface overflow,
+reading order is usable, and notes stay staff-only. The preview separates source statements
+and generated facilitation suggestions. Insertion is revision-bound, retry-safe and leaves other
+blocks and saved assets intact. Verify Stage, Preview and participant projections for accepted
+drafts. [Existing native outline generator](evidence/presentation-e12-outline-assistance.md)
+
+### AI-08 Create a self-paced Survey
+
+**P1 · M · After AI-05 · Surveys and UX research.** Draft neutral polls and ratings, labelled
+scales, required/optional decisions and an estimated length. Generate separate Survey artifacts
+with creator-side provenance. Reuse pages where supported by the existing editor. Defer branch
+authoring and wider question formats to their own approved capabilities.
+
+**Acceptance.** The output passes the Survey contract and contains only supported opinion
+types. Validate balanced scales, distinct choices, accessible ordering, publication, responder
+completion and whole-report withholding for applicable conditional Surveys. No response content
+is used by the creation job. [Survey contract](../packages/contracts/src/surveys.ts) ·
+[Disclosure policy](survey-branching-disclosure-policy.md)
+
+### AI-09 Create a facilitated Idea Board
+
+**P1 · M · After AI-05 · Boards and workshop research.** Convert a brief or approved source
+into an agenda, contribution prompts, suggested groups and clearly labelled facilitator starter
+ideas. Show a preview and apply to the private Board setup using current launch authority.
+Keep contributed ideas and official vote totals outside the generation input.
+
+**Acceptance.** The facilitator can inspect and select each suggestion, retry safely, and
+prepare moderation and voting using the existing Board controls. Seed content records its
+AI origin and facilitator approval and stays outside participant contribution and ballot metrics. Check partial apply,
+unavailable Board creation, and mobile review. [Board delivery plan](idea-006-brainstorming-boards-plan.md)
+
+### AI-10 Contextual editing and product Help
+
+**P1 · M · After AI-02, with artifact edits depending on AI-04 · Frontend, product content and
+accessibility.** First add cited help from versioned public guides and current role-visible
+capability status. Cover setup, editor, Library, Sessions, live controls, Results, export and
+sharing, and workspace administration. Add selected-item rewrite, simplify and translate in the
+first eligible editors. Measure whether users find a next action without leaving the workflow.
+
+**Acceptance.** Suggested steps cite current dates/versions and destinations. The assistant
+uses deterministic server-provided availability reasons. It abstains or offers the linked help
+page when it lacks evidence. A user can inspect and undo edits, and explicit apply checks
+permissions and revision. No hidden data enters support answers. Test across the supported
+interface locales and with keyboard and narrow screens.
+
+## Report evidence and follow-up
+
+### AI-11 Post-session summary from approved evidence
+
+**P1 · L · Design ready, real data gated · Reporting and privacy.** Start with a synthetic
+report-to-summary prototype, then one eligible Round report. Use the existing aggregate
+projection to compute counts, sample rules and withheld states before constructing the model
+input. Every drafted observation or next step includes an evidence pointer that opens the
+corresponding report data. A creator can correct, hide and approve it in a private summary.
+
+**Acceptance.** Each number and claim reconciles with the frozen report and deterministic
+denominators. A small or withheld sample produces qualified wording or no draft. Report
+deletion, role changes, expiry and a revised disclosure policy invalidate saved suggestions.
+Public links and downloads use their existing disclosure projection and explicit approval.
+Add Presentations, Surveys and Boards only after each projection qualifies.
+[Session Summaries](idea-005-session-summaries-plan.md) · [Survey disclosure](survey-branching-disclosure-policy.md)
+
+### AI-12 Evidence to next session
+
+**P1 proposal · M · Evidence gated · Learning evidence and product research.** From one eligible
+unresolved concept, prepare an editable next-session warm-up from a pre-reviewed checkpoint or
+suggest a follow-up draft where source evidence supports it. Show the paired count, a current
+version reference, and what the proposed activity is intended to check. Evaluate the same task
+against manual creation and the matched competitor workflow.
+
+**Acceptance.** Each accepted follow-up can be traced to both the exact report snapshot and
+approved source. The workflow preserves original accuracy/paired recovery definitions and
+ordinary publish and participation controls. Implement real-data writes only after PM-03 or
+equivalent observed demand and the applicable disclosure acceptance. R2-04 delayed-probe
+qualification remains separate. [PM-03 and R2-04](product-market-delivery-plan-2026-12.md)
+
+## Conditional expansion and rollout
+
+### AI-13 Second provider and managed workspace profiles
+
+**P2 · M · After AI-01–03 and measured need · Platform and partner engineering.** Qualify the
+next provider for a demonstrated cost, quality, or managed regional requirement. Offer a
+workspace choice among approved deployment profiles. Evaluate partner-managed credentials
+only after isolation, audited rotation, spend ownership and support are established.
+
+**Acceptance.** Prove exact model and processing region, input and retention policy match,
+independent budgets, per-workspace secret isolation, and rollback. A fallback keeps the
+workspace's approved data treatment and produces an auditable decision. Record why the second
+route was added, including evidence from a pilot or contracted requirement.
+
+### AI-14 Expanded document understanding
+
+**P2 · M · After AI-05 and extraction evidence · Media and security.** Count missed work caused by
+scans, diagrams, tables or source length. Qualify one narrow OCR or multimodal insertion when it
+would materially improve the first draft. Make selected page images and extraction uncertainty
+visible. Evaluate other file sources independently, including import compatibility and rights.
+
+**Acceptance.** Verify page and section provenance, OCR fidelity on representative documents,
+limits on bytes/pages and worker cost, private scans, cleanup, and inaccessible input recovery.
+Protect existing small-document latency and keep an editable manual path.
+
+### AI-15 Moderated response themes and Q&A assistance
+
+**P2 · L · Purpose and privacy gated · Moderation, Boards, Surveys and privacy.** Validate one
+bounded task first, such as labelling proposed groups from selected moderated Board ideas. Later
+consider opt-in rewrite of a participant's own question, duplicate grouping, or drafting a private,
+source-cited answer for host review. Approved free text requires purpose-specific notice,
+eligibility, role and deletion review before evaluation on real submissions.
+
+**Acceptance.** The facilitator previews changes with source links and can undo them. Official
+vote counts, participant visibility, moderation decisions and anonymity rules come from normal
+product controls. A report or group respects its applicable disclosure threshold. Edits and
+deletion can remove stale suggestions. [Board decision research](competitor-backlog-2026-10-27.md#r2-08-board-priorities-into-documented-decisions)
+
+### AI-16 Private live facilitator suggestions
+
+**P2 · M · Research gated · Live experience and learning evidence.** In rehearsal, test one
+recommendation from eligible aggregate state, such as suggesting a pre-approved recovery
+card for a known misconception. Qualify a private host or Companion surface after observation.
+Refresh or discard suggestions when the block, available evidence or authority changes.
+
+**Acceptance.** A model delay, outage or stale cue leaves host commands, response acknowledgements,
+scoring, timing and reveal on their normal path. The facilitator selects the approved next action.
+No audience audio or individual submissions enter the pilot. [Recovery Loop evidence](runbooks/phase0-evidence-campaign.md)
+
+### AI-17 Packaging and release qualification
+
+**P1 pilot with later rollout · M · After AI-01, alongside AI-06 · Product, operations and legal.**
+Test a clearly described generation allowance and show usage, cost controls and ways to continue
+manually. Evaluate an optional allowance or governed provider profile before selecting a paid
+offer. Run one unassisted facilitator cohort per selected workflow, with a manual baseline and
+quality/cost thresholds agreed before collecting results.
+
+**Acceptance.** The owner can explain what counts as a job, see an estimate before confirming, and
+recover or retry a failed attempt. Validate creator acceptance, sustainable cost per accepted
+artifact, provider terms, customer notice, deletion, support, accessibility and operational pause
+on the exact candidate. Update Help and public claims only for qualified operations.
+[PM-05](product-market-delivery-plan-2026-12.md#pm-05-test-the-offer-and-onboarding-message) ·
+[Release readiness](runbooks/production-readiness.md)
+
+## Status at this planning checkpoint
+
+The existing authoring and Presentation operations have a reproducible local AI-01 baseline.
+AI-02's provider policy contract is the next design checkpoint. AI-03 and AI-04 remain foundation
+work. AI-05–AI-17 cover the proposed creation, Help, reporting, and later rollout milestones.
+Hosted model approval, independent review and measured facilitator outcomes remain pending.

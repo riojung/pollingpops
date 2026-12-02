@@ -7,6 +7,7 @@ import {
   type PresentationTextAssistanceProposal,
   type PresentationTextLanguage,
 } from "@openround/contracts";
+import { localOllamaRequestOptions } from "./local-ollama.js";
 export { presentationAssistanceProviderAvailable as presentationTextAssistanceProviderAvailable } from "./presentation-assistance-provider.js";
 
 export interface PresentationTextAssistanceProvider {
@@ -113,6 +114,7 @@ export class OpenAiCompatiblePresentationTextAssistanceProvider implements Prese
         ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
       },
       body: JSON.stringify({
+        ...localOllamaRequestOptions(this.endpoint, this.modelName, this.providerName),
         model: this.modelName,
         temperature: 0.2,
         max_tokens: 2_048,

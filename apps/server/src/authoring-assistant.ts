@@ -8,6 +8,7 @@ import {
   type QuestionDraft,
 } from "@openround/contracts";
 import type { ExtractedSource } from "./source-extraction.js";
+import { localOllamaRequestOptions } from "./local-ollama.js";
 
 const GeneratedChoiceSchema = z.object({
   label: z.string().trim().min(1).max(180),
@@ -109,6 +110,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
   ) {}
 
   async generate(source: ExtractedSource) {
+    const exampleLocator = JSON.stringify(source.sections[0]?.locator ?? "");
     const response = await fetch(this.endpoint, {
       method: "POST",
       redirect: "error",
@@ -117,6 +119,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
         ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
       },
       body: JSON.stringify({
+        ...localOllamaRequestOptions(this.endpoint, this.modelName, this.providerName),
         model: this.modelName,
         temperature: 0.2,
         response_format: { type: "json_object" },
@@ -128,7 +131,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
           },
           {
             role: "user",
-            content: `Source: ${source.sourceName}\n\n${promptSource(source)}\n\nReturn this shape: {"title":"...","description":"...","conceptKey":"lowercase-slug","citations":[{"locator":"page 1, slide 2, or paragraph 3","excerpt":"exact source text"}],"main":{"type":"single_select|true_false|multi_select|numeric","prompt":"...","purpose":"diagnostic|practice","confidence":"off|optional|required","explanation":"...","timeLimitSeconds":30,"citationIndexes":[0],"choices":[{"label":"...","isCorrect":true,"rationale":"...","misconceptionLabel":null}]},"recheck":{same checkpoint shape and citationIndexes}}. Numeric checkpoints use correctValue, tolerance, and unit instead of choices.`,
+            content: `Source: ${source.sourceName}\n\n${promptSource(source)}\n\nReturn this shape: {"title":"...","description":"...","conceptKey":"lowercase-slug","citations":[{"locator":${exampleLocator},"excerpt":"exact source text"}],"main":{"type":"single_select|true_false|multi_select|numeric","prompt":"...","purpose":"diagnostic|practice","confidence":"off|optional|required","explanation":"...","timeLimitSeconds":30,"citationIndexes":[0],"choices":[{"label":"...","isCorrect":true,"rationale":"...","misconceptionLabel":null}]},"recheck":{same checkpoint shape and citationIndexes}}. Use the locator of the section you quote. Numeric checkpoints use correctValue, tolerance, and unit instead of choices.`,
           },
         ],
       }),

@@ -62,6 +62,14 @@ for work already in another backlog. PM IDs are new, narrowly scoped items from 
 | [R2-08](competitor-backlog-2026-10-27.md#r2-08-board-priorities-into-documented-decisions)     | P2 · M                            | Evidence                           | Turn an eligible closed Board vote into a documented decision and a named facilitator-owned next action. Start with one vote and a private draft.                                  | Boards + reporting                              |
 | [WX-12](workspace-experience-backlog-2026-11.md#wx-12-integrations-one-provider-at-a-time)     | P3 · S feasibility, M/L delivery  | Gated                              | Qualify one read-only checkpoint inside managed PowerPoint desktop if partner and Companion criteria pass.                                                                         | Integrations + security + partner admin         |
 
+### AI product track
+
+Prioritize the **document or brief to editable draft** workflow. Start with AI-01 provider
+evaluation and AI-02 configuration. Qualify a cited Round and linked recheck, then extend the
+creation workflow to Presentations, Surveys, and Idea Boards. Use separate approval for AI on
+retained report data or participant submissions. [Strategy and provider setup](ai-product-strategy-2026-12.md) ·
+[AI-01–AI-17 implementation backlog](ai-product-backlog-2026-12.md)
+
 ### PM-01 Accurate product and Help claims
 
 Merged December 1, 2026, in [PR #363](https://github.com/riojung/pollingpops/pull/363). The public

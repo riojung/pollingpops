@@ -3,6 +3,7 @@
 services:
   server:
     environment:
+      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_ollama_default}
       OPENROUND_DEPLOYMENT_ENVIRONMENT: development
       CONTROL_ENABLED: "false"
       CONTROL_AUTH_MODE: oidc
@@ -15,6 +16,7 @@ services:
       server:
         condition: service_healthy
     environment:
+      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_ollama_default}
       OPENROUND_DEPLOYMENT_ENVIRONMENT: development
   control:
     environment:

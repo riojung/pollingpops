@@ -7,6 +7,7 @@ import {
   presentationAssistanceSourceDigest,
   type PresentationAssistanceProposal,
 } from "@openround/contracts";
+import { localOllamaRequestOptions } from "./local-ollama.js";
 
 export interface PresentationAssistanceProvider {
   readonly providerName: string;
@@ -167,6 +168,7 @@ export class OpenAiCompatiblePresentationAssistanceProvider implements Presentat
         ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
       },
       body: JSON.stringify({
+        ...localOllamaRequestOptions(this.endpoint, this.modelName, this.providerName),
         model: this.modelName,
         temperature: 0.2,
         max_tokens: 4_096,

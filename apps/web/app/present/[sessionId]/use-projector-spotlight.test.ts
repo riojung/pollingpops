@@ -93,4 +93,22 @@ describe("Round projector spotlight freshness", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fixtures.setRead).toHaveBeenLastCalledWith(null);
   });
+
+  it.each(["qna.reply.created", "audience.event"])(
+    "clears an answered spotlight on the %s channel before the fallback poll",
+    async (channel) => {
+      fixtures.fetch
+        .mockResolvedValueOnce({ spotlight })
+        .mockResolvedValueOnce({ spotlight: null });
+      const socket = mount();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixtures.setRead).toHaveBeenLastCalledWith(expect.objectContaining({ spotlight }));
+
+      socket.emit(channel, { sessionId, type: "qna.reply.created" });
+      expect(fixtures.setRead).toHaveBeenLastCalledWith(null);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fixtures.fetch).toHaveBeenCalledTimes(2);
+      expect(fixtures.setRead).toHaveBeenLastCalledWith(null);
+    },
+  );
 });

@@ -6,6 +6,7 @@ import { type createRealtimeClient, withRealtimeReceipt } from "../../../lib/rea
 const invalidationEvents = [
   "qna.spotlight.updated",
   "qna.question.updated",
+  "qna.reply.created", // A staff reply marks its question answered.
   "qna.settings.updated",
 ];
 const refreshIntervalMs = 10_000;

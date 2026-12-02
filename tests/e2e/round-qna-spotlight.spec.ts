@@ -145,7 +145,8 @@ test("host spotlights published Q&A across a separate Round projector", async ({
         .repeat(10)
         .slice(0, 970)
         .trimEnd();
-    const questionTexts = ["Can we see another example?", longQuestion];
+    const replyQuestion = "What should I do after trying the example?";
+    const questionTexts = ["Can we see another example?", longQuestion, replyQuestion];
     for (const body of questionTexts) {
       const asked = await participant.request.post(`${sessionApi}/qna/questions`, {
         headers: { authorization: `Bearer ${participantToken}` },
@@ -153,12 +154,12 @@ test("host spotlights published Q&A across a separate Round projector", async ({
       });
       expect(asked.status(), await asked.text()).toBe(201);
     }
-    const [first, second] = questionTexts.map((hasText) =>
+    const [first, second, third] = questionTexts.map((hasText) =>
       host.locator(".qna-question", { hasText }),
     );
     const spotlight = projector.getByTestId("qna-projector-spotlight");
     const show = { name: "Show on projector", exact: true };
-    for (const question of [first!, second!]) {
+    for (const question of [first!, second!, third!]) {
       await expect(question.getByRole("button", { name: "Publish", exact: true })).toBeVisible();
       await expect(question.getByRole("button", show)).toHaveCount(0);
       await question.getByRole("button", { name: "Publish", exact: true }).click();
@@ -228,6 +229,15 @@ test("host spotlights published Q&A across a separate Round projector", async ({
     await expect(spotlight.getByRole("heading", { name: questionTexts[1] })).toBeVisible();
     await second!.getByRole("button", { name: "Dismiss", exact: true }).click();
     await expect(spotlight).toHaveCount(0);
+    await expect(projectorPrompt).toBeVisible();
+
+    await third!.getByRole("button", show).click();
+    await expect(
+      spotlight.getByRole("heading", { name: replyQuestion, exact: true }),
+    ).toBeVisible();
+    await third!.getByLabel("Facilitator reply", { exact: true }).fill("Compare both approaches.");
+    await third!.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(spotlight).toHaveCount(0, { timeout: 3_000 });
     await expect(projectorPrompt).toBeVisible();
 
     await first!.getByRole("button", show).click();

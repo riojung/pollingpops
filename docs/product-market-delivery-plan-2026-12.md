@@ -105,9 +105,12 @@ ticket's completed automated review and pending human acceptance. [Editorial rec
 
 Browser checks reached the debrief by keyboard in Chromium and by touch in mobile Chromium and
 WebKit. The classic editor's Preview fallback and the separate Kit A live recheck through the
-saved report passed. Broader classic live qualification remains open. The core live smoke stopped
-at its cohost availability assertion, and the legacy confidence test lost the Submit response
-button after the host turned confidence off. [Core live smoke](../tests/e2e/live-round.spec.ts#L96) · [Legacy confidence test](../tests/e2e/round-confidence.spec.ts#L135)
+saved report passed. The Chromium classic Round smoke also passed through authoring, hosting,
+participant response, reveal, and the saved report, including cohost and export restrictions.
+In a private classic Round, turning confidence off keeps an existing choice draft editable and
+submittable. The browser test verifies the answer is saved with no confidence value only after
+the participant presses Submit. It passed in desktop Chromium and Firefox and in mobile Chromium
+and WebKit. [Core live smoke](../tests/e2e/live-round.spec.ts) · [Legacy confidence test](../tests/e2e/round-confidence.spec.ts)
 
 **Pending facilitator validation.** Observe new facilitators using Home, Templates, rehearsal and
 a separately hosted practice room with an editorially approved example. Record elapsed time,

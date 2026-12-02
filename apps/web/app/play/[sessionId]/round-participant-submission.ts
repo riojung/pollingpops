@@ -1,12 +1,10 @@
 import type { SessionSnapshot } from "@openround/contracts";
-import {
-  legacyResponseRequiresSubmit,
-  usesImmediateChoiceSubmission,
-} from "../../../lib/participant-response";
+import { legacyResponseRequiresSubmit } from "../../../lib/participant-response";
 
 export function participantResponseFooterVisible(
   snapshot: SessionSnapshot | null,
   state: {
+    immediateChoiceSubmission: boolean;
     saved: boolean;
     pending: boolean;
     retryable: boolean;
@@ -18,7 +16,7 @@ export function participantResponseFooterVisible(
   if (snapshot?.phase !== "question_open" || state.saved) return false;
   // Immediate answers already have an instruction beside the question. Reserve
   // the footer for actual save progress and recovery, rather than repeating it.
-  if (usesImmediateChoiceSubmission(snapshot))
+  if (state.immediateChoiceSubmission)
     return state.pending || state.retryable || state.failed || Boolean(state.error);
   return Boolean(
     snapshot.uxBeta ||

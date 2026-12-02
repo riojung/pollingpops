@@ -40,6 +40,14 @@ describe("operator area access", () => {
     expect(allowedViews(["operations.read", "operators.write"])).toContain("staff");
     expect(initialView(["organizations.read", "operators.write"], "staff")).toBe("organizations");
   });
+
+  it("requires registry read access for the AI providers area and its deep link", () => {
+    expect(apiView("ai-providers")).toBe("ai-providers");
+    expect(allowedViews(["ai-providers.test", "ai-providers.approve"])).toEqual([]);
+    expect(initialView(["operations.read", "ai-providers.read"], "ai-providers")).toBe(
+      "ai-providers",
+    );
+  });
 });
 
 describe("feature policy presentation", () => {

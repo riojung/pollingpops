@@ -403,6 +403,73 @@ section {
   color: #886024;
   background: #fbf5e8;
 }
+.ai-provider-badges,
+.ai-provider-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.section-heading > .ai-provider-badges {
+  margin-inline-start: auto;
+}
+.ai-provider-actions:not(:empty) {
+  margin-top: 0.8rem;
+}
+.ai-profile-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 0.85rem 1.2rem;
+  margin: 0.9rem 0;
+  font-size: 0.8rem;
+}
+.ai-profile-details dt {
+  color: var(--ui-muted);
+  font-size: 0.7rem;
+  margin-bottom: 0.25rem;
+}
+.ai-profile-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ai-provider-revision {
+  border-bottom: 0;
+  border-top: 1px solid var(--ui-border);
+}
+.ai-provider-revision:last-child {
+  padding-bottom: 0;
+}
+.ai-provider-revision-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.ai-provider-revision-heading h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ai-provider-revision-heading h3 span {
+  color: var(--ui-muted);
+  font-weight: 400;
+  margin-inline-start: 0.35rem;
+}
+.ai-provider-revision p {
+  margin: 0.5rem 0 0;
+  overflow-wrap: anywhere;
+}
+.ai-provider-revision details {
+  margin-top: 0.65rem;
+  font-size: 0.75rem;
+}
+.ai-provider-revision summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.ai-provider-revision summary:focus-visible {
+  outline: 3px solid var(--ui-focus);
+  outline-offset: 3px;
+}
 .workspace {
   display: flex;
   align-items: center;

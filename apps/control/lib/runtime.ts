@@ -2,10 +2,12 @@ import "server-only";
 import {
   PostgresRepository,
   createPlatformRepository,
+  createAuthoringAiRegistryRepository,
   createFeedbackRepository,
   assertRestrictedRuntimeDatabasePrincipal,
 } from "@openround/db";
 import {
+  AuthoringAiRegistryService,
   loadControlConfig,
   ManagedOperatorOidcProvider,
   OperatorAuthService,
@@ -20,19 +22,31 @@ function buildRuntime() {
   const repository = new PostgresRepository(config.CONTROL_DATABASE_URL);
   const platform = createPlatformRepository(repository);
   const auth = new OperatorAuthService(platform, config, new ManagedOperatorOidcProvider(config));
-  const operators = new OperatorService(platform, config.INTEGRATION_SECRET_KEY, async () => {
-    const rows = await createFeedbackRepository(repository).list(undefined, 50);
-    return rows.map((row) => ({
-      id: row.id,
-      workspaceId: row.workspaceId,
-      category: row.category,
-      message: row.message,
-      page: row.page,
-      allowContact: row.allowContact,
-      contactEmail: row.allowContact ? row.contactEmail : null,
-      createdAt: row.createdAt,
-    }));
+  const registry = new AuthoringAiRegistryService(createAuthoringAiRegistryRepository(repository), {
+    profile: config.AUTHORING_AI_PROVIDER_PROFILE,
+    requireApproval: config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL,
+    probeApiKey: config.AUTHORING_AI_PROBE_API_KEY,
+    allowLocalHttp:
+      config.CONTROL_LOCAL_DEVELOPMENT && config.OPENROUND_DEPLOYMENT_ENVIRONMENT === "development",
   });
+  const operators = new OperatorService(
+    platform,
+    config.INTEGRATION_SECRET_KEY,
+    async () => {
+      const rows = await createFeedbackRepository(repository).list(undefined, 50);
+      return rows.map((row) => ({
+        id: row.id,
+        workspaceId: row.workspaceId,
+        category: row.category,
+        message: row.message,
+        page: row.page,
+        allowContact: row.allowContact,
+        contactEmail: row.allowContact ? row.contactEmail : null,
+        createdAt: row.createdAt,
+      }));
+    },
+    registry,
+  );
   return { config, repository, platform, auth, operators };
 }
 export async function controlRuntime() {

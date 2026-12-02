@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AuthoringAiOperationSchema, authoringAiOperations } from "@openround/contracts";
 import { z } from "zod";
 
@@ -6,7 +7,7 @@ export const AuthoringAiProviderProfileSchema = z
   .object({
     schemaVersion: z.literal(1),
     id: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u),
-    revision: z.number().int().positive(),
+    revision: z.int32().positive(),
     adapter: z.literal("openai_compatible"),
     endpoint: z.url().refine((value) => {
       try {
@@ -42,6 +43,8 @@ export const AuthoringAiProviderProfileSchema = z
   })
   .strict();
 
+export type AuthoringAiProviderProfile = z.infer<typeof AuthoringAiProviderProfileSchema>;
+
 export const OptionalAuthoringAiProviderProfileSchema = z.preprocess((value) => {
   if (value === "") return undefined;
   if (typeof value !== "string") return value;
@@ -51,3 +54,27 @@ export const OptionalAuthoringAiProviderProfileSchema = z.preprocess((value) => 
     return value;
   }
 }, AuthoringAiProviderProfileSchema.optional());
+
+/** A pause changes availability independently of the deployment that was qualified. */
+export function fingerprintAuthoringAiProvider(profile: AuthoringAiProviderProfile) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        profile.schemaVersion,
+        profile.id,
+        profile.revision,
+        profile.adapter,
+        profile.endpoint,
+        profile.provider,
+        profile.model,
+        profile.modelVersion,
+        profile.processingRegion,
+        profile.storageRegion,
+        profile.credentialRef ?? null,
+        profile.dataClass,
+        profile.structuredOutput,
+        [...profile.operations].sort(),
+      ]),
+    )
+    .digest("hex");
+}

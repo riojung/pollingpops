@@ -2,6 +2,7 @@ export type ConsoleView =
   | "overview"
   | "organizations"
   | "features"
+  | "ai-providers"
   | "operations"
   | "billing"
   | "staff"
@@ -14,6 +15,7 @@ export const consoleViews: ConsoleView[] = [
   "overview",
   "organizations",
   "features",
+  "ai-providers",
   "operations",
   "billing",
   "staff",
@@ -64,6 +66,10 @@ export const viewDetails: Record<ConsoleView, { title: string; description: stri
   features: {
     title: "Features",
     description: "Control product availability and choose which plans include each feature.",
+  },
+  "ai-providers": {
+    title: "AI providers",
+    description: "Review, test, and approve AI provider profiles for creator-source requests.",
   },
   operations: {
     title: "Operations",

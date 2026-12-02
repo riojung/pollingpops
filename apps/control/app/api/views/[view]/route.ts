@@ -9,6 +9,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ vie
       .enum([
         "organizations",
         "features",
+        "ai-providers",
         "billing",
         "credits",
         "operations",

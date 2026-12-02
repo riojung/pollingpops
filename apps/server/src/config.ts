@@ -2,9 +2,12 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { LOCALE_COOKIE_NAME, PRODUCT_BRAND } from "@openround/contracts";
-import { isLoopbackHttpOrigin, parseCatalog } from "@openround/control-plane";
+import {
+  isLoopbackHttpOrigin,
+  OptionalAuthoringAiProviderProfileSchema,
+  parseCatalog,
+} from "@openround/control-plane";
 import { isLocalOllamaBridgeUrl, localOllamaPreset } from "./local-ollama.js";
-import { OptionalAuthoringAiProviderProfileSchema } from "./authoring-ai-provider-profile.js";
 
 const booleanString = z
   .enum(["true", "false"])
@@ -219,6 +222,7 @@ const configSchema = z
     AUTHORING_AI_MODEL: z.string().trim().min(1).max(200).default(defaultAuthoringModel),
     AUTHORING_AI_PROVIDER_NAME: z.string().trim().min(1).max(80).default(defaultAuthoringProvider),
     AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: booleanString,
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     AUTHORING_EXTRACTION_TIMEOUT_MS: z.coerce

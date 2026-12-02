@@ -1,4 +1,5 @@
 "use client";
+import type { AuthoringAiRegistryView } from "@openround/control-plane";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   allowedViews,
@@ -8,6 +9,7 @@ import {
   viewDetails,
   type ConsoleView,
 } from "./console-views";
+import AiProvidersPanel from "./ai-providers-panel";
 import FeaturesPanel, { type FeaturePolicyData } from "./features-panel";
 import OverviewPanel, { ServiceControls } from "./overview-panel";
 import PasswordSignInForm from "./password-sign-in-form";
@@ -23,6 +25,12 @@ type Identity = {
   username?: string;
 };
 const views = consoleViews;
+const aiProviderReviews = new Map([
+  ["ai-providers.register", "Register configured revision"],
+  ["ai-providers.test", "Run synthetic probe"],
+  ["ai-providers.approve", "Approve provider revision"],
+  ["ai-providers.revoke", "Revoke provider approval"],
+]);
 const returnViewKey = "pollingpops-operator-return-view";
 const knownView = (value: string | null): View | undefined => views.find((item) => item === value);
 function updateViewUrl(selected: View, replace = false) {
@@ -58,6 +66,8 @@ function Icon({ name }: { name: View | "refresh" | "logout" | "shield" }) {
     overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
     organizations: "M4 21V5h10v16 M14 10h6v11 M8 9h2 M8 13h2 M8 17h2 M17 14h1 M17 18h1 M2 21h20",
     features: "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3z M4 7.5l8 4.5 8-4.5 M12 12v9",
+    "ai-providers":
+      "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3M10 10h4v4h-4z",
     operations: "M3 12h4l3-8 4 16 3-8h4",
     billing: "M3 6h18v13H3z M3 10h18 M7 15h4",
     staff:
@@ -300,9 +310,10 @@ export default function ControlRoom({
       });
       const body = record(await response.json());
       if (!response.ok) {
+        const error = record(body.error);
         if (
           response.status === 403 &&
-          record(body.error).code === "REAUTHENTICATION_REQUIRED" &&
+          error.code === "REAUTHENTICATION_REQUIRED" &&
           authMode === "password"
         ) {
           setPending(payload);
@@ -316,7 +327,16 @@ export default function ControlRoom({
           setPolicyConflict(true);
           setPending(null);
         }
-        throw new Error(text(record(body.error).message));
+        if (
+          aiProviderReviews.has(text(payload.action)) &&
+          response.status === 409 &&
+          error.code !== "COMMAND_PENDING"
+        ) {
+          if (error.code === "COMMAND_FAILED") exactCommand.current = null;
+          setPending(null);
+          await refresh(view);
+        }
+        throw new Error(text(error.message));
       }
       exactCommand.current = null;
       setMessage("Command completed and recorded in the audit timeline.");
@@ -537,6 +557,7 @@ export default function ControlRoom({
     setPolicyConflict(false);
     void refresh(selected);
   }
+  const pendingAiProviderReview = pending && aiProviderReviews.get(text(pending.action));
   if (!identity)
     return (
       <main className="signin">
@@ -633,7 +654,7 @@ export default function ControlRoom({
             Refresh
           </button>
         </header>
-        {message && (
+        {message && !pendingAiProviderReview && (
           <p role="status" className="notice">
             {message}{" "}
             {message.includes("Sign in again") && (
@@ -676,6 +697,21 @@ export default function ControlRoom({
                 onReview={setPending}
               />
             ) : null}
+            {view === "ai-providers" &&
+              typeof data.requireApproval === "boolean" &&
+              Array.isArray(data.profiles) && (
+                <AiProvidersPanel
+                  data={data as unknown as AuthoringAiRegistryView}
+                  operatorId={identity.id}
+                  canTest={can("ai-providers.test")}
+                  canApprove={can("ai-providers.approve")}
+                  busy={busy}
+                  onReview={(payload) => {
+                    setMessage("");
+                    setPending(payload);
+                  }}
+                />
+              )}
             {view === "organizations" && (
               <>
                 <p className="intro">
@@ -1543,8 +1579,15 @@ export default function ControlRoom({
               void command(pending, reason);
             }}
           >
-            <h2 id="command-title">Review {text(pending.action)}</h2>
+            <h2 id="command-title">
+              {pendingAiProviderReview ?? `Review ${text(pending.action)}`}
+            </h2>
             <p>This operational change will be recorded with your operator identity.</p>
+            {pendingAiProviderReview && message && (
+              <p className="notice" role="status">
+                {message}
+              </p>
+            )}
             <pre>{JSON.stringify(commandReviewDetails(pending), null, 2)}</pre>
             <label>
               Reason

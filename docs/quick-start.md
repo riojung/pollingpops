@@ -590,7 +590,7 @@ on the switches. Existing workspaces start with all four preferences enabled. A 
 the applicable product feature, and the operator's authoring control still govern availability.
 
 For an operator-managed deployment, optionally set `AUTHORING_AI_PROVIDER_PROFILE` to a JSON
-object in both processes. It describes one approved route. The endpoint, provider label and
+object in both processes. It describes the selected route. The endpoint, provider label and
 model must match the environment values above. Set `credentialRef` to
 `"AUTHORING_AI_API_KEY"` for an authenticated route. Keep the credential in the existing
 environment secret. Fill in the actual model revision and processing and storage regions.
@@ -615,17 +615,42 @@ environment secret. Fill in the actual model revision and processing and storage
 }
 ```
 
-Use `status: "active"` and explicit `AUTHORING_AI_MODE=openai_compatible` after reviewing the
-exact route, allowed inputs and operations. A missing required key, changed endpoint or model,
-excluded operation, or unavailable structured output prevents generation. Keep the profile
-revision synchronized when deploying updates. The existing development Ollama and
-environment-only Community setups work without a profile.
-[Production approval](runbooks/production-readiness.md)
+A missing required key, changed endpoint or model, excluded operation, or unavailable structured
+output prevents generation. Keep the profile revision synchronized when deploying updates. The
+development Ollama preset and existing Community deployments can continue to use an
+environment-only route with the registry requirement disabled.
 
 On the dashboard, expand **Draft checkpoints from a trusted source**. Use pasted text or a PDF,
 DOCX, or PPTX file no larger than 6 MB in a profile with file scanning. The result is a cited
 proposal. Select **Create unpublished review draft**, verify it in the editor, and publish
 manually. The worker only uses source content provided for the draft.
+
+### Qualify an AI provider revision
+
+1. Apply migration 126 and deploy matching API, jobs, and operator Control versions. For hosted
+   single-VM deployments, use the business overlay with Control enabled. Provide the same `AUTHORING_AI_PROVIDER_PROFILE` to all three processes. Start with `status: "paused"`.
+2. For an authenticated profile, supply `AUTHORING_AI_PROBE_API_KEY` to Control as a separate,
+   scoped credential for the same provider deployment. Keep `AUTHORING_AI_API_KEY` in the API
+   and jobs environments. Control requires HTTPS for authenticated probes. Credential-free local
+   Ollama probes are available through an explicitly enabled development Control instance.
+3. In Control, open **AI providers** and register the configured revision. A founder or operations
+   operator can run the synthetic probe. It sends a fixed structured-output request and records
+   only a result category, timestamp, and operator. The audit view records each state change.
+4. A different operator with approval permission reviews the result and the profile and
+   approves the revision. Use the [privacy and legal approval record](evidence/privacy-legal-approval.md)
+   before sending creator sources. The synthetic probe checks connectivity and JSON output.
+   Model quality, data residency, retention, and provider terms require their own evidence.
+5. Set `AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL=true` in API, jobs, and Control. When the release
+   review allows generation, set the profile to `status: "active"` and use
+   `AUTHORING_AI_MODE=openai_compatible` in API and jobs. Reapply the component configuration.
+   The API and workers then require approval of the exact configured revision.
+
+An endpoint, model version, region, authentication requirement, or operation change needs a
+new revision and a fresh probe and approval. Revoke an old revision in Control to stop API and
+workers configured with that revision from admitting or sending further generation. Queued
+jobs wait within their existing retention period. Changing the deployment pause preserves the
+approval, and an operator can revoke it without redeploying. A revoked revision requires a new
+probe and separate approval before reuse. [Production approval](runbooks/production-readiness.md)
 
 ## Optional: enable institution integration in a test environment
 

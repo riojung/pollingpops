@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   createAuthoringAiRegistryRepository,
   createPlatformRepository,
@@ -183,6 +183,27 @@ describe("operator authoring AI provider registry", () => {
       message: expect.stringContaining("different operator"),
     });
   });
+
+  it.each([command("ai-providers.register"), command("ai-providers.test", 1)])(
+    "replays receipts written before the registry-specific digest for $action",
+    async (input) => {
+      const { actor, operators, platform, probe } = await fixture();
+      const tester = await actor("operations");
+      const requestHash = createHash("sha256")
+        .update(JSON.stringify(input, Object.keys(input).sort()))
+        .digest("hex");
+      const { receipt } = await platform.beginCommand({
+        actorId: tester.operator.id,
+        idempotencyKey: input.idempotencyKey,
+        requestHash,
+      });
+      const result = { profile: { id: input.id, revision: input.revision } };
+      await platform.completeCommand(receipt.id, result);
+
+      expect(await operators.command(tester, input, randomUUID())).toEqual(result);
+      expect(probe).not.toHaveBeenCalled();
+    },
+  );
 
   it("discards test evidence when the initiating operator session is revoked during the call", async () => {
     const { actor, operators, platform, probe, registry } = await fixture();

@@ -525,7 +525,6 @@ export class OperatorService {
   }
   async command(context: OperatorContext, body: unknown, requestId: string) {
     const command = OperatorCommandSchema.parse(body);
-    const requestHash = createHash("sha256").update(stableJson(command)).digest("hex");
     if (
       command.action === "ai-providers.register" ||
       command.action === "ai-providers.test" ||
@@ -534,7 +533,7 @@ export class OperatorService {
     ) {
       if (!this.authoringAiRegistry)
         throw new OperatorError(503, "UNAVAILABLE", "Provider registry is unavailable");
-      return this.authoringAiRegistry.command(context, command, requestId, requestHash);
+      return this.authoringAiRegistry.command(context, command, requestId);
     }
     const capability =
       command.action === "features.update"
@@ -572,6 +571,7 @@ export class OperatorService {
       ].includes(command.action)
     )
       requireFreshOperator(context);
+    const requestHash = createHash("sha256").update(stableJson(command)).digest("hex");
     return this.platform.withOperatorTransaction(async (repository) => {
       const currentSession = await repository.getOperatorSession(context.tokenHash);
       if (!currentSession || currentSession.session.id !== context.session.id)

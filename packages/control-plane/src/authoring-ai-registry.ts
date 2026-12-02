@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type AuthoringAiRegistryProfile,
   type AuthoringAiRegistryRepository,
@@ -158,12 +159,7 @@ export class AuthoringAiRegistryService {
     return row;
   }
 
-  async command(
-    context: OperatorContext,
-    command: AuthoringAiRegistryCommand,
-    requestId: string,
-    requestHash: string,
-  ) {
+  async command(context: OperatorContext, command: AuthoringAiRegistryCommand, requestId: string) {
     const capability =
       command.action === "ai-providers.approve" || command.action === "ai-providers.revoke"
         ? "ai-providers.approve"
@@ -171,6 +167,19 @@ export class AuthoringAiRegistryService {
     const actor = { actorId: context.operator.id, reason: command.reason, requestId };
     const start = await this.registry.withOperatorTransaction(async (registry, platform) => {
       await this.authorize(platform, context, capability);
+      // Use the same alphabetical field order as earlier command receipts.
+      const requestHash = createHash("sha256")
+        .update(
+          JSON.stringify({
+            action: command.action,
+            expectedVersion: "expectedVersion" in command ? command.expectedVersion : undefined,
+            id: command.id,
+            idempotencyKey: command.idempotencyKey,
+            reason: command.reason,
+            revision: command.revision,
+          }),
+        )
+        .digest("hex");
       const { receipt, created } = await platform
         .beginCommand({
           actorId: actor.actorId,

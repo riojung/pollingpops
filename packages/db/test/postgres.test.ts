@@ -1535,6 +1535,8 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 118, name: "survey_branching_readers" },
       { version: 119, name: "survey_results_history" },
       { version: 120, name: "round_report_participant_count" },
+      { version: 121, name: "presentation_stage_final_standings" },
+      { version: 122, name: "round_qna_spotlight" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.
@@ -7005,6 +7007,147 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
           ).rows,
         ).toEqual([]);
     });
+  });
+
+  it("keeps the Round Q&A spotlight scoped, replaces it, and clears it on invalidation", async () => {
+    const owner = await creator("round-qna-spotlight");
+    const outsider = await creator("round-qna-spotlight-outsider");
+    const { workspaceId } = owner;
+    const fixture = await createPublishedRoundFixture(owner, "Round Q&A spotlight");
+    const code = randomInt(1_000_000, 9_999_998);
+    const round = await createRoundSessionFixture(owner, fixture, String(code));
+    const other = await createRoundSessionFixture(owner, fixture, String(code + 1));
+    const sessionId = round.id;
+    const now = new Date();
+    const settings = {
+      workspaceId,
+      sessionId,
+      enabled: true,
+      displayMode: "alias_public",
+      moderationMode: "pre",
+      participantReplies: true,
+      updatedAt: now,
+    } as const;
+    await repository.saveQnaSettings(settings);
+
+    async function submit(roundId: string, body: string, status: "pending" | "published") {
+      const participantId = randomUUID();
+      await repository.createParticipant({
+        id: participantId,
+        sessionId: roundId,
+        nickname: "Private participant",
+        tokenHash: randomUUID(),
+        status: "active",
+        joinedAt: now,
+      });
+      return repository.createQnaQuestion({
+        id: randomUUID(),
+        workspaceId,
+        sessionId: roundId,
+        participantId,
+        body,
+        publicAlias: "Participant alias",
+        status,
+        label: "Moderator label",
+        voteCount: 0,
+        votedByViewer: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const first = await submit(sessionId, "First published question", "published");
+    const second = await submit(sessionId, "Second question", "pending");
+    const elsewhere = await submit(other.id, "Another round's question", "published");
+    const read = () => repository.getRoundQnaSpotlight(workspaceId, sessionId);
+    const show = (id: string) =>
+      repository.setRoundQnaSpotlight(workspaceId, sessionId, "show", id);
+    const hide = (id: string) =>
+      repository.setRoundQnaSpotlight(workspaceId, sessionId, "hide", id);
+    const moderate = (status: typeof second.status) =>
+      repository.updateQnaQuestion(workspaceId, second.id, { status, label: null });
+
+    expect(await read()).toBeNull();
+    expect(await show(elsewhere.id)).toBe(false);
+    expect(await show(second.id)).toBe(false);
+    expect(await show(first.id)).toBe(true);
+    expect(await show(first.id)).toBe(true);
+    expect(await read()).toEqual({ questionId: first.id, body: first.body });
+    expect(await repository.getRoundQnaSpotlight(outsider.workspaceId, sessionId)).toBeNull();
+    expect(
+      await repository.setRoundQnaSpotlight(outsider.workspaceId, sessionId, "hide", first.id),
+    ).toBe(false);
+    expect(await repository.getQnaSettings(workspaceId, sessionId)).toEqual(settings);
+    await expect(
+      packPracticeScoped(workspaceId, (client) =>
+        client.query(
+          "UPDATE session_qna_settings SET spotlight_question_id = $2 WHERE session_id = $1",
+          [sessionId, elsewhere.id],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "23503" });
+
+    await moderate("published");
+    expect(await show(second.id)).toBe(true);
+    expect(await hide(first.id)).toBe(false);
+    expect(await read()).toEqual({ questionId: second.id, body: second.body });
+    expect(await hide(second.id)).toBe(true);
+    expect(await hide(second.id)).toBe(false);
+    expect(await read()).toBeNull();
+
+    for (const status of ["pending", "answered", "dismissed", "removed"] as const) {
+      expect(await show(second.id)).toBe(true);
+      await Promise.all([show(second.id), moderate(status)]);
+      expect(await show(second.id)).toBe(false);
+      expect(await read()).toBeNull();
+      await moderate("published");
+      expect(await read()).toBeNull();
+    }
+
+    expect(await show(first.id)).toBe(true);
+    await repository.saveQnaSettings({ ...settings, enabled: false });
+    expect(await show(first.id)).toBe(false);
+    expect(await read()).toBeNull();
+    await repository.saveQnaSettings(settings);
+    expect(await read()).toBeNull();
+
+    expect(await show(first.id)).toBe(true);
+    await packPracticeScoped(workspaceId, (client) =>
+      client.query("DELETE FROM qna_questions WHERE id = $1", [first.id]),
+    );
+    expect(await read()).toBeNull();
+    expect(await hide(first.id)).toBe(false);
+
+    expect(await show(second.id)).toBe(true);
+    const storedRound = (await repository.getSessionById(sessionId))!;
+    const finished = applyHostCommand(storedRound.state, {
+      action: "end",
+      commandId: randomUUID(),
+      expectedVersion: storedRound.state.version,
+      nowMs: Date.now(),
+      newRoundId: randomUUID,
+    });
+    await repository.saveSession(
+      { ...storedRound, state: finished.state },
+      storedRound.state.version,
+    );
+    expect(await read()).toBeNull();
+    expect(await show(second.id)).toBe(false);
+    expect(await hide(second.id)).toBe(false);
+
+    await repository.saveQnaSettings({ ...settings, sessionId: other.id });
+    expect(await repository.setRoundQnaSpotlight(workspaceId, other.id, "show", elsewhere.id)).toBe(
+      true,
+    );
+    await packPracticeScoped(workspaceId, (client) =>
+      client.query(
+        "UPDATE game_sessions SET expires_at = now() - interval '1 second' WHERE id = $1",
+        [other.id],
+      ),
+    );
+    expect(await repository.getRoundQnaSpotlight(workspaceId, other.id)).toBeNull();
+    expect(await repository.setRoundQnaSpotlight(workspaceId, other.id, "show", elsewhere.id)).toBe(
+      false,
+    );
   });
 
   it("forces scope RLS, composite source isolation, immutable privacy, and account export", async () => {

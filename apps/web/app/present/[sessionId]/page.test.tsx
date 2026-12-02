@@ -5,6 +5,7 @@ import {
   SessionSnapshotSchema,
   type BrandTheme,
   type CompetitionStandings,
+  type QnaSpotlightResponse,
   type SessionSnapshot,
 } from "@openround/contracts";
 import { resolveExperienceTheme } from "@openround/experience";
@@ -21,6 +22,8 @@ const fixtures = vi.hoisted(() => ({
   synchronized: false,
   socketActive: false,
   policyKey: undefined as string | undefined,
+  embedded: false,
+  spotlight: null as QnaSpotlightResponse["spotlight"],
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -32,7 +35,9 @@ vi.mock("react", async (importOriginal) => {
       if (index === 0) return [fixtures.snapshot, vi.fn()];
       if (index === 1 && fixtures.holdFinalStandings)
         return [{ sessionId: fixtures.sessionId, mode: "held" }, vi.fn()];
+      if (index === 6 && fixtures.spotlight) return ["presenter-pass", vi.fn()];
       if (index === 7) return [fixtures.synchronized, vi.fn()];
+      if (index === 9) return [fixtures.embedded, vi.fn()];
       return [initial, vi.fn()];
     },
     useRef: <T,>(initial: T) => ({ current: initial }),
@@ -55,6 +60,10 @@ vi.mock("../../../components/locale-provider", () => ({
 vi.mock("../../../lib/realtime", async (importOriginal) => ({
   ...(await importOriginal<typeof RealtimeModule>()),
   createRealtimeClient: () => ({ active: fixtures.socketActive }),
+}));
+vi.mock("./use-projector-spotlight", () => ({
+  useProjectorSpotlight: (_socket: unknown, _sessionId: string, credential: string) =>
+    credential ? fixtures.spotlight : null,
 }));
 
 function snapshot(brandTheme: BrandTheme | null): SessionSnapshot {
@@ -105,6 +114,39 @@ beforeEach(() => {
   fixtures.synchronized = false;
   fixtures.socketActive = false;
   fixtures.policyKey = undefined;
+  fixtures.embedded = false;
+  fixtures.spotlight = null;
+});
+
+describe("Round Q&A projector spotlight", () => {
+  beforeEach(() => {
+    fixtures.snapshot = snapshot(null);
+    fixtures.synchronized = true;
+    fixtures.spotlight = { questionId: "private-question-id", body: "Why is <this> the answer?" };
+  });
+
+  it("replaces the normal stage with authored text and retains the presenter header", () => {
+    const html = renderToStaticMarkup(PresenterPage());
+    expect(html).toContain('data-testid="qna-projector-spotlight"');
+    expect(html).toContain('lang="">Why is &lt;this&gt; the answer?</h1>');
+    expect(html).toContain("Close presenter");
+    expect(html).not.toContain("private-question-id");
+    expect(html).not.toContain("1234567");
+    expect(html).not.toContain("live.presenter.joinAtSite");
+  });
+
+  it.each(["embed policy", "iframe", "unsynchronized", "finished"] as const)(
+    "suppresses spotlight on a %s view",
+    (view) => {
+      if (view === "embed policy") fixtures.policyKey = "embed-policy";
+      if (view === "iframe") fixtures.embedded = true;
+      if (view === "unsynchronized") fixtures.synchronized = false;
+      if (view === "finished" && fixtures.snapshot) fixtures.snapshot.phase = "finished";
+      const html = renderToStaticMarkup(PresenterPage());
+      expect(html).not.toContain("qna-projector-spotlight");
+      expect(html).not.toContain("Why is");
+    },
+  );
 });
 
 describe("presenter on-demand intermediate standings", () => {

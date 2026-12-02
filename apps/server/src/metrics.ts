@@ -729,6 +729,7 @@ export class MetricsService {
       "qna.reply.updated",
       "qna.vote.updated",
       "qna.settings.updated",
+      "qna.spotlight.updated",
     ].includes(type)
       ? type
       : "other";

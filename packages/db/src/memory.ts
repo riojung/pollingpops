@@ -365,6 +365,7 @@ export class MemoryRepository implements Repository {
   readonly participants = new Map<string, ParticipantRecord>();
   readonly sessionStaff = new Map<string, SessionStaffCredentialRecord>();
   readonly qnaSettings = new Map<string, QnaSettingsRecord>();
+  private readonly roundQnaSpotlights = new Map<string, string>();
   readonly qnaQuestions = new Map<string, QnaQuestionRecord>();
   readonly qnaReplies = new Map<string, QnaReplyRecord>();
   readonly qnaVotes = new Set<string>();
@@ -2928,6 +2929,7 @@ export class MemoryRepository implements Repository {
       if (credential.sessionId === sessionId) this.sessionStaff.delete(key);
     }
     this.qnaSettings.delete(sessionId);
+    this.roundQnaSpotlights.delete(sessionId);
     for (const [id, question] of this.qnaQuestions) {
       if (question.sessionId === sessionId) this.qnaQuestions.delete(id);
     }
@@ -3152,7 +3154,54 @@ export class MemoryRepository implements Repository {
 
   async saveQnaSettings(input: QnaSettingsRecord) {
     this.qnaSettings.set(input.sessionId, structuredClone(input));
+    if (!input.enabled) this.roundQnaSpotlights.delete(input.sessionId);
     return structuredClone(input);
+  }
+
+  private isRoundQnaOpen(workspaceId: string, sessionId: string) {
+    const settings = this.qnaSettings.get(sessionId);
+    const session = this.sessions.get(sessionId);
+    return (
+      settings?.workspaceId === workspaceId &&
+      settings.enabled &&
+      session?.workspaceId === workspaceId &&
+      session.state.phase !== "finished" &&
+      session.expiresAt.getTime() > Date.now() &&
+      !this.expiredLiveSessions.has(sessionId)
+    );
+  }
+
+  private getPublishedQnaQuestion(workspaceId: string, sessionId: string, questionId: string) {
+    const question = this.qnaQuestions.get(questionId);
+    return question?.workspaceId === workspaceId &&
+      question.sessionId === sessionId &&
+      question.status === "published"
+      ? question
+      : null;
+  }
+
+  async getRoundQnaSpotlight(workspaceId: string, sessionId: string) {
+    if (!this.isRoundQnaOpen(workspaceId, sessionId)) return null;
+    const questionId = this.roundQnaSpotlights.get(sessionId);
+    if (!questionId) return null;
+    const question = this.getPublishedQnaQuestion(workspaceId, sessionId, questionId);
+    return question ? { questionId, body: question.body } : null;
+  }
+
+  async setRoundQnaSpotlight(
+    workspaceId: string,
+    sessionId: string,
+    action: "show" | "hide",
+    questionId: string,
+  ) {
+    if (!this.isRoundQnaOpen(workspaceId, sessionId)) return false;
+    if (action === "hide") {
+      if (this.roundQnaSpotlights.get(sessionId) !== questionId) return false;
+      return this.roundQnaSpotlights.delete(sessionId);
+    }
+    if (!this.getPublishedQnaQuestion(workspaceId, sessionId, questionId)) return false;
+    this.roundQnaSpotlights.set(sessionId, questionId);
+    return true;
   }
 
   async createQnaQuestion(input: QnaQuestionRecord) {
@@ -3197,6 +3246,12 @@ export class MemoryRepository implements Repository {
     const question = this.qnaQuestions.get(questionId);
     if (!question || question.workspaceId !== workspaceId) return null;
     Object.assign(question, update, { updatedAt: new Date() });
+    if (
+      update.status !== "published" &&
+      this.roundQnaSpotlights.get(question.sessionId) === questionId
+    ) {
+      this.roundQnaSpotlights.delete(question.sessionId);
+    }
     return structuredClone(question);
   }
 

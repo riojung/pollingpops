@@ -1481,11 +1481,20 @@ answer content or correctness while a checkpoint is open.
 - Question moderation under `/v1/sessions/{id}/qna/questions/{questionId}`
 - Reply moderation under `/v1/sessions/{id}/qna/replies/{replyId}`
 - Creator/staff Q&A settings routes under the session
+- `GET /v1/sessions/{id}/qna/spotlight` returns `{spotlight: {questionId,body} | null}` to authorized
+  Round staff and presenter credentials. The projector consumes this private, non-cacheable read.
+- `PATCH /v1/sessions/{id}/qna/spotlight` accepts `{action: "show" | "hide", questionId}` from the
+  host or a cohost. Show selects one published question. Hide clears it if it is still selected.
+  The response has the same shape as GET. Active moderator list reads include the optional
+  `spotlightQuestionId` separately from pagination.
 
 Lists use cursor pagination. Questions use `pending | published | answered | dismissed | removed`;
 replies use `pending | published | removed`. Stable errors include `QNA_DISABLED`,
 `MODERATION_REQUIRED`, and `QNA_RATE_LIMITED`. Unique participant votes, sanitization, limits,
 moderation, kick/ban, retention, export, and deletion are enforced server-side.
+The `qna.spotlight.updated` notification carries an empty payload. Disable, moderation, and session
+updates cause current readers to revalidate or clear the selection. The spotlight carries only
+the selected question ID and text, with no aliases, votes, replies, or moderation details.
 
 ## Reports and self-paced practice APIs
 

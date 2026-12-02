@@ -1421,6 +1421,16 @@ export interface Repository {
   getWorkspaceSegment(workspaceId: string): Promise<Segment>;
   getQnaSettings(workspaceId: string, sessionId: string): Promise<QnaSettingsRecord | null>;
   saveQnaSettings(input: QnaSettingsRecord): Promise<QnaSettingsRecord>;
+  getRoundQnaSpotlight(
+    workspaceId: string,
+    sessionId: string,
+  ): Promise<{ questionId: string; body: string } | null>;
+  setRoundQnaSpotlight(
+    workspaceId: string,
+    sessionId: string,
+    action: "show" | "hide",
+    questionId: string,
+  ): Promise<boolean>;
   createQnaQuestion(input: QnaQuestionRecord): Promise<QnaQuestionRecord>;
   getQnaQuestion(workspaceId: string, questionId: string): Promise<QnaQuestionRecord | null>;
   listQnaQuestions(

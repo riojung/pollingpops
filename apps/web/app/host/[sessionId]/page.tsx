@@ -357,6 +357,7 @@ export default function HostPage() {
             if (response.data) {
               recovery.succeeded();
               setTextReadAuthorized(socket.connected);
+              setQnaRevision((current) => current + 1);
               if (!commandRecoveryRef.current?.current()) setError("");
               applySnapshot(response.data.snapshot);
             }
@@ -418,6 +419,7 @@ export default function HostPage() {
         "qna.reply.updated",
         "qna.vote.updated",
         "qna.settings.updated",
+        "qna.spotlight.updated",
       ])
         socket.on(event, qnaUpdate);
       for (const event of [
@@ -1711,6 +1713,7 @@ export default function HostPage() {
                 <QnaPanel
                   revision={qnaRevision}
                   role="moderator"
+                  roundFinished={snapshot.phase === "finished"}
                   sessionId={sessionId}
                   token={mediaCredential}
                 />
@@ -1850,6 +1853,7 @@ export default function HostPage() {
             <QnaPanel
               revision={qnaRevision}
               role="moderator"
+              roundFinished={snapshot.phase === "finished"}
               sessionId={sessionId}
               token={mediaCredential}
             />

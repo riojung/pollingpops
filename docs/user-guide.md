@@ -1875,6 +1875,13 @@ the round settings, a question appears immediately or waits for a host/cohost mo
 cohosts can publish, answer, dismiss, or remove it, add replies, and remove abusive replies.
 Participant replies are optional.
 
+Open **Presenter view** to put a published audience question on the Round projector. In the
+host or cohost **Q&A** queue, choose **Show on projector** beside the question. The projector
+shows the question text on its own, and participants continue on their devices. Choose a different
+published question to replace it or select **Hide spotlight** to return to the Round display.
+Changing the question's moderation status from **Published**, turning off Q&A, or finishing the
+Round also returns the display to its normal view.
+
 Education's default public display is anonymous while retaining a facilitator-visible alias for
 moderation. Workplace defaults show aliases publicly. Q&A has independent rate and payload limits,
 cursor pagination, sanitization, kick/ban integration, retention, export, and deletion.

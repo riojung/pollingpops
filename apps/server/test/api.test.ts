@@ -1026,6 +1026,27 @@ describe("creator to report journey", () => {
       body: "Could you explain why Edmonton is correct?",
       status: "pending",
     });
+    const spotlightUrl = `/v1/sessions/${session.sessionId}/qna/spotlight`;
+    const showOnProjector = { action: "show", questionId: audienceQuestion.id };
+    const updateSpotlight = (token: string, payload = showOnProjector) =>
+      built.app.inject({
+        method: "PATCH",
+        url: spotlightUrl,
+        headers: { authorization: `Bearer ${token}` },
+        payload,
+      });
+    const readSpotlight = (token: string) =>
+      built.app.inject({
+        method: "GET",
+        url: spotlightUrl,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    expect((await updateSpotlight(session.hostToken)).statusCode).toBe(409);
+    expect((await updateSpotlight(audiencePresenter.token)).statusCode).toBe(401);
+    expect((await updateSpotlight(participant.participantToken)).statusCode).toBe(401);
+    expect((await readSpotlight(participant.participantToken)).statusCode).toBe(401);
+    expect((await readSpotlight(presenterCredential.token)).statusCode).toBe(401);
+    expect((await readSpotlight(audiencePresenter.token)).json()).toEqual({ spotlight: null });
     expect(
       [...repository.audienceOutbox.values()].some(
         (event) => event.sessionId === session.sessionId && event.type === "qna.question.created",
@@ -1044,6 +1065,7 @@ describe("creator to report journey", () => {
       },
       questions: [{ id: audienceQuestion.id, author: { displayName: "You", mine: true } }],
     });
+    expect(participantQuestions.json()).not.toHaveProperty("spotlightQuestionId");
     const hostQuestions = await app.inject({
       method: "GET",
       url: `/v1/sessions/${session.sessionId}/qna/questions`,
@@ -1051,6 +1073,7 @@ describe("creator to report journey", () => {
     });
     expect(hostQuestions.statusCode).toBe(200);
     expect(hostQuestions.json()).toMatchObject({
+      spotlightQuestionId: null,
       questions: [
         {
           id: audienceQuestion.id,
@@ -1078,6 +1101,69 @@ describe("creator to report journey", () => {
       status: "published",
       label: "Clarification",
     });
+    const projectedQuestion = {
+      spotlight: { questionId: audienceQuestion.id, body: audienceQuestion.body },
+    };
+    const cohost = await app.inject({
+      method: "POST",
+      url: `/v1/sessions/${session.sessionId}/staff`,
+      headers: { cookie },
+      payload: { role: "cohost", label: "Q&A facilitator" },
+    });
+    expect(cohost.statusCode).toBe(201);
+    const cohostAccess = cohost.json<{ token: string; credential: { id: string } }>();
+    expect((await updateSpotlight(cohostAccess.token)).json()).toEqual(projectedQuestion);
+    const projectorRead = await readSpotlight(audiencePresenter.token);
+    expect(projectorRead.headers["cache-control"]).toBe("private, no-store");
+    expect(projectorRead.json()).toEqual(projectedQuestion);
+    const racingPresenter = presenterAfterClearingOrigins.json<{
+      token: string;
+      credential: { id: string };
+    }>();
+    const getSpotlight = repository.getRoundQnaSpotlight.bind(repository);
+    for (const [access, request] of [
+      [racingPresenter, readSpotlight],
+      [cohostAccess, updateSpotlight],
+    ] as const) {
+      const inFlightRead = vi
+        .spyOn(repository, "getRoundQnaSpotlight")
+        .mockImplementationOnce(async (workspaceId, sessionId) => {
+          const selection = await getSpotlight(workspaceId, sessionId);
+          expect(selection).toEqual(projectedQuestion.spotlight);
+          await repository.revokeSessionStaff(workspaceId, sessionId, access.credential.id);
+          return selection;
+        });
+      const revokedResponse = await request(access.token);
+      expect(inFlightRead).toHaveBeenCalledTimes(1);
+      inFlightRead.mockRestore();
+      expect(revokedResponse.statusCode).toBe(401);
+      expect(revokedResponse.json()).not.toHaveProperty("spotlight");
+    }
+    expect(
+      [...repository.audienceOutbox.values()].find(
+        (event) => event.sessionId === session.sessionId && event.type === "qna.spotlight.updated",
+      )?.payload,
+    ).toEqual({});
+    expect(
+      (
+        await updateSpotlight(session.hostToken, { action: "hide", questionId: randomUUID() })
+      ).json(),
+    ).toEqual(projectedQuestion);
+    expect(
+      (await updateSpotlight(session.hostToken, { ...showOnProjector, action: "hide" })).json(),
+    ).toEqual({ spotlight: null });
+    expect((await updateSpotlight(session.hostToken)).json()).toEqual(projectedQuestion);
+    for (const enabled of [false, true]) {
+      const settings = await app.inject({
+        method: "PATCH",
+        url: `/v1/sessions/${session.sessionId}/qna/settings`,
+        headers: { authorization: `Bearer ${session.hostToken}` },
+        payload: { enabled },
+      });
+      expect(settings.statusCode).toBe(200);
+      expect((await readSpotlight(audiencePresenter.token)).json()).toEqual({ spotlight: null });
+    }
+    expect((await updateSpotlight(session.hostToken)).json()).toEqual(projectedQuestion);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const voted = await app.inject({
         method: "POST",
@@ -1229,6 +1315,8 @@ describe("creator to report journey", () => {
       action: "next",
     });
     expect(finished.phase).toBe("finished");
+    expect((await readSpotlight(audiencePresenter.token)).json()).toEqual({ spotlight: null });
+    expect((await updateSpotlight(session.hostToken)).statusCode).toBe(409);
     const latePulse = await app.inject({
       method: "PUT",
       url: `/v1/sessions/${session.sessionId}/signals/current`,
@@ -1576,6 +1664,22 @@ describe("creator to report journey", () => {
     expect(viewerWrite.statusCode).toBe(403);
     expect(viewerWrite.json()).toMatchObject({ error: { code: "UNAUTHORIZED" } });
     user.role = "owner";
+
+    const retained = nextLaunch.json<{ sessionId: string; hostToken: string }>();
+    await repository.deleteUserIdentity(user.userId);
+    expect(await repository.getSessionById(retained.sessionId)).toMatchObject({
+      state: { phase: "lobby" },
+    });
+    for (const method of ["GET", "PATCH"] as const) {
+      const denied = await app.inject({
+        method,
+        url: `/v1/sessions/${retained.sessionId}/qna/spotlight`,
+        headers: { authorization: `Bearer ${retained.hostToken}` },
+        payload: method === "PATCH" ? { action: "hide", questionId: randomUUID() } : undefined,
+      });
+      expect(denied.statusCode).toBe(401);
+      expect(denied.json()).toMatchObject({ error: { code: "UNAUTHORIZED" } });
+    }
   });
 
   it("returns the stable RATE_LIMITED error envelope", async () => {

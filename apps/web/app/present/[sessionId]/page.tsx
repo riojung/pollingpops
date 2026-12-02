@@ -28,6 +28,7 @@ import {
 } from "../../../lib/experience-motion";
 import { isTextQuestion } from "../../../lib/text-response";
 import { formatNumber } from "../../../lib/i18n/format";
+import { qnaModerationCopy } from "../../../lib/i18n/qna-moderation-copy";
 import {
   audienceContextKey,
   createAudienceRealtimeReceipt,
@@ -41,6 +42,8 @@ import { clientUuid } from "../../../lib/uuid";
 import liveTheme from "../../../components/round-live-theme.module.css";
 import { roundLiveCueFor } from "../../../lib/round-live-cues";
 import { presenterResponseDistribution } from "./presenter-effects";
+import { ProjectorSpotlight } from "./projector-spotlight";
+import { useProjectorSpotlight } from "./use-projector-spotlight";
 
 type Ack<T> = { data?: T; error?: { message: string } };
 type FinalStandingsDisplay = "automatic" | "held" | "revealed";
@@ -243,6 +246,12 @@ export default function PresenterPage() {
 
   const dedicatedPresenter = !embedded && !policyKey && snapshot?.sessionId === sessionId;
   const dedicatedPresenterReady = dedicatedPresenter && !error && presenterSynchronized;
+  const spotlight = useProjectorSpotlight(
+    socket,
+    sessionId,
+    dedicatedPresenterReady && snapshot.phase !== "finished" ? mediaCredential : "",
+  );
+  const spotlightTitle = qnaModerationCopy(locale)("Audience Q&A");
   const standings = snapshot?.competitionStandings;
   const mode = finalStandingsDisplay?.sessionId === sessionId ? finalStandingsDisplay.mode : null;
   const finalStandingsHeld =
@@ -273,7 +282,7 @@ export default function PresenterPage() {
 
   return (
     <div
-      className={`live-shell${snapshot ? ` ${liveTheme.shell}` : ""}`}
+      className={`live-shell${snapshot ? ` ${liveTheme.shell}` : ""}${spotlight ? " presenter-spotlight-shell" : ""}`}
       data-corners={snapshot?.experienceTheme.tokens.corners}
       data-motion={snapshot?.experienceTheme.motion}
       data-pattern={snapshot?.experienceTheme.tokens.pattern}
@@ -325,9 +334,15 @@ export default function PresenterPage() {
           )}
         </div>
       </header>
-      <main className={`shell live-stage${resultsStage ? " presenter-results-stage" : ""}`}>
+      <main
+        className={`shell live-stage${spotlight ? " presenter-spotlight-stage" : resultsStage ? " presenter-results-stage" : ""}`}
+      >
         <p aria-atomic="true" aria-live="polite" className="sr-only">
-          {snapshot?.phase === "question_open" ? (
+          {spotlight ? (
+            <>
+              {spotlightTitle}. <span lang="">{spotlight.body}</span>
+            </>
+          ) : snapshot?.phase === "question_open" ? (
             snapshot.question?.prompt ? (
               <>
                 {t("live.presenter.checkpointOpen", { prompt: "" })}
@@ -349,6 +364,7 @@ export default function PresenterPage() {
             t("live.presenter.syncing")
           )}
         </p>
+        {spotlight ? <ProjectorSpotlight body={spotlight.body} title={spotlightTitle} /> : null}
         {error ? (
           <section className="live-card">
             <p className="error" lang={errorIsEnglish ? "en-CA" : undefined} role="alert">
@@ -361,7 +377,7 @@ export default function PresenterPage() {
             <p>{t("live.presenter.syncingProgress")}</p>
           </section>
         ) : null}
-        {snapshot?.phase === "lobby" ? (
+        {!spotlight && snapshot?.phase === "lobby" ? (
           <section className="live-card" style={{ textAlign: "center" }}>
             <p className="eyebrow">{t("live.presenter.joinAtSite")}</p>
             <div className="session-code">{snapshot.code}</div>
@@ -379,7 +395,7 @@ export default function PresenterPage() {
             </ul>
           </section>
         ) : null}
-        {snapshot?.question && snapshot.phase !== "finished" && !resultsStage ? (
+        {!spotlight && snapshot?.question && snapshot.phase !== "finished" && !resultsStage ? (
           <section className="live-card">
             <div className="page-heading" style={{ alignItems: "center" }}>
               <span className="status-pill">
@@ -551,7 +567,7 @@ export default function PresenterPage() {
             ) : null}
           </section>
         ) : null}
-        {snapshot && standings && showCompetitionDashboard ? (
+        {!spotlight && snapshot && standings && showCompetitionDashboard ? (
           <CompetitionDashboard
             variant="presenter"
             standings={standings}
@@ -609,7 +625,7 @@ export default function PresenterPage() {
             </p>
           </section>
         ) : null}
-        {snapshot && snapshot.phase !== "finished" && mediaCredential ? (
+        {!spotlight && snapshot && snapshot.phase !== "finished" && mediaCredential ? (
           resultsStage ? (
             <details className="presenter-audience-disclosure">
               <summary lang="en-CA">Audience</summary>

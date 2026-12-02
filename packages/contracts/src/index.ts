@@ -2960,13 +2960,29 @@ export const QnaQuestionSchema = z.object({
 });
 export type QnaQuestion = z.infer<typeof QnaQuestionSchema>;
 
-export const QnaPageSchema = z.object({
+export const QnaSpotlightCommandSchema = z
+  .object({
+    action: z.enum(["show", "hide"]),
+    questionId: z.string().uuid(),
+  })
+  .strict();
+export type QnaSpotlightCommand = z.infer<typeof QnaSpotlightCommandSchema>;
+
+export const QnaSpotlightResponseSchema = z.object({
+  spotlight: z.object({ questionId: z.string().uuid(), body: z.string() }).nullable(),
+});
+export type QnaSpotlightResponse = z.infer<typeof QnaSpotlightResponseSchema>;
+
+const QnaPageBaseSchema = z.object({
   questions: z.array(QnaQuestionSchema),
   nextCursor: z.string().nullable(),
   settings: QnaSettingsSchema,
 });
+export const QnaPageSchema = QnaPageBaseSchema.extend({
+  spotlightQuestionId: z.string().uuid().nullable().optional(),
+});
 export type QnaPage = z.infer<typeof QnaPageSchema>;
-export const ScopedQnaPageSchema = QnaPageSchema.extend({
+export const ScopedQnaPageSchema = QnaPageBaseSchema.extend({
   schemaVersion: z.literal(1),
   audienceSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   lifecycle: z.enum(["open", "closed"]),

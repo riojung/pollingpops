@@ -95,6 +95,7 @@ import {
   QuizContentSchema,
   RoundDraftMutationSchema,
   QnaSettingsSchema,
+  QnaSpotlightCommandSchema,
   SetAudienceSignalSchema,
   SetChatReactionSchema,
   UpdateInteractionSettingsSchema,
@@ -2933,6 +2934,21 @@ export async function registerRoutes(
     const query = QnaListQuerySchema.parse(request.query);
     const token = request.headers.authorization?.replace(/^Bearer\s+/i, "") ?? "";
     return qna.list(id, token, query);
+  });
+
+  app.get("/v1/sessions/:id/qna/spotlight", async (request, reply) => {
+    const { id } = IdParamsSchema.parse(request.params);
+    const token = request.headers.authorization?.replace(/^Bearer\s+/i, "") ?? "";
+    reply.header("Cache-Control", "private, no-store");
+    return qna.readSpotlight(id, token);
+  });
+
+  app.patch("/v1/sessions/:id/qna/spotlight", async (request, reply) => {
+    const { id } = IdParamsSchema.parse(request.params);
+    const command = QnaSpotlightCommandSchema.parse(request.body);
+    const token = request.headers.authorization?.replace(/^Bearer\s+/i, "") ?? "";
+    reply.header("Cache-Control", "private, no-store");
+    return qna.updateSpotlight(id, token, command, request.id);
   });
 
   app.post(

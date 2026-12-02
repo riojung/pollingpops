@@ -3,11 +3,13 @@ import type * as RealtimeModule from "../../../lib/realtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   SessionSnapshotSchema,
+  type AudienceEventEnvelope,
   type EventEnvelope,
   type SessionSnapshot,
 } from "@openround/contracts";
 import { resolveExperienceTheme } from "@openround/experience";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AudienceRealtimeBatch } from "../../../components/audience-panel";
 import PlayerPage from "./page";
 import styles from "./participant-page.module.css";
 
@@ -20,6 +22,9 @@ const fixtures = vi.hoisted(() => ({
   socket: {} as unknown,
   effects: null as ReactModule.EffectCallback[] | null,
   setSnapshot: vi.fn(),
+  setQnaRevision: vi.fn(),
+  setAudienceRealtimeBatch:
+    vi.fn<(update: (current: AudienceRealtimeBatch | null) => AudienceRealtimeBatch) => void>(),
   playCue: vi.fn(),
 }));
 
@@ -30,9 +35,14 @@ vi.mock("react", async (importOriginal) => {
     useState: <T,>(initial: T | (() => T)) => {
       if (!fixtures.renderingPage) return react.useState(initial);
       const index = fixtures.stateIndex++;
+      const setters: Record<number, unknown> = {
+        0: fixtures.setSnapshot,
+        19: fixtures.setQnaRevision,
+        21: fixtures.setAudienceRealtimeBatch,
+      };
       return [
         index === 0 ? fixtures.snapshot : index === 9 ? fixtures.credential : initial,
-        index === 0 ? fixtures.setSnapshot : vi.fn(),
+        setters[index] ?? vi.fn(),
       ];
     },
     useRef: <T,>(initial: T) =>
@@ -162,6 +172,8 @@ beforeEach(() => {
   fixtures.renderingPage = false;
   fixtures.credential = "participant-credential";
   fixtures.setSnapshot.mockClear();
+  fixtures.setQnaRevision.mockClear();
+  fixtures.setAudienceRealtimeBatch.mockClear();
   fixtures.playCue.mockClear();
 });
 
@@ -172,13 +184,13 @@ afterEach(() => {
 });
 
 function playRound() {
-  type SnapshotEvent = EventEnvelope<{ snapshot: SessionSnapshot }>;
-  const listeners = new Map<string, (event?: SnapshotEvent, acknowledge?: () => void) => void>();
+  type RealtimeEvent = EventEnvelope<{ snapshot: SessionSnapshot }> | AudienceEventEnvelope;
+  const listeners = new Map<string, (event?: RealtimeEvent, acknowledge?: () => void) => void>();
   const syncs: ((response: { data: { snapshot: SessionSnapshot; replay: unknown[] } }) => void)[] =
     [];
   const socket = {
     connected: false,
-    on(event: string, listener: (event?: SnapshotEvent, acknowledge?: () => void) => void) {
+    on(event: string, listener: (event?: RealtimeEvent, acknowledge?: () => void) => void) {
       listeners.set(event, listener);
     },
     emit(
@@ -205,6 +217,11 @@ function playRound() {
   fixtures.effects = [];
   render(snapshot({ phase: "lobby" }));
   const cleanups = fixtures.effects.splice(0).map((effect) => effect());
+  function receive(channel: string, event: RealtimeEvent) {
+    const acknowledge = vi.fn();
+    listeners.get(channel)?.(event, acknowledge);
+    expect(acknowledge).toHaveBeenCalledOnce();
+  }
   return {
     reconnect() {
       socket.disconnect();
@@ -214,27 +231,64 @@ function playRound() {
       syncs.shift()?.({ data: { snapshot: state, replay } });
     },
     update(type: string, state: SessionSnapshot) {
-      const acknowledge = vi.fn();
-      listeners.get(type)?.(
-        {
-          eventId: `${state.sessionId}:${state.seq}`,
-          sessionId: state.sessionId,
-          sessionVersion: state.version,
-          seq: state.seq,
-          serverTime: "2026-11-29T06:00:00Z",
-          schemaVersion: 1,
-          type,
-          payload: { snapshot: state },
-        },
-        acknowledge,
-      );
-      expect(acknowledge).toHaveBeenCalledOnce();
+      receive(type, {
+        eventId: `${state.sessionId}:${state.seq}`,
+        sessionId: state.sessionId,
+        sessionVersion: state.version,
+        seq: state.seq,
+        serverTime: "2026-11-29T06:00:00Z",
+        schemaVersion: 1,
+        type,
+        payload: { snapshot: state },
+      });
+    },
+    audienceUpdate(type: string, audienceSeq: number) {
+      receive("audience.event", {
+        eventId: `${fixtures.sessionId}:audience:${audienceSeq}`,
+        sessionId: fixtures.sessionId,
+        audienceSeq,
+        schemaVersion: 1,
+        serverTime: "2026-11-29T06:00:00Z",
+        type,
+        payload: {},
+      });
     },
     close() {
       for (const cleanup of cleanups) cleanup?.();
     },
   };
 }
+
+describe("participant spotlight updates", () => {
+  it("advances the audience sequence and forwards real gaps without refreshing Q&A", () => {
+    const player = playRound();
+    const { setQnaRevision, setAudienceRealtimeBatch } = fixtures;
+    try {
+      player.audienceUpdate("qna.settings.updated", 1);
+      expect(setQnaRevision).toHaveBeenCalledOnce();
+      setQnaRevision.mockClear();
+      setAudienceRealtimeBatch.mockClear();
+
+      player.audienceUpdate("qna.spotlight.updated", 2);
+      expect(setQnaRevision).not.toHaveBeenCalled();
+      expect(setAudienceRealtimeBatch).not.toHaveBeenCalled();
+
+      player.audienceUpdate("qna.question.updated", 3);
+      expect(setQnaRevision).toHaveBeenCalledOnce();
+      expect(setAudienceRealtimeBatch.mock.lastCall?.[0](null)).toMatchObject({
+        updates: [{ gap: false }],
+      });
+
+      player.audienceUpdate("qna.spotlight.updated", 5);
+      expect(setQnaRevision).toHaveBeenCalledOnce();
+      expect(setAudienceRealtimeBatch.mock.lastCall?.[0](null)).toMatchObject({
+        updates: [{ gap: true, envelope: { type: "qna.spotlight.updated" } }],
+      });
+    } finally {
+      player.close();
+    }
+  });
+});
 
 describe("participant live cues", () => {
   const roundId = "22222222-2222-4222-8222-222222222222";

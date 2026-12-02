@@ -539,6 +539,18 @@ export class SessionService {
     return this.authorizeStaffTokenHash(session, hashToken(token), allowedRoles);
   }
 
+  async authorizeRoundStaff(sessionId: string, token: string, allowedRoles: SessionStaffRole[]) {
+    const session = await this.repository.getSessionById(sessionId);
+    if (
+      !session ||
+      session.expiresAt.getTime() <= Date.now() ||
+      (await this.repository.workspaceDeletionStarted(session.workspaceId))
+    ) {
+      throw new SessionError("NOT_FOUND", "Session not found");
+    }
+    return { session, ...(await this.authorizeStaff(session, token, allowedRoles)) };
+  }
+
   async realtimeStaffIdentity(sessionId: string, token: string, role: "host" | "presenter") {
     const session = await this.loadSession(sessionId);
     if (!session) throw new SessionError("NOT_FOUND", "Session not found");

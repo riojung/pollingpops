@@ -5,6 +5,8 @@ import type {
   QnaPage,
   QnaQuestion,
   QnaSettings,
+  QnaSpotlightCommand,
+  QnaSpotlightResponse,
   ScopedQnaCommand,
   ScopedQnaPage,
 } from "@openround/contracts";
@@ -26,6 +28,7 @@ type QnaPanelProps = {
   token: string;
   revision: number;
   scopeKind?: "round" | "presentation";
+  roundFinished?: boolean;
 };
 
 type PanelPage = QnaPage & Partial<Pick<ScopedQnaPage, "audienceSeq" | "lifecycle">>;
@@ -36,7 +39,14 @@ type PendingAction = {
   done?: () => void;
 };
 
-export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round" }: QnaPanelProps) {
+export function QnaPanel({
+  role,
+  sessionId,
+  token,
+  revision,
+  scopeKind = "round",
+  roundFinished = false,
+}: QnaPanelProps) {
   const { locale, t } = useLocale();
   const copy = qnaModerationCopy(locale);
   const [page, setPage] = useState<PanelPage | null>(null);
@@ -46,6 +56,11 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<MessageKey | "">("");
   const [pending, setPending] = useState<PendingAction | null>(null);
+  const [spotlightBusy, setSpotlightBusy] = useState(false);
+  const spotlightTrigger = useRef<HTMLButtonElement | null>(null);
+  const spotlightStatus = useRef<HTMLParagraphElement>(null);
+  const spotlitQuestionStatus = useRef<HTMLSpanElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const loadRequest = useRef(0);
   const refreshQueue = useRef(createInFlightRefreshCoalescer<void>());
   const readRetry = useRef(createReadRetryScheduler());
@@ -86,6 +101,7 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
               ? await scoped.page(cursor)
               : await request<QnaPage>(
                   `/v1/sessions/${sessionId}/qna/questions?${query.toString()}`,
+                  { cache: "no-store" },
                 );
             if (requestId !== loadRequest.current || currentGeneration !== generation.current)
               return;
@@ -131,8 +147,23 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
             if (
               scoped ||
               (caught instanceof ApiClientError && [401, 403, 404].includes(caught.status))
-            )
+            ) {
               setPage(null);
+            } else if (
+              role === "moderator" &&
+              caught instanceof ApiClientError &&
+              caught.code === "QNA_DISABLED"
+            ) {
+              setPage((current) =>
+                current
+                  ? {
+                      ...current,
+                      settings: { ...current.settings, enabled: false },
+                      spotlightQuestionId: undefined,
+                    }
+                  : current,
+              );
+            }
             setError(humanError(caught));
             if (isRetryableReadError(caught)) {
               readRetry.current.schedule(() => {
@@ -144,7 +175,7 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
         true,
       );
     },
-    [request, scoped, scopeKind, sessionId, token],
+    [request, role, scoped, scopeKind, sessionId, token],
   );
 
   useEffect(() => {
@@ -158,6 +189,8 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
     setQuestionBody("");
     setReplyBodies({});
     setBusyKey("");
+    setSpotlightBusy(false);
+    spotlightTrigger.current = null;
     setError("");
     setNotice("");
     return () => {
@@ -361,8 +394,53 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
   const settings = page?.settings;
   const visibleQuestions = page?.questions ?? [];
   const closed = page?.lifecycle === "closed";
-  const mutationDisabled = closed || !!busyKey || !!pending;
+  const mutationDisabled = closed || !!busyKey || !!pending || spotlightBusy;
+  const spotlightQuestionId = page?.spotlightQuestionId;
+  const showSpotlightControls =
+    role === "moderator" &&
+    scopeKind === "round" &&
+    !roundFinished &&
+    settings?.enabled &&
+    spotlightQuestionId !== undefined;
   const displayError = localizeQnaModerationError(locale, error);
+
+  useEffect(() => {
+    const trigger = spotlightTrigger.current;
+    if (spotlightBusy || !trigger) return;
+    spotlightTrigger.current = null;
+    if (document.activeElement !== document.body && document.activeElement !== trigger) return;
+    const target = trigger.isConnected
+      ? trigger
+      : (spotlitQuestionStatus.current ?? spotlightStatus.current ?? refreshButton.current);
+    target?.focus();
+  }, [spotlightBusy]);
+
+  async function updateSpotlight(command: QnaSpotlightCommand, trigger: HTMLButtonElement) {
+    if (!showSpotlightControls || mutationDisabled || writeInFlight.current) return;
+    const currentGeneration = generation.current;
+    writeInFlight.current = true;
+    if (document.activeElement === trigger) spotlightTrigger.current = trigger;
+    setSpotlightBusy(true);
+    setError("");
+    setNotice("");
+    let failed = false;
+    try {
+      await request<QnaSpotlightResponse>(`/v1/sessions/${sessionId}/qna/spotlight`, {
+        method: "PATCH",
+        body: JSON.stringify(command),
+        signal: AbortSignal.timeout(8_000),
+      });
+    } catch {
+      failed = true;
+    }
+    if (currentGeneration !== generation.current) return;
+    await load();
+    if (currentGeneration !== generation.current) return;
+    if (failed)
+      setError("Could not update the projector spotlight. Check its status and try again.");
+    writeInFlight.current = false;
+    setSpotlightBusy(false);
+  }
 
   return (
     <section className="panel qna-panel" lang={locale} aria-labelledby={`qna-heading-${role}`}>
@@ -371,7 +449,12 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
           <p className="eyebrow">{t("live.qna.eyebrow")}</p>
           <h2 id={`qna-heading-${role}`}>{t("live.qna.title")}</h2>
         </div>
-        <button className="button-quiet small-button" onClick={() => void load()} type="button">
+        <button
+          className="button-quiet small-button"
+          onClick={() => void load()}
+          ref={refreshButton}
+          type="button"
+        >
           {t("live.qna.refresh")}
         </button>
       </div>
@@ -461,6 +544,36 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
         </fieldset>
       ) : null}
 
+      {showSpotlightControls ? (
+        <div className="qna-spotlight-controls">
+          <p className="muted" id="round-qna-spotlight-help">
+            {copy(
+              "Showing a question temporarily replaces the projector view. Participant devices stay the same. Hide the spotlight to return to the Round.",
+            )}
+          </p>
+          <div className="button-row">
+            <p aria-atomic="true" ref={spotlightStatus} role="status" tabIndex={-1}>
+              {copy(spotlightQuestionId ? "Question on projector" : "No question on projector")}
+            </p>
+            {spotlightQuestionId ? (
+              <button
+                className="button-quiet small-button"
+                disabled={mutationDisabled}
+                onClick={(event) =>
+                  void updateSpotlight(
+                    { action: "hide", questionId: spotlightQuestionId },
+                    event.currentTarget,
+                  )
+                }
+                type="button"
+              >
+                {copy("Hide spotlight")}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {role === "participant" && settings?.enabled && !closed ? (
         <form className="qna-compose" onSubmit={(event) => void submitQuestion(event)}>
           <label className="field" htmlFor="qna-question-body">
@@ -545,6 +658,28 @@ export function QnaPanel({ role, sessionId, token, revision, scopeKind = "round"
                   disabled={scoped ? mutationDisabled : false}
                 >
                   <legend className="sr-only">{t("live.qna.controls")}</legend>
+                  {showSpotlightControls && question.status === "published" ? (
+                    spotlightQuestionId === question.id ? (
+                      <span className="status-pill" ref={spotlitQuestionStatus} tabIndex={-1}>
+                        {copy("On projector")}
+                      </span>
+                    ) : (
+                      <button
+                        aria-describedby="round-qna-spotlight-help"
+                        className="button-quiet small-button"
+                        disabled={mutationDisabled}
+                        onClick={(event) =>
+                          void updateSpotlight(
+                            { action: "show", questionId: question.id },
+                            event.currentTarget,
+                          )
+                        }
+                        type="button"
+                      >
+                        {copy("Show on projector")}
+                      </button>
+                    )
+                  ) : null}
                   {scoped && question.status === "published" ? (
                     <button
                       className="button-quiet small-button"

@@ -8,6 +8,29 @@ trademark review.
 
 ## Staged implementation plan checkpoint
 
+### Round Q&A projector spotlight
+
+The E04/Q07 Round spotlight gives hosts and cohosts a complete workflow in the existing Q&A queue.
+Select a published question to show its text on the dedicated projector, replace it with another
+question, or hide it to return to the Round. Separate projector tabs follow the same selection on
+reload. The spotlight clears from the display when the question leaves Published, Q&A is disabled,
+or the Round finishes. Participant screens and private moderation details retain their existing
+views and access rules. Presentation Q&A still uses its existing delivery surfaces.
+[Backlog scope](slido-feature-gap-analysis-and-development-plan-2026-10.md#qa-and-ideas-improvements)
+· [Facilitator guide](user-guide.md#audience-qa) · [Migration and rollback](runbooks/upgrade.md#round-qa-projector-spotlight)
+
+Local verification covered the full host-to-projector path in desktop Chromium and mobile WebKit,
+plus the beta host drawer in Chromium. It checked keyboard focus, replace and hide actions,
+projector reload, moderation, Round finish, and a scoped accessibility scan. The restricted
+PostgreSQL 17 suite passed 200 tests, including concurrent moderation and stale hides. The API
+tests verified host and cohost writes, presenter read-only access, revocation and disable/re-enable.
+
+Review follow-up verified that retained Rounds deny access after host identity deletion and that an
+in-flight GET or PATCH response omits the spotlight when the staff pass is revoked during the read.
+Participant clients acknowledge spotlight events without fetching Q&A or interaction data during
+normal delivery. Projector text fits a near-limit question at 1440 × 900 and remains readable with
+vertical scrolling in smaller windows.
+
 ### R2-00 Recovery Loop comparison
 
 The comparison protocol and scorecard merged in

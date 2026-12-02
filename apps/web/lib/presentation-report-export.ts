@@ -19,6 +19,20 @@ export function presentationReportBlockTitle(report: PresentationReport, blockId
   return block?.kind === "content" ? block.title : (block?.prompt ?? blockId);
 }
 
+export function downloadPresentationReportFile(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  }
+}
+
 /** Quote every cell and keep authored spreadsheet formulas literal, including hidden prefixes. */
 function csvCell(value: unknown): string {
   let text = value === null || value === undefined ? "" : String(value);

@@ -2983,6 +2983,44 @@ export const PresentationQnaSpotlightResponseSchema = z
   .object({ spotlightQuestionId: z.string().uuid().nullable() })
   .strict();
 
+export const PRESENTATION_QNA_TRANSCRIPT_PAGE_SIZE = 30;
+export const PresentationQnaTranscriptQuestionSchema = z
+  .object({
+    id: z.string().uuid(),
+    body: CreateQnaQuestionSchema.shape.body,
+    status: QnaQuestionStatusSchema.extract(["published", "answered"]),
+    voteCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type PresentationQnaTranscriptQuestion = z.infer<
+  typeof PresentationQnaTranscriptQuestionSchema
+>;
+export const PresentationQnaTranscriptPageSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    sessionId: z.string().uuid(),
+    status: z.enum(["available", "not_enabled", "suppressed"]),
+    audienceSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
+    questions: z
+      .array(PresentationQnaTranscriptQuestionSchema)
+      .max(PRESENTATION_QNA_TRANSCRIPT_PAGE_SIZE),
+    nextCursor: z.string().min(1).max(256).nullable(),
+    canExport: z.boolean(),
+  })
+  .strict()
+  .refine((page) => page.status === "not_enabled" || page.audienceSeq !== null, {
+    path: ["audienceSeq"],
+    message: "An activated Q&A transcript must include its sequence",
+  })
+  .refine(
+    (page) =>
+      page.status === "available" ||
+      (page.questions.length === 0 && !page.nextCursor && !page.canExport),
+    { message: "Unavailable Q&A transcripts must withhold rows, pagination and export" },
+  );
+export type PresentationQnaTranscriptPage = z.infer<typeof PresentationQnaTranscriptPageSchema>;
+
 const QnaPageBaseSchema = z.object({
   questions: z.array(QnaQuestionSchema),
   nextCursor: z.string().nullable(),

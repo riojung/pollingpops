@@ -116,7 +116,10 @@ import {
 } from "./support/presentation-session-conformance.js";
 import { expectRecoveryPackDraftUndoConformance } from "./support/recovery-pack-draft-undo-conformance.js";
 import { expectAudienceScopeConformance } from "./support/audience-scope-conformance.js";
-import { expectScopedQnaConformance } from "./support/scoped-qna-conformance.js";
+import {
+  expectScopedQnaConformance,
+  expectScopedQnaTranscriptConformance,
+} from "./support/scoped-qna-conformance.js";
 import { expectPresentationLiveInsertionConformance } from "./support/presentation-live-insertion-conformance.js";
 import { expectRecoveryPackLiveMetadataConformance } from "./support/recovery-pack-live-metadata-conformance.js";
 import {
@@ -7023,6 +7026,23 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
             ])
           ).rows,
         ).toEqual([]);
+    });
+  });
+
+  it("matches scoped Q&A transcript privacy, pagination and retention under row-level isolation", async () => {
+    const owner = await creator("scoped-qna-transcript");
+    const other = await creator("scoped-qna-transcript-isolation");
+    const published = await createPublishedPresentationFixture(owner, "Scoped Q&A transcript");
+    await expectScopedQnaTranscriptConformance({
+      repository,
+      qna: createScopedQnaRepository(repository),
+      scopes: createAudienceScopeRepository(repository),
+      sessions: new PostgresPresentationSessionRepository(repository),
+      workspaceId: owner.workspaceId,
+      otherWorkspaceId: other.workspaceId,
+      presentationId: published.presentation.id,
+      presentationVersionId: published.version.id,
+      createdBy: owner.userId,
     });
   });
 

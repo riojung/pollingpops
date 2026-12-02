@@ -591,9 +591,9 @@ the applicable product feature, and the operator's authoring control still gover
 
 For an operator-managed deployment, optionally set `AUTHORING_AI_PROVIDER_PROFILE` to a JSON
 object in both processes. It describes the selected route. The endpoint, provider label and
-model must match the environment values above. Set `credentialRef` to
-`"AUTHORING_AI_API_KEY"` for an authenticated route. Keep the credential in the existing
-environment secret. Fill in the actual model revision and processing and storage regions.
+model must match the environment values above. For an authenticated route, use a versioned
+credential slot as described below. Existing profiles can continue to reference
+`"AUTHORING_AI_API_KEY"` and load their credential from the existing environment secret. Fill in the actual model revision and processing and storage regions.
 
 ```json
 {
@@ -627,12 +627,18 @@ manually. The worker only uses source content provided for the draft.
 
 ### Qualify an AI provider revision
 
-1. Apply migration 126 and deploy matching API, jobs, and operator Control versions. For hosted
-   single-VM deployments, use the business overlay with Control enabled. Provide the same `AUTHORING_AI_PROVIDER_PROFILE` to all three processes. Start with `status: "paused"`.
-2. For an authenticated profile, supply `AUTHORING_AI_PROBE_API_KEY` to Control as a separate,
-   scoped credential for the same provider deployment. Keep `AUTHORING_AI_API_KEY` in the API
-   and jobs environments. Control requires HTTPS for authenticated probes. Credential-free local
-   Ollama probes are available through an explicitly enabled development Control instance.
+1. Apply migrations 126 and 127. For hosted single-VM deployments, use the business overlay
+   with Control enabled. Configure the same `AUTHORING_AI_PROVIDER_PROFILE` with
+   `status: "paused"` in API, jobs, and Control.
+   If the primary profile uses a versioned credential or you configure a standby profile, set
+   `AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL=true` in API, jobs, and Control before the initial
+   deployment for qualification.
+2. For an existing authenticated profile with the legacy credential reference, supply
+   `AUTHORING_AI_PROBE_API_KEY` to Control as a separate, scoped credential for the same provider
+   deployment. Keep `AUTHORING_AI_API_KEY` in API and jobs. For new credentials, use the versioned
+   slots below. Control requires HTTPS for authenticated probes. Credential-free local Ollama
+   probes are available through an explicitly enabled development Control instance. Deploy
+   matching API, jobs, and Control versions with these settings.
 3. In Control, open **AI providers** and register the configured revision. A founder or operations
    operator can run the synthetic probe. It sends a fixed structured-output request and records
    only a result category, timestamp, and operator. The audit view records each state change.
@@ -640,17 +646,52 @@ manually. The worker only uses source content provided for the draft.
    approves the revision. Use the [privacy and legal approval record](evidence/privacy-legal-approval.md)
    before sending creator sources. The synthetic probe checks connectivity and JSON output.
    Model quality, data residency, retention, and provider terms require their own evidence.
-5. Set `AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL=true` in API, jobs, and Control. When the release
-   review allows generation, set the profile to `status: "active"` and use
+5. If you qualified the profile with registry enforcement disabled, set
+   `AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL=true` in API, jobs, and Control before activating it.
+   When the release review allows generation, set the profile to `status: "active"` and use
    `AUTHORING_AI_MODE=openai_compatible` in API and jobs. Reapply the component configuration.
-   The API and workers then require approval of the exact configured revision.
+   The API and workers require approval of the exact configured revision.
 
 An endpoint, model version, region, authentication requirement, or operation change needs a
-new revision and a fresh probe and approval. Revoke an old revision in Control to stop API and
-workers configured with that revision from admitting or sending further generation. Queued
-jobs wait within their existing retention period. Changing the deployment pause preserves the
-approval, and an operator can revoke it without redeploying. A revoked revision requires a new
-probe and separate approval before reuse. [Production approval](runbooks/production-readiness.md)
+new revision and a fresh probe and approval. Revoke an old revision in Control to prevent workers
+from sending new generation to that revision. If no approved revision is eligible, queued jobs
+deferred by the approval check wait within their existing retention period. Changing the
+deployment pause preserves the approval, and an operator can revoke it without redeploying.
+A revoked revision requires a new probe and separate approval before reuse.
+[Production approval](runbooks/production-readiness.md)
+
+### Rotate credentials and qualify a standby
+
+Use `AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL=true` for versioned credentials and standby routing.
+A versioned profile uses a lowercase slot name in `credentialRef` and a nonsecret label in
+`credentialVersion`, for example `"authoring-v2"` and `"2026-12-rotation-02"`. Each slot maps to
+one object with `version` and `apiKey` fields. Set the JSON map `AUTHORING_AI_CREDENTIALS` in
+API and jobs and set `AUTHORING_AI_PROBE_CREDENTIALS` in Control. Use separate secret values for
+generation and synthetic qualification and the same slot and version labels in both maps.
+Load keys through deployment secret configuration. Keep the label paired with its key and
+give each replacement a fresh version. The registry records the labels and qualifies the
+deployment revision. It never stores the keys.
+
+1. Allocate a new slot so the current and replacement credentials can coexist. Create a new
+   profile revision using the replacement slot and version. Set
+   `AUTHORING_AI_FALLBACK_PROVIDER_PROFILE` to that revision in all three processes.
+2. Register, test, and approve the standby in Control using the same two-operator workflow.
+   Qualify its provider terms and the intended creator-source use before activating it.
+3. Make the qualified revision the primary by updating `AUTHORING_AI_PROVIDER_PROFILE`. Keep
+   the API and jobs endpoint, provider label, and model variables aligned. Set the standby to
+   another eligible revision or clear it. Roll out matching configuration to API, jobs, and Control.
+4. After verifying the new route, revoke the old revision in Control. Retire the old generation
+   and probe credentials at the provider and remove their slots from the deployment maps.
+
+A standby requires HTTPS and the same processing and storage regions as the primary. It can
+receive only operations allowed by both profiles. The API and workers prefer the primary when
+eligible. If its credential is missing or its revision lacks approval, they may select the
+configured standby when it is active, approved, and eligible. In those cases, if the standby is
+paused and otherwise eligible, workers defer queued jobs for retry within their existing
+retention period. The workspace controls and the primary deployment or authoring worker pause
+apply to both paths. Each worker attempt checks the selected revision before its single provider
+call. A provider error follows the existing job retry policy. It does not trigger an immediate
+second send to the standby.
 
 ## Optional: enable institution integration in a test environment
 

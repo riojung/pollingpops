@@ -1363,6 +1363,17 @@ describe("operations environment contract", () => {
         "single-vm-runtime",
       ),
     ).toContain("FEATURE_RECOVERY_PACK_LIVE_CARDS");
+    const authoringAiKeys = [
+      "AUTHORING_AI_FALLBACK_PROVIDER_PROFILE",
+      "AUTHORING_AI_CREDENTIALS",
+      "AUTHORING_AI_PROBE_CREDENTIALS",
+    ];
+    expect(
+      validateEnvFileKeys(
+        `${singleVmRuntimeEnvironment()}${authoringAiKeys.map((key) => `${key}=\n`).join("")}`,
+        "single-vm-runtime",
+      ),
+    ).toEqual(expect.arrayContaining(authoringAiKeys));
     expect(() =>
       validateEnvFileKeys(
         singleVmRuntimeEnvironment().replace("COMMUNITY_MODE=false\n", ""),

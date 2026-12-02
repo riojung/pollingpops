@@ -65,9 +65,10 @@ for work already in another backlog. PM IDs are new, narrowly scoped items from 
 ### AI product track
 
 Prioritize the **document or brief to editable draft** workflow. The AI-01 local baseline and
-AI-02 workspace controls, compatible provider registry, synthetic probe, and operator approval
-workflow are implemented. Compare candidate providers, complete independent evaluation, and
-qualify the exact creator-source route before widening use. Job budgets and shared authoring
+AI-02 workspace controls, compatible provider registry, synthetic qualification, operator
+approval, versioned credential rotation, and standby routing are implemented. Compare candidate
+providers, complete independent evaluation, and qualify the exact creator-source route before
+widening use. Job budgets and shared authoring
 contracts are the next foundation work. The cited Round and linked recheck path comes before
 broader creation in Presentations, Surveys, and Idea Boards. Use separate approval for AI on
 retained report data or participant submissions. [Strategy and provider setup](ai-product-strategy-2026-12.md) ·

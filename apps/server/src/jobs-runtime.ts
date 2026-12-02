@@ -9,28 +9,12 @@ import { JobRunner } from "./job-runner.js";
 import { ReportWorker } from "./report-worker.js";
 import { PresentationReportWorker } from "./presentation-report-worker.js";
 import { AuthoringWorker } from "./authoring-worker.js";
-import {
-  configuredAuthoringAiProviderArgs,
-  createAuthoringAiPolicy,
-} from "./authoring-ai-policy.js";
+import { configureAuthoringAiProviders } from "./authoring-ai-providers.js";
 import { PresentationVisualImportWorker } from "./presentation-visual-import-worker.js";
-import { OpenAiCompatibleAuthoringAssistant } from "./authoring-assistant.js";
-import {
-  OpenAiCompatiblePresentationAssistanceProvider,
-  presentationAssistanceProviderAvailable,
-} from "./presentation-assistance-provider.js";
 import { PresentationAssistanceService } from "./presentation-assistance-service.js";
 import { PresentationAssistanceWorker } from "./presentation-assistance-worker.js";
-import {
-  OpenAiCompatiblePresentationTextAssistanceProvider,
-  presentationTextAssistanceProviderAvailable,
-} from "./presentation-text-assistance-provider.js";
 import { PresentationTextAssistanceService } from "./presentation-text-assistance-service.js";
 import { PresentationTextAssistanceWorker } from "./presentation-text-assistance-worker.js";
-import {
-  OpenAiCompatiblePresentationQuestionSuggestionsProvider,
-  presentationQuestionSuggestionsProviderAvailable,
-} from "./presentation-question-suggestions-provider.js";
 import { PresentationQuestionSuggestionsService } from "./presentation-question-suggestions-service.js";
 import { PresentationQuestionSuggestionsWorker } from "./presentation-question-suggestions-worker.js";
 import { createPresentationRepository } from "@openround/db";
@@ -66,42 +50,18 @@ export async function createJobsRuntime(
       : null;
   const storage = new StorageService(config, scanner);
   const visualImports = new PresentationVisualImportWorker(repository, storage);
-  const providerArgs = configuredAuthoringAiProviderArgs(config);
-  const assistant = providerArgs ? new OpenAiCompatibleAuthoringAssistant(...providerArgs) : null;
+  const aiProviders = configureAuthoringAiProviders(repository, config);
+  const authoringAi = aiProviders.policy;
+  const assistant = aiProviders.round.primary;
+  const assistanceProvider = aiProviders.outline.primary;
+  const textAssistanceProvider = aiProviders.text.primary;
+  const questionSuggestionsProvider = aiProviders.questions.primary;
   const reports = new ReportWorker(repository, config.REPORT_WORKER_LEASE_MS);
   const presentations = createPresentationSessionRepository(repository);
   const presentationReports = new PresentationReportWorker(
     presentations,
     config.REPORT_WORKER_LEASE_MS,
   );
-  const configuredAssistanceProvider = providerArgs
-    ? new OpenAiCompatiblePresentationAssistanceProvider(...providerArgs)
-    : null;
-  const assistanceProvider = presentationAssistanceProviderAvailable(configuredAssistanceProvider)
-    ? configuredAssistanceProvider
-    : null;
-  const configuredTextAssistanceProvider = providerArgs
-    ? new OpenAiCompatiblePresentationTextAssistanceProvider(...providerArgs)
-    : null;
-  const textAssistanceProvider = presentationTextAssistanceProviderAvailable(
-    configuredTextAssistanceProvider,
-  )
-    ? configuredTextAssistanceProvider
-    : null;
-  const configuredQuestionSuggestionsProvider = providerArgs
-    ? new OpenAiCompatiblePresentationQuestionSuggestionsProvider(...providerArgs)
-    : null;
-  const questionSuggestionsProvider = presentationQuestionSuggestionsProviderAvailable(
-    configuredQuestionSuggestionsProvider,
-  )
-    ? configuredQuestionSuggestionsProvider
-    : null;
-  const authoringAi = createAuthoringAiPolicy(repository, config, {
-    round_source: Boolean(assistant),
-    presentation_outline: Boolean(assistanceProvider),
-    presentation_text: Boolean(textAssistanceProvider),
-    presentation_questions: Boolean(questionSuggestionsProvider),
-  });
   const authoring = new AuthoringWorker(
     repository,
     assistant,
@@ -109,7 +69,7 @@ export async function createJobsRuntime(
     config.AUTHORING_EXTRACTION_TIMEOUT_MS,
     undefined,
     undefined,
-    authoringAi.generationDecision("round_source"),
+    authoringAi.workerDecision("round_source", aiProviders.round.fallback),
   );
   const presentationRepository = createPresentationRepository(repository);
   const presentationEnabled = (workspaceId: string) =>
@@ -125,7 +85,7 @@ export async function createJobsRuntime(
     assistanceProvider,
     assistanceService,
     config.AUTHORING_WORKER_LEASE_MS,
-    authoringAi.generationDecision("presentation_outline"),
+    authoringAi.workerDecision("presentation_outline", aiProviders.outline.fallback),
   );
   const textAssistanceService = new PresentationTextAssistanceService(
     repository,
@@ -138,7 +98,7 @@ export async function createJobsRuntime(
     textAssistanceProvider,
     textAssistanceService,
     config.AUTHORING_WORKER_LEASE_MS,
-    authoringAi.generationDecision("presentation_text"),
+    authoringAi.workerDecision("presentation_text", aiProviders.text.fallback),
   );
   const questionSuggestionsService = new PresentationQuestionSuggestionsService(
     repository,
@@ -151,7 +111,7 @@ export async function createJobsRuntime(
     questionSuggestionsProvider,
     questionSuggestionsService,
     config.AUTHORING_WORKER_LEASE_MS,
-    authoringAi.generationDecision("presentation_questions"),
+    authoringAi.workerDecision("presentation_questions", aiProviders.questions.fallback),
   );
   const retention = new RetentionService(
     repository,

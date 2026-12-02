@@ -39,7 +39,7 @@ const approved: RegistryRow = {
 };
 
 function renderRegistry({
-  data = { requireApproval: true, current, profiles: [tested, approved] },
+  data = { requireApproval: true, current, fallback: null, profiles: [tested, approved] },
   operatorId = "approval-operator",
   canTest = true,
   canApprove = true,
@@ -74,6 +74,7 @@ describe("AI provider registry presentation", () => {
       data: {
         requireApproval: true,
         current: { ...current, profile: profileWithPrivateValues },
+        fallback: null,
         profiles: [tested, { ...approved, profile: { ...profileWithPrivateValues, revision: 3 } }],
       },
     });
@@ -125,6 +126,7 @@ describe("AI provider registry presentation", () => {
       data: {
         requireApproval: false,
         current,
+        fallback: null,
         profiles: [{ ...tested, test: { result: "timed_out", actorId: "test-operator", at } }],
       },
     });
@@ -139,6 +141,7 @@ describe("AI provider registry presentation", () => {
       data: {
         requireApproval: true,
         current: { ...current, registration: "unregistered" },
+        fallback: null,
         profiles: [],
       },
     });
@@ -149,6 +152,7 @@ describe("AI provider registry presentation", () => {
       data: {
         requireApproval: true,
         current: { ...current, registration: "conflict" },
+        fallback: null,
         profiles: [tested],
       },
     });
@@ -161,10 +165,58 @@ describe("AI provider registry presentation", () => {
       data: {
         requireApproval: true,
         current: { ...current, probeAvailable: false },
+        fallback: null,
         profiles: [tested],
       },
     });
     expect(unavailable).toContain("A synthetic probe is unavailable");
     expect(unavailable).not.toMatch(/Run synthetic probe|Approve revision/);
+  });
+
+  it("shows fallback credential metadata and qualification commands for the exact configured revisions", () => {
+    const fallbackProfile = {
+      ...profile,
+      revision: 5,
+      credentialRef: "standby",
+      credentialVersion: "v3",
+      endpoint: "https://private-standby.example",
+      apiKey: "STANDBY_SECRET",
+      fingerprint: "STANDBY_DIGEST",
+    };
+    const fallback = { ...current, profile: fallbackProfile, state: "active" as const };
+    const data = {
+      requireApproval: true,
+      current,
+      fallback,
+      profiles: [tested, { ...tested, profile: fallbackProfile }],
+    };
+
+    const markup = renderRegistry({ data });
+    for (const value of [
+      "Primary profile",
+      "Fallback profile",
+      "Credential reference",
+      "Credential version",
+      "standby",
+      "v3",
+      "fallback only while the primary is active",
+      'Run synthetic probe<span class="sr-only"> for authoring-primary, revision 5',
+      'Approve revision<span class="sr-only"> for authoring-primary, revision 5',
+      'Run synthetic probe<span class="sr-only"> for authoring-primary, revision 4',
+    ]) {
+      expect(markup).toContain(value);
+    }
+    expect(markup).not.toMatch(/private-standby\.example|STANDBY_SECRET|STANDBY_DIGEST/);
+
+    const unregistered = renderRegistry({
+      data: {
+        ...data,
+        fallback: { ...fallback, registration: "unregistered" },
+        profiles: [tested],
+      },
+    });
+    expect(unregistered).toContain(
+      'Register configured revision<span class="sr-only"> for authoring-primary, revision 5',
+    );
   });
 });

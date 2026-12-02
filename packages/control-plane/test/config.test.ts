@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  AuthoringAiCredentialMapEnvSchema,
+  AuthoringAiProviderProfileSchema,
+  fingerprintAuthoringAiProvider,
+  resolveAuthoringAiCredential,
+} from "../src/authoring-ai-provider-profile.js";
 import { isLocalControlDevelopment, loadControlConfig } from "../src/config.js";
 
 const enabled = {
@@ -11,6 +17,185 @@ const enabled = {
   OPERATOR_OIDC_MFA_POLICY_ENFORCED: "true",
   OPERATOR_OIDC_REQUIRED_AMR: "mfa",
 };
+
+const primaryProvider = AuthoringAiProviderProfileSchema.parse({
+  schemaVersion: 1,
+  id: "east-provider",
+  revision: 1,
+  adapter: "openai_compatible",
+  endpoint: "https://api.example.test/v1/chat/completions",
+  provider: "Approved provider",
+  model: "approved-model",
+  modelVersion: "2026-11",
+  processingRegion: "ca-central-1",
+  storageRegion: "ca-central-1",
+  credentialRef: "AUTHORING_AI_API_KEY",
+  dataClass: "creator_source",
+  structuredOutput: true,
+  operations: ["round_source", "presentation_outline"],
+  status: "active",
+});
+const standbyProvider = AuthoringAiProviderProfileSchema.parse({
+  ...primaryProvider,
+  revision: 2,
+  credentialRef: "east-standby",
+  credentialVersion: "rotation-2",
+});
+const providerEnv = {
+  AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(primaryProvider),
+  AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(standbyProvider),
+  AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true",
+};
+
+describe("authoring AI route configuration", () => {
+  it("loads both revisions and only the scoped probe credentials into Control", () => {
+    const probeCredentials = {
+      "east-standby": { version: "rotation-2", apiKey: "synthetic-probe-key" },
+    };
+    const config = loadControlConfig({
+      ...providerEnv,
+      AUTHORING_AI_PROBE_CREDENTIALS: JSON.stringify(probeCredentials),
+      AUTHORING_AI_CREDENTIALS: "invalid generation credential input",
+      AUTHORING_AI_API_KEY: "generation-key",
+    });
+    expect(config).toMatchObject({
+      AUTHORING_AI_PROVIDER_PROFILE: primaryProvider,
+      AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: standbyProvider,
+      AUTHORING_AI_PROBE_CREDENTIALS: probeCredentials,
+    });
+    expect(config).not.toHaveProperty("AUTHORING_AI_CREDENTIALS");
+    expect(config).not.toHaveProperty("AUTHORING_AI_API_KEY");
+    expect(loadControlConfig({}).AUTHORING_AI_PROBE_CREDENTIALS).toEqual({});
+  });
+
+  it("accepts an unauthenticated HTTPS fallback in the same regions", () => {
+    const unauthenticated = {
+      ...standbyProvider,
+      credentialRef: undefined,
+      credentialVersion: undefined,
+    };
+    expect(
+      loadControlConfig({
+        ...providerEnv,
+        AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(unauthenticated),
+      }).AUTHORING_AI_FALLBACK_PROVIDER_PROFILE,
+    ).toEqual(unauthenticated);
+  });
+
+  it("requires approval enforcement for a fallback or a versioned primary", () => {
+    expect(() =>
+      loadControlConfig({ ...providerEnv, AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "false" }),
+    ).toThrow(/Registry approval is required/);
+    expect(() =>
+      loadControlConfig({ AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(standbyProvider) }),
+    ).toThrow(/Registry approval is required/);
+  });
+
+  it("requires a primary profile when a fallback is configured", () => {
+    expect(() => loadControlConfig({ ...providerEnv, AUTHORING_AI_PROVIDER_PROFILE: "" })).toThrow(
+      /A fallback requires a primary profile/,
+    );
+  });
+
+  it.each([
+    [{ ...standbyProvider, revision: 1 }, /different profile ID or revision/],
+    [{ ...standbyProvider, processingRegion: "us-east-1" }, /same processing and storage/],
+    [{ ...standbyProvider, storageRegion: "us-east-1" }, /same processing and storage/],
+    [{ ...primaryProvider, revision: 2 }, /must use a named slot/],
+    [
+      { ...primaryProvider, revision: 2, credentialRef: undefined, endpoint: "http://localhost" },
+      /fallback requires an HTTPS endpoint/,
+    ],
+  ])("rejects fallback profiles outside the supported route policy", (fallback, message) => {
+    expect(() =>
+      loadControlConfig({
+        ...providerEnv,
+        AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(fallback),
+      }),
+    ).toThrow(message);
+  });
+
+  it.each([
+    [{ ...standbyProvider, credentialVersion: undefined }, /Required for a named credential slot/],
+    [{ ...standbyProvider, credentialRef: "AUTHORING_AI_API_KEY" }, /Only named credential slots/],
+    [{ ...standbyProvider, credentialRef: undefined }, /Only named credential slots/],
+    [{ ...standbyProvider, endpoint: "http://localhost" }, /named credential slots require/i],
+  ])("validates the profile's credential reference and version", (profile, message) => {
+    expect(() => AuthoringAiProviderProfileSchema.parse(profile)).toThrow(message);
+  });
+
+  it("preserves the legacy fingerprint and qualifies each named credential version separately", () => {
+    expect(fingerprintAuthoringAiProvider(primaryProvider)).toBe(
+      "83a73faca6d36e326a725edcccd276ab232ee8171e087e79d9268e5c4927c171",
+    );
+    const fingerprint = fingerprintAuthoringAiProvider(standbyProvider);
+    expect(fingerprintAuthoringAiProvider({ ...standbyProvider, status: "paused" })).toBe(
+      fingerprint,
+    );
+    expect(
+      fingerprintAuthoringAiProvider({ ...standbyProvider, credentialVersion: "rotation-3" }),
+    ).not.toBe(fingerprint);
+    expect(
+      fingerprintAuthoringAiProvider({ ...standbyProvider, credentialRef: "east-active" }),
+    ).not.toBe(fingerprint);
+  });
+
+  it("resolves only a matching named slot and version and retains legacy behavior", () => {
+    const credentials = {
+      "east-standby": { version: "rotation-2", apiKey: "synthetic-standby-key" },
+      "east-active": { version: "rotation-3", apiKey: "synthetic-active-key" },
+    };
+    expect(resolveAuthoringAiCredential(standbyProvider, credentials, "legacy-key")).toEqual({
+      apiKey: "synthetic-standby-key",
+    });
+    expect(resolveAuthoringAiCredential(standbyProvider, {}, "legacy-key")).toBeNull();
+    expect(
+      resolveAuthoringAiCredential(
+        { ...standbyProvider, credentialVersion: "rotation-3" },
+        credentials,
+        "legacy-key",
+      ),
+    ).toBeNull();
+    expect(resolveAuthoringAiCredential(primaryProvider, credentials, "legacy-key")).toEqual({
+      apiKey: "legacy-key",
+    });
+    expect(resolveAuthoringAiCredential(primaryProvider, credentials)).toBeNull();
+    expect(
+      resolveAuthoringAiCredential(
+        { ...primaryProvider, credentialRef: undefined },
+        credentials,
+        "legacy-key",
+      ),
+    ).toEqual({});
+  });
+
+  it.each([
+    ["invalid JSON", '{"secret-sentinel"'],
+    ["an array", '["secret-sentinel"]'],
+    ["an uppercase slot", '{"Slot":{"version":"v1","apiKey":"secret-sentinel"}}'],
+    ["a prototype property", '{"__proto__":{"version":"v1","apiKey":"secret-sentinel"}}'],
+    ["an extra field", '{"slot":{"version":"v1","apiKey":"secret-sentinel","other":true}}'],
+    ["a missing version", '{"slot":{"apiKey":"secret-sentinel"}}'],
+    ["a newline in a key", '{"slot":{"version":"v1","apiKey":"secret-sentinel\\n"}}'],
+    [
+      "more than 16 slots",
+      JSON.stringify(
+        Object.fromEntries(
+          Array.from({ length: 17 }, (_, index) => [
+            `slot-${index}`,
+            { version: "v1", apiKey: "secret-sentinel" },
+          ]),
+        ),
+      ),
+    ],
+    ["JSON over 64 KiB", `${" ".repeat(65_536)}{}`],
+  ])("rejects %s without including any input in the validation error", (_label, value) => {
+    const result = AuthoringAiCredentialMapEnvSchema.safeParse(value);
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toContain("Expected a JSON object");
+    expect(result.error?.message).not.toContain("secret-sentinel");
+  });
+});
 
 describe("trusted product navigation origin", () => {
   it("is optional and treats blank configuration as absent", () => {

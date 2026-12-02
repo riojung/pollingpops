@@ -14,6 +14,8 @@ import {
 } from "./authoring-ai-probe.js";
 import {
   fingerprintAuthoringAiProvider,
+  resolveAuthoringAiCredential,
+  type AuthoringAiCredentialMap,
   type AuthoringAiProviderProfile,
 } from "./authoring-ai-provider-profile.js";
 import type { AuthoringAiRegistryCommand } from "./authoring-ai-registry-commands.js";
@@ -32,6 +34,8 @@ function publicProfile(profile: AuthoringAiProviderProfile): AuthoringAiRegistry
     storageRegion,
     structuredOutput,
     operations,
+    credentialRef,
+    credentialVersion,
   } = profile;
   return {
     id,
@@ -43,6 +47,9 @@ function publicProfile(profile: AuthoringAiProviderProfile): AuthoringAiRegistry
     storageRegion,
     structuredOutput,
     operations,
+    ...(credentialRef && credentialRef !== "AUTHORING_AI_API_KEY" && credentialVersion
+      ? { credentialRef, credentialVersion }
+      : {}),
   };
 }
 
@@ -50,14 +57,17 @@ function publicRow({ profile, version, status, test, approved }: AuthoringAiRegi
   return { profile, version, status, test, approved };
 }
 
+type ConfiguredProfile = {
+  profile: AuthoringAiRegistryProfile;
+  state: AuthoringAiProviderProfile["status"];
+  registration: "unregistered" | "registered" | "conflict";
+  probeAvailable: boolean;
+};
+
 export type AuthoringAiRegistryView = {
   requireApproval: boolean;
-  current: null | {
-    profile: AuthoringAiRegistryProfile;
-    state: AuthoringAiProviderProfile["status"];
-    registration: "unregistered" | "registered" | "conflict";
-    probeAvailable: boolean;
-  };
+  current: ConfiguredProfile | null;
+  fallback: ConfiguredProfile | null;
   profiles: ReturnType<typeof publicRow>[];
 };
 
@@ -70,55 +80,62 @@ export class AuthoringAiRegistryService {
     private readonly registry: AuthoringAiRegistryRepository,
     private readonly config: {
       profile?: AuthoringAiProviderProfile;
+      fallbackProfile?: AuthoringAiProviderProfile;
       requireApproval: boolean;
       probeApiKey?: string;
+      probeCredentials?: AuthoringAiCredentialMap;
       allowLocalHttp: boolean;
     },
     private readonly probe = runAuthoringAiProviderProbe,
   ) {}
 
   private probeInput(profile: AuthoringAiProviderProfile) {
+    const legacyKey = profile === this.config.profile ? this.config.probeApiKey : undefined;
+    if (!profile.structuredOutput || (!profile.credentialRef && legacyKey)) return null;
+    const credential = resolveAuthoringAiCredential(
+      profile,
+      this.config.probeCredentials ?? {},
+      legacyKey,
+    );
+    if (!credential) return null;
     const input = {
       endpoint: profile.endpoint,
       model: profile.model,
-      apiKey: this.config.probeApiKey,
+      apiKey: credential.apiKey,
       allowLocalHttp: this.config.allowLocalHttp,
     };
-    return profile.structuredOutput &&
-      Boolean(profile.credentialRef) === Boolean(input.apiKey) &&
-      supportsAuthoringAiProviderProbe(input)
-      ? input
-      : null;
+    return supportsAuthoringAiProviderProbe(input) ? input : null;
   }
 
-  async view(): Promise<AuthoringAiRegistryView> {
-    const profile = this.config.profile;
-    const rows = await this.registry.list();
-    const selected = profile
-      ? rows.find(
-          (row) => row.profile.id === profile.id && row.profile.revision === profile.revision,
-        )
-      : undefined;
-    const configured =
-      selected ?? (profile && (await this.registry.get(profile.id, profile.revision)));
-    const registration =
-      configured && profile
+  private async describeConfiguredProfile(
+    profile: AuthoringAiProviderProfile | undefined,
+    rows: AuthoringAiRegistryRow[],
+  ): Promise<ConfiguredProfile | null> {
+    if (!profile) return null;
+    const { id, revision } = profile;
+    const selected = rows.find((row) => row.profile.id === id && row.profile.revision === revision);
+    const configured = selected ?? (await this.registry.get(id, revision));
+    if (configured && !selected) rows.unshift(configured);
+    return {
+      profile: publicProfile(profile),
+      state: profile.status,
+      registration: configured
         ? configured.fingerprint === fingerprintAuthoringAiProvider(profile)
           ? "registered"
           : "conflict"
-        : "unregistered";
-    if (configured && !selected) rows.unshift(configured);
+        : "unregistered",
+      probeAvailable: Boolean(this.probeInput(profile)),
+    };
+  }
 
+  async view(): Promise<AuthoringAiRegistryView> {
+    const rows = await this.registry.list();
+    const current = await this.describeConfiguredProfile(this.config.profile, rows);
+    const fallback = await this.describeConfiguredProfile(this.config.fallbackProfile, rows);
     return {
       requireApproval: this.config.requireApproval,
-      current: profile
-        ? {
-            profile: publicProfile(profile),
-            state: profile.status,
-            registration,
-            probeAvailable: Boolean(this.probeInput(profile)),
-          }
-        : null,
+      current,
+      fallback,
       profiles: rows.map(publicRow),
     };
   }
@@ -140,10 +157,11 @@ export class AuthoringAiRegistryService {
     requireOperatorCapability(verified, capability);
   }
 
-  private currentProfile(command: AuthoringAiRegistryCommand) {
-    const profile = this.config.profile;
-    if (!profile || profile.id !== command.id || profile.revision !== command.revision)
-      throw conflict("Select the currently configured provider revision.");
+  private configuredProfile({ id, revision }: AuthoringAiRegistryCommand) {
+    const profile = [this.config.profile, this.config.fallbackProfile].find(
+      (candidate) => candidate?.id === id && candidate.revision === revision,
+    );
+    if (!profile) throw conflict("Select the currently configured provider revision.");
     return { profile, fingerprint: fingerprintAuthoringAiProvider(profile) };
   }
 
@@ -210,7 +228,7 @@ export class AuthoringAiRegistryService {
 
       let outcome: AuthoringAiRegistryRow | null;
       if (command.action === "ai-providers.register") {
-        const { profile, fingerprint } = this.currentProfile(command);
+        const { profile, fingerprint } = this.configuredProfile(command);
         outcome = await registry.register({
           ...actor,
           profile: publicProfile(profile),
@@ -220,7 +238,7 @@ export class AuthoringAiRegistryService {
         await this.registered(registry, command);
         outcome = await registry.revoke({ ...command, ...actor });
       } else {
-        const { profile, fingerprint } = this.currentProfile(command);
+        const { profile, fingerprint } = this.configuredProfile(command);
         const row = await this.registered(registry, command, fingerprint);
         const probeInput = this.probeInput(profile);
         if (!probeInput)

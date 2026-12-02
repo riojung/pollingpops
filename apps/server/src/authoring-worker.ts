@@ -8,7 +8,7 @@ import {
 import type { MetricsService } from "./metrics.js";
 import {
   AUTHORING_AI_PAUSE_RETRY_MS,
-  type AuthoringAiGenerationDecision,
+  type AuthoringAiWorkerDecision,
 } from "./authoring-ai-policy.js";
 
 export type AuthoringWorkerResult =
@@ -27,11 +27,12 @@ export class AuthoringWorker {
     ) => Promise<ExtractedSource> = extractSourceIsolated,
     private readonly generationDecision?: (
       workspaceId: string,
-    ) => Promise<AuthoringAiGenerationDecision>,
+    ) => Promise<AuthoringAiWorkerDecision<AuthoringAssistant>>,
   ) {}
 
   async runOnce(now = new Date()): Promise<AuthoringWorkerResult> {
-    if (!this.assistant) return "idle";
+    let assistant = this.assistant;
+    if (!assistant) return "idle";
     const job = await this.repository.claimAuthoringJob(
       now,
       new Date(now.getTime() + this.leaseMs),
@@ -59,12 +60,17 @@ export class AuthoringWorker {
       return failed ? "failed" : "retry_scheduled";
     };
     const checkGenerationPolicy = async () => {
-      let decision: AuthoringAiGenerationDecision | undefined;
+      let decision: AuthoringAiWorkerDecision<AuthoringAssistant> | undefined;
       try {
         decision = await this.generationDecision?.(job.workspaceId);
       } catch {
         return failGeneration("AI generation is temporarily unavailable");
       }
+      if (typeof decision === "object") {
+        assistant = decision.provider;
+        return;
+      }
+      assistant = this.assistant;
       if (decision === "paused") {
         const availableAt = new Date(
           now.getTime() + performance.now() - startedAt + AUTHORING_AI_PAUSE_RETRY_MS,
@@ -125,13 +131,13 @@ export class AuthoringWorker {
       if (blocked) return blocked;
     }
     try {
-      const raw = await this.assistant.generate(source);
+      const raw = await assistant.generate(source);
       const output = validateAuthoringOutput({
         raw,
         source,
         sourceDigest: job.sourceDigest,
-        provider: this.assistant.providerName,
-        model: this.assistant.modelName,
+        provider: assistant.providerName,
+        model: assistant.modelName,
         generatedAt: now,
       });
       const completed = await this.repository.completeAuthoringJob(claim, output, now);

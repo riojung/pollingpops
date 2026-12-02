@@ -120,6 +120,31 @@ describe("default local management console", () => {
     }
   });
 
+  it("opts both local authoring processes into server-side preset resolution", async () => {
+    const [base, local, hosted] = await Promise.all([
+      composeFile("compose.yaml"),
+      composeFile("compose.local-control.yaml"),
+      composeFile("compose.single-vm.yaml"),
+    ]);
+    for (const service of ["server", "jobs"]) {
+      const environment = local.services[service].environment;
+      expect(environment.AUTHORING_AI_MODE).toBe("${AUTHORING_AI_MODE:-local_ollama_default}");
+      for (const setting of [
+        "AUTHORING_AI_ENDPOINT",
+        "AUTHORING_AI_API_KEY",
+        "AUTHORING_AI_MODEL",
+        "AUTHORING_AI_PROVIDER_NAME",
+      ]) {
+        expect(environment).not.toHaveProperty(setting);
+      }
+    }
+    for (const compose of [base, hosted]) {
+      expect(compose.services.server.environment.AUTHORING_AI_MODE).toBe(
+        "${AUTHORING_AI_MODE:-disabled}",
+      );
+    }
+  });
+
   it("preserves Community limits and disabled business billing defaults", async () => {
     const [base, business, local] = await Promise.all([
       composeFile("compose.yaml"),

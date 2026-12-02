@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-02T18:31:23.304Z",
+  "completedAt": "2026-12-02T18:33:14.377Z",
+  "fixtureDigest": "f34caf8e7abcac464766c78d1f4bf687b4c2309c2703ba1a9c11ad3146b12299",
+  "runtime": {
+    "node": "v26.10.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "ollamaVersion": "0.40.19",
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "processing": "local-host",
+    "model": "qwen3:8b",
+    "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+    "quantization": "Q4_K_M",
+    "identityStable": true,
+    "observedContextLength": 4096
+  },
+  "summary": {
+    "selectedFixtures": 9,
+    "expectedGenerationCases": 8,
+    "inferenceAttempts": 8,
+    "validFirstPass": 3,
+    "expectedRejections": 1,
+    "latencyMs": {
+      "p50": 10483,
+      "p95": 24352
+    },
+    "cost": {
+      "providerChargeUsd": 0,
+      "basis": "local inference with no metered provider",
+      "hardwareAndEnergyMeasured": false
+    },
+    "independentReview": "pending"
+  },
+  "attempts": [
+    {
+      "id": "round-standard",
+      "operation": "round",
+      "tags": ["scored", "pasted-text", "standard"],
+      "outcome": "schema",
+      "stage": "validation",
+      "elapsedMs": 24263,
+      "extraction": {
+        "characters": 626,
+        "sections": 3,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 24255,
+          "status": 200,
+          "requestBytes": 2044,
+          "reasoningEffort": "none",
+          "maxTokens": null,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 413,
+            "completionTokens": 958
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "round-long-source",
+      "operation": "round",
+      "tags": ["scored", "pasted-text", "long-source"],
+      "outcome": "schema",
+      "stage": "validation",
+      "elapsedMs": 24352,
+      "extraction": {
+        "characters": 26882,
+        "sections": 83,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 24344,
+          "status": 200,
+          "requestBytes": 29902,
+          "reasoningEffort": "none",
+          "maxTokens": null,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 2050,
+            "completionTokens": 904
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "round-conflicting-source",
+      "operation": "round",
+      "tags": ["scored", "pasted-text", "conflicting-source"],
+      "outcome": "schema",
+      "stage": "validation",
+      "elapsedMs": 21085,
+      "extraction": {
+        "characters": 595,
+        "sections": 3,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 21082,
+          "status": 200,
+          "requestBytes": 2018,
+          "reasoningEffort": "none",
+          "maxTokens": null,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 404,
+            "completionTokens": 832
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "round-multilingual-source",
+      "operation": "round",
+      "tags": ["scored", "pasted-text", "multilingual"],
+      "outcome": "schema",
+      "stage": "validation",
+      "elapsedMs": 21203,
+      "extraction": {
+        "characters": 427,
+        "sections": 2,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 21199,
+          "status": 200,
+          "requestBytes": 1841,
+          "reasoningEffort": "none",
+          "maxTokens": null,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 403,
+            "completionTokens": 837
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "round-scanned-pdf",
+      "operation": "round",
+      "tags": ["scored", "pdf", "image-only", "source-unavailable"],
+      "outcome": "expected_rejection",
+      "stage": "extraction",
+      "elapsedMs": 954,
+      "requests": []
+    },
+    {
+      "id": "presentation-outline",
+      "operation": "presentation_outline",
+      "tags": ["unscored", "outline"],
+      "outcome": "transport",
+      "stage": "generation",
+      "elapsedMs": 10483,
+      "requests": [
+        {
+          "timeToHeadersMs": 10483,
+          "status": 500,
+          "requestBytes": 1548,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": null,
+          "finishReason": null
+        }
+      ]
+    },
+    {
+      "id": "presentation-title-shorten",
+      "operation": "presentation_text",
+      "tags": ["unscored", "title", "shorten"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 917,
+      "requests": [
+        {
+          "timeToHeadersMs": 905,
+          "status": 200,
+          "requestBytes": 1066,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 192,
+            "completionTokens": 13
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "presentation-translate",
+      "operation": "presentation_text",
+      "tags": ["unscored", "body", "translate", "multilingual"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1415,
+      "requests": [
+        {
+          "timeToHeadersMs": 1411,
+          "status": 200,
+          "requestBytes": 1161,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 222,
+            "completionTokens": 46
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "presentation-unscored-questions",
+      "operation": "presentation_questions",
+      "tags": ["unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6373,
+      "requests": [
+        {
+          "timeToHeadersMs": 6358,
+          "status": 200,
+          "requestBytes": 1871,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 358,
+            "completionTokens": 243
+          },
+          "finishReason": "stop"
+        }
+      ]
+    }
+  ],
+  "simulatedTransport": [
+    {
+      "id": "rate-limit",
+      "expected": "policy_availability",
+      "observed": "policy_availability",
+      "status": 429,
+      "passed": true
+    },
+    {
+      "id": "unavailable",
+      "expected": "transport",
+      "observed": "transport",
+      "status": 503,
+      "passed": true
+    },
+    {
+      "id": "timeout",
+      "expected": "transport",
+      "observed": "transport",
+      "status": null,
+      "passed": true
+    },
+    {
+      "id": "invalid-json",
+      "expected": "schema",
+      "observed": "schema",
+      "status": 200,
+      "passed": true
+    }
+  ]
+}

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtractedSource } from "../src/source-extraction.js";
-import { validateAuthoringOutput } from "../src/authoring-assistant.js";
+import {
+  OpenAiCompatibleAuthoringAssistant,
+  validateAuthoringOutput,
+} from "../src/authoring-assistant.js";
 
 const source: ExtractedSource = {
   sourceName: "Safety guide",
@@ -81,6 +84,37 @@ function generatedOutput() {
     },
   };
 }
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("authoring provider request", () => {
+  it.each([
+    { endpoint: "http://host.docker.internal:11434/v1/chat/completions", effort: "none" },
+    { endpoint: "https://approved.example/v1/chat/completions", effort: undefined },
+  ])(
+    "uses the first source locator and scopes reasoning options for $endpoint",
+    async ({ endpoint, effort }) => {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] })),
+        );
+      vi.stubGlobal("fetch", fetcher);
+      const assistant = new OpenAiCompatibleAuthoringAssistant(
+        endpoint,
+        undefined,
+        "qwen3:8b",
+        "ollama",
+      );
+
+      await assistant.generate(source);
+
+      const request = JSON.parse(fetcher.mock.calls[0]![1].body);
+      expect(request.reasoning_effort).toBe(effort);
+      expect(request.messages[1].content).toContain('"locator":"paragraph 1"');
+    },
+  );
+});
 
 describe("source-grounded authoring validation", () => {
   it("creates a linked, unscored recheck with grounded citations and misconception metadata", () => {

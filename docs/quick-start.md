@@ -538,11 +538,34 @@ report and requires author-reviewed reading text. It does not require an AI prov
 
 ## Optional: enable source-grounded authoring
 
-The assistant is disabled by default. A community operator may connect an approved
-OpenAI-compatible chat-completions endpoint. Review that provider's privacy, retention, residency,
-security, cost, and model terms before sending private documents.
+The development profiles use [Qwen3 8B](https://ollama.com/library/qwen3%3A8b) on
+[local Ollama](https://ollama.com/download) for source-grounded authoring and Presentation
+assistance. Start Ollama on the host and make the model available before using the assistant.
 
-Set these values in a local `.env` file (do not commit the API key):
+```bash
+ollama pull qwen3:8b
+ollama list
+```
+
+Keep Ollama listening on loopback. The API and jobs containers both use
+`http://host.docker.internal:11434/v1/chat/completions` on Docker Desktop and the default Colima
+networking setup. The local endpoint requires no API key. Polling Pops requests structured JSON
+with reasoning disabled for this preset to stay within its job deadlines. For a server and worker
+running directly on the host, set `AUTHORING_AI_MODE=openai_compatible`,
+`AUTHORING_AI_ENDPOINT=http://127.0.0.1:11434/v1/chat/completions`, `AUTHORING_AI_MODEL=qwen3:8b`
+and `AUTHORING_AI_PROVIDER_NAME=ollama` in both processes' environments.
+
+When upgrading a development checkout, remove old authoring example values from `.env` to inherit
+the local Ollama settings. Saved provider settings require explicit activation with
+`AUTHORING_AI_MODE=openai_compatible`. Rebuild the shared API and jobs image with
+`pnpm service development start --profile core --component server`. Append
+`--docker-context colima` if you use that context. To opt out, use `AUTHORING_AI_MODE=disabled`
+in `.env` and reapply the development service profile.
+
+Standard deployments leave authoring disabled by default. A community operator can use another
+approved OpenAI-compatible provider. Review its privacy, retention, residency, security, cost,
+and model terms before using private documents. Set these values in the server and worker
+environments and keep the API key in a secret:
 
 ```dotenv
 AUTHORING_AI_MODE=openai_compatible
@@ -552,17 +575,10 @@ AUTHORING_AI_MODEL=approved-model-name
 AUTHORING_AI_PROVIDER_NAME=approved-provider
 ```
 
-Then rebuild the server:
-
-```bash
-docker compose up --build -d server web caddy
-```
-
 On the dashboard, expand **Draft checkpoints from a trusted source**. Use pasted text or a PDF,
-DOCX, or PPTX file no larger than 6 MB. The result is a cited proposal; select **Create unpublished
-review draft**, verify it in the editor, and publish manually. The worker never receives live
-participant responses or session data. Leave `AUTHORING_AI_MODE=disabled` to guarantee that no
-authoring source is sent to a model.
+DOCX, or PPTX file no larger than 6 MB in a profile with file scanning. The result is a cited
+proposal. Select **Create unpublished review draft**, verify it in the editor, and publish
+manually. The worker only uses source content provided for the draft.
 
 ## Optional: enable institution integration in a test environment
 

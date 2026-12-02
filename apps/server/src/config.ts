@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { z } from "zod";
 import { LOCALE_COOKIE_NAME, PRODUCT_BRAND } from "@openround/contracts";
 import { isLoopbackHttpOrigin, parseCatalog } from "@openround/control-plane";
+import { isLocalOllamaBridgeUrl, localOllamaPreset } from "./local-ollama.js";
 
 const booleanString = z
   .enum(["true", "false"])
@@ -153,7 +154,36 @@ function isUnusableHostedTracingHostname(value: string) {
     );
 }
 
-export const ConfigSchema = z
+const defaultAuthoringModel = "operator-configured";
+const defaultAuthoringProvider = "operator";
+
+function resolveLocalAuthoringDefault(input: unknown) {
+  if (!input || typeof input !== "object") return input;
+  const config = input as Record<string, unknown>;
+  if (
+    config.OPENROUND_DEPLOYMENT_ENVIRONMENT !== "development" ||
+    config.AUTHORING_AI_MODE !== "local_ollama_default"
+  )
+    return input;
+
+  const {
+    AUTHORING_AI_ENDPOINT = "",
+    AUTHORING_AI_API_KEY = "",
+    AUTHORING_AI_MODEL = defaultAuthoringModel,
+    AUTHORING_AI_PROVIDER_NAME = defaultAuthoringProvider,
+  } = config;
+  const hasProviderSettings =
+    AUTHORING_AI_ENDPOINT !== "" ||
+    AUTHORING_AI_API_KEY !== "" ||
+    AUTHORING_AI_MODEL !== defaultAuthoringModel ||
+    AUTHORING_AI_PROVIDER_NAME !== defaultAuthoringProvider;
+  // The Compose preset only activates a complete, credential-free local configuration.
+  return hasProviderSettings
+    ? { ...config, AUTHORING_AI_MODE: "disabled" }
+    : { ...config, ...localOllamaPreset };
+}
+
+const configSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     OPENROUND_DEPLOYMENT_ENVIRONMENT: z.enum(["development", "staging", "production"]).optional(),
@@ -183,8 +213,8 @@ export const ConfigSchema = z
     AUTHORING_AI_MODE: z.enum(["disabled", "openai_compatible"]).default("disabled"),
     AUTHORING_AI_ENDPOINT: optionalUrl,
     AUTHORING_AI_API_KEY: optionalSecret,
-    AUTHORING_AI_MODEL: z.string().trim().min(1).max(200).default("operator-configured"),
-    AUTHORING_AI_PROVIDER_NAME: z.string().trim().min(1).max(80).default("operator"),
+    AUTHORING_AI_MODEL: z.string().trim().min(1).max(200).default(defaultAuthoringModel),
+    AUTHORING_AI_PROVIDER_NAME: z.string().trim().min(1).max(80).default(defaultAuthoringProvider),
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     AUTHORING_EXTRACTION_TIMEOUT_MS: z.coerce
@@ -511,7 +541,12 @@ export const ConfigSchema = z
       config.NODE_ENV === "production" &&
       config.AUTHORING_AI_ENDPOINT &&
       new URL(config.AUTHORING_AI_ENDPOINT).protocol !== "https:" &&
-      !(config.ALLOW_INSECURE_LOCAL_HTTP && isPrivateHttpUrl(config.AUTHORING_AI_ENDPOINT))
+      !(
+        config.ALLOW_INSECURE_LOCAL_HTTP &&
+        (isPrivateHttpUrl(config.AUTHORING_AI_ENDPOINT) ||
+          (config.OPENROUND_DEPLOYMENT_ENVIRONMENT === "development" &&
+            isLocalOllamaBridgeUrl(config.AUTHORING_AI_ENDPOINT)))
+      )
     ) {
       ctx.addIssue({
         code: "custom",
@@ -700,6 +735,8 @@ export const ConfigSchema = z
       }
     }
   });
+
+export const ConfigSchema = z.preprocess(resolveLocalAuthoringDefault, configSchema);
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
 

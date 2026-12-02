@@ -1,6 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
+import type {
+  Followup,
+  QuizDraft,
+  RecoveryPackContent,
+  Report,
+  SessionSnapshot,
+} from "@openround/contracts";
 import { signInBeta } from "./sign-in";
 
 const apiUrl = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
@@ -69,17 +76,28 @@ async function createPackRound(page: Page) {
         conceptKeys: ["ratios"],
         misconceptionKeys: [],
         citations: [],
-        delayedProbe: null,
+        delayedProbe: {
+          ...common,
+          id: randomUUID(),
+          purpose: "practice",
+          delivery: "main",
+          linkedRecheckQuestionId: null,
+          prompt: "A recipe uses 2 scoops per batch. How many scoops make 7 batches?",
+          correctValue: "14",
+          explanation: "Multiply the amount per batch by the number of batches.",
+        },
       },
     },
   });
   expect(created.status()).toBe(201);
-  const pack = (await created.json()).pack;
+  const { pack } = (await created.json()) as { pack: { id: string; draftRevision: number } };
   const published = await page.request.post(`${apiUrl}/v1/recovery-packs/${pack.id}/publish`, {
     data: { expectedDraftRevision: pack.draftRevision },
   });
   expect(published.ok()).toBeTruthy();
-  const packVersion = (await published.json()).version;
+  const { version: packVersion } = (await published.json()) as {
+    version: { id: string; version: number; contentHash: string; content: RecoveryPackContent };
+  };
   const roundCreated = await page.request.post(`${apiUrl}/v1/quizzes`, {
     data: { title: `Live Pack destination ${suffix}` },
   });
@@ -94,7 +112,18 @@ async function createPackRound(page: Page) {
     },
   });
   expect(inserted.ok()).toBeTruthy();
-  const insertedRound = (await inserted.json()).quiz;
+  const { quiz: insertedRound } = (await inserted.json()) as {
+    quiz: { draftRevision: number; draft: QuizDraft };
+  };
+  const [insertion] = insertedRound.draft.recoveryPackInsertions ?? [];
+  if (!insertion) throw new Error("The Round must retain the Pack insertion");
+  const packSource = {
+    packId: pack.id,
+    packVersionId: packVersion.id,
+    packVersion: packVersion.version,
+    contentHash: packVersion.contentHash,
+  };
+  expect(insertion).toMatchObject(packSource);
   const roundPublished = await page.request.post(`${apiUrl}/v1/quizzes/${round.id}/publish`, {
     data: { expectedDraftRevision: insertedRound.draftRevision },
   });
@@ -121,13 +150,14 @@ async function createPackRound(page: Page) {
     ({ sessionId, hostToken }) => sessionStorage.setItem(`openround:host:${sessionId}`, hostToken),
     session,
   );
-  return { session, cardBody, hiddenBody, cardId };
+  return { session, cardBody, hiddenBody, cardId, packSource, packVersion, insertion };
 }
 
 async function liveCardWorkflow(page: Page, browser: Browser, testInfo: TestInfo) {
   test.setTimeout(120_000);
   page.setDefaultTimeout(10_000);
-  const { session, cardBody, hiddenBody, cardId } = await createPackRound(page);
+  const { session, cardBody, hiddenBody, cardId, packSource, packVersion, insertion } =
+    await createPackRound(page);
   const { viewport, isMobile, hasTouch, userAgent, deviceScaleFactor } = testInfo.project.use;
   const participantContext = await browser.newContext({
     baseURL: webUrl,
@@ -237,6 +267,15 @@ async function liveCardWorkflow(page: Page, browser: Browser, testInfo: TestInfo
     await expect(participant.getByText("Answer received and saved.")).toBeVisible();
     await page.getByRole("button", { name: "Lock answers", exact: true }).click();
     await page.getByRole("button", { name: "Reveal answer", exact: true }).click();
+    const hostSnapshot = await page.request.get(
+      `${apiUrl}/v1/sessions/${session.sessionId}/snapshot?role=host`,
+      { headers: { authorization: `Bearer ${session.hostToken}` } },
+    );
+    expect(hostSnapshot.ok()).toBeTruthy();
+    const { snapshot } = (await hostSnapshot.json()) as { snapshot: SessionSnapshot };
+    expect(snapshot.roundKind).toBe("linked_recheck");
+    const recheckLockedAt = snapshot.checkpointTiming?.lockedAt;
+    if (!recheckLockedAt) throw new Error("The linked recheck must have a saved lock time");
     await page.getByRole("button", { name: "Continue after recheck", exact: true }).click();
     await expect(page.getByText("Results are ready.")).toBeVisible();
     await page
@@ -248,25 +287,145 @@ async function liveCardWorkflow(page: Page, browser: Browser, testInfo: TestInfo
     await expect(page.getByRole("list", { name: "Intervention timeline" })).toContainText(
       `Recovery Pack v1 · card ${cardId}`,
     );
-    const reportResponse = await page.request.get(
-      `${apiUrl}/v1/sessions/${session.sessionId}/report`,
-    );
+    const reportUrl = `${apiUrl}/v1/sessions/${session.sessionId}/report`;
+    const reportResponse = await page.request.get(reportUrl);
     expect(reportResponse.ok()).toBeTruthy();
-    const report = (await reportResponse.json()).report;
-    expect(report.interventions[0].recoveryPackCard.cardId).toBe(cardId);
-    expect(report.recovery[0].recovered).toBe(1);
+    const { report } = (await reportResponse.json()) as { report: Report };
+    if (!("recovery" in report)) throw new Error("The live report must contain recovery evidence");
+    expect(report.status).toBe("ready");
+    expect(report.questions).toContainEqual(
+      expect.objectContaining({
+        questionId: insertion.diagnosticQuestionId,
+        prompt: packVersion.content.diagnostic.prompt,
+        responses: 1,
+        correct: 0,
+      }),
+    );
+    expect(report.recovery).toMatchObject([
+      {
+        sourceQuestionId: insertion.diagnosticQuestionId,
+        recheckQuestionId: insertion.recheckQuestionId,
+        recheckRoundId: snapshot.roundId,
+        evidenceType: "linked_recheck",
+        recovered: 1,
+        initiallyIncorrectWithBoth: 1,
+        smallSample: true,
+      },
+    ]);
+    expect(report.interventions).toMatchObject([
+      {
+        type: "example",
+        sourceRoundId: report.recovery[0]!.sourceRoundId,
+        linkedRecheckRoundId: report.recovery[0]!.recheckRoundId,
+        finishedAt: expect.any(String),
+        recoveryPackCard: { ...packSource, insertionId: insertion.id, cardId },
+      },
+    ]);
     expect(unselectedCardLeak).toBe(false);
+    return { packSource, packVersion, recheckLockedAt, report, reportUrl };
   } finally {
     if (presenter && !presenter.isClosed()) await presenter.close();
     await participantContext.close();
   }
 }
 
-test("Recovery Pack card action is acknowledged, participant-safe, reconnectable and linked to recheck evidence", async ({
+test("Recovery Pack card and live recheck continue into same-version delayed practice", async ({
   page,
   browser,
 }, testInfo) => {
-  await liveCardWorkflow(page, browser, testInfo);
+  const { packSource, packVersion, recheckLockedAt, report, reportUrl } = await liveCardWorkflow(
+    page,
+    browser,
+    testInfo,
+  );
+  await test.step("Complete the separately scheduled probe from the frozen live Pack version", async () => {
+    const probe = packVersion.content.delayedProbe;
+    if (probe?.type !== "numeric") throw new Error("The published Pack needs the numeric probe");
+    const practiceGuest = await browser.newContext({ reducedMotion: "reduce" });
+    try {
+      // A short synthetic schedule exercises the server opening gate without changing its clock.
+      const opensAt = new Date(Date.now() + 15_000);
+      const closesAt = new Date(opensAt.getTime() + 60 * 60 * 1_000);
+      expect(opensAt.getTime()).toBeGreaterThan(Date.parse(recheckLockedAt));
+      const created = await page.request.post(
+        `${apiUrl}/v1/recovery-packs/${packSource.packId}/practice-assignments`,
+        {
+          data: {
+            sourcePackVersionId: packSource.packVersionId,
+            mutationId: randomUUID(),
+            accessSeed: randomBytes(32).toString("base64url"),
+            timeMode: "flex",
+            opensAt: opensAt.toISOString(),
+            closesAt: closesAt.toISOString(),
+          },
+        },
+      );
+      expect(created.status()).toBe(201);
+      const { followup, genericUrl } = (await created.json()) as {
+        followup: Followup;
+        genericUrl: string;
+      };
+      const assignmentUrl = `${apiUrl}/v1/followups/${followup.id}`;
+      const token = new URLSearchParams(new URL(genericUrl).hash.slice(1)).get("token");
+      const early = await practiceGuest.request.post(`${assignmentUrl}/start`, {
+        headers: { authorization: `Bearer ${token}` },
+        data: { attemptToken: randomBytes(32).toString("base64url") },
+      });
+      expect(early.status()).toBe(409);
+      expect(await early.json()).toMatchObject({ error: { code: "FOLLOWUP_NOT_OPEN" } });
+      const scheduled = await page.request.get(assignmentUrl);
+      expect(scheduled.ok()).toBeTruthy();
+      expect(await scheduled.json()).toMatchObject({ attemptCount: 0, completedAttemptCount: 0 });
+
+      await expect
+        .poll(() => Date.now(), { timeout: 20_000 })
+        .toBeGreaterThanOrEqual(opensAt.getTime());
+      const learner = await practiceGuest.newPage();
+      await learner.goto(genericUrl);
+      await expect(learner.getByRole("heading", { name: probe.prompt, exact: true })).toBeVisible();
+      await learner.getByLabel("Numeric response", { exact: true }).fill(probe.correctValue);
+      await learner.getByRole("button", { name: "Submit response", exact: true }).click();
+      await expect(learner.getByText("Correct", { exact: true })).toBeVisible();
+      await learner.getByRole("button", { name: "Finish practice", exact: true }).click();
+      await expect(learner.getByText("Practice complete", { exact: true })).toBeVisible();
+
+      const persisted = await page.request.get(assignmentUrl);
+      expect(persisted.ok()).toBeTruthy();
+      expect(await persisted.json()).toMatchObject({
+        attemptCount: 1,
+        completedAttemptCount: 1,
+        followup: {
+          purpose: "assignment",
+          checkpointCount: 1,
+          timeMode: "flex",
+          opensAt: opensAt.toISOString(),
+          closesAt: closesAt.toISOString(),
+          sourceSessionId: null,
+          sourceReportId: null,
+          sourceQuizVersionId: null,
+          recoveryPackSource: { ...packSource, sourceItemId: probe.id, role: "delayed_probe" },
+        },
+      });
+      await page.goto(`/practice/${followup.id}`);
+      await page.getByRole("tab", { name: "Results", exact: true }).click();
+      const results = page.getByRole("tabpanel", { name: "Results", exact: true });
+      for (const measure of ["Attempts", "Completed"]) {
+        await expect(
+          results.getByText(measure, { exact: true }).locator("..").getByRole("definition"),
+        ).toHaveText("1");
+      }
+      await expect(
+        results.getByText("Individual completion is not available for these links.", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      const liveEvidence = await page.request.get(reportUrl);
+      expect(liveEvidence.ok()).toBeTruthy();
+      expect(await liveEvidence.json()).toMatchObject({ report });
+    } finally {
+      await practiceGuest.close();
+    }
+  });
 });
 
 test("Recovery Pack live card and linked recheck workflow @mobile", async ({

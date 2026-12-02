@@ -85,22 +85,28 @@ timeframe before enrollment. [Practice retention and data boundaries](../privacy
 
 ## Local technical checks
 
-Use the loopback beta fixtures to exercise the live linked recheck and the delayed assignment
-separately. The fixtures cover frozen content, accountless completion, the missing-probe fallback,
-attempt and completion counts, and guest denial after revocation and closure. The server suite
-covers creation permissions, version and schedule checks, and retention fences. Each fixture is
-synthetic. Confirm the complete same-version workflow during the candidate rehearsal.
+Use the loopback beta fixtures to rehearse the same-version handoff and the separate access
+controls. The fixtures use synthetic content and attempts. Qualify the approved Pack and exact
+deployment candidate before enrolling a cohort.
 
-On December 1, 2026, the local fixtures passed the live linked recheck and standalone practice
-checks on desktop Chromium, mobile Chromium, and mobile WebKit. Fresh guest denial was verified
-on desktop. After closing the assignment, authorized management still showed two attempts, one
-completion, and the exact frozen probe source. These counts describe the test fixture.
+On December 1, 2026, a desktop Chromium run verified that the live report's intervention and the
+delayed assignment referenced the same Pack ID, version ID, version number, and content hash.
+The live report recorded one recovery out of one paired response and flagged the small sample.
+The synthetic assignment used a short server-enforced opening window. An early request was
+rejected with zero attempts. A fresh guest completed only the delayed probe after opening. The
+creator saw one attempt and one completion, and the saved live report still showed the original
+intervention and paired recovery. [Same-version browser rehearsal](../../tests/beta-e2e/recovery-pack-live-cards.spec.ts)
+
+Separate fixtures cover the live linked recheck, accountless completion and resume, and the
+missing-probe fallback on desktop Chromium, mobile Chromium, and mobile WebKit. They exercise
+revocation and closure with fresh guest denial on desktop. The server suite covers creation
+permissions, version and schedule checks, and retention fences.
 
 ```sh
-pnpm --filter @openround/server exec vitest run test/recovery-pack-practice.test.ts
+pnpm --filter @openround/server exec vitest run test/recovery-pack-practice.test.ts test/recovery-pack-live-cards.test.ts
 pnpm test:e2e:beta recovery-pack-practice.spec.ts recovery-pack-live-cards.spec.ts \
   --project=chromium-beta --project=chromium-beta-mobile --project=webkit-beta-mobile \
-  --grep 'Pack delayed-probe practice|missing delayed probe|missing published probe|Recovery Pack card action|Recovery Pack live card and linked recheck'
+  --grep 'Pack delayed-probe practice|missing delayed probe|missing published probe|same-version delayed practice|Recovery Pack live card and linked recheck'
 ```
 
 ## Private observation record

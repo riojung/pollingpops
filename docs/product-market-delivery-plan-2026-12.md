@@ -64,8 +64,10 @@ for work already in another backlog. PM IDs are new, narrowly scoped items from 
 
 ### AI product track
 
-Prioritize the **document or brief to editable draft** workflow. Start with AI-01 provider
-evaluation and AI-02 configuration. Qualify a cited Round and linked recheck, then extend the
+Prioritize the **document or brief to editable draft** workflow. The AI-01 local baseline and
+AI-02's first configuration and workspace-controls slice are implemented. Compare candidate
+providers and complete independent evaluation before qualifying a cited Round and linked recheck.
+Then extend the
 creation workflow to Presentations, Surveys, and Idea Boards. Use separate approval for AI on
 retained report data or participant submissions. [Strategy and provider setup](ai-product-strategy-2026-12.md) ·
 [AI-01–AI-17 implementation backlog](ai-product-backlog-2026-12.md)

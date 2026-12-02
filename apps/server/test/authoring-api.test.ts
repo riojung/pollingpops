@@ -2,7 +2,7 @@ import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { MemoryRepository } from "@openround/db";
+import { createPlatformRepository, MemoryRepository } from "@openround/db";
 import type { AuthoringAssistant } from "../src/authoring-assistant.js";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
@@ -106,6 +106,80 @@ function config() {
 }
 
 describe("authoring assistant API", () => {
+  it("enforces workspace and operator controls while recovering previously admitted jobs", async () => {
+    const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
+    const assistant = testAssistant();
+    const built = await buildApp(config(), {
+      repository,
+      cache: new MemorySessionCache(),
+      authoringAssistant: assistant,
+    });
+    app = built.app;
+    const cookie = await signIn(app, "ai-settings@example.com");
+    const headers = { cookie };
+    const settingsUrl = `/v1/account/workspace/ai?expectedWorkspaceId=${BETA_WORKSPACE_ID}`;
+    const create = () =>
+      built.app.inject({
+        method: "POST",
+        url: "/v1/authoring/jobs",
+        headers,
+        payload: {
+          sourceType: "pasted_text",
+          sourceName: "Synthetic safety notes",
+          text: "Lockout physically isolates hazardous energy before any maintenance is performed.",
+        },
+      });
+    const admitted = await create();
+    expect(admitted.statusCode).toBe(202);
+    const { job } = admitted.json<{ job: { id: string } }>();
+
+    const wrongWorkspace = await app.inject({
+      method: "PATCH",
+      url: `/v1/account/workspace/ai?expectedWorkspaceId=${randomUUID()}`,
+      headers,
+      payload: { operation: "round_source", enabled: false },
+    });
+    expect(wrongWorkspace.statusCode).toBe(409);
+
+    const disabled = await app.inject({
+      method: "PATCH",
+      url: settingsUrl,
+      headers,
+      payload: { operation: "round_source", enabled: false },
+    });
+    expect(disabled.statusCode).toBe(200);
+    expect(disabled.headers["cache-control"]).toBe("private, no-store");
+    expect(disabled.json()).toMatchObject({
+      operations: {
+        round_source: { enabled: false, available: false, reason: "workspace_disabled" },
+      },
+    });
+    expect((await create()).statusCode).toBe(503);
+    expect(
+      (await app.inject({ method: "GET", url: `/v1/authoring/jobs/${job.id}`, headers }))
+        .statusCode,
+    ).toBe(200);
+    expect(await built.authoringWorker.runOnce()).toBe("failed");
+    expect(assistant.generate).not.toHaveBeenCalled();
+
+    await createPlatformRepository(repository).setWorkerControl("authoring", true);
+    const enabled = await app.inject({
+      method: "PATCH",
+      url: settingsUrl,
+      headers,
+      payload: { operation: "round_source", enabled: true },
+    });
+    expect(enabled.statusCode).toBe(200);
+    expect(enabled.json()).toMatchObject({
+      operations: {
+        round_source: { enabled: true, available: false, reason: "operator_paused" },
+      },
+    });
+    expect((await create()).statusCode).toBe(503);
+    await createPlatformRepository(repository).setWorkerControl("authoring", false);
+    expect((await create()).statusCode).toBe(202);
+  });
+
   it("reports a disabled deployment and refuses to retain a source", async () => {
     const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
     const built = await buildApp(config(), {
@@ -225,6 +299,13 @@ describe("authoring assistant API", () => {
     const workerResult = await built.authoringWorker.runOnce();
     const persistedJob = repository.authoringJobs.get(jobId);
     expect(workerResult, persistedJob?.lastError ?? "Authoring worker failed").toBe("completed");
+    const disabled = await app.inject({
+      method: "PATCH",
+      url: `/v1/account/workspace/ai?expectedWorkspaceId=${BETA_WORKSPACE_ID}`,
+      headers: { cookie },
+      payload: { operation: "round_source", enabled: false },
+    });
+    expect(disabled.statusCode).toBe(200);
     const reviewed = await app.inject({
       method: "GET",
       url: `/v1/authoring/jobs/${jobId}`,
@@ -438,6 +519,79 @@ describe("authoring assistant API", () => {
     });
     expect(queued.statusCode).toBe(202);
     expect(scan).toHaveBeenCalledExactlyOnceWith(fakePdf);
+  });
+
+  it("rejects an in-flight file upload when the owner disables Round source authoring", async () => {
+    const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
+    let markScanStarted!: () => void;
+    let releaseScan!: () => void;
+    const scanStarted = new Promise<void>((resolve) => {
+      markScanStarted = resolve;
+    });
+    const scanReleased = new Promise<void>((resolve) => {
+      releaseScan = resolve;
+    });
+    const built = await buildApp(config(), {
+      repository,
+      cache: new MemorySessionCache(),
+      authoringAssistant: testAssistant(),
+      scanner: {
+        async scan() {
+          markScanStarted();
+          await scanReleased;
+          return { clean: true, signature: null };
+        },
+      },
+    });
+    app = built.app;
+    const cookie = await signIn(app, "file-authoring-opt-out@example.com");
+    const upload = app
+      .inject({
+        method: "POST",
+        url: "/v1/authoring/jobs",
+        headers: { cookie },
+        payload: {
+          sourceType: "pdf",
+          sourceName: "Handout.pdf",
+          mimeType: "application/pdf",
+          encoding: "base64",
+          data: Buffer.from("%PDF-test-source").toString("base64"),
+        },
+      })
+      .then((response) => response);
+
+    try {
+      await Promise.race([
+        scanStarted,
+        upload.then(({ statusCode }) => {
+          throw new Error(`Upload returned ${statusCode} before the scan started`);
+        }),
+      ]);
+      const disabled = await app.inject({
+        method: "PATCH",
+        url: `/v1/account/workspace/ai?expectedWorkspaceId=${BETA_WORKSPACE_ID}`,
+        headers: { cookie },
+        payload: { operation: "round_source", enabled: false },
+      });
+      expect(disabled.statusCode).toBe(200);
+      expect(disabled.json()).toMatchObject({
+        operations: { round_source: { enabled: false, available: false } },
+      });
+    } finally {
+      releaseScan();
+    }
+
+    const rejected = await upload;
+    expect(rejected.statusCode).toBe(503);
+    expect(rejected.json()).toMatchObject({ error: { code: "AUTHORING_DISABLED" } });
+    expect(repository.authoringJobs.size).toBe(0);
+    expect(repository.audits.some((audit) => audit.action === "authoring.job.create")).toBe(false);
+    const status = await app.inject({
+      method: "GET",
+      url: "/v1/authoring/status",
+      headers: { cookie },
+    });
+    expect(status.json()).toMatchObject({ status: { enabled: false, used: 0, remaining: 3 } });
   });
 
   it("rejects file sources before retention when malware scanning fails", async () => {

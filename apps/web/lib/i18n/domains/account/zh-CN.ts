@@ -1,6 +1,20 @@
 import type { AccountMessages } from "./en-CA";
 
 const messages = {
+  "account.ai.title": "AI 创作",
+  "account.ai.description": "选择此工作区中哪些 AI 创作工具可以发起新请求。",
+  "account.ai.sourceDrafting": "根据来源资料起草互动测验、演示文稿和 Recovery Pack",
+  "account.ai.presentationOutline": "起草演示文稿大纲",
+  "account.ai.presentationText": "编辑演示文稿文本",
+  "account.ai.presentationQuestions": "起草演示文稿问题",
+  "account.ai.available": "可用",
+  "account.ai.workspaceDisabled": "已在此工作区关闭。",
+  "account.ai.providerUnavailable": "没有可用的获批 AI 提供商。",
+  "account.ai.operationUnavailable": "AI 服务目前不提供此操作。",
+  "account.ai.operatorPaused": "服务运营方已暂停此操作。",
+  "account.ai.unavailable": "不可用",
+  "account.ai.saved": "已保存 AI 设置。",
+  "account.ai.saveUnconfirmed": "无法确认更改是否生效。请先检查当前设置，再重试。",
   "account.load.unavailable": "无法加载工作区设置",
   "account.section.loading": "正在加载此部分…",
   "account.section.unavailable": "此部分不可用。",

@@ -4,6 +4,7 @@ import { MemoryRepository, type CreatorContext } from "@openround/db";
 import type { AuthoringAssistant } from "../src/authoring-assistant.js";
 import { AuthoringService, type AuthoringError } from "../src/authoring-service.js";
 import { AuthoringWorker } from "../src/authoring-worker.js";
+import type { AuthoringAiGenerationDecision } from "../src/authoring-ai-policy.js";
 import { extractSource } from "../src/source-extraction.js";
 
 const creator: CreatorContext = {
@@ -222,6 +223,118 @@ describe("authoring jobs", () => {
       output: { checkpointSet: { title: "Current output" } },
     });
   });
+
+  it.each([
+    ["claim denial", "AI generation is unavailable for this workspace"],
+    ["revocation during extraction", "AI generation is unavailable for this workspace"],
+    ["policy read failure", "AI generation is temporarily unavailable"],
+    ["creator role revocation during extraction", "The source author is no longer available"],
+  ] as const)("blocks Round generation on %s", async (scenario, lastError) => {
+    const repository = new MemoryRepository();
+    const service = new AuthoringService(repository, true);
+    const now = new Date("2026-09-17T12:00:00.000Z");
+    const created = await service.create(
+      creator,
+      { sourceType: "pasted_text", sourceName: "Queued source", text: sourceText },
+      null,
+      30,
+      now,
+    );
+    let allowed = scenario !== "claim denial";
+    const creatorRevoked = scenario === "creator role revocation during extraction";
+    const getCreator = vi.spyOn(repository, "getCreatorByUserId").mockResolvedValue(creator);
+    const generationDecision = vi.fn<
+      (workspaceId: string) => Promise<AuthoringAiGenerationDecision>
+    >(async () => {
+      if (scenario === "policy read failure") throw new Error("PRIVATE policy failure");
+      return allowed ? "allowed" : "denied";
+    });
+    const extractor = vi.fn<typeof extractSource>(async (input) => {
+      allowed = false;
+      if (creatorRevoked) getCreator.mockResolvedValue({ ...creator, role: "viewer" });
+      return extractSource(input);
+    });
+    const generate = vi.fn().mockResolvedValue(rawOutput);
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      60_000,
+      20_000,
+      undefined,
+      extractor,
+      generationDecision,
+    );
+
+    const retry = scenario === "policy read failure";
+    const rechecked = scenario === "revocation during extraction";
+    const extracted = rechecked || creatorRevoked;
+    await expect(worker.runOnce(now)).resolves.toBe(retry ? "retry_scheduled" : "failed");
+    expect(generationDecision.mock.calls).toEqual(
+      rechecked ? [[creator.workspaceId], [creator.workspaceId]] : [[creator.workspaceId]],
+    );
+    expect(extractor).toHaveBeenCalledTimes(extracted ? 1 : 0);
+    expect(getCreator.mock.calls).toEqual(extracted ? [[creator.userId, creator.workspaceId]] : []);
+    expect(generate).not.toHaveBeenCalled();
+    await expect(
+      repository.getAuthoringJob(creator.workspaceId, created.id),
+    ).resolves.toMatchObject({
+      status: retry ? "pending" : "failed",
+      lastError,
+      sourceText: retry ? sourceText : null,
+      output: null,
+    });
+  });
+
+  it.each([true, false])(
+    "preserves an accepted job on an operator pause (before extraction: %s)",
+    async (pausedBeforeExtraction) => {
+      const repository = new MemoryRepository();
+      vi.spyOn(repository, "getCreatorByUserId").mockResolvedValue(creator);
+      const service = new AuthoringService(repository, true);
+      const now = new Date("2026-09-17T12:00:00.000Z");
+      const created = await service.create(
+        creator,
+        { sourceType: "pasted_text", sourceName: "Queued source", text: sourceText },
+        null,
+        30,
+        now,
+      );
+      const generate = vi.fn().mockResolvedValue(rawOutput);
+      let paused = pausedBeforeExtraction;
+      let pauseOnExtract = !pausedBeforeExtraction;
+      const extractor = vi.fn<typeof extractSource>(async (input) => {
+        if (pauseOnExtract) paused = true;
+        return extractSource(input);
+      });
+      const worker = new AuthoringWorker(
+        repository,
+        assistant(generate),
+        60_000,
+        20_000,
+        undefined,
+        extractor,
+        async () => (paused ? "paused" : "allowed"),
+      );
+      expect(await worker.runOnce(now)).toBe("retry_scheduled");
+      expect(generate).not.toHaveBeenCalled();
+      expect(extractor).toHaveBeenCalledTimes(pausedBeforeExtraction ? 0 : 1);
+      const deferred = await repository.getAuthoringJob(creator.workspaceId, created.id);
+      expect(deferred).toMatchObject({
+        status: "pending",
+        attempts: 0,
+        sourceText,
+        lastError: null,
+      });
+      paused = false;
+      pauseOnExtract = false;
+      expect(await worker.runOnce(deferred!.availableAt)).toBe("completed");
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(await repository.getAuthoringJob(creator.workspaceId, created.id)).toMatchObject({
+        status: "ready",
+        attempts: 1,
+      });
+    },
+  );
 
   it("retries provider failures three times but fails extraction immediately", async () => {
     const repository = new MemoryRepository();

@@ -1,4 +1,5 @@
 import type { SupportedLocale } from "@openround/contracts";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
   assistanceCopy,
   localizeAssistanceFeedback,
@@ -36,6 +37,7 @@ const sharedKeys = [
   "Reload saved deck",
   "Checking AI availability and allowance…",
   "Retry availability",
+  AI_AUTHORING_UNAVAILABLE_MESSAGE,
   "{used} AI jobs used this month; operator-configured allowance.",
   "{used} of {limit} AI jobs used this month ({remaining} remaining).",
   "Your monthly AI allowance is used. Continue editing manually or return when your allowance resets.",
@@ -223,18 +225,6 @@ const messages = {
     "每个文本建议使用一个任务。",
     "每個文字建議使用一項工作。",
   ],
-  "New text requests need an approved AI provider. Ask your deployment operator to configure one.":
-    [
-      "Les nouvelles demandes d’assistance textuelle nécessitent un fournisseur d’IA approuvé. Demandez à la personne responsable de votre déploiement d’en configurer un.",
-      "Für neue Anfragen zur Textassistenz ist ein zugelassener KI-Anbieter erforderlich. Bitten Sie den Betreiber Ihrer Installation, einen Anbieter einzurichten.",
-      "Las nuevas solicitudes de asistencia con el texto requieren un proveedor de IA aprobado. Pide al operador de tu instalación que configure uno.",
-      "Per inviare nuove richieste di assistenza sul testo serve un fornitore di IA approvato. Chiedi all’operatore della tua installazione di configurarne uno.",
-      "Os novos pedidos de assistência com texto requerem um fornecedor de IA aprovado. Peça ao operador da sua instalação para configurar um fornecedor.",
-      "テキスト支援を新たにリクエストするには、承認済みのAIプロバイダーが必要です。この環境の運用者に設定を依頼してください。",
-      "새 텍스트 지원을 요청하려면 승인된 AI 제공업체가 필요합니다. 배포 환경 운영자에게 설정을 요청하세요.",
-      "发起新的文本辅助请求需要获批准的 AI 提供商。请联系部署运营方配置提供商。",
-      "提出新的文字輔助請求需要經核准的 AI 供應商。請聯絡部署營運方設定供應商。",
-    ],
   "You can edit the text directly.": [
     "Vous pouvez modifier directement le texte.",
     "Sie können den Text direkt bearbeiten.",

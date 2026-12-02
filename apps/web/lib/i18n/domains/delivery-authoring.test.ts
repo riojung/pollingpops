@@ -26,6 +26,7 @@ const criticalTranslatedKeys = [
   "delivery.builder.readyToPreview",
   "delivery.presentationBuilder.emptyTitle",
   "delivery.assistant.disabled",
+  "delivery.assistant.fileRequestUnavailable",
   "delivery.assistant.retryAvailability",
   "delivery.assistant.availabilityUnavailable",
   "delivery.assistant.allowanceExhausted",

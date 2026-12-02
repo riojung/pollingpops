@@ -340,7 +340,9 @@ export default {
   "delivery.assistant.availabilityUnavailable":
     "La disponibilité de l’assistant de création doit être vérifiée.",
   "delivery.assistant.disabled":
-    "Les nouvelles propositions fondées sur une source nécessitent un fournisseur approuvé. Demandez à la personne responsable de votre déploiement d’en configurer un.",
+    "La création de nouvelles propositions à partir de sources est indisponible. Demandez au propriétaire de votre espace de travail de vérifier les paramètres de création avec l’IA, ou contactez la personne responsable du service au sujet du déploiement, des mises en pause ou de la configuration du fournisseur.",
+  "delivery.assistant.fileRequestUnavailable":
+    "Cette demande a été refusée. Si l’analyse des fichiers est indisponible, vous pouvez essayer de coller le texte après avoir vérifié la disponibilité. Demandez au propriétaire de votre espace de travail de vérifier les paramètres de création avec l’IA, ou contactez la personne responsable du service au sujet du déploiement, des mises en pause ou de la configuration du fournisseur.",
   "delivery.assistant.allowanceExhausted":
     "Vous avez épuisé votre quota mensuel de propositions fondées sur une source. Vous pouvez examiner les propositions existantes ou réessayer après la réinitialisation de votre quota.",
   "delivery.assistant.sourceType": "Type de source",

@@ -48,6 +48,10 @@ import {
   type AuthoringAssistant,
 } from "./authoring-assistant.js";
 import { AuthoringService } from "./authoring-service.js";
+import {
+  configuredAuthoringAiProviderArgs,
+  createAuthoringAiPolicy,
+} from "./authoring-ai-policy.js";
 import { AuthoringWorker } from "./authoring-worker.js";
 import {
   OpenAiCompatiblePresentationAssistanceProvider,
@@ -423,108 +427,112 @@ export async function buildApp(
         ? new ClamAvScanner(config.CLAMAV_HOST!, config.CLAMAV_PORT, config.CLAMAV_TIMEOUT_MS)
         : null;
   if (scanner instanceof ClamAvScanner) metrics.bindScannerHealth(() => scanner.checkHealth());
+  const providerArgs = configuredAuthoringAiProviderArgs(config);
   const authoringAssistant =
     overrides.authoringAssistant !== undefined
       ? overrides.authoringAssistant
-      : config.AUTHORING_AI_MODE === "openai_compatible"
-        ? new OpenAiCompatibleAuthoringAssistant(
-            config.AUTHORING_AI_ENDPOINT!,
-            config.AUTHORING_AI_API_KEY,
-            config.AUTHORING_AI_MODEL,
-            config.AUTHORING_AI_PROVIDER_NAME,
-          )
+      : providerArgs
+        ? new OpenAiCompatibleAuthoringAssistant(...providerArgs)
         : null;
-  const authoring = new AuthoringService(repository, Boolean(authoringAssistant), scanner);
-  const authoringWorker = new AuthoringWorker(
-    repository,
-    authoringAssistant,
-    config.AUTHORING_WORKER_LEASE_MS,
-    config.AUTHORING_EXTRACTION_TIMEOUT_MS,
-    metrics,
-  );
   const configuredPresentationAssistanceProvider =
     overrides.presentationAssistanceProvider !== undefined
       ? overrides.presentationAssistanceProvider
-      : config.AUTHORING_AI_MODE === "openai_compatible"
-        ? new OpenAiCompatiblePresentationAssistanceProvider(
-            config.AUTHORING_AI_ENDPOINT!,
-            config.AUTHORING_AI_API_KEY,
-            config.AUTHORING_AI_MODEL,
-            config.AUTHORING_AI_PROVIDER_NAME,
-          )
+      : providerArgs
+        ? new OpenAiCompatiblePresentationAssistanceProvider(...providerArgs)
         : null;
   const presentationAssistanceProvider = presentationAssistanceProviderAvailable(
     configuredPresentationAssistanceProvider,
   )
     ? configuredPresentationAssistanceProvider
     : null;
-  const presentationAssistance = new PresentationAssistanceService(
-    repository,
-    presentations,
-    Boolean(presentationAssistanceProvider),
-    presentationsEnabled,
-  );
-  const presentationAssistanceWorker = new PresentationAssistanceWorker(
-    repository,
-    presentationAssistanceProvider,
-    presentationAssistance,
-    config.AUTHORING_WORKER_LEASE_MS,
-  );
   const configuredPresentationTextAssistanceProvider =
     overrides.presentationTextAssistanceProvider !== undefined
       ? overrides.presentationTextAssistanceProvider
-      : config.AUTHORING_AI_MODE === "openai_compatible"
-        ? new OpenAiCompatiblePresentationTextAssistanceProvider(
-            config.AUTHORING_AI_ENDPOINT!,
-            config.AUTHORING_AI_API_KEY,
-            config.AUTHORING_AI_MODEL,
-            config.AUTHORING_AI_PROVIDER_NAME,
-          )
+      : providerArgs
+        ? new OpenAiCompatiblePresentationTextAssistanceProvider(...providerArgs)
         : null;
   const presentationTextAssistanceProvider = presentationTextAssistanceProviderAvailable(
     configuredPresentationTextAssistanceProvider,
   )
     ? configuredPresentationTextAssistanceProvider
     : null;
-  const presentationTextAssistance = new PresentationTextAssistanceService(
-    repository,
-    presentations,
-    Boolean(presentationTextAssistanceProvider),
-    presentationsEnabled,
-  );
-  const presentationTextAssistanceWorker = new PresentationTextAssistanceWorker(
-    repository,
-    presentationTextAssistanceProvider,
-    presentationTextAssistance,
-    config.AUTHORING_WORKER_LEASE_MS,
-  );
   const configuredPresentationQuestionSuggestionsProvider =
     overrides.presentationQuestionSuggestionsProvider !== undefined
       ? overrides.presentationQuestionSuggestionsProvider
-      : config.AUTHORING_AI_MODE === "openai_compatible"
-        ? new OpenAiCompatiblePresentationQuestionSuggestionsProvider(
-            config.AUTHORING_AI_ENDPOINT!,
-            config.AUTHORING_AI_API_KEY,
-            config.AUTHORING_AI_MODEL,
-            config.AUTHORING_AI_PROVIDER_NAME,
-          )
+      : providerArgs
+        ? new OpenAiCompatiblePresentationQuestionSuggestionsProvider(...providerArgs)
         : null;
   const presentationQuestionSuggestionsProvider = presentationQuestionSuggestionsProviderAvailable(
     configuredPresentationQuestionSuggestionsProvider,
   )
     ? configuredPresentationQuestionSuggestionsProvider
     : null;
+  const authoringAi = createAuthoringAiPolicy(repository, config, {
+    round_source: Boolean(authoringAssistant),
+    presentation_outline: Boolean(presentationAssistanceProvider),
+    presentation_text: Boolean(presentationTextAssistanceProvider),
+    presentation_questions: Boolean(presentationQuestionSuggestionsProvider),
+  });
+  const canGenerateRound = authoringAi.canGenerate("round_source");
+  const canGenerateOutline = authoringAi.canGenerate("presentation_outline");
+  const canGenerateText = authoringAi.canGenerate("presentation_text");
+  const canGenerateQuestions = authoringAi.canGenerate("presentation_questions");
+  const authoring = new AuthoringService(
+    repository,
+    Boolean(authoringAssistant),
+    scanner,
+    canGenerateRound,
+  );
+  const authoringWorker = new AuthoringWorker(
+    repository,
+    authoringAssistant,
+    config.AUTHORING_WORKER_LEASE_MS,
+    config.AUTHORING_EXTRACTION_TIMEOUT_MS,
+    metrics,
+    undefined,
+    authoringAi.generationDecision("round_source"),
+  );
+  const presentationAssistance = new PresentationAssistanceService(
+    repository,
+    presentations,
+    Boolean(presentationAssistanceProvider),
+    presentationsEnabled,
+    canGenerateOutline,
+  );
+  const presentationAssistanceWorker = new PresentationAssistanceWorker(
+    repository,
+    presentationAssistanceProvider,
+    presentationAssistance,
+    config.AUTHORING_WORKER_LEASE_MS,
+    authoringAi.generationDecision("presentation_outline"),
+  );
+  const presentationTextAssistance = new PresentationTextAssistanceService(
+    repository,
+    presentations,
+    Boolean(presentationTextAssistanceProvider),
+    presentationsEnabled,
+    canGenerateText,
+  );
+  const presentationTextAssistanceWorker = new PresentationTextAssistanceWorker(
+    repository,
+    presentationTextAssistanceProvider,
+    presentationTextAssistance,
+    config.AUTHORING_WORKER_LEASE_MS,
+    authoringAi.generationDecision("presentation_text"),
+  );
   const presentationQuestionSuggestions = new PresentationQuestionSuggestionsService(
     repository,
     presentations,
     Boolean(presentationQuestionSuggestionsProvider),
     presentationsEnabled,
+    canGenerateQuestions,
   );
   const presentationQuestionSuggestionsWorker = new PresentationQuestionSuggestionsWorker(
     repository,
     presentationQuestionSuggestionsProvider,
     presentationQuestionSuggestions,
     config.AUTHORING_WORKER_LEASE_MS,
+    authoringAi.generationDecision("presentation_questions"),
   );
   const storage = new StorageService(config, scanner);
   const presentationVisualImports = new PresentationVisualImportService(
@@ -627,6 +635,7 @@ export async function buildApp(
     interactions,
     followups,
     authoring,
+    authoringAi,
     storage,
     retention,
     metrics,

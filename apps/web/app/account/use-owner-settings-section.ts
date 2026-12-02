@@ -81,7 +81,7 @@ export function useOwnerSettingsSection<T>(
     current.current = scope;
     const abort = () => cancelRead(scope);
     authority.signal.addEventListener("abort", abort, { once: true });
-    // Both eligible sections start as soon as the required account snapshot is trusted.
+    // Eligible sections start as soon as the required account snapshot is trusted.
     void load(scope);
     return () => {
       authority.signal.removeEventListener("abort", abort);
@@ -125,12 +125,18 @@ export function useOwnerSettingsSection<T>(
     publish(scope, { status: "loading" });
   }
 
+  function replaceData(data: T) {
+    const scope = currentScope();
+    if (scope && scope.state.status === "ready") publish(scope, { status: "ready", data });
+  }
+
   const state: SectionReadState<T> =
     snapshot && snapshot.authority === authority ? snapshot.state : { status: "loading" };
   return {
     state,
     retry,
     refresh,
+    replaceData,
     isCurrent: () => currentScope() !== null,
     isReady: () => {
       const scope = currentScope();

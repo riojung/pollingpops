@@ -1983,8 +1983,8 @@ for (const suffix of ["desktop", "@mobile"]) {
       "The source-grounded authoring assistant is not configured on this deployment";
     const allowanceError = "This workspace has used its 3-job monthly authoring allowance";
     const scannerError = "The source security scan is temporarily unavailable";
-    const providerGuidance =
-      "New source proposals require an approved provider. Ask your deployment operator to configure one.";
+    const availabilityGuidance =
+      "New source proposals are unavailable. Ask your workspace owner to check AI authoring settings, or ask your service operator about rollout, pauses, or provider setup.";
     const allowanceGuidance =
       "Your monthly allowance for source proposals is used. You can review existing proposals or try again after it resets.";
     const savedJob = sourceReviewJob("Saved source proposal");
@@ -2048,7 +2048,9 @@ for (const suffix of ["desktop", "@mobile"]) {
       name: "Create unpublished review draft",
       exact: true,
     });
-    const providerNotice = panel.getByText(providerGuidance, { exact: true });
+    const availabilityNotice = panel.getByRole("status").getByText(availabilityGuidance, {
+      exact: true,
+    });
     const allowanceNotice = panel.getByText(allowanceGuidance, { exact: true });
     const needsCheck = panel.getByText("Authoring availability needs to be checked.", {
       exact: true,
@@ -2059,7 +2061,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       availability = next;
       const beforeRetry = requests.length;
       await retry.click();
-      if (next === "disabled") await expect(providerNotice).toBeVisible();
+      if (next === "disabled") await expect(availabilityNotice).toBeVisible();
       else if (next === "exhausted") await expect(allowanceNotice).toBeVisible();
       else await expect(submit).toBeEnabled();
       expect(requests.slice(beforeRetry)).toEqual(["GET /v1/authoring/status"]);
@@ -2075,7 +2077,7 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(existingDraft).toBeEnabled();
     await expect(submit).toBeDisabled();
     await retryAvailability("ready");
-    await expect(providerNotice).toBeHidden();
+    await expect(availabilityNotice).toBeHidden();
     await expect(alert.filter({ hasText: statusError })).toBeHidden();
     expect(sourcePayloads).toEqual([]);
 
@@ -2089,7 +2091,8 @@ for (const suffix of ["desktop", "@mobile"]) {
 
     await submit.click();
     await expect(needsCheck).toBeVisible();
-    await expect(alert.filter({ hasText: providerError })).toBeVisible();
+    await expect(alert.filter({ hasText: availabilityGuidance })).toBeVisible();
+    await expect(alert.filter({ hasText: providerError })).toBeHidden();
     await expect(submit).toBeDisabled();
     await expect(existingDraft).toBeEnabled();
     await expect(sourceName).toHaveValue(pastedSource.sourceName);
@@ -2097,7 +2100,7 @@ for (const suffix of ["desktop", "@mobile"]) {
     await retryAvailability("disabled");
     await expect(submit).toBeDisabled();
     await retryAvailability("ready");
-    await expect(providerNotice).toBeHidden();
+    await expect(availabilityNotice).toBeHidden();
     expect(sourcePayloads).toEqual([pastedSource]);
 
     refusal = { status: 402, code: "AUTHORING_LIMIT", message: allowanceError };
@@ -2124,15 +2127,22 @@ for (const suffix of ["desktop", "@mobile"]) {
     });
     await submit.click();
     await expect(needsCheck).toBeVisible();
-    await expect(alert.filter({ hasText: scannerError })).toBeVisible();
-    await expect(providerNotice).toBeHidden();
+    const fileRefusal = alert.filter({ hasText: "This file request was rejected." });
+    await expect(fileRefusal).toContainText(
+      "If file scanning is unavailable, you can try pasting text",
+    );
+    await expect(fileRefusal).toContainText(
+      "Ask your workspace owner to check AI authoring settings",
+    );
+    await expect(alert.filter({ hasText: scannerError })).toBeHidden();
+    await expect(availabilityNotice).toBeHidden();
     await expect(submit).toBeDisabled();
     await expect(existingDraft).toBeEnabled();
     expect(await file.evaluate((input: HTMLInputElement) => input.files?.[0]?.name)).toBe(
       "fixture.pdf",
     );
     await retryAvailability("ready");
-    await expect(providerNotice).toBeHidden();
+    await expect(availabilityNotice).toBeHidden();
     expect(sourcePayloads).toEqual([
       pastedSource,
       pastedSource,

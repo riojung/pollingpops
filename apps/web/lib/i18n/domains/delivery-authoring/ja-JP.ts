@@ -330,7 +330,9 @@ export default {
   "delivery.assistant.retryAvailability": "利用可否を再確認",
   "delivery.assistant.availabilityUnavailable": "作成機能の利用可否を確認する必要があります。",
   "delivery.assistant.disabled":
-    "ソースに基づく新しい提案を作成するには、承認済みのプロバイダーが必要です。この環境の運用者に設定を依頼してください。",
+    "資料から新しい提案を作成できません。ワークスペースの所有者に AI 作成支援の設定を確認してもらうか、サービスの運用者に段階的な提供状況、一時停止、プロバイダー設定について問い合わせてください。",
+  "delivery.assistant.fileRequestUnavailable":
+    "このファイルを使ったリクエストは拒否されました。ファイルのスキャンを利用できない場合は、利用可否を確認した後でテキストを貼り付けてお試しください。ワークスペースの所有者に AI 作成支援の設定を確認してもらうか、サービスの運用者に段階的な提供状況、一時停止、プロバイダー設定について問い合わせてください。",
   "delivery.assistant.allowanceExhausted":
     "ソースに基づく提案の月間利用枠を使い切りました。既存の提案を確認するか、利用枠がリセットされてから再試行できます。",
   "delivery.assistant.sourceType": "ソースの種類",

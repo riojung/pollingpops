@@ -13,6 +13,10 @@ import {
   type PresentationQuestionSuggestionsProposal,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
+import {
+  AI_AUTHORING_UNAVAILABLE_MESSAGE,
+  isAiAuthoringUnavailable,
+} from "./authoring-ai-availability";
 import { clientUuid } from "./uuid";
 
 export interface QuestionSuggestionsTarget {
@@ -205,7 +209,7 @@ export function createPresentationQuestionSuggestions({
   canEdit: () => boolean;
   persist: (saved: QuestionSuggestionsRecovery | null) => void;
   onState: (state: QuestionSuggestionsState) => void;
-  captureAvailability?: () => (value: QuestionSuggestionsStatus | "provider-unavailable") => void;
+  captureAvailability?: () => (value: QuestionSuggestionsStatus | "generation-unavailable") => void;
   onInserted: (receipt: QuestionSuggestionsInsertedReceipt) => Promise<void> | void;
   request?: Request;
 }) {
@@ -292,7 +296,7 @@ export function createPresentationQuestionSuggestions({
     const { captured, signal } = begin();
     publish({ ...state, busy: createIfMissing ? "generate" : "refresh", error: "" });
     let posted = false;
-    let providerUnavailable = false;
+    let generationUnavailable = false;
     try {
       let result: { job: unknown };
       try {
@@ -308,8 +312,10 @@ export function createPresentationQuestionSuggestions({
         const status = await fetchQuestionSuggestionsStatus(presentationId, signal, request);
         if (!current(captured)) return;
         reportAvailability?.(status);
-        providerUnavailable = !status.enabled;
-        if (providerUnavailable || status.remaining === 0 || status.active >= status.maxActiveJobs)
+        generationUnavailable = !status.enabled;
+        if (generationUnavailable)
+          throw new Error(AI_AUTHORING_UNAVAILABLE_MESSAGE, { cause: error });
+        if (status.remaining === 0 || status.active >= status.maxActiveJobs)
           throw new Error(
             "AI generation is unavailable with the current allowance. Continue manually or retry availability later.",
             { cause: error },
@@ -326,25 +332,21 @@ export function createPresentationQuestionSuggestions({
       if (current(captured)) acceptJob(result.job);
     } catch (error) {
       if (!current(captured)) return;
-      const providerRejected =
-        posted &&
-        error instanceof ApiClientError &&
-        error.status === 503 &&
-        error.code === "AUTHORING_DISABLED";
-      if (providerRejected) captureAvailability?.()("provider-unavailable");
+      const generationRejected = posted && isAiAuthoringUnavailable(error);
+      if (generationRejected) captureAvailability?.()("generation-unavailable");
       const rejected =
         posted &&
         error instanceof ApiClientError &&
         ([400, 401, 403, 404, 409, 410, 413, 415, 422, 429].includes(error.status) ||
-          providerRejected);
+          generationRejected);
       const definitive = !saved.createUncertain && !saved.insertBody && (!posted || rejected);
       if (definitive) write({ ...saved, createUncertain: false });
+      const feedback = generationRejected ? AI_AUTHORING_UNAVAILABLE_MESSAGE : humanError(error);
       publish({
         ...state,
         busy: null,
         pending: definitive ? false : state.pending,
-        error:
-          captureAvailability && (providerUnavailable || providerRejected) ? "" : humanError(error),
+        error: captureAvailability && (generationUnavailable || generationRejected) ? "" : feedback,
         message: definitive
           ? "No generation was accepted. Retry or discard this proposal to continue manually."
           : "The exact saved request is retained. Recover it before starting another.",

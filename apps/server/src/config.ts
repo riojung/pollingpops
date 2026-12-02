@@ -4,6 +4,7 @@ import { z } from "zod";
 import { LOCALE_COOKIE_NAME, PRODUCT_BRAND } from "@openround/contracts";
 import { isLoopbackHttpOrigin, parseCatalog } from "@openround/control-plane";
 import { isLocalOllamaBridgeUrl, localOllamaPreset } from "./local-ollama.js";
+import { OptionalAuthoringAiProviderProfileSchema } from "./authoring-ai-provider-profile.js";
 
 const booleanString = z
   .enum(["true", "false"])
@@ -171,12 +172,14 @@ function resolveLocalAuthoringDefault(input: unknown) {
     AUTHORING_AI_API_KEY = "",
     AUTHORING_AI_MODEL = defaultAuthoringModel,
     AUTHORING_AI_PROVIDER_NAME = defaultAuthoringProvider,
+    AUTHORING_AI_PROVIDER_PROFILE = "",
   } = config;
   const hasProviderSettings =
     AUTHORING_AI_ENDPOINT !== "" ||
     AUTHORING_AI_API_KEY !== "" ||
     AUTHORING_AI_MODEL !== defaultAuthoringModel ||
-    AUTHORING_AI_PROVIDER_NAME !== defaultAuthoringProvider;
+    AUTHORING_AI_PROVIDER_NAME !== defaultAuthoringProvider ||
+    AUTHORING_AI_PROVIDER_PROFILE !== "";
   // The Compose preset only activates a complete, credential-free local configuration.
   return hasProviderSettings
     ? { ...config, AUTHORING_AI_MODE: "disabled" }
@@ -215,6 +218,7 @@ const configSchema = z
     AUTHORING_AI_API_KEY: optionalSecret,
     AUTHORING_AI_MODEL: z.string().trim().min(1).max(200).default(defaultAuthoringModel),
     AUTHORING_AI_PROVIDER_NAME: z.string().trim().min(1).max(80).default(defaultAuthoringProvider),
+    AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     AUTHORING_EXTRACTION_TIMEOUT_MS: z.coerce

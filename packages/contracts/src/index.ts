@@ -25,6 +25,7 @@ export * from "./presentation-text";
 export * from "./presentation-visual-import";
 export * from "./presentation-assistance";
 export * from "./presentation-text-assistance";
+export * from "./authoring-ai";
 export * from "./presentation-languages";
 import { PresentationTextResponseMetadataSchema } from "./presentation-text";
 export * from "./session-summaries";

@@ -326,7 +326,9 @@ export default {
   "delivery.assistant.retryAvailability": "사용 가능 여부 다시 확인",
   "delivery.assistant.availabilityUnavailable": "작성 기능을 사용할 수 있는지 확인해야 합니다.",
   "delivery.assistant.disabled":
-    "새 출처 기반 제안을 만들려면 승인된 제공업체가 필요합니다. 배포 환경 운영자에게 제공업체 설정을 요청하세요.",
+    "자료를 바탕으로 새 제안을 만들 수 없습니다. 워크스페이스 소유자에게 AI 제작 도구 설정을 확인해 달라고 요청하거나, 서비스 운영자에게 기능 출시 상태, 일시 중지 또는 제공업체 설정을 문의하세요.",
+  "delivery.assistant.fileRequestUnavailable":
+    "이 파일 요청이 거부되었습니다. 파일 검사를 사용할 수 없다면 사용 가능 여부를 확인한 뒤 텍스트를 붙여 넣어 보세요. 워크스페이스 소유자에게 AI 제작 도구 설정을 확인해 달라고 요청하거나, 서비스 운영자에게 기능 출시 상태, 일시 중지 또는 제공업체 설정을 문의하세요.",
   "delivery.assistant.allowanceExhausted":
     "이번 달 출처 기반 제안 한도를 모두 사용했습니다. 기존 제안을 검토하거나 한도가 초기화된 후 다시 시도할 수 있습니다.",
   "delivery.assistant.sourceType": "출처 유형",

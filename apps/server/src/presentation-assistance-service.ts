@@ -64,6 +64,7 @@ export class PresentationAssistanceService {
     private readonly presentations: PresentationRepository,
     readonly enabled: boolean,
     private readonly featureEnabled: (workspaceId: string) => Promise<boolean>,
+    private readonly canGenerate?: (workspaceId: string) => Promise<boolean>,
   ) {
     this.jobs = createPresentationAssistanceRepository(repository);
   }
@@ -115,7 +116,7 @@ export class PresentationAssistanceService {
     const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const usage = await this.jobs.usage({ ...this.context(actor, presentationId, now), since });
     return {
-      enabled: this.enabled,
+      enabled: this.enabled && (await this.canGenerate?.(actor.workspaceId)) !== false,
       monthlyLimit,
       used: usage.used,
       remaining: monthlyLimit === null ? null : Math.max(0, monthlyLimit - usage.used),
@@ -136,11 +137,11 @@ export class PresentationAssistanceService {
     await this.authorize(actor, request.presentationId);
     const context = this.context(actor, request.presentationId, now);
     const prior = await this.jobs.get({ ...context, jobId: request.requestId });
-    if (!this.enabled && !prior)
+    if (!prior && (!this.enabled || (await this.canGenerate?.(actor.workspaceId)) === false))
       throw new PresentationAssistanceServiceError(
         "AUTHORING_DISABLED",
         503,
-        "Presentation assistance is not configured on this deployment",
+        "Presentation assistance is unavailable for this workspace",
       );
     return this.jobs.create({
       ...context,

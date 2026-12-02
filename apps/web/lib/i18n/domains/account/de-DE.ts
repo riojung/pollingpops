@@ -1,6 +1,23 @@
 import type { AccountMessages } from "./en-CA";
 
 const messages = {
+  "account.ai.title": "KI-gestützte Erstellung",
+  "account.ai.description":
+    "Wählen Sie, mit welchen KI-Werkzeugen in diesem Arbeitsbereich neue Anfragen gestartet werden können.",
+  "account.ai.sourceDrafting":
+    "Runden, Präsentationen und Recovery Packs aus Quellenmaterial entwerfen",
+  "account.ai.presentationOutline": "Eine Gliederung für eine Präsentation entwerfen",
+  "account.ai.presentationText": "Text einer Präsentation bearbeiten",
+  "account.ai.presentationQuestions": "Fragen für eine Präsentation entwerfen",
+  "account.ai.available": "Verfügbar",
+  "account.ai.workspaceDisabled": "In diesem Arbeitsbereich deaktiviert.",
+  "account.ai.providerUnavailable": "Es ist kein freigegebener KI-Anbieter verfügbar.",
+  "account.ai.operationUnavailable": "Der KI-Dienst bietet diese Funktion derzeit nicht an.",
+  "account.ai.operatorPaused": "Vom Dienstbetreiber pausiert.",
+  "account.ai.unavailable": "Nicht verfügbar",
+  "account.ai.saved": "KI-Einstellung gespeichert.",
+  "account.ai.saveUnconfirmed":
+    "Die Änderung konnte nicht bestätigt werden. Prüfen Sie die aktuelle Einstellung, bevor Sie es erneut versuchen.",
   "account.load.unavailable": "Die Arbeitsbereichseinstellungen sind nicht verfügbar",
   "account.section.loading": "Dieser Bereich wird geladen…",
   "account.section.unavailable": "Dieser Bereich ist nicht verfügbar.",

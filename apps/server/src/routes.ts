@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import Stripe from "stripe";
+import type { AuthoringAiPolicy } from "./authoring-ai-policy.js";
 import {
   createCanvasBoardRepository,
   createIdeaBoardRepository,
@@ -29,6 +30,7 @@ import {
   CreateFolderSchema,
   FolderListQuerySchema,
   CreateAuthoringJobSchema,
+  WorkspaceAuthoringAiPreferenceUpdateSchema,
   CreateChatMessageSchema,
   CreateFollowupSchema,
   CreatePracticeAssignmentSchema,
@@ -468,6 +470,7 @@ export async function registerRoutes(
     interactions: InteractionService;
     followups: FollowupService;
     authoring: AuthoringService;
+    authoringAi: AuthoringAiPolicy;
     storage: StorageService;
     retention: RetentionService;
     metrics: MetricsService;
@@ -1845,6 +1848,41 @@ export async function registerRoutes(
     return {
       status: await authoring.status(creator.workspaceId, entitlements.authoringJobsPerMonth),
     };
+  });
+
+  app.get("/v1/account/workspace/ai", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const creator = await auth.requireCreator(request, reply);
+    if (!creator) return;
+    requireExpectedWorkspace(request.query, creator.workspaceId);
+    if (requireWorkspaceRole(creator, ["owner"], reply, request.id) !== true) return;
+    return dependencies.authoringAi.settings(creator.workspaceId);
+  });
+
+  app.patch("/v1/account/workspace/ai", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const creator = await auth.requireCreator(request, reply);
+    if (!creator) return;
+    requireExpectedWorkspace(request.query, creator.workspaceId);
+    if (requireWorkspaceRole(creator, ["owner"], reply, request.id) !== true) return;
+    const preference = WorkspaceAuthoringAiPreferenceUpdateSchema.parse(request.body);
+    const saved = await repository.setWorkspaceAuthoringAiOperation({
+      workspaceId: creator.workspaceId,
+      actorId: creator.userId,
+      ...preference,
+    });
+    if (!saved)
+      return apiError(reply, 403, "UNAUTHORIZED", "Workspace owner access required", request.id);
+    await repository.recordAudit({
+      workspaceId: creator.workspaceId,
+      actorId: creator.userId,
+      action: "workspace.authoring_ai.updated",
+      targetType: "workspace",
+      targetId: creator.workspaceId,
+      requestId: request.id,
+      metadata: preference,
+    });
+    return dependencies.authoringAi.settings(creator.workspaceId);
   });
 
   app.get("/v1/authoring/jobs", async (request, reply) => {

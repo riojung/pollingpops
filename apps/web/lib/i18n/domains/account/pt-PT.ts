@@ -1,6 +1,23 @@
 import type { AccountMessages } from "./en-CA";
 
 const messages = {
+  "account.ai.title": "Criação com IA",
+  "account.ai.description":
+    "Escolha que ferramentas de criação com IA podem iniciar novos pedidos neste espaço de trabalho.",
+  "account.ai.sourceDrafting":
+    "Criar rascunhos de rondas, apresentações e Recovery Packs a partir de materiais de origem",
+  "account.ai.presentationOutline": "Preparar o esquema de uma apresentação",
+  "account.ai.presentationText": "Editar o texto de uma apresentação",
+  "account.ai.presentationQuestions": "Preparar perguntas para uma apresentação",
+  "account.ai.available": "Disponível",
+  "account.ai.workspaceDisabled": "Desativado neste espaço de trabalho.",
+  "account.ai.providerUnavailable": "Não há nenhum fornecedor de IA aprovado disponível.",
+  "account.ai.operationUnavailable": "O serviço de IA não disponibiliza esta operação de momento.",
+  "account.ai.operatorPaused": "Em pausa por decisão do operador do serviço.",
+  "account.ai.unavailable": "Indisponível",
+  "account.ai.saved": "Definição de IA guardada.",
+  "account.ai.saveUnconfirmed":
+    "Não foi possível confirmar a alteração. Verifique a definição atual antes de tentar novamente.",
   "account.load.unavailable": "As definições do espaço de trabalho estão indisponíveis",
   "account.section.loading": "A carregar esta secção…",
   "account.section.unavailable": "Esta secção não está disponível.",

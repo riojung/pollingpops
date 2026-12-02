@@ -26,6 +26,7 @@ export interface PresentationQuestionSuggestionsClaim extends PresentationQuesti
   attempt: number;
   leaseToken: string;
   leaseUntil: Date;
+  previousErrorCode: PresentationQuestionSuggestionsErrorCode | null;
 }
 export interface PresentationQuestionSuggestionsFence {
   jobId: string;
@@ -57,6 +58,13 @@ export interface PresentationQuestionSuggestionsRepository {
       errorCode: PresentationQuestionSuggestionsErrorCode;
       availableAt?: Date;
       terminal: boolean;
+    },
+  ): Promise<boolean>;
+  /** Return a leased job to the queue before any provider call begins. */
+  defer(
+    input: PresentationQuestionSuggestionsFence & {
+      availableAt: Date;
+      previousErrorCode: PresentationQuestionSuggestionsErrorCode | null;
     },
   ): Promise<boolean>;
   purgeExpired(now: Date): Promise<string[]>;

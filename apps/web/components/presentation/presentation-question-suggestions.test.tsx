@@ -92,6 +92,7 @@ import {
   QuestionSuggestionsProposalReview,
   QuestionSuggestionsSourceReview,
 } from "./presentation-question-suggestions";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import { questionSuggestionsCopy, questionSuggestionsFeedback } from "./question-suggestions-copy";
 const id = (n: number) => `aabbccdd-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const source = {
@@ -697,19 +698,17 @@ describe("optional discussion suggestion review", () => {
     h.unmount();
   });
   it.each(["status", "preflight", "admission"])(
-    "localizes provider setup after a disabled %s and permits a later availability check",
+    "localizes availability guidance after a disabled %s and permits a later availability check",
     async (stage) => {
       const locale = "ko-KR";
       const t = questionSuggestionsCopy(locale);
-      const guidance = t(
-        "New question suggestions need an approved AI provider. Ask your deployment operator to configure one.",
-      );
+      const guidance = t(AI_AUTHORING_UNAVAILABLE_MESSAGE);
       if (stage === "status") allowance = { ...allowance, enabled: false };
       const ordinary = fixture.request.getMockImplementation()!;
       if (stage === "admission")
         fixture.request.mockImplementation(async (path: string, init: RequestInit = {}) => {
           if (path.endsWith("/jobs") && init.method === "POST")
-            throw new ApiClientError("Provider failure detail", "AUTHORING_DISABLED", 503);
+            throw new ApiClientError("Private failure detail", "AUTHORING_DISABLED", 503);
           return ordinary(path, init);
         });
       const h = harness(true, locale);
@@ -748,7 +747,7 @@ describe("optional discussion suggestion review", () => {
       h.unmount();
     },
   );
-  it("keeps the latest provider restriction when an older status read resolves after saved recovery", async () => {
+  it("keeps the latest generation restriction when an older status read resolves after saved recovery", async () => {
     storage.set(storageKey, JSON.stringify({ ...validRecovery(), createUncertain: true }));
     const ordinary = fixture.request.getMockImplementation()!;
     let resolveOlderStatus!: (value: { status: typeof allowance }) => void;
@@ -771,9 +770,7 @@ describe("optional discussion suggestion review", () => {
     expect(initialRead?.signal?.aborted).toBe(true);
     resolveOlderStatus({ status: priorAllowance });
     await h.settle();
-    expect(JSON.stringify(h.nodes)).toContain(
-      "New question suggestions need an approved AI provider",
-    );
+    expect(JSON.stringify(h.nodes)).toContain(AI_AUTHORING_UNAVAILABLE_MESSAGE);
     expect(JSON.stringify(h.nodes)).not.toContain("Close this dialog and choose Add question");
     expect(JSON.stringify(h.nodes)).not.toContain("Free question starters and manual questions");
     expect(h.button("Discard proposal").props.disabled).toBe(true);
@@ -806,9 +803,7 @@ describe("optional discussion suggestion review", () => {
     await h.settle();
 
     expect(JSON.stringify(h.nodes)).toContain("0 of 10 AI jobs used this month (10 remaining).");
-    expect(JSON.stringify(h.nodes)).not.toContain(
-      "New question suggestions need an approved AI provider.",
-    );
+    expect(JSON.stringify(h.nodes)).not.toContain(AI_AUTHORING_UNAVAILABLE_MESSAGE);
     expect(h.button("Discard proposal").props.disabled).toBe(false);
     expect(fixture.request.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
     h.unmount();

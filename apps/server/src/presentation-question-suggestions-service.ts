@@ -38,6 +38,7 @@ export class PresentationQuestionSuggestionsService {
     private readonly presentations: PresentationRepository,
     readonly enabled: boolean,
     private readonly featureEnabled: (workspaceId: string) => Promise<boolean>,
+    private readonly canGenerate?: (workspaceId: string) => Promise<boolean>,
   ) {
     this.jobs = createPresentationQuestionSuggestionsRepository(repository);
   }
@@ -101,7 +102,7 @@ export class PresentationQuestionSuggestionsService {
     const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const usage = await this.jobs.usage({ ...this.context(actor, presentationId, now), since });
     return {
-      enabled: this.enabled,
+      enabled: this.enabled && (await this.canGenerate?.(actor.workspaceId)) !== false,
       monthlyLimit,
       used: usage.used,
       remaining: monthlyLimit === null ? null : Math.max(0, monthlyLimit - usage.used),
@@ -120,11 +121,11 @@ export class PresentationQuestionSuggestionsService {
     const current = await this.authorize(actor, request.presentationId);
     const context = this.context(actor, request.presentationId, now);
     const prior = await this.jobs.get({ ...context, jobId: request.requestId });
-    if (!this.enabled && !prior)
+    if (!prior && (!this.enabled || (await this.canGenerate?.(actor.workspaceId)) === false))
       throw new PresentationQuestionSuggestionsServiceError(
         "AUTHORING_DISABLED",
         503,
-        "Presentation question suggestions is not configured on this deployment",
+        "Presentation question suggestions are unavailable for this workspace",
       );
     // Exact admitted retries remain recoverable after the selected object changes or is removed.
     // The repository compares the canonical request before validating new source input under lock.

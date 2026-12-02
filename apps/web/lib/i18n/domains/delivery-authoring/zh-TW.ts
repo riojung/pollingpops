@@ -311,7 +311,9 @@ export default {
   "delivery.assistant.retryAvailability": "重新檢查可用性",
   "delivery.assistant.availabilityUnavailable": "需要檢查創作功能是否可用。",
   "delivery.assistant.disabled":
-    "新增以來源為基礎的建議需要經核准的供應商。請聯絡部署營運者設定供應商。",
+    "無法根據來源建立新建議。請工作區擁有者檢查 AI 創作設定，或向服務營運方詢問功能推出進度、暫停狀態或供應商設定。",
+  "delivery.assistant.fileRequestUnavailable":
+    "此檔案請求遭到拒絕。如果檔案掃描無法使用，可以在檢查可用性後嘗試貼上文字。請工作區擁有者檢查 AI 創作設定，或向服務營運方詢問功能推出進度、暫停狀態或供應商設定。",
   "delivery.assistant.allowanceExhausted":
     "本月以來源為基礎的建議額度已用完。您可以審核現有建議，或在額度重設後再試。",
   "delivery.assistant.sourceType": "來源類型",

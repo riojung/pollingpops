@@ -1,6 +1,8 @@
 import {
+  authoringAiOperations,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
+  type AuthoringAiOperation,
   type FollowupHistoryAnalytics,
   type FollowupHistorySources,
   type FolderArtifactType,
@@ -25,6 +27,7 @@ import {
 import { reserveRoomCoverageInMemory, releaseRoomCoverageInMemory } from "./platform-memory.js";
 import {
   AudienceStoreError,
+  AuthoringJobAdmissionDisabledError,
   FollowupAccessLimitError,
   FolderError,
   FollowupVersionConflictError,
@@ -115,6 +118,7 @@ import type {
   SessionHistoryRecord,
   SessionInvalidationTarget,
   StoredSession,
+  WorkspaceAuthoringAiOperationUpdate,
   WorkspaceMediaDeletionJobRecord,
   WorkspaceInvitationRecord,
   WorkspaceMemberRecord,
@@ -207,6 +211,7 @@ interface MemoryWorkspace {
   homeRegion: string;
   embedAllowedOrigins: string[];
   sessionPolicy?: SessionPolicy;
+  authoringAiDisabledOperations?: Set<AuthoringAiOperation>;
 }
 
 function normalizeQuizRecord(input: QuizRecord): QuizRecord {
@@ -995,6 +1000,33 @@ export class MemoryRepository implements Repository {
         ),
       );
     }
+  }
+
+  async getWorkspaceAuthoringAiDisabledOperations(
+    workspaceId: string,
+  ): Promise<AuthoringAiOperation[]> {
+    const disabled = this.workspaces.get(workspaceId)?.authoringAiDisabledOperations;
+    return authoringAiOperations.filter((operation) => disabled?.has(operation));
+  }
+
+  async setWorkspaceAuthoringAiOperation({
+    workspaceId,
+    actorId,
+    operation,
+    enabled,
+  }: WorkspaceAuthoringAiOperationUpdate): Promise<boolean> {
+    return getMemoryPlatformRepository(this).memoryStore.transaction(
+      `workspace:${workspaceId}`,
+      async () => {
+        const workspace = this.workspaces.get(workspaceId);
+        const member = this.workspaceMembers.get(`${workspaceId}:${actorId}`);
+        if (!workspace || member?.role !== "owner") return false;
+        const disabled = (workspace.authoringAiDisabledOperations ??= new Set());
+        if (enabled) disabled.delete(operation);
+        else disabled.add(operation);
+        return true;
+      },
+    );
   }
 
   async getCreatorBySession(tokenHash: string, now: Date) {
@@ -5539,9 +5571,21 @@ export class MemoryRepository implements Repository {
     since: Date,
     monthlyLimit: number | null,
   ) {
-    const used = this.authoringUsageSince(input.workspaceId, since);
-    if (monthlyLimit !== null && used >= monthlyLimit) return null;
-    return this.createAuthoringJob(input);
+    const result = await getMemoryPlatformRepository(this).memoryStore.transaction(
+      `workspace:${input.workspaceId}`,
+      async () => {
+        const workspace = this.workspaces.get(input.workspaceId);
+        if (workspace?.authoringAiDisabledOperations?.has("round_source")) return "disabled";
+        if (
+          monthlyLimit !== null &&
+          this.authoringUsageSince(input.workspaceId, since) >= monthlyLimit
+        )
+          return null;
+        return this.createAuthoringJob(input);
+      },
+    );
+    if (result === "disabled") throw new AuthoringJobAdmissionDisabledError();
+    return result;
   }
 
   async countAuthoringJobsSince(workspaceId: string, since: Date) {
@@ -5579,14 +5623,19 @@ export class MemoryRepository implements Repository {
   }
 
   async completeAuthoringJob(
-    jobId: string,
-    expectedAttempts: number,
+    { jobId, attempts, claimedAt }: Parameters<Repository["completeAuthoringJob"]>[0],
     output: NonNullable<AuthoringJobRecord["output"]>,
     completedAt: Date,
   ) {
     getMemoryPlatformRepository(this).memoryStore.assertMutationAllowed();
     const job = this.authoringJobs.get(jobId);
-    if (!job || !output || job.status !== "processing" || job.attempts !== expectedAttempts) {
+    if (
+      !job ||
+      !output ||
+      job.status !== "processing" ||
+      job.attempts !== attempts ||
+      job.updatedAt.getTime() !== claimedAt.getTime()
+    ) {
       return false;
     }
     job.status = "ready";
@@ -5614,15 +5663,20 @@ export class MemoryRepository implements Repository {
   }
 
   async retryAuthoringJob(
-    jobId: string,
-    expectedAttempts: number,
+    { jobId, attempts, claimedAt }: Parameters<Repository["retryAuthoringJob"]>[0],
     error: string,
     availableAt: Date,
     failed: boolean,
   ) {
     getMemoryPlatformRepository(this).memoryStore.assertMutationAllowed();
     const job = this.authoringJobs.get(jobId);
-    if (!job || job.status !== "processing" || job.attempts !== expectedAttempts) return false;
+    if (
+      !job ||
+      job.status !== "processing" ||
+      job.attempts !== attempts ||
+      job.updatedAt.getTime() !== claimedAt.getTime()
+    )
+      return false;
     job.status = failed ? "failed" : "pending";
     job.lastError = error.slice(0, 2_000);
     job.availableAt = availableAt;
@@ -5631,6 +5685,27 @@ export class MemoryRepository implements Repository {
       job.sourceText = null;
       job.sourceBlob = null;
     }
+    return true;
+  }
+
+  async deferAuthoringJob(
+    { jobId, attempts, claimedAt }: Parameters<Repository["deferAuthoringJob"]>[0],
+    availableAt: Date,
+  ) {
+    getMemoryPlatformRepository(this).memoryStore.assertMutationAllowed();
+    const job = this.authoringJobs.get(jobId);
+    if (
+      !job ||
+      job.status !== "processing" ||
+      job.attempts !== attempts ||
+      job.updatedAt.getTime() !== claimedAt.getTime() ||
+      availableAt <= claimedAt
+    )
+      return false;
+    job.status = "pending";
+    job.attempts -= 1;
+    job.availableAt = availableAt;
+    job.updatedAt = new Date();
     return true;
   }
 

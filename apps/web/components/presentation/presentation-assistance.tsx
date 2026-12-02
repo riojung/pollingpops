@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { PresentationAssistanceProposal, SupportedLocale } from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
   createPresentationAssistance,
   fetchPresentationAssistanceStatus,
@@ -302,7 +303,10 @@ export function PresentationAssistance(props: Props) {
   const unavailable =
     !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
   const availabilityFeedback = localizeAssistanceFeedback(locale, availabilityError);
-  const errorFeedback = localizeAssistanceFeedback(locale, formError || state.error);
+  const error = formError || state.error;
+  const showError =
+    error && (status?.enabled !== false || error !== AI_AUTHORING_UNAVAILABLE_MESSAGE);
+  const errorFeedback = localizeAssistanceFeedback(locale, error);
   const messageFeedback = localizeAssistanceFeedback(locale, state.message);
   const jobError = state.job?.error
     ? localizeAssistanceFeedback(locale, state.job.error.message)
@@ -358,11 +362,7 @@ export function PresentationAssistance(props: Props) {
                 {copy("One new outline proposal uses one job.")}
               </p>
               {!status.enabled ? (
-                <p>
-                  {copy(
-                    "AI assistance is disabled on this deployment. An operator can configure an approved provider. Your outline has not been sent.",
-                  )}
-                </p>
+                <p>{copy(AI_AUTHORING_UNAVAILABLE_MESSAGE)}</p>
               ) : status.remaining === 0 ? (
                 <p>
                   {copy(
@@ -396,7 +396,7 @@ export function PresentationAssistance(props: Props) {
             {copy("Retry availability")}
           </button>
         ) : null}
-        {formError || state.error ? (
+        {showError ? (
           <p className={styles.error} role="alert" lang={errorFeedback.lang}>
             {errorFeedback.text}
           </p>

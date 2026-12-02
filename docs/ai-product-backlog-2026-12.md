@@ -46,7 +46,7 @@ measurements, qualified candidate comparisons, and hosted provider approval are 
 
 ### AI-02 Approved provider registry and workspace controls
 
-**P0 · L · Ready for design and fixtures · Platform, security and workspace UX.** Add one
+**P0 · L · First slice implemented · Platform, security and workspace UX.** Add one
 server-side resolver consumed by both HTTP admission and worker execution. Register approved
 deployments by stable ID, adapter, model version, processing and storage region, capabilities,
 secret reference, allowed data class, and status. Add an operator-only synthetic test and
@@ -63,6 +63,17 @@ Recheck policy and the selected deployment on job claim and immediately before o
 Existing drafts and accepted receipts remain accessible through normal permissions. Only eligible,
 operator-approved fallbacks can execute. Verify role changes, secret rotation and pause behavior
 against synthetic transport fixtures. [Current production gate](runbooks/production-readiness.md)
+
+**Current progress.** One optional deployment-managed profile binds the existing compatible
+adapter to an exact endpoint, model, credentials setting, and allowed creator-source operations.
+Workspace owners can pause each existing AI operation. Admission and both worker modes use the
+same policy, with a fresh check immediately before generation. Operator pauses preserve queued
+sources and retry allowances. Changes to the shared source-drafting preference are serialized
+with new admission. Existing proposals and receipts retain their normal access. The
+provider registry, operator synthetic qualification and approval
+workflow, credential rotation, and approved fallback routing remain pending. A native adapter
+selection depends on AI-01's comparison evidence.
+[Configuration and workspace controls](quick-start.md#manage-workspace-ai-availability)
 
 ### AI-03 Job budgets, observability and independent pause
 
@@ -283,6 +294,7 @@ on the exact candidate. Update Help and public claims only for qualified operati
 ## Status at this planning checkpoint
 
 The existing authoring and Presentation operations have a reproducible local AI-01 baseline.
-AI-02's provider policy contract is the next design checkpoint. AI-03 and AI-04 remain foundation
+AI-02's compatible-provider contract and workspace controls are the first delivered slice.
+AI-03 and AI-04 remain foundation
 work. AI-05–AI-17 cover the proposed creation, Help, reporting, and later rollout milestones.
 Hosted model approval, independent review and measured facilitator outcomes remain pending.

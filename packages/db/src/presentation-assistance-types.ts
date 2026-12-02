@@ -24,6 +24,7 @@ export interface PresentationAssistanceClaim extends PresentationAssistanceJob {
   attempt: number;
   leaseToken: string;
   leaseUntil: Date;
+  previousErrorCode: PresentationAssistanceErrorCode | null;
 }
 export interface PresentationAssistanceFence {
   jobId: string;
@@ -53,6 +54,13 @@ export interface PresentationAssistanceRepository {
       errorCode: PresentationAssistanceErrorCode;
       availableAt?: Date;
       terminal: boolean;
+    },
+  ): Promise<boolean>;
+  /** Return a leased job to the queue before any provider call begins. */
+  defer(
+    input: PresentationAssistanceFence & {
+      availableAt: Date;
+      previousErrorCode: PresentationAssistanceErrorCode | null;
     },
   ): Promise<boolean>;
   purgeExpired(now: Date): Promise<string[]>;

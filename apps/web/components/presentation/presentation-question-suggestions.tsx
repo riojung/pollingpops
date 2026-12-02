@@ -7,6 +7,7 @@ import type {
   SupportedLocale,
 } from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
   createPresentationQuestionSuggestions,
   fetchQuestionSuggestionsStatus,
@@ -188,9 +189,9 @@ export function PresentationQuestionSuggestions(props: Props) {
   const storageKey = `presentation-question-suggestions:v1:${actorKey}:${presentationId}`;
   const [state, setState] = useState<QuestionSuggestionsState>(initialQuestionSuggestionsState);
   const [availability, setAvailability] = useState<
-    QuestionSuggestionsStatus | "provider-unavailable" | null
+    QuestionSuggestionsStatus | "generation-unavailable" | null
   >(null);
-  const status = availability === "provider-unavailable" ? null : availability;
+  const status = availability === "generation-unavailable" ? null : availability;
   const availabilityRead = useRef<AbortController | null>(null);
   const [availabilityError, setAvailabilityError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -494,7 +495,8 @@ export function PresentationQuestionSuggestions(props: Props) {
   const disabled = Boolean(state.busy) || resetBusy || reloadBusy || !canEdit || authInvalid;
   const unavailable =
     !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
-  const providerUnavailable = availability === "provider-unavailable" || status?.enabled === false;
+  const generationUnavailable =
+    availability === "generation-unavailable" || status?.enabled === false;
   const manualAvailable = !disabled && !state.pending && !invalidRecovery;
   const sameSource = Boolean(saved && target && questionSuggestionsTargetMatches(target, saved));
   const sourceMatches = sameSource && target?.expectedRevision === saved?.expectedRevision;
@@ -533,7 +535,7 @@ export function PresentationQuestionSuggestions(props: Props) {
           "Generate two source-specific English discussion and reflection questions. Review both and choose one to insert after this exact slide. Generation leaves the presentation unchanged.",
         )}
       </p>
-      {manualAvailable && !providerUnavailable ? (
+      {manualAvailable && !generationUnavailable ? (
         <p className={styles.help}>
           {t(
             "Free question starters and manual questions remain available. This is optional; no generation starts until you choose Generate.",
@@ -545,13 +547,9 @@ export function PresentationQuestionSuggestions(props: Props) {
           t("Editor permission is required.")
         ) : authInvalid ? (
           t("Reload after your sign-in or permission changes.")
-        ) : providerUnavailable ? (
+        ) : generationUnavailable ? (
           <>
-            <p>
-              {t(
-                "New question suggestions need an approved AI provider. Ask your deployment operator to configure one.",
-              )}
-            </p>
+            <p>{t(AI_AUTHORING_UNAVAILABLE_MESSAGE)}</p>
             {manualAvailable ? (
               <p>
                 {t("Close this dialog and choose {addQuestion}, or use a free question starter.", {

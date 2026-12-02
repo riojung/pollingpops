@@ -340,7 +340,9 @@ export default {
   "delivery.assistant.availabilityUnavailable":
     "Die Verfügbarkeit der Autorenhilfe muss überprüft werden.",
   "delivery.assistant.disabled":
-    "Für neue quellengestützte Vorschläge ist ein zugelassener Anbieter erforderlich. Bitten Sie den Betreiber Ihrer Installation, einen Anbieter einzurichten.",
+    "Neue quellenbasierte Vorschläge sind nicht verfügbar. Bitten Sie den Inhaber des Arbeitsbereichs, die Einstellungen für die KI-gestützte Erstellung zu prüfen, oder fragen Sie den Dienstbetreiber nach der Freigabe, einer möglichen Pause oder der Einrichtung des Anbieters.",
+  "delivery.assistant.fileRequestUnavailable":
+    "Die Dateianfrage wurde abgelehnt. Falls die Dateiprüfung nicht verfügbar ist, können Sie nach der Verfügbarkeitsprüfung versuchen, den Text einzufügen. Bitten Sie den Inhaber des Arbeitsbereichs, die Einstellungen für die KI-gestützte Erstellung zu prüfen, oder fragen Sie den Dienstbetreiber nach der Freigabe, einer möglichen Pause oder der Einrichtung des Anbieters.",
   "delivery.assistant.allowanceExhausted":
     "Ihr monatliches Kontingent für quellengestützte Vorschläge ist aufgebraucht. Sie können vorhandene Vorschläge prüfen oder es erneut versuchen, sobald das Kontingent zurückgesetzt wurde.",
   "delivery.assistant.sourceType": "Quellentyp",

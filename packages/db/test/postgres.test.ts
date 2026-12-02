@@ -1538,6 +1538,8 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 121, name: "presentation_stage_final_standings" },
       { version: 122, name: "round_qna_spotlight" },
       { version: 123, name: "presentation_qna_spotlight" },
+      { version: 124, name: "workspace_authoring_ai_preferences" },
+      { version: 125, name: "presentation_generation_defer" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.
@@ -12791,8 +12793,20 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       provider: "test-provider",
       model: "test-model",
     };
-    expect(await repository.completeAuthoringJob(jobId, 0, output, now)).toBe(false);
-    expect(await repository.completeAuthoringJob(jobId, 1, output, now)).toBe(true);
+    const firstClaim = { jobId, attempts: 1, claimedAt: now };
+    const resumedAt = new Date(now.getTime() + 5_000);
+    expect(await repository.deferAuthoringJob(firstClaim, resumedAt)).toBe(true);
+    expect(await repository.getAuthoringJob(first.workspaceId, jobId)).toMatchObject({
+      status: "pending",
+      attempts: 0,
+      sourceText: expect.any(String),
+    });
+    const resumed = await repository.claimAuthoringJob(resumedAt, leaseUntil);
+    expect(resumed).toMatchObject({ id: jobId, attempts: 1 });
+    expect(await repository.completeAuthoringJob(firstClaim, output, resumedAt)).toBe(false);
+    expect(
+      await repository.completeAuthoringJob({ ...firstClaim, claimedAt: resumedAt }, output, resumedAt),
+    ).toBe(true);
     expect(await repository.getAuthoringJob(first.workspaceId, jobId)).toMatchObject({
       status: "ready",
       attempts: 1,

@@ -1,6 +1,22 @@
 import type { AccountMessages } from "./en-CA";
 
 const messages = {
+  "account.ai.title": "AI 作成支援",
+  "account.ai.description":
+    "このワークスペースで新しいリクエストを開始できる AI 作成ツールを選択します。",
+  "account.ai.sourceDrafting": "資料からラウンド、プレゼンテーション、Recovery Pack の下書きを作成",
+  "account.ai.presentationOutline": "プレゼンテーションの構成案を作成",
+  "account.ai.presentationText": "プレゼンテーションの文章を編集",
+  "account.ai.presentationQuestions": "プレゼンテーションの質問案を作成",
+  "account.ai.available": "利用可能",
+  "account.ai.workspaceDisabled": "このワークスペースでは無効になっています。",
+  "account.ai.providerUnavailable": "利用可能な承認済み AI プロバイダーがありません。",
+  "account.ai.operationUnavailable": "AI サービスは現在この機能を提供していません。",
+  "account.ai.operatorPaused": "サービス運営者が一時停止しています。",
+  "account.ai.unavailable": "利用不可",
+  "account.ai.saved": "AI 設定を保存しました。",
+  "account.ai.saveUnconfirmed":
+    "変更を確認できませんでした。再試行する前に現在の設定を確認してください。",
   "account.load.unavailable": "ワークスペースの設定を読み込めません",
   "account.section.loading": "このセクションを読み込み中…",
   "account.section.unavailable": "このセクションは利用できません。",

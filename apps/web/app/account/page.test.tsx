@@ -8,7 +8,7 @@ import {
 import type * as ReactModule from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrandTheme } from "@openround/contracts";
+import type { BrandTheme, WorkspaceAuthoringAiSettings } from "@openround/contracts";
 import type * as ApiModule from "../../lib/api";
 
 interface ComponentHooks {
@@ -147,6 +147,7 @@ import { AUTH_CHANGE_EVENT, ApiClientError } from "../../lib/api";
 import { appearanceMessages } from "../../lib/i18n/appearance-messages";
 import { WorkspaceBrandSettings } from "./appearance-settings";
 import { SettingsSectionRead } from "./settings-section-read";
+import { WorkspaceAiSettings } from "./workspace-ai-settings";
 
 const account = {
   creator: {
@@ -186,6 +187,15 @@ const membersPath = "/v1/workspace/members?expectedWorkspaceId=workspace";
 const ltiPath = "/v1/workspace/lti-registrations?expectedWorkspaceId=workspace";
 const invitationPath = "/v1/workspace/invitations?expectedWorkspaceId=workspace";
 const themePath = "/v1/account/theme?expectedWorkspaceId=workspace";
+const aiPath = "/v1/account/workspace/ai?expectedWorkspaceId=workspace";
+const aiSettings = {
+  operations: {
+    round_source: { enabled: false, available: false, reason: "workspace_disabled" },
+    presentation_outline: { enabled: true, available: false, reason: "provider_unavailable" },
+    presentation_text: { enabled: true, available: false, reason: "operator_paused" },
+    presentation_questions: { enabled: true, available: false, reason: "operation_unavailable" },
+  },
+} satisfies WorkspaceAuthoringAiSettings;
 const brand = {
   organizationName: "Trusted live brand",
   primaryColor: "#39243C",
@@ -196,6 +206,7 @@ const brand = {
 function response(path: string): unknown {
   if (path === "/v1/auth/me") return account;
   if (path === themePath) return { theme: brand, enabled: true };
+  if (path === aiPath) return aiSettings;
   if (path === "/v1/workspaces")
     return {
       activeWorkspaceId: "workspace",
@@ -324,6 +335,11 @@ function brandSettings() {
   const node = elements(fixtures.tree).find((node) => node.type === WorkspaceBrandSettings);
   if (!node) throw new Error("Workspace brand settings were not rendered");
   return node.props as unknown as ComponentProps<typeof WorkspaceBrandSettings>;
+}
+function aiControls() {
+  const node = elements(fixtures.tree).find((node) => node.type === WorkspaceAiSettings);
+  if (!node) throw new Error("Workspace AI settings were not rendered");
+  return node.props as unknown as ComponentProps<typeof WorkspaceAiSettings>;
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -891,6 +907,7 @@ describe("owner settings section recovery", () => {
   it.each([
     [membersPath, ltiPath],
     [ltiPath, membersPath],
+    [aiPath, membersPath],
   ])("reloads workspace authority after %s conflicts", async (conflicting, pending) => {
     browser.location.hash = "#people";
     const conflict = deferred<unknown>();
@@ -1422,6 +1439,162 @@ describe("owner settings section recovery", () => {
     expect(settingsReads(membersPath)).toHaveLength(1);
     expect(settingsReads(ltiPath)).toHaveLength(1);
     expect(settingsReads("/v1/auth/me")).toHaveLength(2);
+    route.dispose();
+  });
+});
+
+describe("workspace AI settings", () => {
+  it("recovers a failed read independently and explains each operation's availability", async () => {
+    const ai = deferred<unknown>();
+    fixtures.apiFetch.mockImplementation((path: string) =>
+      path === aiPath ? ai.promise : Promise.resolve(response(path)),
+    );
+    const route = harness();
+    let markup = await route.settle();
+    expect(markup).toContain("Trusted workspace");
+    expect(markup).toContain("Loading this section");
+    expect(markup).not.toContain("Draft a Presentation outline");
+
+    ai.resolve({ ...aiSettings, operatorDetails: "secret-provider-info" });
+    markup = await route.settle();
+    expect(markup).toContain("This section is unavailable.");
+    expect(markup).not.toContain("secret-provider-info");
+    expect(markup).not.toContain("Workspace settings are unavailable");
+
+    fixtures.apiFetch.mockImplementation(async (path: string) => response(path));
+    aiControls().onRetry();
+    markup = await route.settle();
+    expect(settingsReads(aiPath)).toHaveLength(2);
+    expect(settingsReads("/v1/auth/me")).toHaveLength(1);
+    expect(settingsWrites()).toHaveLength(0);
+    expect(markup.match(/type="checkbox"/g)).toHaveLength(4);
+    expect(markup).toContain('aria-describedby="account-ai-availability-round_source"');
+    expect(markup).toContain(
+      "Draft from source material for Rounds, Presentations and Recovery Packs",
+    );
+    expect(markup).toContain("Draft a Presentation outline");
+    expect(markup).toContain("Edit Presentation text");
+    expect(markup).toContain("Draft Presentation questions");
+    expect(markup).toContain("Turned off in this workspace.");
+    expect(markup).toContain("No approved AI provider is available.");
+    expect(markup).toContain("Paused by the service operator.");
+    expect(markup).toContain("The AI service does not currently offer this operation.");
+    route.dispose();
+  });
+
+  it("saves a preference despite provider unavailability and publishes the returned settings", async () => {
+    const save = deferred<unknown>();
+    fixtures.apiFetch.mockImplementation((path: string, init?: RequestInit) =>
+      path === aiPath && init?.method === "PATCH" ? save.promise : Promise.resolve(response(path)),
+    );
+    const route = harness();
+    await route.settle();
+    const before = aiControls();
+    expect(before.state).toEqual({ status: "ready", data: aiSettings });
+    const change = before.onChange("presentation_outline", false);
+    await before.onChange("presentation_text", false);
+    expect(settingsWrites()).toEqual([
+      [
+        aiPath,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ operation: "presentation_outline", enabled: false }),
+          signal: expect.any(AbortSignal),
+        },
+      ],
+    ]);
+    expect(await route.settle()).toContain('aria-disabled="true"');
+
+    const saved = {
+      operations: {
+        ...aiSettings.operations,
+        presentation_outline: { enabled: false, available: false, reason: "workspace_disabled" },
+        presentation_text: { enabled: true, available: true },
+      },
+    } satisfies WorkspaceAuthoringAiSettings;
+    save.resolve(saved);
+    await change;
+    expect(await route.settle()).toContain("AI setting saved.");
+    expect(aiControls().state).toEqual({ status: "ready", data: saved });
+    expect(settingsReads(aiPath)).toHaveLength(1);
+    route.dispose();
+  });
+
+  it("refreshes an unconfirmed save with a read and gives retry without replaying the write", async () => {
+    const route = harness();
+    await route.settle();
+    fixtures.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path !== aiPath) return response(path);
+      if (init?.method === "PATCH") return { operations: {} };
+      throw new Error("offline");
+    });
+    await aiControls().onChange("round_source", true);
+    let markup = await route.settle();
+    expect(markup).toContain("We couldn’t confirm the change.");
+    expect(markup).toContain("This section is unavailable.");
+    expect(settingsReads(aiPath)).toHaveLength(2);
+    expect(settingsWrites()).toHaveLength(1);
+
+    fixtures.apiFetch.mockImplementation(async (path: string) => response(path));
+    aiControls().onRetry();
+    markup = await route.settle();
+    expect(markup).toContain(
+      "Draft from source material for Rounds, Presentations and Recovery Packs",
+    );
+    expect(settingsReads(aiPath)).toHaveLength(3);
+    expect(settingsWrites()).toHaveLength(1);
+    route.dispose();
+  });
+
+  it("recovers workspace authority after a save detects a workspace change", async () => {
+    const conflict = new ApiClientError("The active workspace changed", "CONFLICT", 409);
+    fixtures.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === aiPath && init?.method === "PATCH") throw conflict;
+      return response(path);
+    });
+    const route = harness();
+    await route.settle();
+    await aiControls().onChange("round_source", true);
+    const markup = await route.settle();
+    expect(markup).toContain("Workspace settings are unavailable");
+    expect(markup).toContain(conflict.message);
+    expect(markup).not.toContain('id="account-ai-section"');
+    expect(settingsReads(aiPath)).toHaveLength(1);
+    expect(settingsWrites()).toHaveLength(1);
+
+    retry();
+    expect(await route.settle()).toContain("AI authoring");
+    expect(settingsReads(aiPath)).toHaveLength(2);
+    expect(settingsWrites()).toHaveLength(1);
+    route.dispose();
+  });
+
+  it("drops an in-flight save and skips the AI read after owner authority changes to editor", async () => {
+    const save = deferred<unknown>();
+    fixtures.apiFetch.mockImplementation((path: string, init?: RequestInit) =>
+      path === aiPath && init?.method === "PATCH" ? save.promise : Promise.resolve(response(path)),
+    );
+    const route = harness();
+    await route.settle();
+    const controls = aiControls();
+    const change = controls.onChange("round_source", true);
+    const signal = settingsWrites()[0]![1].signal as AbortSignal;
+
+    fixtures.apiFetch.mockImplementation(async (path: string) =>
+      path === "/v1/auth/me"
+        ? { ...account, creator: { ...account.creator, role: "editor" } }
+        : response(path),
+    );
+    browser.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+    expect(signal.aborted).toBe(true);
+    save.resolve(aiSettings);
+    await change;
+    await controls.onChange("presentation_text", false);
+    const markup = await route.settle();
+    expect(markup).not.toContain('id="account-ai-section"');
+    expect(markup).not.toContain("AI setting saved.");
+    expect(settingsReads(aiPath)).toHaveLength(1);
+    expect(settingsWrites()).toHaveLength(1);
     route.dispose();
   });
 });

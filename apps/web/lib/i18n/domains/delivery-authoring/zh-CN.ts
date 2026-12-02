@@ -311,7 +311,10 @@ export default {
   "delivery.assistant.loadingAvailability": "正在加载创作功能可用性…",
   "delivery.assistant.retryAvailability": "重新检查可用性",
   "delivery.assistant.availabilityUnavailable": "需要检查创作功能是否可用。",
-  "delivery.assistant.disabled": "根据来源创建新建议需要获批的提供商。请联系部署运营方配置提供商。",
+  "delivery.assistant.disabled":
+    "无法根据来源创建新建议。请让工作区所有者检查 AI 创作设置，或向服务运营方询问功能上线安排、暂停状态或提供商配置。",
+  "delivery.assistant.fileRequestUnavailable":
+    "此文件请求已被拒绝。如果文件扫描不可用，可以在检查可用性后尝试粘贴文本。请让工作区所有者检查 AI 创作设置，或向服务运营方询问功能上线安排、暂停状态或提供商配置。",
   "delivery.assistant.allowanceExhausted":
     "本月基于来源的建议额度已用完。你可以审核现有建议，或在额度重置后重试。",
   "delivery.assistant.sourceType": "来源类型",

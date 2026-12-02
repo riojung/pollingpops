@@ -467,7 +467,7 @@ for (const suffix of ["", " @mobile"]) {
       await generate.click();
       if (mode === "provider") {
         const guidance = dialog.getByText(
-          "New text requests need an approved AI provider. Ask your deployment operator to configure one.",
+          "AI generation is unavailable for this request. Ask your workspace owner to check AI authoring settings, or ask your service operator about rollout, pauses, or provider setup.",
           { exact: true },
         );
         await expect(guidance).toBeVisible();

@@ -1,6 +1,22 @@
 import type { AccountMessages } from "./en-CA";
 
 const messages = {
+  "account.ai.title": "AI 제작 도구",
+  "account.ai.description":
+    "이 워크스페이스에서 새 요청을 시작할 수 있는 AI 제작 도구를 선택하세요.",
+  "account.ai.sourceDrafting": "자료를 바탕으로 라운드, 프레젠테이션, Recovery Pack 초안 작성",
+  "account.ai.presentationOutline": "프레젠테이션 개요 초안 작성",
+  "account.ai.presentationText": "프레젠테이션 텍스트 편집",
+  "account.ai.presentationQuestions": "프레젠테이션 질문 초안 작성",
+  "account.ai.available": "사용 가능",
+  "account.ai.workspaceDisabled": "이 워크스페이스에서 사용 중지되었습니다.",
+  "account.ai.providerUnavailable": "사용 가능한 승인된 AI 제공업체가 없습니다.",
+  "account.ai.operationUnavailable": "AI 서비스에서 현재 이 기능을 제공하지 않습니다.",
+  "account.ai.operatorPaused": "서비스 운영자가 일시 중지했습니다.",
+  "account.ai.unavailable": "사용 불가",
+  "account.ai.saved": "AI 설정을 저장했습니다.",
+  "account.ai.saveUnconfirmed":
+    "변경을 확인할 수 없습니다. 다시 시도하기 전에 현재 설정을 확인하세요.",
   "account.load.unavailable": "워크스페이스 설정을 불러올 수 없습니다",
   "account.section.loading": "이 섹션을 불러오는 중…",
   "account.section.unavailable": "이 섹션을 사용할 수 없습니다.",

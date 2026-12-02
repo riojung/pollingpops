@@ -6,6 +6,10 @@ import {
   type SourceExtractionInput,
 } from "./source-extraction.js";
 import type { MetricsService } from "./metrics.js";
+import {
+  AUTHORING_AI_PAUSE_RETRY_MS,
+  type AuthoringAiGenerationDecision,
+} from "./authoring-ai-policy.js";
 
 export type AuthoringWorkerResult =
   "idle" | "completed" | "retry_scheduled" | "failed" | "superseded";
@@ -21,6 +25,9 @@ export class AuthoringWorker {
       input: SourceExtractionInput,
       timeoutMs: number,
     ) => Promise<ExtractedSource> = extractSourceIsolated,
+    private readonly generationDecision?: (
+      workspaceId: string,
+    ) => Promise<AuthoringAiGenerationDecision>,
   ) {}
 
   async runOnce(now = new Date()): Promise<AuthoringWorkerResult> {
@@ -31,6 +38,49 @@ export class AuthoringWorker {
     );
     if (!job) return "idle";
     const startedAt = performance.now();
+    const claim = { jobId: job.id, attempts: job.attempts, claimedAt: job.updatedAt };
+    const failGeneration = async (
+      message: string,
+      failed = job.attempts >= 3,
+    ): Promise<AuthoringWorkerResult> => {
+      const delayMs = Math.min(60_000, 2_000 * 2 ** Math.max(0, job.attempts - 1));
+      const updated = await this.repository.retryAuthoringJob(
+        claim,
+        message,
+        new Date(now.getTime() + delayMs),
+        failed,
+      );
+      if (!updated) return "superseded";
+      this.metrics?.recordAuthoringJob(
+        job.sourceType,
+        failed ? "failed_generation" : "retry_scheduled",
+        (performance.now() - startedAt) / 1_000,
+      );
+      return failed ? "failed" : "retry_scheduled";
+    };
+    const checkGenerationPolicy = async () => {
+      let decision: AuthoringAiGenerationDecision | undefined;
+      try {
+        decision = await this.generationDecision?.(job.workspaceId);
+      } catch {
+        return failGeneration("AI generation is temporarily unavailable");
+      }
+      if (decision === "paused") {
+        const availableAt = new Date(
+          now.getTime() + performance.now() - startedAt + AUTHORING_AI_PAUSE_RETRY_MS,
+        );
+        return (await this.repository.deferAuthoringJob(claim, availableAt))
+          ? ("retry_scheduled" as const)
+          : ("superseded" as const);
+      }
+      if (decision !== "allowed")
+        return failGeneration("AI generation is unavailable for this workspace", true);
+    };
+
+    if (this.generationDecision) {
+      const blocked = await checkGenerationPolicy();
+      if (blocked) return blocked;
+    }
 
     let source: ExtractedSource;
     try {
@@ -45,8 +95,7 @@ export class AuthoringWorker {
       );
     } catch (error) {
       const updated = await this.repository.retryAuthoringJob(
-        job.id,
-        job.attempts,
+        claim,
         error instanceof Error ? error.message : "Source extraction failed",
         now,
         true,
@@ -60,6 +109,21 @@ export class AuthoringWorker {
       return "failed";
     }
 
+    if (this.generationDecision) {
+      let creator;
+      try {
+        creator = job.createdBy
+          ? await this.repository.getCreatorByUserId(job.createdBy, job.workspaceId)
+          : null;
+      } catch {
+        return failGeneration("AI generation is temporarily unavailable");
+      }
+      if (creator?.role !== "owner" && creator?.role !== "editor") {
+        return failGeneration("The source author is no longer available", true);
+      }
+      const blocked = await checkGenerationPolicy();
+      if (blocked) return blocked;
+    }
     try {
       const raw = await this.assistant.generate(source);
       const output = validateAuthoringOutput({
@@ -70,12 +134,7 @@ export class AuthoringWorker {
         model: this.assistant.modelName,
         generatedAt: now,
       });
-      const completed = await this.repository.completeAuthoringJob(
-        job.id,
-        job.attempts,
-        output,
-        now,
-      );
+      const completed = await this.repository.completeAuthoringJob(claim, output, now);
       if (!completed) return "superseded";
       this.metrics?.recordAuthoringJob(
         job.sourceType,
@@ -84,22 +143,7 @@ export class AuthoringWorker {
       );
       return "completed";
     } catch (error) {
-      const failed = job.attempts >= 3;
-      const delayMs = Math.min(60_000, 2_000 * 2 ** Math.max(0, job.attempts - 1));
-      const updated = await this.repository.retryAuthoringJob(
-        job.id,
-        job.attempts,
-        error instanceof Error ? error.message : "Authoring generation failed",
-        new Date(now.getTime() + delayMs),
-        failed,
-      );
-      if (!updated) return "superseded";
-      this.metrics?.recordAuthoringJob(
-        job.sourceType,
-        failed ? "failed_generation" : "retry_scheduled",
-        (performance.now() - startedAt) / 1_000,
-      );
-      return failed ? "failed" : "retry_scheduled";
+      return failGeneration(error instanceof Error ? error.message : "Authoring generation failed");
     }
   }
 

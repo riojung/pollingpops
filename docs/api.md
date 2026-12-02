@@ -318,6 +318,14 @@ are `private, no-store`. The explicit `kind` selector prevents cross-engine ID a
 | `GET /v1/audience-scopes/:scopeId/qna/questions?kind=presentation` | Authorized version-1 Q&A page; optional cursor and limit 1–50 (default 50).                                                                                                      |
 | `POST /v1/audience-scopes/:scopeId/qna/commands`                   | Body `{kind:"presentation",command}`; atomic Q&A mutation. Returns `{receipt,duplicate}` after commit.                                                                           |
 
+Presentation hosts can request `spotlight=1` on the Q&A page to receive `spotlightQuestionId`
+alongside the list, including when the selected question falls outside that page. The field is
+available when the room is active and Q&A is enabled. `PATCH /v1/audience-scopes/:scopeId/qna/spotlight?kind=presentation`
+accepts `{questionId, expectedQuestionId}` from a native host pass and returns `{spotlightQuestionId}`.
+Send `questionId: null` to hide the observed selection. A stale selection returns `409 CONFLICT`.
+The Stage and open host Q&A panels pick up spotlight writes through polling. Participant Q&A
+uses its own event sequence.
+
 Activation requires `FEATURE_AUDIENCE_SCOPES=true` and the workspace in
 `CORE_PARITY_WORKSPACE_ALLOWLIST`; its distributed per-credential budget is 20 requests/minute,
 in addition to the normal per-IP limiter. The native Presentation host pass is not interchangeable
@@ -1255,8 +1263,10 @@ Presentation REST endpoints additionally include:
 - `GET /v1/presentation-sessions/{id}/stage` — requires an explicit stage Bearer pass; returns
   `{snapshot}` with projection `stage`. `GET /v1/presentation-sessions/{id}/stage-media/{mediaId}`
   permits current-block media only. These routes use no-store responses and cannot use host,
-  participant or Companion passes. A stage pass cannot issue commands, submit answers, use Q&A,
+  participant or Companion passes. A stage pass cannot issue commands, submit answers, list or write Q&A,
   edit a deck or mint another role's pass. Existing creator-cookie authority is independent.
+  The `qnaSpotlight=1` opt-in adds the current published question as `qnaSpotlight: {questionId, body}`
+  while the Presentation and Q&A are active. The stage uses its normal authorized polling path.
 - `GET /v1/presentation-sessions/{id}/report` — private creator response; `202` while pending
   without a report, otherwise `200`. Legacy report contracts remain compatible; new opinion-format
   Report V4 requires `includeOpinionResults=true`. V5 requires `includeTextResults=true` and,

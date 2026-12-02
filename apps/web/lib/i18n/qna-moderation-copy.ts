@@ -181,6 +181,18 @@ const rows = {
       "显示问题时，投影视图会暂时切换。参与者设备上的画面保持不变。隐藏聚焦问题即可返回轮次。",
       "顯示問題時，投影畫面會暫時切換。參與者裝置上的畫面維持不變。隱藏焦點問題即可返回回合。",
     ],
+  "Showing a question temporarily covers the Presentation stage. Hide the spotlight to restore the live stage.":
+    [
+      "L’affichage d’une question masque temporairement la scène de la présentation. Masquez la question pour rétablir la scène en direct.",
+      "Die Frage verdeckt vorübergehend die Präsentation auf der Bühne. Blenden Sie die Frage aus, um zur Live-Ansicht zurückzukehren.",
+      "La pregunta cubre temporalmente el escenario de la presentación. Ocúltala para recuperar la vista en directo.",
+      "La domanda copre temporaneamente il palco della presentazione. Nascondila per ripristinare la vista in diretta.",
+      "A pergunta cobre temporariamente o palco da apresentação. Oculte-a para voltar à vista em direto.",
+      "質問を表示すると、プレゼンテーションのステージが一時的に切り替わります。質問を非表示にするとライブ画面に戻ります。",
+      "질문을 표시하면 프레젠테이션 무대 화면이 잠시 가려집니다. 강조 질문을 숨기면 실시간 무대 화면으로 돌아갑니다.",
+      "显示问题时，演示舞台会被暂时遮挡。隐藏聚焦问题即可恢复实时舞台画面。",
+      "顯示問題時，簡報舞台會暫時被遮住。隱藏焦點問題即可恢復即時舞台畫面。",
+    ],
   "Could not update the projector spotlight. Check its status and try again.": [
     "La question affichée sur le projecteur n’a pas pu être mise à jour. Vérifiez son état et réessayez.",
     "Die hervorgehobene Frage auf der Leinwand konnte nicht aktualisiert werden. Prüfen Sie den Status und versuchen Sie es erneut.",

@@ -4,6 +4,21 @@ import { expect, test, type Browser, type Page, type TestInfo } from "@playwrigh
 import { signInBeta } from "./sign-in";
 
 const apiUrl = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
+
+function audienceQuestionsToggle(page: Page) {
+  return page.getByRole("button", { name: "Questions and answers", exact: true });
+}
+
+async function openAudienceQuestions(page: Page) {
+  const toggle = audienceQuestionsToggle(page);
+  await expect(toggle).toBeAttached();
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.focus({ timeout: 10_000 });
+    await toggle.press("Enter");
+  }
+  await expect(page.getByRole("button", { name: "Close questions and answers" })).toBeVisible();
+}
+
 async function createSession(page: Page) {
   await signInBeta(page);
   const created = await page.request.post(`${apiUrl}/v1/presentations`, {
@@ -92,8 +107,6 @@ async function workflow(page: Page, browser: Browser, testInfo: TestInfo) {
   const peerContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
   const guest = await guestContext.newPage();
   const peer = await peerContext.newPage();
-  const summary = (surface: Page) =>
-    surface.locator("summary").filter({ hasText: "Questions and answers" });
   try {
     for (const [surface, alias] of [
       [guest, "Private learner alias"],
@@ -104,15 +117,19 @@ async function workflow(page: Page, browser: Browser, testInfo: TestInfo) {
       await surface.getByRole("button", { name: "Join presentation", exact: true }).click();
       await expect(surface).toHaveURL(`/presentation-session/${room.id}/play`);
     }
+    await openAudienceQuestions(guest);
     await expect(
       guest.getByText("Audience Q&A will appear when the facilitator activates it."),
     ).toBeVisible();
     await page.getByRole("button", { name: "Activate audience Q&A", exact: true }).click();
     await expect(page.getByRole("checkbox", { name: "Enable Q&A", exact: true })).toBeChecked();
-    for (const surface of [guest, peer, companion]) {
-      await summary(surface).focus();
-      await summary(surface).press("Enter");
-    }
+    await openAudienceQuestions(peer);
+    const companionSummary = companion
+      .locator("summary")
+      .filter({ hasText: "Questions and answers" });
+    await expect(companionSummary).toBeVisible();
+    await companionSummary.focus({ timeout: 10_000 });
+    await companionSummary.press("Enter");
     await expect(
       companion.getByText("Companion Q&A is read-only. Use the host window to moderate questions."),
     ).toBeVisible();
@@ -151,8 +168,8 @@ async function workflow(page: Page, browser: Browser, testInfo: TestInfo) {
     await expect(
       guest.getByRole("button", { name: "Retry the same Q&A action", exact: true }),
     ).toBeVisible();
-    await summary(guest).click();
-    await summary(guest).click();
+    await guest.getByRole("button", { name: "Close questions and answers" }).click();
+    await openAudienceQuestions(guest);
     await guest.getByRole("button", { name: "Retry the same Q&A action", exact: true }).click();
     await expect(
       guest.getByRole("button", { name: "Retry the same Q&A action", exact: true }),
@@ -174,7 +191,7 @@ async function workflow(page: Page, browser: Browser, testInfo: TestInfo) {
     await peer.getByRole("button", { name: "I have this question", exact: true }).click();
     await expect(page.locator(".qna-question-meta")).toContainText("1 vote");
     await guest.reload();
-    await summary(guest).click();
+    await openAudienceQuestions(guest);
     await expect(guest.locator(".qna-question")).toHaveCount(1);
     for (const surface of [page, guest, companion]) {
       expect(
@@ -212,7 +229,7 @@ async function workflow(page: Page, browser: Browser, testInfo: TestInfo) {
     await expect(peer.locator(".qna-question-body")).toHaveCount(0);
     await expect(companion.locator(".qna-question-body")).toHaveCount(0);
     await peer.reload();
-    await summary(peer).click();
+    await openAudienceQuestions(peer);
     await expect(peer.locator(".qna-question-body")).toHaveCount(0);
     await page.getByRole("button", { name: "Start Presentation", exact: true }).click();
     await page.getByRole("button", { name: "Reveal and close question", exact: true }).click();
@@ -276,12 +293,9 @@ test("Slow Presentation Q&A reads make progress under overlapping refreshes", as
     await guest.goto(`/join?code=${room.code}`);
     await guest.getByLabel("Nickname", { exact: true }).fill("Slow network fixture");
     await guest.getByRole("button", { name: "Join presentation", exact: true }).click();
-    await expect(
-      guest.locator("summary").filter({ hasText: "Questions and answers" }),
-    ).toBeVisible();
-    expect(discoveries).toBeGreaterThanOrEqual(2);
-    await guest.locator("summary").filter({ hasText: "Questions and answers" }).click();
+    await openAudienceQuestions(guest);
     await expect(guest.getByLabel("Ask the facilitator", { exact: true })).toBeVisible();
+    expect(discoveries).toBeGreaterThanOrEqual(2);
     const body = "Slow network question after startup";
     await guest.route(`**/v1/audience-scopes/${room.id}/qna/questions?**`, async (route) => {
       const response = await route.fetch();

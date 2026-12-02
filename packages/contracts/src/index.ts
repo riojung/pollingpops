@@ -2968,10 +2968,20 @@ export const QnaSpotlightCommandSchema = z
   .strict();
 export type QnaSpotlightCommand = z.infer<typeof QnaSpotlightCommandSchema>;
 
-export const QnaSpotlightResponseSchema = z.object({
-  spotlight: z.object({ questionId: z.string().uuid(), body: z.string() }).nullable(),
-});
+const QnaSpotlightSchema = z.object({ questionId: z.string().uuid(), body: z.string() });
+export const QnaSpotlightResponseSchema = z.object({ spotlight: QnaSpotlightSchema.nullable() });
 export type QnaSpotlightResponse = z.infer<typeof QnaSpotlightResponseSchema>;
+
+export const PresentationQnaSpotlightCommandSchema = z
+  .object({
+    questionId: z.string().uuid().nullable(),
+    expectedQuestionId: z.string().uuid().nullable(),
+  })
+  .strict();
+export type PresentationQnaSpotlightCommand = z.infer<typeof PresentationQnaSpotlightCommandSchema>;
+export const PresentationQnaSpotlightResponseSchema = z
+  .object({ spotlightQuestionId: z.string().uuid().nullable() })
+  .strict();
 
 const QnaPageBaseSchema = z.object({
   questions: z.array(QnaQuestionSchema),
@@ -2986,6 +2996,7 @@ export const ScopedQnaPageSchema = QnaPageBaseSchema.extend({
   schemaVersion: z.literal(1),
   audienceSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   lifecycle: z.enum(["open", "closed"]),
+  spotlightQuestionId: z.string().uuid().nullable().optional(),
 }).strict();
 export type ScopedQnaPage = z.infer<typeof ScopedQnaPageSchema>;
 
@@ -6529,6 +6540,7 @@ export const PresentationStageSnapshotSchema = z
   .object({
     ...PresentationSnapshotBaseFields,
     projection: z.literal("stage"),
+    qnaSpotlight: QnaSpotlightSchema.strict().optional(),
     slideTransition: PresentationSlideTransitionSchema.optional(),
     currentBlock: PresentationParticipantCurrentBlockSchema.nullable(),
     revealedAnswer: PresentationRevealedAnswerSchema.nullable(),
@@ -6557,6 +6569,13 @@ export const PresentationStageSnapshotSchema = z
   .superRefine((snapshot, ctx) => {
     validatePresentationRecoveryPackPlayback(snapshot, ctx);
     validatePresentationOpinionSummary(snapshot, ctx);
+    if (snapshot.qnaSpotlight && (snapshot.status !== "active" || snapshot.phase === "finished")) {
+      ctx.addIssue({
+        code: "custom",
+        message: "A Q&A spotlight is available only during an active Presentation",
+        path: ["qnaSpotlight"],
+      });
+    }
     if (
       snapshot.finalStandings &&
       (snapshot.status !== "finished" ||

@@ -332,6 +332,30 @@ describe("viewer-local native interactions", () => {
     expect(first.markup).toContain('aria-expanded="true"');
     expect(second.markup).toContain('aria-expanded="false"');
   });
+
+  it("dismisses covered native dialogs and keeps the local inline reveal expanded", () => {
+    const runtime: NativeSceneInteractionRuntime = { mode: "live_audience" };
+    const inline = panel(reveal, runtime);
+    const detail = panel(
+      { ...reveal, type: "dialog", scope: "local", detailTitle: "Evidence detail" },
+      runtime,
+    );
+    inline.toggle();
+    detail.toggle();
+    expect(detail.markup).toContain("<dialog");
+
+    runtime.covered = true;
+    detail.refresh();
+    inline.refresh();
+    expect(detail.markup).not.toContain("<dialog");
+
+    runtime.covered = false;
+    detail.refresh();
+    inline.refresh();
+    expect(detail.markup).toContain('aria-expanded="false"');
+    expect(inline.markup).toContain('aria-expanded="true"');
+    expect(inline.markup).toContain("Plain audience content");
+  });
   it("uses native anchors only for safe public URLs with visible new-tab notice", () => {
     const markup = renderToStaticMarkup(<NativeSceneInteractionView node={link} />);
     expect(markup).toContain('href="https://example.test/evidence"');

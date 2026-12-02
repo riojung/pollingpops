@@ -43,6 +43,7 @@ import {
   type PresentationSessionCredentialRole,
   type RecoveryPackRepository,
   type Repository,
+  type ScopedQnaRepository,
   type PresentationTextReadActor,
 } from "@openround/db";
 import { retentionExpiry } from "./entitlements.js";
@@ -150,6 +151,7 @@ export class PresentationSessionService {
       repository: Repository;
       presentations: PresentationRepository;
       sessions: PresentationSessionRepository;
+      scopedQna?: Pick<ScopedQnaRepository, "getStageSpotlight">;
       packs?: RecoveryPackRepository;
       config: RoomEntitlementConfig;
       storage: StorageService;
@@ -788,10 +790,12 @@ export class PresentationSessionService {
       slideTransitionVersion = 2,
       includeSingleChoicePollResults = false,
       includeFinalStandings = false,
+      includeQnaSpotlight = false,
     }: {
       slideTransitionVersion?: 0 | 1 | 2;
       includeSingleChoicePollResults?: boolean;
       includeFinalStandings?: boolean;
+      includeQnaSpotlight?: boolean;
     } = {},
   ): Promise<PresentationStageSnapshot> {
     const authorized = await this.authorizeCredential(sessionId, stageToken, "stage");
@@ -819,6 +823,25 @@ export class PresentationSessionService {
     }
     if (slideTransitionVersion === 1 && snapshot.slideTransition === "slide") {
       delete snapshot.slideTransition;
+    }
+    if (includeQnaSpotlight && session.status === "active" && this.dependencies.scopedQna) {
+      const spotlight = await this.dependencies.scopedQna.getStageSpotlight({
+        workspaceId: session.workspaceId,
+        scopeId: sessionId,
+        now: new Date(),
+      });
+      if (spotlight) {
+        // The spotlight read can outlive revocation or replacement of the stage pass.
+        if (await this.dependencies.repository.workspaceDeletionStarted(session.workspaceId)) {
+          throw new PresentationSessionServiceError(
+            401,
+            "UNAUTHORIZED",
+            "Stage credential is invalid",
+          );
+        }
+        const current = await this.authorizeCredential(sessionId, stageToken, "stage");
+        if (current.status === "active") snapshot.qnaSpotlight = spotlight;
+      }
     }
     return snapshot;
   }

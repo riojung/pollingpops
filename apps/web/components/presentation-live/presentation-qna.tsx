@@ -193,6 +193,8 @@ export function PresentationQnaPanel({
         token={token}
         revision={revision}
         scopeKind="presentation"
+        sessionFinished={closed}
+        pollSpotlight={showingQuestions}
       />
     </>
   );

@@ -206,37 +206,65 @@ describe("localized Q&A and private moderation", () => {
     });
   });
 
-  it("offers spotlight only for published Round questions and preserves hide off the current page", () => {
-    fixture.nulls = [
-      {
-        ...page,
-        spotlightQuestionId: "outside-current-page",
-        questions: ["published", "pending", "answered", "dismissed", "removed"].map((status) => ({
-          ...question,
-          id: status,
-          status,
-        })),
-      },
-    ];
-    const html = markup(
-      <QnaPanel role="moderator" sessionId="room" token="pass" revision={1} />,
-      "en-CA",
-    );
-    expect(html.match(/Show on projector/g)).toHaveLength(1);
-    expect(html).toContain("Hide spotlight");
-    expect(html).toContain('role="status" tabindex="-1">Question on projector');
-    expect(html).not.toContain("outside-current-page");
-  });
-
-  it.each(["finished", "presentation", "participant", "missing"] as const)(
-    "suppresses Round spotlight controls without an eligible moderator view (%s)",
-    (scope) => {
-      fixture.nulls = [{ ...page, spotlightQuestionId: scope === "missing" ? undefined : null }];
+  it.each(["round", "presentation"] as const)(
+    "offers spotlight only for published %s questions and preserves hide off the current page",
+    (scopeKind) => {
+      fixture.nulls = [
+        {
+          ...page,
+          spotlightQuestionId: "outside-current-page",
+          questions: ["published", "pending", "answered", "dismissed", "removed"].map((status) => ({
+            ...question,
+            id: status,
+            status,
+          })),
+        },
+      ];
       const html = markup(
         <QnaPanel
-          role={scope === "participant" ? "participant" : "moderator"}
-          roundFinished={scope === "finished"}
-          scopeKind={scope === "presentation" ? "presentation" : "round"}
+          role="moderator"
+          sessionId="room"
+          token="pass"
+          revision={1}
+          scopeKind={scopeKind}
+        />,
+        "en-CA",
+      );
+      expect(html.match(/Show on projector/g)).toHaveLength(1);
+      expect(html).toContain("Hide spotlight");
+      expect(html).toContain('role="status" tabindex="-1">Question on projector');
+      expect(html).toContain(`aria-describedby="${scopeKind}-qna-spotlight-help"`);
+      expect(html).toContain(scopeKind === "round" ? "return to the Round" : "Presentation stage");
+      expect(html).not.toContain("outside-current-page");
+    },
+  );
+
+  it.each([
+    ["round", "moderator", "finished"],
+    ["round", "moderator", "missing"],
+    ["round", "participant", "open"],
+    ["presentation", "moderator", "finished"],
+    ["presentation", "moderator", "closed"],
+    ["presentation", "moderator", "disabled"],
+    ["presentation", "moderator", "missing"],
+    ["presentation", "participant", "open"],
+    ["presentation", "observer", "open"],
+  ] as const)(
+    "suppresses %s spotlight controls for a %s in the %s view",
+    (scopeKind, role, state) => {
+      fixture.nulls = [
+        {
+          ...page,
+          settings: { ...settings, enabled: state !== "disabled" },
+          spotlightQuestionId: state === "missing" ? undefined : question.id,
+          lifecycle: state === "closed" ? "closed" : "open",
+        },
+      ];
+      const html = markup(
+        <QnaPanel
+          role={role}
+          sessionFinished={state === "finished"}
+          scopeKind={scopeKind}
           sessionId="room"
           token="pass"
           revision={1}
@@ -245,6 +273,7 @@ describe("localized Q&A and private moderation", () => {
       );
       expect(html).not.toContain("Show on projector");
       expect(html).not.toContain("Hide spotlight");
+      expect(html).not.toContain("qna-spotlight-controls");
     },
   );
 

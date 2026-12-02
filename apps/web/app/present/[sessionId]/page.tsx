@@ -16,6 +16,7 @@ import { Countdown } from "../../../components/countdown";
 import { JoinAccess } from "../../../components/join-access";
 import { useLocale } from "../../../components/locale-provider";
 import { ParticipantIdentity } from "../../../components/participant-avatar";
+import { ProjectorSpotlight } from "../../../components/projector-spotlight";
 import { QuestionMedia } from "../../../components/question-media";
 import { RecoveryPackLiveCardView } from "../../../components/recovery-pack-live-card";
 import { ResponseDistributionView } from "../../../components/response-distribution";
@@ -42,7 +43,6 @@ import { clientUuid } from "../../../lib/uuid";
 import liveTheme from "../../../components/round-live-theme.module.css";
 import { roundLiveCueFor } from "../../../lib/round-live-cues";
 import { presenterResponseDistribution } from "./presenter-effects";
-import { ProjectorSpotlight } from "./projector-spotlight";
 import { useProjectorSpotlight } from "./use-projector-spotlight";
 
 type Ack<T> = { data?: T; error?: { message: string } };

@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { z } from "zod";
 import {
   ActivatePresentationAudienceScopeSchema,
+  PresentationQnaSpotlightCommandSchema,
+  PresentationQnaSpotlightResponseSchema,
   ScopedQnaCommandSchema,
 } from "@openround/contracts";
 import { AudienceScopeStoreError, ScopedQnaError } from "@openround/db";
@@ -11,6 +13,7 @@ import { hashToken } from "./security.js";
 
 const ScopeParams = z.object({ scopeId: z.string().uuid() }).strict();
 const ScopeQuery = z.object({ kind: z.enum(["round", "presentation"]) }).strict();
+const PresentationScopeQuery = z.object({ kind: z.literal("presentation") }).strict();
 const SyncBody = ScopeQuery.extend({ limit: z.number().int().min(1).max(50).default(50) });
 // Shared-network headroom, not an authentication bypass: all read routes consume this ceiling.
 const AUDIENCE_READ_IP_LIMIT = 10_000;
@@ -144,9 +147,7 @@ export async function registerAudienceScopeRoutes(
     });
     scoped.get("/v1/audience-scopes/:scopeId/availability", discoveryReads, async (request) => {
       const { scopeId } = ScopeParams.parse(request.params);
-      z.object({ kind: z.literal("presentation") })
-        .strict()
-        .parse(request.query);
+      PresentationScopeQuery.parse(request.query);
       return service.presentationAvailability(scopeId, credential(request));
     });
     scoped.post("/v1/audience-scopes/:scopeId/sync", stateReads, async (request) => {
@@ -160,6 +161,7 @@ export async function registerAudienceScopeRoutes(
         kind: z.literal("presentation"),
         limit: z.coerce.number().int().min(1).max(50).default(50),
         cursor: z.string().max(256).optional(),
+        spotlight: z.literal("1").optional(),
       })
       .strict();
     scoped.get("/v1/audience-scopes/:scopeId/qna/questions", stateReads, async (request) => {
@@ -168,7 +170,28 @@ export async function registerAudienceScopeRoutes(
       return service.listPresentationQna(scopeId, credential(request), {
         limit: input.limit,
         ...(input.cursor ? { cursor: input.cursor } : {}),
+        includeSpotlight: input.spotlight === "1",
       });
+    });
+    scoped.patch("/v1/audience-scopes/:scopeId/qna/spotlight", async (request, reply) => {
+      const { scopeId } = ScopeParams.parse(request.params);
+      PresentationScopeQuery.parse(request.query);
+      const command = PresentationQnaSpotlightCommandSchema.parse(request.body);
+      const token = credential(request);
+      if (
+        !(await consumeAdmission(`scoped-qna-spotlight:${scopeId}:${hashToken(token)}`, 60, 60_000))
+      ) {
+        return reply.code(429).send({
+          error: {
+            code: "QNA_RATE_LIMITED",
+            message: "Too many Q&A spotlight requests. Wait a minute and retry",
+            requestId: request.id,
+          },
+        });
+      }
+      return PresentationQnaSpotlightResponseSchema.parse(
+        await service.updatePresentationSpotlight(scopeId, token, command),
+      );
     });
     scoped.post("/v1/audience-scopes/:scopeId/qna/commands", async (request, reply) => {
       const { scopeId } = ScopeParams.parse(request.params);

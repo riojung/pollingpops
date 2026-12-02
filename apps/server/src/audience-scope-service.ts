@@ -4,6 +4,7 @@ import {
   PresentationAudienceAvailabilitySchema,
   audienceRolePermissions,
   type AudienceScopeSnapshot,
+  type PresentationQnaSpotlightCommand,
   type ScopedQnaCommand,
 } from "@openround/contracts";
 import type {
@@ -206,7 +207,7 @@ export class AudienceScopeService {
   async listPresentationQna(
     scopeId: string,
     token: string,
-    options: { limit: number; cursor?: string },
+    options: { limit: number; cursor?: string; includeSpotlight?: boolean },
   ) {
     const actor = await new PresentationAudienceAccess(
       this.dependencies.presentations,
@@ -217,6 +218,29 @@ export class AudienceScopeService {
       tokenHash: hashToken(token),
       now: new Date(),
       ...options,
+    });
+  }
+
+  async updatePresentationSpotlight(
+    scopeId: string,
+    token: string,
+    input: PresentationQnaSpotlightCommand,
+  ) {
+    const actor = await new PresentationAudienceAccess(
+      this.dependencies.presentations,
+    ).authenticate(scopeId, token);
+    if (actor.role !== "host") {
+      throw new AudienceAccessError(
+        "UNAUTHORIZED",
+        "Only the Presentation host can change the spotlight",
+      );
+    }
+    return this.dependencies.scopedQna.setSpotlight({
+      workspaceId: actor.session.workspaceId,
+      scopeId,
+      tokenHash: actor.credential.tokenHash,
+      now: new Date(),
+      ...input,
     });
   }
 

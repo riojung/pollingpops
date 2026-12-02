@@ -313,13 +313,16 @@ function displayHarness({
       listeners.get("fullscreenchange")?.();
       render();
     },
+    poll() {
+      const poll = nextPoll;
+      expect(poll).toBeDefined();
+      nextPoll = undefined;
+      poll?.();
+    },
     async readSnapshot(next?: PresentationStageSnapshot) {
       if (next) {
-        const poll = nextPoll;
-        expect(poll).toBeDefined();
-        nextPoll = undefined;
         snapshot = next;
-        poll?.();
+        harness.poll();
       }
       await vi.waitFor(() => expect(nextPoll).toBeDefined());
       return render();
@@ -354,7 +357,7 @@ describe("Presentation audience stage workspace", () => {
       const stage = displayHarness({ snapshot: initial, reducedMotion });
       const before = await stage.readSnapshot();
       expect(stage.fetchStage).toHaveBeenCalledExactlyOnceWith(
-        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1&finalStandings=1`,
+        `${API_URL}/v1/presentation-sessions/${stageSnapshotBase.sessionId}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1&finalStandings=1&qnaSpotlight=1`,
         expect.objectContaining({
           credentials: "omit",
           cache: "no-store",
@@ -477,6 +480,117 @@ describe("Presentation audience stage workspace", () => {
     markup = renderToStaticMarkup(withEnglishLocale(withheld));
     expect(markup).not.toContain("Reveal final standings");
     expect(markup).toContain("Recognize a team");
+    stage.unmount();
+  });
+
+  it("keeps the current slide mounted and inert behind the spotlight, including after an advance", async () => {
+    const initial = revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1);
+    const target = revealedRanking("66666666-6666-4666-8666-666666666666", "Rank formats", 1, 3);
+    const qnaSpotlight = {
+      questionId: "77777777-7777-4777-8777-777777777777",
+      body: "Can we see <examples> first?",
+    };
+    const stage = displayHarness({ snapshot: initial });
+    await stage.readSnapshot();
+    const covered = await stage.readSnapshot({ ...initial, seq: 2, qnaSpotlight });
+    let markup = renderToStaticMarkup(withEnglishLocale(covered));
+    expect(markup).toContain('data-kind="qna-spotlight"');
+    expect(markup).toContain('aria-label="Audience Q&amp;A"');
+    expect(markup).toContain('<h1 dir="auto" lang="">Can we see &lt;examples&gt; first?</h1>');
+    expect(markup).toContain('aria-label="Join this Presentation"');
+    const retainedContent = elements(covered).find(({ props }) => props.hidden && props.inert);
+    expect(elements(retainedContent).find(({ type }) => type === "h1")?.props.children).toBe(
+      "Rank ideas",
+    );
+    expect(elements(covered, true).some(({ props }) => props.children === "Rank ideas")).toBe(
+      false,
+    );
+
+    await stage.click("Slide-only view");
+    expect(stage.main().props["data-stage-focus"]).toBe("true");
+    stage.canvas.scrollTo.mockClear();
+    const targetCovered = await stage.readSnapshot({
+      ...target,
+      qnaSpotlight,
+      serverTime: "2026-11-03T12:00:02.000Z",
+    });
+    const nextContent = elements(targetCovered).find(({ props }) => props.hidden && props.inert);
+    expect(elements(nextContent).find(({ type }) => type === "h1")?.props.children).toBe(
+      "Rank formats",
+    );
+    expect(
+      elements(targetCovered, true).some(({ props }) => props.children === "Rank formats"),
+    ).toBe(false);
+    markup = renderToStaticMarkup(withEnglishLocale(targetCovered));
+    expect(markup).toContain('data-testid="qna-projector-spotlight"');
+    expect(stage.canvas.scrollTo).not.toHaveBeenCalled();
+
+    const cleared = { ...target, serverTime: "2026-11-03T12:00:04.000Z" };
+    markup = renderToStaticMarkup(withEnglishLocale(await stage.readSnapshot(cleared)));
+    expect(markup).not.toContain("qna-projector-spotlight");
+    expect(markup).toContain("Rank formats");
+    expect(stage.main().props["data-stage-focus"]).toBe("true");
+    stage.unmount();
+  });
+
+  it("keeps a stale spotlight hidden until a newer active poll and removes it when the Presentation finishes", async () => {
+    const initial = {
+      ...revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1),
+      qnaSpotlight: {
+        questionId: "77777777-7777-4777-8777-777777777777",
+        body: "Can we see examples first?",
+      },
+    };
+    const stage = displayHarness({ snapshot: initial });
+    await stage.readSnapshot();
+    expect(stage.markup()).toContain("qna-projector-spotlight");
+
+    stage.fetchStage.mockRejectedValueOnce(new Error("Synthetic stage disconnect"));
+    await stage.readSnapshot(initial);
+    expect(stage.markup()).not.toContain("qna-projector-spotlight");
+
+    await stage.readSnapshot(initial);
+    expect(stage.markup()).not.toContain("qna-projector-spotlight");
+
+    await stage.readSnapshot({ ...initial, serverTime: "2026-11-03T12:00:02.000Z" });
+    expect(stage.markup()).toContain("qna-projector-spotlight");
+
+    const finished = PresentationStageSnapshotSchema.parse({
+      ...stageSnapshotBase,
+      status: "finished",
+      phase: "finished",
+      currentBlock: null,
+      currentBlockIndex: 1,
+      blockCount: 2,
+      revision: 2,
+      seq: 2,
+      finishedAt: "2026-11-03T12:00:04.000Z",
+      serverTime: "2026-11-03T12:00:04.000Z",
+    });
+    await stage.readSnapshot(finished);
+    expect(stage.markup()).not.toContain("qna-projector-spotlight");
+    stage.unmount();
+  });
+
+  it("removes spotlight text from a full-screen stage when its pass is revoked", async () => {
+    const stage = displayHarness({
+      snapshot: {
+        ...revealedRanking("55555555-5555-4555-8555-555555555555", "Rank ideas", 0, 1),
+        qnaSpotlight: {
+          questionId: "77777777-7777-4777-8777-777777777777",
+          body: "Can we see examples first?",
+        },
+      },
+    });
+    await stage.readSnapshot();
+    await stage.click("Enter full screen");
+    expect(stage.main().props["data-stage-focus"]).toBe("true");
+    expect(stage.markup()).toContain("qna-projector-spotlight");
+
+    stage.fetchStage.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    stage.poll();
+    await vi.waitFor(() => expect(stage.markup()).toContain("Audience stage unavailable"));
+    expect(stage.markup()).not.toContain("Can we see examples first?");
     stage.unmount();
   });
 

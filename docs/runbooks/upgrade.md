@@ -382,6 +382,17 @@ display reads only from an active Round and authorized staff credentials.
 Keep migration 122 during rollback. Earlier releases keep using the existing Q&A settings and
 moderation APIs. The database still clears an ineligible selection during those writes.
 
+### Presentation Q&A stage spotlight
+
+Apply `123_presentation_qna_spotlight.sql` before deploying the updated API. The migration adds a
+nullable question reference to scoped Q&A settings and supports `spotlight.set` audit records.
+Hosts use the existing activated Presentation Q&A scope. Stage clients opt in to the published
+question projection on their existing polling route.
+
+Keep migration 123 during rollback. Older clients retain their existing Q&A and stage response
+shapes. Ineligible selections still clear when an older API disables Q&A, moderates the selected
+question out of Published, or closes the Presentation.
+
 ## Presentation opinion formats compatibility
 
 The first E04 family adds **Presentation document v9**, explicit ordered ranking responses and

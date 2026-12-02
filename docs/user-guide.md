@@ -1246,6 +1246,11 @@ An operator must enable `FEATURE_AUDIENCE_SCOPES=true` and include the workspace
 3. In the host panel, use **Publish**, **Dismiss**, **Remove**, or **Mark answered**. **Remove and
    block** blocks the author from Presentation Q&A, not from checkpoint answering.
    The host can pause Q&A or change public names and moderation in **Q&A controls**.
+   To bring a published question into the discussion, open **Present on another screen**, then
+   choose **Show on projector** beside the question. Choose another question to replace it or
+   select **Hide spotlight** to restore the current slide and its open inline reveals. Other
+   open host Q&A panels refresh the selection. The spotlight also clears when the question
+   leaves **Open**, Q&A is disabled, or the Presentation finishes.
 4. Companion can expand the same panel to read public questions and votes. It cannot publish,
    submit, vote, remove, block, or change Q&A settings; moderate in the host window.
 5. If an acknowledgement is lost, choose **Retry the same Q&A action**. It resends the original

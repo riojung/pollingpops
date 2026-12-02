@@ -9,12 +9,26 @@
 }
 
 .chrome[hidden],
+.body[hidden],
 .focusTools[hidden] {
   display: none;
 }
 
 .layout {
   min-width: 0;
+}
+
+.layout:has(> .spotlightCanvas) {
+  height: 100dvh;
+}
+
+.screen .spotlightCanvas {
+  min-height: min(200px, 60dvh);
+  container-type: size;
+  overflow: auto;
+  scrollbar-gutter: stable both-edges;
+  background: #101217;
+  color: #f1f4f9;
 }
 
 .setup {

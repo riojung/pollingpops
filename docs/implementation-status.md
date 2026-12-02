@@ -8,6 +8,23 @@ trademark review.
 
 ## Staged implementation plan checkpoint
 
+### Presentation Q&A stage spotlight
+
+The Presentation delivery completes the E04/Q07 host-to-stage workflow alongside the Round
+spotlight merged in [PR #368](https://github.com/riojung/pollingpops/pull/368). Hosts select a
+published question in the moderated queue, replace it, or hide it to restore the current slide.
+The dedicated Stage polls for the same selection in normal and Slide-only views. It receives
+only the selected question ID and text and preserves open inline reveals on the covered slide.
+Open host Q&A panels also poll for the selection and retain their loaded questions. The selection
+clears on moderation, Q&A disablement, and finish. Participant Q&A uses its own event sequence.
+[Facilitator guide](user-guide.md#collect-presentation-qa) · [Migration and rollback](runbooks/upgrade.md#presentation-qa-stage-spotlight)
+
+The host-to-stage flow checks keyboard focus, host tab synchronization, Stage reload, slide-only
+mode, a near-limit question, restoration of an open inline reveal, moderation, finish, and the
+participant event sequence in desktop Chromium and mobile WebKit. Scoped API tests checked pass
+revocation during a read and opt-in response compatibility. PostgreSQL 18 conformance verified
+the selection lifecycle and existing Round spotlight behavior under the restricted runtime role.
+
 ### Round Q&A projector spotlight
 
 The E04/Q07 Round spotlight gives hosts and cohosts a complete workflow in the existing Q&A queue.
@@ -15,7 +32,7 @@ Select a published question to show its text on the dedicated projector, replace
 question, or hide it to return to the Round. Separate projector tabs follow the same selection on
 reload. The spotlight clears from the display when the question leaves Published, Q&A is disabled,
 or the Round finishes. Participant screens and private moderation details retain their existing
-views and access rules. Presentation Q&A still uses its existing delivery surfaces.
+views and access rules.
 [Backlog scope](slido-feature-gap-analysis-and-development-plan-2026-10.md#qa-and-ideas-improvements)
 · [Facilitator guide](user-guide.md#audience-qa) · [Migration and rollback](runbooks/upgrade.md#round-qa-projector-spotlight)
 

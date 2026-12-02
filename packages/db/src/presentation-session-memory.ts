@@ -670,8 +670,10 @@ export class MemoryPresentationSessionRepository
     // before the final timeline record would diverge from PostgreSQL transaction semantics.
     if (becomingFinished) this.enqueueReport(updated);
     if (updated.status !== "active") {
-      if (this.liveRooms instanceof MemoryRepository)
+      if (this.liveRooms instanceof MemoryRepository) {
+        this.liveRooms.closePresentationSessionMetadata(session.workspaceId, session.id);
         releaseRoomCoverageInMemory(this.liveRooms, "presentation", updated.id);
+      }
       await this.liveRooms.releaseLiveRoomCode("presentation", updated.id, now);
     }
     return clone(updated);

@@ -1537,6 +1537,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 120, name: "round_report_participant_count" },
       { version: 121, name: "presentation_stage_final_standings" },
       { version: 122, name: "round_qna_spotlight" },
+      { version: 123, name: "presentation_qna_spotlight" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.
@@ -6965,6 +6966,22 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
           const scope = (
             await client.query("SELECT audience_seq FROM audience_scopes WHERE id = $1", [scopeId])
           ).rows[0]!;
+          expect(
+            (
+              await client.query(
+                "SELECT spotlight_question_id FROM scoped_qna_settings WHERE scope_id = $1",
+                [scopeId],
+              )
+            ).rows,
+          ).toEqual([{ spotlight_question_id: null }]);
+          expect(
+            (
+              await client.query(
+                "SELECT resource_id FROM scoped_qna_audit WHERE scope_id = $1 AND action = 'spotlight.set'",
+                [scopeId],
+              )
+            ).rows,
+          ).toHaveLength(7);
           expect(
             (
               await client.query(

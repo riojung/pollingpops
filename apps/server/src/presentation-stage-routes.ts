@@ -22,6 +22,7 @@ const SingleChoicePollResultsCapabilitySchema = z.object({
   singleChoicePollResults: z.literal("1"),
 });
 const FinalStandingsCapabilitySchema = z.object({ finalStandings: z.literal("1") });
+const QnaSpotlightCapabilitySchema = z.object({ qnaSpotlight: z.literal("1") });
 
 interface StageRouteDependencies {
   auth: Pick<AuthService, "requireCreator">;
@@ -163,6 +164,7 @@ export function registerPresentationStageRoutes(
                 ).success,
                 includeFinalStandings: FinalStandingsCapabilitySchema.safeParse(request.query)
                   .success,
+                includeQnaSpotlight: QnaSpotlightCapabilitySchema.safeParse(request.query).success,
               }),
             );
             return { snapshot };

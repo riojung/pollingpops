@@ -89,6 +89,15 @@ export async function expectScopedQnaConformance(input: {
     input.qna.page({ ...context(role), limit, ...(cursor ? { cursor } : {}) });
   const command = (role: keyof typeof hashes, command: ScopedQnaCommand) =>
     input.qna.mutate({ ...context(role), command });
+  const spotlightPage = (role: keyof typeof hashes) =>
+    input.qna.page({ ...context(role), limit: 50, includeSpotlight: true });
+  const spotlight = (
+    role: keyof typeof hashes,
+    questionId: string | null,
+    expectedQuestionId: string | null,
+  ) => input.qna.setSpotlight({ ...context(role), questionId, expectedQuestionId });
+  const stageSpotlight = (at = now) =>
+    input.qna.getStageSpotlight({ workspaceId: input.workspaceId, scopeId: session.id, now: at });
   await expect(page("stage")).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   await expect(
     command("stage", { type: "question.create", body: "No", idempotencyKey: randomUUID() }),
@@ -193,6 +202,12 @@ export async function expectScopedQnaConformance(input: {
     code: "CONFLICT",
   });
   const questionId = first.receipt.resourceId;
+  expect(await spotlightPage("host")).toHaveProperty("spotlightQuestionId", null);
+  expect(await stageSpotlight()).toBeNull();
+  await expect(spotlight("host", questionId, null)).rejects.toMatchObject({
+    code: "MODERATION_REQUIRED",
+  });
+  await expect(spotlight("host", randomUUID(), null)).rejects.toMatchObject({ code: "NOT_FOUND" });
   const vote: ScopedQnaCommand = {
     type: "vote.set",
     questionId,
@@ -214,6 +229,24 @@ export async function expectScopedQnaConformance(input: {
   });
   await expect(command("companion", publish)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   await command("host", publish);
+  const seqBeforeSpotlight = (await page("host")).audienceSeq;
+  for (const role of ["companion", "participant", "stage"] as const)
+    await expect(spotlight(role, questionId, null)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  expect(await spotlight("host", questionId.toUpperCase(), null)).toEqual({
+    spotlightQuestionId: questionId,
+  });
+  expect(await spotlight("host", questionId, null)).toEqual({ spotlightQuestionId: questionId });
+  expect(await page("host")).not.toHaveProperty("spotlightQuestionId");
+  expect(await spotlightPage("host")).toMatchObject({
+    spotlightQuestionId: questionId,
+    audienceSeq: seqBeforeSpotlight,
+  });
+  expect(await spotlightPage("participant")).not.toHaveProperty("spotlightQuestionId");
+  expect(await spotlightPage("companion")).not.toHaveProperty("spotlightQuestionId");
+  expect(await stageSpotlight()).toEqual({ questionId, body: "MODERATED TEXT" });
+  expect(
+    await input.qna.getStageSpotlight({ workspaceId: randomUUID(), scopeId: session.id, now }),
+  ).toBeNull();
   for (const role of ["other", "companion"] as const) {
     const view = await page(role);
     expect(view.questions[0]!.author.displayName).toBe("Anonymous");
@@ -226,16 +259,51 @@ export async function expectScopedQnaConformance(input: {
   await command("other", { ...vote, idempotencyKey: randomUUID() });
   expect((await page("other")).questions[0]).toMatchObject({ voteCount: 1, votedByMe: true });
   expect((await page("host")).questions[0]!.votedByMe).toBe(false);
-  await command("participant", {
-    type: "question.create",
-    body: "Second",
-    idempotencyKey: randomUUID(),
-  });
+  const second = (
+    await command("participant", {
+      type: "question.create",
+      body: "Second",
+      idempotencyKey: randomUUID(),
+    })
+  ).receipt.resourceId;
   const firstPage = await page("host", 1);
   const secondPage = await page("host", 1, firstPage.nextCursor!);
   expect(secondPage.questions).toHaveLength(1);
   expect(secondPage.questions[0]!.id).not.toBe(firstPage.questions[0]!.id);
   expect(secondPage.nextCursor).toBeNull();
+  const moderate = async (id: string, status: typeof publish.status) =>
+    command("host", {
+      ...publish,
+      questionId: id,
+      status,
+      expectedAudienceSeq: (await page("host")).audienceSeq,
+      idempotencyKey: randomUUID(),
+    });
+  const setEnabled = async (enabled: boolean) =>
+    command("host", {
+      type: "settings.update",
+      settings: { ...settings, enabled },
+      expectedAudienceSeq: (await page("host")).audienceSeq,
+      idempotencyKey: randomUUID(),
+    });
+  await moderate(second, "published");
+  await expect(spotlight("host", second, null)).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await spotlight("host", second, questionId.toUpperCase())).toEqual({
+    spotlightQuestionId: second,
+  });
+  expect(await stageSpotlight()).toEqual({ questionId: second, body: "Second" });
+  await expect(spotlight("host", null, questionId)).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await spotlight("host", null, second)).toEqual({ spotlightQuestionId: null });
+  expect(await stageSpotlight()).toBeNull();
+  await moderate(second, "pending");
+  await spotlight("host", questionId, null);
+  await setEnabled(false);
+  expect(await stageSpotlight()).toBeNull();
+  expect(await spotlightPage("host")).not.toHaveProperty("spotlightQuestionId");
+  await expect(spotlight("host", questionId, null)).rejects.toMatchObject({ code: "QNA_DISABLED" });
+  await setEnabled(true);
+  expect(await stageSpotlight()).toBeNull();
+  await spotlight("host", questionId, null);
   const removing: ScopedQnaCommand = {
     ...publish,
     status: "removed",
@@ -244,6 +312,8 @@ export async function expectScopedQnaConformance(input: {
     idempotencyKey: randomUUID(),
   };
   await command("host", removing);
+  expect(await stageSpotlight()).toBeNull();
+  expect(await spotlightPage("host")).toHaveProperty("spotlightQuestionId", null);
   expect((await page("host")).questions.find((q) => q.id === questionId)!.body).toBe("");
   expect((await page("participant")).questions.find((q) => q.id === questionId)!.body).toBe("");
   expect((await page("other")).questions).toEqual([]);
@@ -262,6 +332,14 @@ export async function expectScopedQnaConformance(input: {
       expectedAudienceSeq: (await page("host")).audienceSeq,
     }),
   ).rejects.toMatchObject({ code: "CONFLICT" });
+  await moderate(second, "published");
+  await spotlight("host", second, null);
+  await moderate(second, "answered");
+  expect(await stageSpotlight()).toBeNull();
+  await moderate(second, "published");
+  expect(await spotlightPage("host")).toHaveProperty("spotlightQuestionId", null);
+  await spotlight("host", second, null);
+  expect(await stageSpotlight(session.liveExpiresAt)).toBeNull();
   expect(await input.sessions.getSessionById(session.id)).toMatchObject({
     revision: baseline.revision,
     eventSeq: baseline.eventSeq,
@@ -303,6 +381,9 @@ export async function expectScopedQnaConformance(input: {
     event: { type: "presentation.finished", blockId: null, blockIndex: -1 },
   });
   expect(await page("host")).toMatchObject({ lifecycle: "closed" });
+  expect(await spotlightPage("host")).not.toHaveProperty("spotlightQuestionId");
+  expect(await stageSpotlight()).toBeNull();
+  await expect(spotlight("host", null, second)).rejects.toMatchObject({ code: "ROOM_CLOSED" });
   expect((await command("participant", creation)).duplicate).toBe(true);
   await expect(
     command("other", { type: "question.create", body: "Closed", idempotencyKey: randomUUID() }),
@@ -313,6 +394,7 @@ export async function expectScopedQnaConformance(input: {
   await input.beforeDelete?.(session.id);
   await input.sessions.deleteSession(input.workspaceId, session.id, now);
   await expect(page("host")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await stageSpotlight()).toBeNull();
   expect(await input.scopes.claimOutbox(now, new Date(now.getTime() + 10_000))).toBeNull();
   return { sessionId: session.id };
 }

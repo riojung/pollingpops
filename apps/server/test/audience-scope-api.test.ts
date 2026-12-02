@@ -12,7 +12,7 @@ import {
   type ScopedQnaCommand,
   ScopedQnaPageSchema,
 } from "@openround/contracts";
-import { MemoryRepository } from "@openround/db";
+import { createScopedQnaRepository, MemoryRepository } from "@openround/db";
 import { addParticipant, createGameState } from "@openround/game-engine";
 import { buildApp } from "../src/app.js";
 import { ConfigSchema } from "../src/config.js";
@@ -507,6 +507,133 @@ describe("core-parity foundation", () => {
       code: "CONFLICT",
       message: "The Q&A pagination cursor is invalid; refresh the list",
     });
+  });
+
+  it("spotlights only a published question for an opted-in, current Presentation stage", async () => {
+    const f = await fixture();
+    const scopeUrl = `/v1/audience-scopes/${f.session.id}/qna`;
+    const stageUrl = `/v1/presentation-sessions/${f.session.id}/stage`;
+    const stageToken = randomUUID();
+    const stageCredentialId = randomUUID();
+    await f.presentationSessions.createCredential({
+      id: stageCredentialId,
+      workspaceId: f.workspaceId,
+      sessionId: f.session.id,
+      role: "stage",
+      tokenHash: hashToken(stageToken),
+      createdAt: new Date(),
+      expiresAt: f.session.liveExpiresAt,
+      revokedAt: null,
+    });
+    const stage = (token = stageToken, optedIn = true) =>
+      f.app.inject({
+        url: `${stageUrl}${optedIn ? "?qnaSpotlight=1" : ""}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    const select = (token: string, questionId: string | null, expectedQuestionId: string | null) =>
+      f.app.inject({
+        method: "PATCH",
+        url: `${scopeUrl}/spotlight?kind=presentation`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { questionId, expectedQuestionId },
+      });
+    const mutate = (token: string, command: ScopedQnaCommand) =>
+      f.app.inject({
+        method: "POST",
+        url: `${scopeUrl}/commands`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { kind: "presentation", command },
+      });
+    const list = (token: string, optedIn = true) =>
+      f.app.inject({
+        url: `${scopeUrl}/questions?kind=presentation${optedIn ? "&spotlight=1" : ""}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    expect((await stage()).json().snapshot).not.toHaveProperty("qnaSpotlight");
+    expect((await select(f.tokens.host, null, null)).statusCode).toBe(404);
+    expect((await f.activate()).statusCode).toBe(201);
+    const settings = await mutate(f.tokens.host, {
+      type: "settings.update",
+      idempotencyKey: randomUUID(),
+      expectedAudienceSeq: 1,
+      settings: {
+        enabled: true,
+        displayMode: "anonymous_public",
+        moderationMode: "pre",
+        participantReplies: false,
+      },
+    });
+    expect(settings.statusCode).toBe(200);
+    const body = "How does the author explain this example?";
+    const created = await mutate(f.tokens.participant, {
+      type: "question.create",
+      body,
+      idempotencyKey: randomUUID(),
+    });
+    expect(created.statusCode).toBe(200);
+    const questionId = created.json().receipt.resourceId as string;
+    expect((await select(f.tokens.host, questionId, null)).statusCode).toBe(409);
+    for (const token of [f.tokens.participant, f.tokens.companion, stageToken]) {
+      expect((await select(token, questionId, null)).statusCode).toBe(401);
+    }
+    const moderate = (status: "published" | "answered", expectedAudienceSeq: number) =>
+      mutate(f.tokens.host, {
+        type: "question.moderate",
+        questionId,
+        status,
+        expectedAudienceSeq,
+        label: "Private facilitator label",
+        banAuthor: false,
+        idempotencyKey: randomUUID(),
+      });
+    const published = await moderate("published", created.json().receipt.audienceSeq);
+    expect(published.statusCode).toBe(200);
+    const audienceSeq = published.json().receipt.audienceSeq as number;
+    expect((await select(f.tokens.host, questionId, null)).json()).toEqual({
+      spotlightQuestionId: questionId,
+    });
+    expect((await list(f.tokens.host)).json()).toMatchObject({
+      audienceSeq,
+      spotlightQuestionId: questionId,
+    });
+    expect((await list(f.tokens.host, false)).json()).not.toHaveProperty("spotlightQuestionId");
+    for (const token of [f.tokens.participant, f.tokens.companion]) {
+      const read = await list(token);
+      expect(read.json()).toMatchObject({ audienceSeq });
+      expect(read.json()).not.toHaveProperty("spotlightQuestionId");
+      expect((await stage(token)).statusCode).toBe(401);
+    }
+    expect((await select(f.tokens.host, null, randomUUID())).statusCode).toBe(409);
+    const stageRead = await stage();
+    expect(stageRead.statusCode).toBe(200);
+    expect(stageRead.headers["cache-control"]).toBe("private, no-store");
+    expect(stageRead.json().snapshot.qnaSpotlight).toEqual({ questionId, body });
+    expect((await stage(stageToken, false)).json().snapshot).not.toHaveProperty("qnaSpotlight");
+
+    const answered = await moderate("answered", audienceSeq);
+    expect(answered.statusCode).toBe(200);
+    expect((await stage()).json().snapshot).not.toHaveProperty("qnaSpotlight");
+    expect((await moderate("published", answered.json().receipt.audienceSeq)).statusCode).toBe(200);
+    expect((await list(f.tokens.host)).json().spotlightQuestionId).toBeNull();
+    expect((await stage()).json().snapshot).not.toHaveProperty("qnaSpotlight");
+
+    expect((await select(f.tokens.host, questionId, null)).statusCode).toBe(200);
+    const repository = createScopedQnaRepository(f.repository);
+    const getStageSpotlight = repository.getStageSpotlight.bind(repository);
+    vi.spyOn(repository, "getStageSpotlight").mockImplementationOnce(async (input) => {
+      const selected = await getStageSpotlight(input);
+      await f.presentationSessions.revokeCredential(
+        f.workspaceId,
+        f.session.id,
+        stageCredentialId,
+        new Date(),
+        "stage",
+      );
+      return selected;
+    });
+    const revoked = await stage();
+    expect(revoked.statusCode).toBe(401);
+    expect(revoked.body).not.toContain(body);
   });
 
   it("supports moderated Presentation questions and votes without granting Companion control", async () => {

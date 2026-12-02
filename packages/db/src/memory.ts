@@ -289,6 +289,7 @@ export interface MemoryRepositoryLifecycleExtension {
   ): Partial<Pick<SessionCounts, "presentations" | "surveys">>;
   deleteFolderMetadata?(workspaceId: string, folderId: string): void;
   publishedSurveyCount?(workspaceId: string): number;
+  closePresentationSessionMetadata?(workspaceId: string, sessionId: string): void;
   deletePresentationSessionMetadata?(workspaceId: string, sessionId: string): void;
   exportAccount(
     context: MemoryRepositoryLifecycleContext,
@@ -472,6 +473,11 @@ export class MemoryRepository implements Repository {
     { instance: unknown; lifecycle: MemoryRepositoryLifecycleExtension }
   >();
 
+  closePresentationSessionMetadata(workspaceId: string, sessionId: string) {
+    for (const { lifecycle } of this.lifecycleExtensions.values()) {
+      lifecycle.closePresentationSessionMetadata?.(workspaceId, sessionId);
+    }
+  }
   deletePresentationSessionMetadata(workspaceId: string, sessionId: string) {
     for (const { lifecycle } of this.lifecycleExtensions.values()) {
       lifecycle.deletePresentationSessionMetadata?.(workspaceId, sessionId);

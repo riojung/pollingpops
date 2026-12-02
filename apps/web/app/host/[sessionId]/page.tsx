@@ -1713,7 +1713,7 @@ export default function HostPage() {
                 <QnaPanel
                   revision={qnaRevision}
                   role="moderator"
-                  roundFinished={snapshot.phase === "finished"}
+                  sessionFinished={snapshot.phase === "finished"}
                   sessionId={sessionId}
                   token={mediaCredential}
                 />
@@ -1853,7 +1853,7 @@ export default function HostPage() {
             <QnaPanel
               revision={qnaRevision}
               role="moderator"
-              roundFinished={snapshot.phase === "finished"}
+              sessionFinished={snapshot.phase === "finished"}
               sessionId={sessionId}
               token={mediaCredential}
             />

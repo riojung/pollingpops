@@ -13,7 +13,9 @@ import {
 import { apiFetch, ApiClientError } from "../../../../lib/api";
 import type { ResultChartView } from "../../../../components/choice-response-chart";
 import { useLocale } from "../../../../components/locale-provider";
+import { ProjectorSpotlight } from "../../../../components/projector-spotlight";
 import { presentationDeliveryCopy } from "../../../../lib/i18n/presentation-delivery-copy";
+import { qnaModerationCopy } from "../../../../lib/i18n/qna-moderation-copy";
 import { formatNumber } from "../../../../lib/i18n/format";
 import {
   capturePresentationStagePass,
@@ -213,7 +215,7 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
       const generation = connectionGeneration;
       try {
         const response = await apiFetch<{ snapshot: unknown }>(
-          `/v1/presentation-sessions/${id}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1&finalStandings=1`,
+          `/v1/presentation-sessions/${id}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1&finalStandings=1&qnaSpotlight=1`,
           {
             credentials: "omit",
             cache: "no-store",
@@ -362,10 +364,14 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
   }
 
   const remaining = presentationRemainingSeconds(snapshot, receivedAt.current, now);
+  const spotlight =
+    stageSnapshotIsCurrent && snapshot?.status === "active" ? snapshot.qnaSpotlight : undefined;
+  const slideCovered = Boolean(spotlight);
+  const spotlightQuestionId = spotlight?.questionId;
   const opinionSummary = presentationOpinionSummaryFor(snapshot);
   const singleChoicePoll = snapshot?.singleChoicePollSummary;
   const slideBlockId =
-    snapshot?.phase === "lobby" || snapshot?.phase === "finished"
+    spotlight || snapshot?.phase === "lobby" || snapshot?.phase === "finished"
       ? undefined
       : snapshot?.currentBlock?.id;
   const opinionBlockId = slideBlockId ? (singleChoicePoll ?? opinionSummary)?.blockId : undefined;
@@ -397,6 +403,10 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
 
     return animatePresentationOpinionReveal(slide);
   }, [opinionBlockId, reducedMotion]);
+
+  useLayoutEffect(() => {
+    if (spotlightQuestionId) slideRef.current?.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [spotlightQuestionId]);
 
   const questionDesign =
     snapshot?.currentBlock?.kind === "question" ? snapshot.currentBlock.design : undefined;
@@ -581,19 +591,30 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
             <section
               ref={slideRef}
               aria-label={copy("audienceSlide")}
-              style={questionStyle}
-              className={`${styles.theaterCanvas} ${display.canvas}`}
+              style={spotlight ? undefined : questionStyle}
+              className={`${styles.theaterCanvas} ${display.canvas}${spotlight ? ` ${display.spotlightCanvas}` : ""}`}
               data-stage-slide
               data-kind={
-                snapshot.phase === "lobby" || snapshot.phase === "finished"
-                  ? snapshot.phase
-                  : snapshot.currentBlock?.kind
+                spotlight
+                  ? "qna-spotlight"
+                  : snapshot.phase === "lobby" || snapshot.phase === "finished"
+                    ? snapshot.phase
+                    : snapshot.currentBlock?.kind
               }
-              data-results={singleChoicePoll || opinionSummary || textResults ? "true" : undefined}
+              data-results={
+                !spotlight && (singleChoicePoll || opinionSummary || textResults)
+                  ? "true"
+                  : undefined
+              }
               tabIndex={0}
             >
+              {/* Keep the active slide mounted so its viewer-local reveals survive the spotlight. */}
               {snapshot.phase === "lobby" ? (
-                <div className={`${styles.theaterBody} ${display.body}`}>
+                <div
+                  className={`${styles.theaterBody} ${display.body}`}
+                  hidden={slideCovered}
+                  inert={slideCovered}
+                >
                   <h1 lang="">{snapshot.title}</h1>
                   <p>{copy("joinWaiting")}</p>
                 </div>
@@ -617,6 +638,8 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
               ) : snapshot.currentBlock ? (
                 <div
                   className={`${styles.theaterBody} ${display.body}${snapshot.currentBlock.kind === "content" ? ` ${styles.theaterFrame}` : ""}${singleChoicePoll || opinionSummary || textResults ? ` ${styles.theaterResults}` : ""}`}
+                  hidden={slideCovered}
+                  inert={slideCovered}
                 >
                   {textResults &&
                   snapshot.currentBlock.kind === "question" &&
@@ -675,9 +698,10 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                     <PresentationDeliveryBlock
                       block={snapshot.currentBlock}
                       fixedLayout={focusView}
-                      interactionRuntime={presentationInteractionRuntime(snapshot, {
-                        mode: "live_audience",
-                      })}
+                      interactionRuntime={{
+                        ...presentationInteractionRuntime(snapshot, { mode: "live_audience" }),
+                        covered: slideCovered,
+                      }}
                       interactionSourceKey={JSON.stringify([id, token, reconnecting])}
                       revealedAnswer={snapshot.revealedAnswer}
                       renderMedia={(mediaId, altText) => (
@@ -696,8 +720,15 @@ function PresentationAudienceStage({ sessionId: id }: { sessionId: string }) {
                   ) : null}
                 </div>
               ) : (
-                <p>{copy("waiting")}</p>
+                <p hidden={slideCovered}>{copy("waiting")}</p>
               )}
+              {spotlight ? (
+                <ProjectorSpotlight
+                  body={spotlight.body}
+                  layout="canvas"
+                  title={qnaModerationCopy(locale)("Audience Q&A")}
+                />
+              ) : null}
             </section>
             <footer
               className={`${styles.theaterFooter} ${display.chrome}`}

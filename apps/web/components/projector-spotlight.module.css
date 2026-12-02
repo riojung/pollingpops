@@ -1,0 +1,12 @@
+.bounded {
+  flex: none;
+  width: min(1440px, 100%);
+  margin-block: auto;
+  padding: clamp(16px, 3vh, 40px) clamp(16px, 4vw, 52px);
+  text-align: center;
+}
+
+.bounded h1,
+.bounded :global(.eyebrow) {
+  color: inherit;
+}

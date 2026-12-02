@@ -547,6 +547,7 @@ export async function buildApp(
     repository,
     presentations,
     sessions: presentationSessions,
+    scopedQna,
     packs: recoveryPacks,
     config,
     storage,

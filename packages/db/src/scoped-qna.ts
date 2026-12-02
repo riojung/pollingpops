@@ -13,6 +13,7 @@ import {
   qnaInitialStatus,
   qnaIsPublic,
   qnaQuestionVisible,
+  type PresentationQnaSpotlightCommand,
   type ScopedQnaPage,
   type QnaSettings,
   type ScopedQnaCommand,
@@ -59,8 +60,12 @@ type Question = {
 };
 type Receipt = { requestHash: string; receipt: ScopedQnaReceipt };
 type Rate = { startedAt: Date; count: number };
-type Context = { workspaceId: string; scopeId: string; tokenHash: string; now: Date };
-type PageOptions = { limit: number; cursor?: string };
+type ScopeContext = { workspaceId: string; scopeId: string; now: Date };
+type Context = ScopeContext & { tokenHash: string };
+type PageOptions = { limit: number; cursor?: string; includeSpotlight?: boolean };
+type SpotlightInput = Context & PresentationQnaSpotlightCommand;
+type SpotlightSelection = { spotlightQuestionId: string | null };
+type StageSpotlight = { questionId: string; body: string };
 type Mutation = { receipt: ScopedQnaReceipt; duplicate: boolean };
 export interface ScopedQnaRepository {
   /** Creator reporting read; returns public-state counts, never question content or principals. */
@@ -68,6 +73,9 @@ export interface ScopedQnaRepository {
   getInsightsSequence(input: ScopedQnaInsightsContext): Promise<number | null>;
   page(input: Context & PageOptions): Promise<ScopedQnaPage>;
   mutate(input: Context & { command: ScopedQnaCommand }): Promise<Mutation>;
+  setSpotlight(input: SpotlightInput): Promise<SpotlightSelection>;
+  /** Caller authorizes the Stage credential before exposing this projection. */
+  getStageSpotlight(input: ScopeContext): Promise<StageSpotlight | null>;
 }
 
 function parseContext(input: Context) {
@@ -125,6 +133,29 @@ function checkCommand(
       throw new ScopedQnaError("CONFLICT", "Removed questions cannot be republished");
   }
 }
+function checkSpotlightAccess(actor: Actor, settings: QnaSettings, status: string) {
+  if (actor.role !== "host")
+    throw new ScopedQnaError("UNAUTHORIZED", "Only the Presentation host can spotlight questions");
+  if (status !== "active")
+    throw new ScopedQnaError("ROOM_CLOSED", "This Presentation is closed; Q&A is read-only");
+  if (!settings.enabled)
+    throw new ScopedQnaError("QNA_DISABLED", "Q&A is disabled for this Presentation");
+}
+function spotlightChangeResource(
+  current: string | null,
+  questionId: string | null,
+  expectedQuestionId: string | null,
+) {
+  if (current === questionId) return null;
+  if (current !== (expectedQuestionId?.toLowerCase() ?? null))
+    throw new ScopedQnaError("CONFLICT", "The spotlight changed. Refresh Q&A and try again");
+  return questionId ?? current;
+}
+function checkSpotlightTarget(question: { status: Question["status"] } | undefined) {
+  if (!question) throw new ScopedQnaError("NOT_FOUND", "Q&A question not found in this room");
+  if (question.status !== "published")
+    throw new ScopedQnaError("MODERATION_REQUIRED", "Only published questions can be spotlighted");
+}
 function nextRate(current: Rate | undefined, action: ScopedQnaCommand["type"], now: Date): Rate {
   const maximum = action === "question.create" ? 5 : action === "vote.set" ? 30 : 120;
   const next =
@@ -181,12 +212,17 @@ function pageView(
   seq: number,
   limit: number,
   lifecycle: "open" | "closed",
+  spotlightQuestionId?: string | null,
 ): ScopedQnaPage {
   return {
     schemaVersion: 1,
     lifecycle,
     audienceSeq: seq,
     settings,
+    ...(spotlightQuestionId !== undefined &&
+      lifecycle === "open" &&
+      actor.role === "host" &&
+      settings.enabled && { spotlightQuestionId }),
     nextCursor: questions.length > limit ? cursor(questions[limit - 1]!) : null,
     questions: questions.slice(0, limit).map((q) => ({
       id: q.id,
@@ -220,6 +256,7 @@ type MemoryState = {
   workspaceId: string;
   expiresAt: Date;
   settings: QnaSettings;
+  spotlightQuestionId: string | null;
   questions: Map<string, Question>;
   votes: Map<string, Set<string>>;
   bans: Set<string>;
@@ -327,8 +364,55 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
         scope.audienceSeq,
         input.limit,
         session.status === "active" ? "open" : "closed",
+        input.includeSpotlight &&
+          !this.repository.workspaceMediaDeletionClaims.has(input.workspaceId)
+          ? (state?.spotlightQuestionId ?? null)
+          : undefined,
       ),
     );
+  }
+  async setSpotlight(input: SpotlightInput) {
+    const { session, actor, settings } = this.context(input);
+    const status = this.repository.workspaceMediaDeletionClaims.has(input.workspaceId)
+      ? "deleting"
+      : session.status;
+    checkSpotlightAccess(actor, settings, status);
+    const state = this.states.get(input.scopeId);
+    const current = state?.spotlightQuestionId ?? null;
+    const questionId = input.questionId?.toLowerCase() ?? null;
+    const resourceId = spotlightChangeResource(current, questionId, input.expectedQuestionId);
+    if (resourceId === null) return { spotlightQuestionId: current };
+    if (!state) throw new ScopedQnaError("NOT_FOUND", "Q&A question not found in this room");
+    if (questionId !== null) checkSpotlightTarget(state.questions.get(questionId));
+    state.spotlightQuestionId = questionId;
+    state.audit.push({
+      credentialId: actor.id,
+      action: "spotlight.set",
+      resourceId,
+      occurredAt: input.now,
+    });
+    return { spotlightQuestionId: questionId };
+  }
+  async getStageSpotlight(input: ScopeContext) {
+    if (this.repository.workspaceMediaDeletionClaims.has(input.workspaceId)) return null;
+    const session = this.sessions.getSessionForWorkspaceSync(input.workspaceId, input.scopeId);
+    const scope = this.scopes.getSync(input.workspaceId, input.scopeId);
+    const state = this.states.get(input.scopeId);
+    if (
+      !session ||
+      session.status !== "active" ||
+      session.liveExpiresAt <= input.now ||
+      session.retentionExpiresAt <= input.now ||
+      !scope ||
+      scope.expiresAt <= input.now ||
+      !state?.settings.enabled ||
+      !state.spotlightQuestionId
+    )
+      return null;
+    const question = state.questions.get(state.spotlightQuestionId);
+    return question?.status === "published"
+      ? { questionId: question.id, body: question.body }
+      : null;
   }
   async mutate(input: Context & { command: ScopedQnaCommand }) {
     // No awaits: lifecycle, revocation, receipt, state and outbox commit in one memory turn.
@@ -375,6 +459,7 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
       workspaceId: input.workspaceId,
       expiresAt: scope.expiresAt,
       settings,
+      spotlightQuestionId: null,
       questions: new Map(),
       votes: new Map(),
       bans: new Set(),
@@ -382,7 +467,10 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
       rates: new Map(),
       audit: [],
     };
-    if (command.type === "settings.update") state.settings = structuredClone(command.settings);
+    if (command.type === "settings.update") {
+      state.settings = structuredClone(command.settings);
+      if (!state.settings.enabled) state.spotlightQuestionId = null;
+    }
     if (command.type === "question.create")
       state.questions.set(resourceId, {
         id: resourceId,
@@ -401,6 +489,8 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
         label: command.label,
         updatedAt: input.now,
       });
+      if (command.status !== "published" && state.spotlightQuestionId === resourceId)
+        state.spotlightQuestionId = null;
       if (command.banAuthor) state.bans.add(question!.participantId);
     }
     if (command.type === "vote.set") {
@@ -427,6 +517,10 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
     this.states.set(input.scopeId, state);
     return { receipt: structuredClone(receipt), duplicate: false };
   }
+  closePresentationSessionMetadata(workspaceId: string, sessionId: string) {
+    const state = this.states.get(sessionId);
+    if (state?.workspaceId === workspaceId) state.spotlightQuestionId = null;
+  }
   deletePresentationSessionMetadata(workspaceId: string, sessionId: string) {
     if (this.states.get(sessionId)?.workspaceId === workspaceId) this.states.delete(sessionId);
   }
@@ -437,6 +531,7 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
         .map(([scopeId, state]) => ({
           scopeId,
           settings: state.settings,
+          spotlightQuestionId: state.spotlightQuestionId,
           questions: [...state.questions.values()].map((q) => ({
             ...q,
             body: q.status === "removed" ? "" : q.body,
@@ -483,6 +578,7 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
       seq: number,
       settings: QnaSettings,
       status: string,
+      spotlightQuestionId: string | null,
     ) => Promise<T>,
   ) {
     parseContext(input);
@@ -547,6 +643,7 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
         Number(scope.rows[0].audience_seq),
         settings,
         workspace.rows[0].deletion_started_at ? "deleting" : parent.rows[0].status,
+        row?.spotlight_question_id ?? null,
       );
       await client.query("COMMIT");
       return result;
@@ -614,7 +711,7 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
   }
   async page(input: Context & PageOptions) {
     const after = validatePage(input);
-    return this.transaction(input, false, async (client, actor, seq, settings, status) => {
+    return this.transaction(input, false, async (client, actor, seq, settings, status, shown) => {
       const rows = await client.query(
         `SELECT question.*,
         (SELECT count(*)::integer FROM scoped_qna_votes vote WHERE vote.workspace_id = question.workspace_id AND vote.scope_id = question.scope_id AND vote.question_id = question.id) AS vote_count,
@@ -644,8 +741,83 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
         seq,
         input.limit,
         status === "active" ? "open" : "closed",
+        input.includeSpotlight ? shown : undefined,
       );
     });
+  }
+  async setSpotlight(input: SpotlightInput) {
+    return this.transaction(input, true, async (client, actor, _seq, settings, status, current) => {
+      checkSpotlightAccess(actor, settings, status);
+      const questionId = input.questionId?.toLowerCase() ?? null;
+      const resourceId = spotlightChangeResource(current, questionId, input.expectedQuestionId);
+      if (resourceId === null) return { spotlightQuestionId: current };
+      if (questionId !== null) {
+        const target = await client.query<{ status: Question["status"] }>(
+          `SELECT status FROM scoped_qna_questions
+           WHERE workspace_id = $1 AND scope_id = $2 AND id = $3 FOR NO KEY UPDATE`,
+          [input.workspaceId, input.scopeId, questionId],
+        );
+        checkSpotlightTarget(target.rows[0]);
+      }
+      await client.query(
+        `INSERT INTO scoped_qna_settings (workspace_id, scope_id, enabled, display_mode, moderation_mode, spotlight_question_id)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (scope_id) DO UPDATE SET spotlight_question_id = EXCLUDED.spotlight_question_id`,
+        [
+          input.workspaceId,
+          input.scopeId,
+          settings.enabled,
+          settings.displayMode,
+          settings.moderationMode,
+          questionId,
+        ],
+      );
+      await this.appendAudit(client, input, actor, "spotlight.set", resourceId);
+      return { spotlightQuestionId: questionId };
+    });
+  }
+  async getStageSpotlight(input: ScopeContext) {
+    const client = await this.repository.pool.connect();
+    try {
+      await client.query("BEGIN READ ONLY");
+      await client.query("SELECT set_config('app.workspace_id', $1, true)", [input.workspaceId]);
+      const { rows } = await client.query<{ id: string; body: string }>(
+        `SELECT question.id, question.body
+           FROM scoped_qna_settings settings
+           JOIN scoped_qna_questions question
+             ON question.workspace_id = settings.workspace_id AND question.scope_id = settings.scope_id
+             AND question.id = settings.spotlight_question_id
+           JOIN audience_scopes scope
+             ON scope.workspace_id = settings.workspace_id AND scope.id = settings.scope_id
+           JOIN presentation_live_sessions session
+             ON session.workspace_id = scope.workspace_id AND session.id = scope.id
+           JOIN workspaces workspace ON workspace.id = session.workspace_id
+          WHERE settings.workspace_id = $1 AND settings.scope_id = $2
+            AND settings.enabled AND question.status = 'published' AND session.status = 'active'
+            AND workspace.deletion_started_at IS NULL
+            AND LEAST(session.live_expires_at, session.retention_expires_at, scope.expires_at) > $3`,
+        [input.workspaceId, input.scopeId, input.now],
+      );
+      await client.query("COMMIT");
+      return rows[0] ? { questionId: rows[0].id, body: rows[0].body } : null;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  private async appendAudit(
+    client: PoolClient,
+    input: Context,
+    actor: Actor,
+    action: "settings.update" | "question.moderate" | "spotlight.set",
+    resourceId: string,
+  ) {
+    await client.query(
+      "INSERT INTO scoped_qna_audit (id, workspace_id, scope_id, credential_id, action, resource_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+      [randomUUID(), input.workspaceId, input.scopeId, actor.id, action, resourceId, input.now],
+    );
   }
   async mutate(input: Context & { command: ScopedQnaCommand }) {
     const command = ScopedQnaCommandSchema.parse(input.command);
@@ -768,18 +940,7 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
           );
       }
       if (command.type === "settings.update" || command.type === "question.moderate")
-        await client.query(
-          "INSERT INTO scoped_qna_audit (id, workspace_id, scope_id, credential_id, action, resource_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-          [
-            randomUUID(),
-            input.workspaceId,
-            input.scopeId,
-            actor.id,
-            command.type,
-            resourceId,
-            input.now,
-          ],
-        );
+        await this.appendAudit(client, input, actor, command.type, resourceId);
       await client.query(
         "INSERT INTO scoped_qna_rate_limits (workspace_id, scope_id, actor_id, action, window_started_at, action_count) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (scope_id, actor_id, action) DO UPDATE SET window_started_at = EXCLUDED.window_started_at, action_count = EXCLUDED.action_count",
         [input.workspaceId, input.scopeId, actor.id, command.type, rate.startedAt, rate.count],

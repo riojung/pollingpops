@@ -28,7 +28,8 @@ type QnaPanelProps = {
   token: string;
   revision: number;
   scopeKind?: "round" | "presentation";
-  roundFinished?: boolean;
+  sessionFinished?: boolean;
+  pollSpotlight?: boolean;
 };
 
 type PanelPage = QnaPage & Partial<Pick<ScopedQnaPage, "audienceSeq" | "lifecycle">>;
@@ -45,7 +46,8 @@ export function QnaPanel({
   token,
   revision,
   scopeKind = "round",
-  roundFinished = false,
+  sessionFinished = false,
+  pollSpotlight = false,
 }: QnaPanelProps) {
   const { locale, t } = useLocale();
   const copy = qnaModerationCopy(locale);
@@ -72,6 +74,7 @@ export function QnaPanel({
     () => (scopeKind === "presentation" ? createPresentationQnaClient(sessionId, token) : null),
     [scopeKind, sessionId, token],
   );
+  const spotlightHelpId = `${scopeKind}-qna-spotlight-help`;
   const statusLabel = (status: QnaQuestion["status"]) => t(`live.qna.status.${status}`);
 
   const request = useCallback(
@@ -84,30 +87,57 @@ export function QnaPanel({
   );
 
   const load = useCallback(
-    async (cursor?: string, append = false): Promise<void> => {
+    async (
+      cursor?: string,
+      mode: "replace" | "append" | "spotlight" = "replace",
+    ): Promise<void> => {
       if (!token) return;
+      const key = `${scopeKind}:${sessionId}:${role}:${token}`;
+      const spotlightOnly = mode === "spotlight";
+      if (spotlightOnly && (writeInFlight.current || refreshQueue.current.isActive(key))) return;
       const currentGeneration = generation.current;
       await refreshQueue.current.run(
-        `${scopeKind}:${sessionId}:${token}`,
+        key,
         async () => {
           if (currentGeneration !== generation.current) return;
+          let append = mode === "append";
           // Invalidate only when a read starts, not when another refresh is queued.
           const requestId = ++loadRequest.current;
-          readRetry.current.clearPending();
+          const signal = spotlightOnly ? AbortSignal.timeout(3_000) : undefined;
+          if (!spotlightOnly) readRetry.current.clearPending();
           try {
             const query = new URLSearchParams({ limit: "30" });
             if (cursor) query.set("cursor", cursor);
+            const includeSpotlight = role === "moderator";
             let loaded: PanelPage = scoped
-              ? await scoped.page(cursor)
+              ? await scoped.page({
+                  cursor,
+                  includeSpotlight,
+                  limit: spotlightOnly ? 1 : 30,
+                  signal,
+                })
               : await request<QnaPage>(
                   `/v1/sessions/${sessionId}/qna/questions?${query.toString()}`,
                   { cache: "no-store" },
                 );
             if (requestId !== loadRequest.current || currentGeneration !== generation.current)
               return;
-            if (scoped && append && loaded.audienceSeq !== pageSequence.current) {
+            if (scoped && spotlightOnly && loaded.audienceSeq === pageSequence.current) {
+              // Spotlight updates leave the audience sequence unchanged. Retain any loaded pages.
+              setPage((current) =>
+                current && current.spotlightQuestionId !== loaded.spotlightQuestionId
+                  ? { ...current, spotlightQuestionId: loaded.spotlightQuestionId }
+                  : current,
+              );
+              return;
+            }
+            if (
+              scoped &&
+              (append || spotlightOnly) &&
+              loaded.audienceSeq !== pageSequence.current
+            ) {
               // A changed sequence invalidates older pages: they may contain removed content.
-              loaded = await scoped.page();
+              loaded = await scoped.page({ includeSpotlight, signal });
               append = false;
               if (requestId !== loadRequest.current || currentGeneration !== generation.current)
                 return;
@@ -144,6 +174,7 @@ export function QnaPanel({
           } catch (caught) {
             if (requestId !== loadRequest.current || currentGeneration !== generation.current)
               return;
+            if (spotlightOnly && (signal?.aborted || isRetryableReadError(caught))) return;
             if (
               scoped ||
               (caught instanceof ApiClientError && [401, 403, 404].includes(caught.status))
@@ -198,7 +229,7 @@ export function QnaPanel({
       loadRequest.current += 1;
       readRetry.current.reset();
     };
-  }, [sessionId, token, scopeKind]);
+  }, [sessionId, token, scopeKind, role]);
 
   useEffect(() => {
     void load();
@@ -398,11 +429,17 @@ export function QnaPanel({
   const spotlightQuestionId = page?.spotlightQuestionId;
   const showSpotlightControls =
     role === "moderator" &&
-    scopeKind === "round" &&
-    !roundFinished &&
+    !sessionFinished &&
+    !closed &&
     settings?.enabled &&
     spotlightQuestionId !== undefined;
   const displayError = localizeQnaModerationError(locale, error);
+
+  useEffect(() => {
+    if (!scoped || !pollSpotlight || !showSpotlightControls) return;
+    const timer = window.setInterval(() => void load(undefined, "spotlight"), 3_000);
+    return () => window.clearInterval(timer);
+  }, [scoped, pollSpotlight, showSpotlightControls, load]);
 
   useEffect(() => {
     const trigger = spotlightTrigger.current;
@@ -425,11 +462,18 @@ export function QnaPanel({
     setNotice("");
     let failed = false;
     try {
-      await request<QnaSpotlightResponse>(`/v1/sessions/${sessionId}/qna/spotlight`, {
-        method: "PATCH",
-        body: JSON.stringify(command),
-        signal: AbortSignal.timeout(8_000),
-      });
+      if (scoped) {
+        await scoped.setSpotlight({
+          questionId: command.action === "show" ? command.questionId : null,
+          expectedQuestionId: spotlightQuestionId,
+        });
+      } else {
+        await request<QnaSpotlightResponse>(`/v1/sessions/${sessionId}/qna/spotlight`, {
+          method: "PATCH",
+          body: JSON.stringify(command),
+          signal: AbortSignal.timeout(8_000),
+        });
+      }
     } catch {
       failed = true;
     }
@@ -546,9 +590,11 @@ export function QnaPanel({
 
       {showSpotlightControls ? (
         <div className="qna-spotlight-controls">
-          <p className="muted" id="round-qna-spotlight-help">
+          <p className="muted" id={spotlightHelpId}>
             {copy(
-              "Showing a question temporarily replaces the projector view. Participant devices stay the same. Hide the spotlight to return to the Round.",
+              scoped
+                ? "Showing a question temporarily covers the Presentation stage. Hide the spotlight to restore the live stage."
+                : "Showing a question temporarily replaces the projector view. Participant devices stay the same. Hide the spotlight to return to the Round.",
             )}
           </p>
           <div className="button-row">
@@ -665,7 +711,7 @@ export function QnaPanel({
                       </span>
                     ) : (
                       <button
-                        aria-describedby="round-qna-spotlight-help"
+                        aria-describedby={spotlightHelpId}
                         className="button-quiet small-button"
                         disabled={mutationDisabled}
                         onClick={(event) =>
@@ -817,7 +863,7 @@ export function QnaPanel({
       {page?.nextCursor ? (
         <button
           className="button-quiet"
-          onClick={() => void load(page.nextCursor ?? undefined, true)}
+          onClick={() => void load(page.nextCursor ?? undefined, "append")}
           type="button"
         >
           {t("live.qna.loadOlder")}

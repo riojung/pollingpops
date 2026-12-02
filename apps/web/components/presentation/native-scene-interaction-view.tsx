@@ -26,6 +26,7 @@ export interface NativeSceneInteractionRuntime {
     blockedReason: string | null;
   }[];
   disabled?: boolean;
+  covered?: boolean;
   onNavigate?: (nodeId: string, targetBlockId: string) => void;
   onSetReveal?: (nodeId: string, revealed: boolean) => void;
 }
@@ -108,6 +109,9 @@ export function NativeSceneInteractionView({
   const [open, setOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const detailTriggerRef = useRef<HTMLButtonElement>(null);
+  const detailVisible = detailOpen && !runtime?.covered;
+  // A modal in the browser's top layer can escape a covered slide's inert subtree.
+  if (detailOpen && !detailVisible) setDetailOpen(false);
   const label = node.label.trim() || copy(nativeAudienceInteractionKindKeys[node.type]);
   const labelLang = node.label.trim() ? "" : locale;
   if (editing) {
@@ -132,7 +136,7 @@ export function NativeSceneInteractionView({
           className={styles.interactionAction}
           ref={detailTriggerRef}
           aria-haspopup="dialog"
-          aria-expanded={detailOpen}
+          aria-expanded={detailVisible}
           onClick={() => setDetailOpen(true)}
         >
           <span lang={labelLang}>{label}</span>
@@ -140,7 +144,7 @@ export function NativeSceneInteractionView({
             {copy("Open details on this screen")}
           </span>
         </button>
-        {detailOpen ? (
+        {detailVisible ? (
           <NativeSceneDetailDialog
             title={node.detailTitle || label}
             body={node.body}

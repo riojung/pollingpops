@@ -9,6 +9,9 @@ import {
   type QnaQuestion,
   type QnaReply,
   type QnaSettings,
+  type QnaSpotlightCommand,
+  type QnaSpotlightResponse,
+  type SessionStaffRole,
 } from "@openround/contracts";
 import type {
   QnaQuestionRecord,
@@ -245,6 +248,10 @@ export class QnaService {
         )
       : visible;
     const page = afterCursor.slice(0, options.limit);
+    const canSpotlight = this.canModerate(actor) && actor.session.state.phase !== "finished";
+    const spotlight = canSpotlight
+      ? await this.repository.getRoundQnaSpotlight(actor.session.workspaceId, sessionId)
+      : null;
     return {
       questions: await Promise.all(
         page.map((question) => this.questionView(question, actor, settings)),
@@ -257,7 +264,69 @@ export class QnaService {
         moderationMode: settings.moderationMode,
         participantReplies: settings.participantReplies,
       },
+      ...(canSpotlight ? { spotlightQuestionId: spotlight?.questionId ?? null } : {}),
     };
+  }
+
+  private async spotlightResponse(
+    session: StoredSession,
+    token: string,
+    allowedRoles: SessionStaffRole[],
+  ): Promise<QnaSpotlightResponse> {
+    if (session.state.phase === "finished") return { spotlight: null };
+    const spotlight = await this.repository.getRoundQnaSpotlight(session.workspaceId, session.id);
+    // Credential revocation can occur while the spotlight text is being loaded.
+    const current = await this.sessions.authorizeRoundStaff(session.id, token, allowedRoles);
+    return { spotlight: current.session.state.phase === "finished" ? null : spotlight };
+  }
+
+  async readSpotlight(sessionId: string, token: string): Promise<QnaSpotlightResponse> {
+    const allowedRoles: SessionStaffRole[] = ["cohost", "presenter"];
+    const { session } = await this.sessions.authorizeRoundStaff(sessionId, token, allowedRoles);
+    return this.spotlightResponse(session, token, allowedRoles);
+  }
+
+  async updateSpotlight(
+    sessionId: string,
+    token: string,
+    command: QnaSpotlightCommand,
+    requestId: string,
+  ): Promise<QnaSpotlightResponse> {
+    const allowedRoles: SessionStaffRole[] = ["cohost"];
+    const actor = await this.sessions.authorizeRoundStaff(sessionId, token, allowedRoles);
+    await this.ensureOpen(actor.session);
+    this.consumeRateLimit(
+      `spotlight:${sessionId}:${actor.credential?.id ?? actor.session.hostId}`,
+      30,
+    );
+    const { workspaceId } = actor.session;
+    const { action, questionId } = command;
+    const changed = await this.repository.setRoundQnaSpotlight(
+      workspaceId,
+      sessionId,
+      action,
+      questionId,
+    );
+    if (!changed && action === "show") {
+      throw new QnaError(
+        "CONFLICT",
+        "Only published questions in active Q&A can be shown on the projector",
+      );
+    }
+    if (changed) {
+      await this.repository.recordAudit({
+        workspaceId,
+        actorId: actor.rootHost ? actor.session.hostId : null,
+        action: `qna.spotlight.${action}`,
+        targetType: "qna_question",
+        targetId: questionId,
+        requestId,
+        metadata: actor.credential ? { staffCredentialId: actor.credential.id } : {},
+      });
+      // The event invalidates cached reads. Text is returned only by the authorized endpoint.
+      await this.publishRealtime(actor.session, "qna.spotlight.updated", {});
+    }
+    return this.spotlightResponse(actor.session, token, allowedRoles);
   }
 
   async createQuestion(sessionId: string, token: string, body: string) {

@@ -2148,6 +2148,36 @@ html[data-openround-motion="reduced"] *::after {
   padding-block: 16px;
 }
 
+.presenter-spotlight-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
+.presenter-spotlight-stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-block: clamp(8px, 3vh, 24px);
+}
+
+.live-card.presenter-spotlight {
+  margin: auto;
+  max-width: min(1100px, 100%);
+  padding: clamp(16px, 3vh, 32px) clamp(12px, 3vw, 40px);
+  text-align: center;
+}
+
+.presenter-spotlight h1 {
+  font-size: clamp(1.5rem, var(--spotlight-font-size, max(1.9rem, 5vw)), 4.5rem);
+  line-height: 1.14;
+  margin: 0 auto;
+  max-width: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .presenter-audience-disclosure {
   margin-top: 12px;
 }
@@ -2504,6 +2534,17 @@ html[data-openround-motion="reduced"] *::after {
 }
 
 .qna-setting-field {
+  margin: 0;
+}
+
+.qna-spotlight-controls {
+  border-bottom: 1px solid var(--line);
+  margin-block: 18px;
+  padding-bottom: 16px;
+}
+
+.qna-spotlight-controls .button-row > p {
+  font-weight: 750;
   margin: 0;
 }
 

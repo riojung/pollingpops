@@ -4722,7 +4722,9 @@ export class PostgresRepository implements Repository {
   async getQnaSettings(workspaceId: string, sessionId: string) {
     const result = await this.workspaceQuery(
       workspaceId,
-      `SELECT * FROM session_qna_settings WHERE workspace_id = $1 AND session_id = $2`,
+      `SELECT workspace_id, session_id, enabled, display_mode, moderation_mode,
+              participant_replies, updated_at
+       FROM session_qna_settings WHERE workspace_id = $1 AND session_id = $2`,
       [workspaceId, sessionId],
     );
     return result.rows[0] ? mapQnaSettings(result.rows[0]) : null;
@@ -4741,7 +4743,8 @@ export class PostgresRepository implements Repository {
          moderation_mode = EXCLUDED.moderation_mode,
          participant_replies = EXCLUDED.participant_replies,
          updated_at = EXCLUDED.updated_at
-       RETURNING *`,
+       RETURNING workspace_id, session_id, enabled, display_mode, moderation_mode,
+                 participant_replies, updated_at`,
       [
         input.sessionId,
         input.workspaceId,
@@ -4753,6 +4756,69 @@ export class PostgresRepository implements Repository {
       ],
     );
     return mapQnaSettings(result.rows[0]!);
+  }
+
+  async getRoundQnaSpotlight(workspaceId: string, sessionId: string) {
+    const result = await this.workspaceQuery(
+      workspaceId,
+      `SELECT question.id, question.body
+       FROM session_qna_settings AS settings
+       JOIN game_sessions AS round
+         ON round.workspace_id = settings.workspace_id AND round.id = settings.session_id
+       JOIN qna_questions AS question
+         ON question.workspace_id = settings.workspace_id AND question.session_id = settings.session_id
+         AND question.id = settings.spotlight_question_id
+       WHERE settings.workspace_id = $1 AND settings.session_id = $2 AND settings.enabled
+         AND question.status = 'published'
+         AND round.state <> 'finished' AND round.ended_at IS NULL AND round.deleted_at IS NULL
+         AND round.expires_at > now()`,
+      [workspaceId, sessionId],
+    );
+    const question = result.rows[0];
+    return question ? { questionId: String(question.id), body: String(question.body) } : null;
+  }
+
+  async setRoundQnaSpotlight(
+    workspaceId: string,
+    sessionId: string,
+    action: "show" | "hide",
+    questionId: string,
+  ) {
+    return this.transaction(
+      async (client) => {
+        const round = await client.query(
+          `SELECT id FROM game_sessions
+           WHERE workspace_id = $1 AND id = $2
+             AND state <> 'finished' AND ended_at IS NULL AND deleted_at IS NULL
+             AND expires_at > now()
+           FOR SHARE`,
+          [workspaceId, sessionId],
+        );
+        if (!round.rows[0]) return false;
+
+        if (action === "show") {
+          // The moderation trigger takes the question lock before clearing the settings row.
+          const question = await client.query(
+            `SELECT id FROM qna_questions
+             WHERE workspace_id = $1 AND session_id = $2 AND id = $3 AND status = 'published'
+             FOR NO KEY UPDATE`,
+            [workspaceId, sessionId, questionId],
+          );
+          if (!question.rows[0]) return false;
+        }
+
+        const result = await client.query(
+          `UPDATE session_qna_settings
+           SET spotlight_question_id = $4::uuid
+           WHERE workspace_id = $1 AND session_id = $2 AND enabled
+             AND ($4::uuid IS NOT NULL OR spotlight_question_id = $3)
+           RETURNING session_id`,
+          [workspaceId, sessionId, questionId, action === "show" ? questionId : null],
+        );
+        return result.rowCount === 1;
+      },
+      { workspaceId },
+    );
   }
 
   async createQnaQuestion(input: QnaQuestionRecord) {

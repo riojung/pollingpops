@@ -329,10 +329,15 @@ export default function PlayerPage() {
     });
     const qnaUpdate = withRealtimeReceipt(() => setQnaRevision((current) => current + 1));
     const audienceUpdate = createAudienceRealtimeReceipt((gap, envelope) => {
+      const spotlightUpdated = envelope.type === "qna.spotlight.updated";
+      // A spotlight update advances the receipt's sequence without changing participant data.
+      if (spotlightUpdated && !gap) return;
       setAudienceRealtimeBatch((current) =>
         enqueueAudienceRealtimeUpdate(current, { gap, envelope }),
       );
-      if (envelope.type.startsWith("qna.")) setQnaRevision((current) => current + 1);
+      if (!spotlightUpdated && envelope.type.startsWith("qna.")) {
+        setQnaRevision((current) => current + 1);
+      }
     });
     socket.on("connect", () => {
       connectionEpoch += 1;

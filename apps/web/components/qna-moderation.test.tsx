@@ -206,6 +206,48 @@ describe("localized Q&A and private moderation", () => {
     });
   });
 
+  it("offers spotlight only for published Round questions and preserves hide off the current page", () => {
+    fixture.nulls = [
+      {
+        ...page,
+        spotlightQuestionId: "outside-current-page",
+        questions: ["published", "pending", "answered", "dismissed", "removed"].map((status) => ({
+          ...question,
+          id: status,
+          status,
+        })),
+      },
+    ];
+    const html = markup(
+      <QnaPanel role="moderator" sessionId="room" token="pass" revision={1} />,
+      "en-CA",
+    );
+    expect(html.match(/Show on projector/g)).toHaveLength(1);
+    expect(html).toContain("Hide spotlight");
+    expect(html).toContain('role="status" tabindex="-1">Question on projector');
+    expect(html).not.toContain("outside-current-page");
+  });
+
+  it.each(["finished", "presentation", "participant", "missing"] as const)(
+    "suppresses Round spotlight controls without an eligible moderator view (%s)",
+    (scope) => {
+      fixture.nulls = [{ ...page, spotlightQuestionId: scope === "missing" ? undefined : null }];
+      const html = markup(
+        <QnaPanel
+          role={scope === "participant" ? "participant" : "moderator"}
+          roundFinished={scope === "finished"}
+          scopeKind={scope === "presentation" ? "presentation" : "round"}
+          sessionId="room"
+          token="pass"
+          revision={1}
+        />,
+        "en-CA",
+      );
+      expect(html).not.toContain("Show on projector");
+      expect(html).not.toContain("Hide spotlight");
+    },
+  );
+
   it.each(["round", "presentation"] as const)(
     "keeps %s observers read-only even when participant replies are enabled",
     (scopeKind) => {

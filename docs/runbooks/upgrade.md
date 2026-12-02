@@ -372,6 +372,16 @@ if the room opted in and has sufficient revealed scored participation. Older sta
 the query and receive their existing shape. The reveal and hide controls affect the current
 display. Host, participant, and report data follow their existing access rules.
 
+### Round Q&A projector spotlight
+
+Apply `122_round_qna_spotlight.sql` before deploying the updated API. The migration adds a nullable,
+Round-scoped reference in the existing Q&A settings. Existing rooms start without a spotlight.
+The reference clears when Q&A is disabled or the selected question stops being published. The
+display reads only from an active Round and authorized staff credentials.
+
+Keep migration 122 during rollback. Earlier releases keep using the existing Q&A settings and
+moderation APIs. The database still clears an ineligible selection during those writes.
+
 ## Presentation opinion formats compatibility
 
 The first E04 family adds **Presentation document v9**, explicit ordered ranking responses and

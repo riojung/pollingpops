@@ -95,6 +95,23 @@ const workerIds = [
   "business-integrations",
 ] as const;
 const count = z.int().nonnegative();
+const usageTotal = z.string().regex(/^(?:0|[1-9]\d{0,39})$/);
+const authoringAiUsageSummary = z.object({
+  reported: count,
+  pending: count,
+  missing: count,
+  unmetered: count,
+  unpriced: count,
+  overLimit: count,
+  budgetExceeded: count,
+  reconciled: count,
+  inputTokens: usageTotal,
+  outputTokens: usageTotal,
+  reservedTokens: usageTotal,
+  estimatedUsdMicros: usageTotal,
+  reservedUsdMicros: usageTotal,
+  billedUsdMicros: usageTotal,
+});
 const authoringAiAttemptSummaries = z
   .array(
     z.object({
@@ -104,6 +121,7 @@ const authoringAiAttemptSummaries = z
       active: count,
       attempts: count,
       uncertain: count,
+      usage: authoringAiUsageSummary.optional(),
       outcomes: z.object({
         canceled: count.optional(),
         succeeded: count.optional(),

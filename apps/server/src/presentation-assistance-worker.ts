@@ -118,12 +118,11 @@ export class PresentationAssistanceWorker {
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),
-      send: () =>
-        provider.generate({
-          sourceName: job.sourceName,
-          outline: job.outline,
-          slideCount: job.slideCount,
-        }),
+      send: (...observer) =>
+        provider.generate(
+          { sourceName: job.sourceName, outline: job.outline, slideCount: job.slideCount },
+          ...observer,
+        ),
       validate: (raw) =>
         validatePresentationAssistanceOutput({
           raw,

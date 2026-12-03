@@ -34,8 +34,22 @@ export const authoringAiTransportLimits = {
 export type AuthoringAiProviderFailure =
   "rate_limited" | "timed_out" | "provider_unavailable" | "invalid_response";
 
+export type AuthoringAiUsageObservation = {
+  inputTokens?: number;
+  outputTokens?: number;
+  providerRequestId?: string;
+};
+
+export type AuthoringAiUsageContext = {
+  clientRequestId: string;
+  observeUsage: (usage: AuthoringAiUsageObservation) => void;
+};
+
 export class AuthoringAiProviderError extends Error {
-  constructor(readonly failure: AuthoringAiProviderFailure) {
+  constructor(
+    readonly failure: AuthoringAiProviderFailure,
+    readonly sent = true,
+  ) {
     super(failure);
     this.name = "AuthoringAiProviderError";
   }
@@ -85,6 +99,53 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function safeProviderRequestId(value: unknown, apiKey: string | undefined) {
+  return typeof value === "string" &&
+    value !== apiKey &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
+    ? value
+    : undefined;
+}
+
+function isProviderTokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readProviderUsage(
+  envelope: unknown,
+  providerRequestId: string | undefined,
+): AuthoringAiUsageObservation | undefined {
+  const response = isObject(envelope) ? envelope : undefined;
+  if (!Array.isArray(response?.choices) || !isObject(response.usage)) return;
+
+  const {
+    prompt_tokens: inputTokens,
+    completion_tokens: outputTokens,
+    total_tokens: total,
+  } = response.usage;
+  if (
+    !isProviderTokenCount(inputTokens) ||
+    !isProviderTokenCount(outputTokens) ||
+    (total !== undefined && (!isProviderTokenCount(total) || total !== inputTokens + outputTokens))
+  ) {
+    return;
+  }
+  return providerRequestId
+    ? { inputTokens, outputTokens, providerRequestId }
+    : { inputTokens, outputTokens };
+}
+
+function reportUsage(
+  observeUsage: AuthoringAiUsageContext["observeUsage"] | undefined,
+  usage: AuthoringAiUsageObservation,
+) {
+  try {
+    observeUsage?.(usage);
+  } catch {
+    // Keep the generation result independent of usage reporting.
+  }
+}
+
 function structuredOutput(envelope: unknown, operation: AuthoringAiOperation) {
   const choice = isObject(envelope) && Array.isArray(envelope.choices) ? envelope.choices[0] : null;
   const message = isObject(choice) ? choice.message : null;
@@ -106,15 +167,26 @@ function structuredOutput(envelope: unknown, operation: AuthoringAiOperation) {
   return output;
 }
 
-export async function requestAuthoringAiOutput(input: {
-  operation: AuthoringAiOperation;
-  endpoint: string;
-  apiKey: string | undefined;
-  modelName: string;
-  providerName: string;
-  messages: { role: "system" | "user"; content: string }[];
-}): Promise<unknown> {
-  const { operation, endpoint, apiKey, modelName, providerName, messages } = input;
+export async function requestAuthoringAiOutput(
+  input: {
+    operation: AuthoringAiOperation;
+    endpoint: string;
+    apiKey: string | undefined;
+    modelName: string;
+    providerName: string;
+    messages: { role: "system" | "user"; content: string }[];
+  } & Partial<AuthoringAiUsageContext>,
+): Promise<unknown> {
+  const {
+    operation,
+    endpoint,
+    apiKey,
+    modelName,
+    providerName,
+    messages,
+    observeUsage,
+    clientRequestId,
+  } = input;
   const limits = authoringAiTransportLimits[operation];
   const signal = AbortSignal.timeout(limits.timeoutMs);
   try {
@@ -127,7 +199,7 @@ export async function requestAuthoringAiOutput(input: {
       messages,
     });
     if (Buffer.byteLength(body, "utf8") > limits.requestBytes) {
-      throw new AuthoringAiProviderError("provider_unavailable");
+      throw new AuthoringAiProviderError("provider_unavailable", false);
     }
     const response = await fetch(endpoint, {
       method: "POST",
@@ -135,10 +207,16 @@ export async function requestAuthoringAiOutput(input: {
       headers: {
         "content-type": "application/json",
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(clientRequestId ? { "x-client-request-id": clientRequestId } : {}),
       },
       body,
       signal,
     });
+    // Compatible servers may use short-lived completion IDs that do not identify a billed request.
+    const headerRequestId = observeUsage
+      ? safeProviderRequestId(response.headers.get("x-request-id"), apiKey)
+      : undefined;
+    if (headerRequestId) reportUsage(observeUsage, { providerRequestId: headerRequestId });
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       throw new AuthoringAiProviderError(
@@ -146,7 +224,12 @@ export async function requestAuthoringAiOutput(input: {
       );
     }
     const bytes = await readBoundedResponse(response, limits.responseBytes);
-    return structuredOutput(parseJson(bytes), operation);
+    const envelope = parseJson(bytes);
+    if (observeUsage) {
+      const usage = readProviderUsage(envelope, headerRequestId);
+      if (usage) reportUsage(observeUsage, usage);
+    }
+    return structuredOutput(envelope, operation);
   } catch (error) {
     if (error instanceof AuthoringAiProviderError) throw error;
     const timedOut =

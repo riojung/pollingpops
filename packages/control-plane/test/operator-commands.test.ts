@@ -169,6 +169,22 @@ describe("atomic operator commands", () => {
 
   it("allows operations readers to see only fixed authoring AI summary fields", async () => {
     const { context, platform } = await fixture("readonly");
+    const aggregateUsage = {
+      reported: 2,
+      pending: 1,
+      missing: 1,
+      unmetered: 0,
+      unpriced: 1,
+      overLimit: 1,
+      budgetExceeded: 0,
+      reconciled: 1,
+      inputTokens: "9007199254740992",
+      outputTokens: "25",
+      reservedTokens: "100",
+      estimatedUsdMicros: "15",
+      reservedUsdMicros: "30",
+      billedUsdMicros: "25",
+    };
     const summary = {
       operation: "presentation_text" as const,
       queued: 2,
@@ -178,6 +194,12 @@ describe("atomic operator commands", () => {
       uncertain: 1,
       outcomes: { succeeded: 1, timed_out: 1, providerMessageSentinel: 1 },
       routes: { primary: 3, providerHostSentinel: 1 },
+      usage: {
+        ...aggregateUsage,
+        attemptId: "attempt-sentinel",
+        providerRequestId: "request-sentinel",
+        billingKey: "billing-sentinel",
+      },
       workspaceId: "workspace-sentinel",
       sourceText: "text-sentinel",
     };
@@ -194,6 +216,7 @@ describe("atomic operator commands", () => {
         uncertain: 1,
         outcomes: { succeeded: 1, timed_out: 1 },
         routes: { primary: 3 },
+        usage: aggregateUsage,
       },
     ]);
     await expect(

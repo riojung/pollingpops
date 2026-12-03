@@ -13,6 +13,60 @@ const productionConfig = {
   METRICS_TOKEN: "metrics-token-at-least-24-characters",
 } as const;
 
+describe("authoring AI usage configuration", () => {
+  const profile = {
+    endpoint: "https://provider.example.test/v1/chat/completions",
+    provider: "test-provider",
+    model: "test-model",
+    billingAccount: "internal-1",
+    inputTokenLimit: 8192,
+  };
+  const route = {
+    NODE_ENV: "test",
+    AUTHORING_AI_MODE: "openai_compatible",
+    AUTHORING_AI_ENDPOINT: profile.endpoint,
+    AUTHORING_AI_PROVIDER_NAME: profile.provider,
+    AUTHORING_AI_MODEL: profile.model,
+  };
+
+  it("accepts an unpriced token-only profile and an explicit zero token ceiling", () => {
+    const config = ConfigSchema.parse({
+      ...route,
+      AUTHORING_AI_MONTHLY_TOKEN_LIMIT: "0",
+      AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT: "",
+      AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify(profile),
+    });
+    expect(config.AUTHORING_AI_MONTHLY_TOKEN_LIMIT).toBe(0);
+    expect(config.AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT).toBeUndefined();
+    expect(config.AUTHORING_AI_PRIMARY_USAGE_PROFILE).toEqual(profile);
+  });
+
+  it("requires usage profiles for capped routes and explicit prices for USD caps", () => {
+    expect(() =>
+      ConfigSchema.parse({ ...route, AUTHORING_AI_MONTHLY_TOKEN_LIMIT: "10000" }),
+    ).toThrow(/Required for a configured authoring AI route/);
+    expect(() =>
+      ConfigSchema.parse({
+        ...route,
+        AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT: "100000",
+        AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify(profile),
+      }),
+    ).toThrow(/USD budgets require both token rates/);
+  });
+
+  it("rejects malformed pricing and profiles pinned to a different model", () => {
+    expect(
+      ConfigSchema.safeParse({ ...route, AUTHORING_AI_PRIMARY_USAGE_PROFILE: "not JSON" }).success,
+    ).toBe(false);
+    expect(() =>
+      ConfigSchema.parse({
+        ...route,
+        AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify({ ...profile, model: "other-model" }),
+      }),
+    ).toThrow(/Usage profile must match the configured/);
+  });
+});
+
 describe("production configuration", () => {
   it("accepts the explicit local development environment and loopback console origin", () => {
     const config = ConfigSchema.parse({

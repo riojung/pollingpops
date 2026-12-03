@@ -6,6 +6,7 @@ export default defineConfig({
     "src/jobs.ts",
     "src/migrate.ts",
     "src/config-check.ts",
+    "src/authoring-ai-reconcile.ts",
     "src/staging-capacity-provision.ts",
     "src/source-extraction.ts",
     "src/source-extraction-worker.ts",

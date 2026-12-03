@@ -127,11 +127,11 @@ export class PresentationQuestionSuggestionsWorker {
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),
-      send: async () => {
+      send: async (...observer) => {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
-            provider.generate(questionSuggestionsProviderInput(job.source)),
+            provider.generate(questionSuggestionsProviderInput(job.source), ...observer),
             new Promise<never>((_, reject) => {
               deadline = setTimeout(
                 () => reject(new AuthoringAiProviderError("timed_out")),

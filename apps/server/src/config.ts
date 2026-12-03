@@ -9,6 +9,10 @@ import {
   parseCatalog,
   validateAuthoringAiRoutes,
 } from "@openround/control-plane";
+import {
+  AuthoringAiMonthlyUsageLimitEnvSchema,
+  AuthoringAiUsageProfileEnvSchema,
+} from "./authoring-ai-usage-config.js";
 import { isLocalOllamaBridgeUrl, localOllamaPreset } from "./local-ollama.js";
 
 const booleanString = z
@@ -233,6 +237,10 @@ const configSchema = z
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: booleanString,
     AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(100_000).default(300),
     AUTHORING_AI_CONCURRENT_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(32).default(2),
+    AUTHORING_AI_MONTHLY_TOKEN_LIMIT: AuthoringAiMonthlyUsageLimitEnvSchema,
+    AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT: AuthoringAiMonthlyUsageLimitEnvSchema,
+    AUTHORING_AI_PRIMARY_USAGE_PROFILE: AuthoringAiUsageProfileEnvSchema,
+    AUTHORING_AI_FALLBACK_USAGE_PROFILE: AuthoringAiUsageProfileEnvSchema,
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     AUTHORING_EXTRACTION_TIMEOUT_MS: z.coerce
@@ -377,6 +385,39 @@ const configSchema = z
       .default("info"),
   })
   .superRefine((config, ctx) => {
+    if (config.AUTHORING_AI_MODE === "openai_compatible") {
+      const costLimited = config.AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT !== undefined;
+      const tokenLimited = config.AUTHORING_AI_MONTHLY_TOKEN_LIMIT !== undefined;
+      const standby = config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL
+        ? config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE
+        : undefined;
+      const primary = {
+        endpoint: config.AUTHORING_AI_ENDPOINT,
+        provider: config.AUTHORING_AI_PROVIDER_NAME,
+        model: config.AUTHORING_AI_MODEL,
+      };
+      for (const [field, route] of [
+        ["AUTHORING_AI_PRIMARY_USAGE_PROFILE", primary],
+        ["AUTHORING_AI_FALLBACK_USAGE_PROFILE", standby],
+      ] as const) {
+        const usage = config[field];
+        const issue = (message: string) => ctx.addIssue({ code: "custom", path: [field], message });
+        if (route?.endpoint && (tokenLimited || costLimited) && !usage) {
+          issue("Required for a configured authoring AI route when a token or USD budget is set");
+        } else if (usage) {
+          if (
+            usage.endpoint !== route?.endpoint ||
+            usage.provider !== route.provider ||
+            usage.model !== route.model
+          )
+            issue(
+              "Usage profile must match the configured authoring AI endpoint, provider, and model",
+            );
+          if (costLimited && !usage.pricing)
+            issue("USD budgets require both token rates for the configured authoring AI route");
+        }
+      }
+    }
     if (config.CONTROL_AUTH_MODE === "local") {
       if (!config.CONTROL_LOCAL_DEVELOPMENT)
         ctx.addIssue({

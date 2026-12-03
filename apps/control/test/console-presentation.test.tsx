@@ -201,6 +201,22 @@ describe("operational overview", () => {
             uncertain: 1,
             routes: { primary: 2, fallback: 1 },
             outcomes: { rate_limited: 1, succeeded: 1 },
+            usage: {
+              reported: 3,
+              pending: 1,
+              missing: 2,
+              unmetered: 3,
+              unpriced: 4,
+              overLimit: 5,
+              budgetExceeded: 6,
+              reconciled: 7,
+              inputTokens: "9007199254740993",
+              outputTokens: "1200",
+              reservedTokens: "10000",
+              estimatedUsdMicros: "1",
+              reservedUsdMicros: "250000",
+              billedUsdMicros: "1234567",
+            },
           },
         ]}
       />,
@@ -211,5 +227,18 @@ describe("operational overview", () => {
     expect(markup).toContain("<td>35</td>");
     expect(markup).toContain("Primary 2 · Fallback 1");
     expect(markup).toContain("Succeeded 1 · Rate limited 1");
+    expect(markup).toContain("Provider usage this UTC month");
+    expect(markup).toContain("Observed input tokens");
+    expect(markup).toContain("9,007,199,254,740,993");
+    expect(markup).toContain("1,200");
+    expect(markup).toContain("Estimated cost (USD)");
+    expect(markup).toContain("$0.000001");
+    expect(markup).toContain("Held cost (USD)");
+    expect(markup).toContain("$0.25");
+    expect(markup).toContain("Billed cost (USD)");
+    expect(markup).toContain("$1.234567");
+    expect(markup).toContain(
+      "Reported 3 · Pending 1 · Missing 2 · Unmetered 3 · Unpriced 4 · Above per-call ceiling 5 · Budget exceeded 6",
+    );
   });
 });

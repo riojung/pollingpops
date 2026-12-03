@@ -19,6 +19,7 @@ import {
   type PresentationRepository,
   type Repository,
 } from "@openround/db";
+import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
 
 export class PresentationAssistanceServiceError extends Error {
   constructor(
@@ -247,7 +248,7 @@ export class PresentationAssistanceService {
         }),
       )
       .digest("hex");
-    const receipt = await this.presentations.recoverPresentationDraftMutation({
+    const recovered = await this.presentations.recoverPresentationDraftMutation({
       workspaceId: actor.workspaceId,
       presentationId,
       expectedRevision: input.expectedRevision,
@@ -257,15 +258,10 @@ export class PresentationAssistanceService {
     const insertedBlockIds = input.selectedSlideIds.map((id) =>
       uuid(`${input.mutationId}:assistance:${id}`),
     );
-    if (receipt)
+    if (recovered)
       return {
-        presentation: {
-          ...receipt,
-          hasUnpublishedChanges:
-            receipt.currentVersionId === null ||
-            receipt.publishedDraftRevision !== receipt.draftRevision,
-        },
-        insertedBlockIds: receipt.draft.blocks
+        ...presentationAuthoringApplyResult(recovered, input),
+        insertedBlockIds: recovered.draft.blocks
           .filter((block) => insertedBlockIds.includes(block.id))
           .map((block) => block.id),
       };
@@ -365,12 +361,7 @@ export class PresentationAssistanceService {
     if (!updated)
       throw new PresentationAssistanceServiceError("NOT_FOUND", 404, "Presentation not found");
     return {
-      presentation: {
-        ...updated,
-        hasUnpublishedChanges:
-          updated.currentVersionId === null ||
-          updated.publishedDraftRevision !== updated.draftRevision,
-      },
+      ...presentationAuthoringApplyResult(updated, input),
       insertedBlockIds: inserted.map((block) => block.id),
     };
   }

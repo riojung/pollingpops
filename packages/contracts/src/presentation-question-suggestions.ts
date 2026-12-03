@@ -3,6 +3,11 @@ import { PresentationSceneDraftSchema } from "./presentation-scene";
 import { PresentationTextLanguageSchema } from "./presentation-languages";
 import { presentationSourceFingerprintDigest } from "./presentation-source-digest";
 import { PresentationAssistanceErrorCodeSchema } from "./presentation-assistance";
+import {
+  AuthoringModelVersionSchema,
+  PresentationQuestionsAuthoringJobRequestV1Schema,
+  presentationProposalV1Content,
+} from "./authoring-ai";
 import type { InteractiveQuestionBlockDraft, PresentationBlockDraft } from "./index";
 
 export const PRESENTATION_QUESTION_SUGGESTIONS_MAX_ACTIVE_JOBS = 2;
@@ -258,6 +263,8 @@ export const PresentationQuestionSuggestionsProposalSchema = z
     model: canonicalVisibleText(120),
     generatedAt: z.string().datetime(),
     reviewWarning: z.literal(PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING),
+    // Keep the version after the legacy fields for the canonical PostgreSQL hash.
+    modelVersion: AuthoringModelVersionSchema.optional(),
   })
   .strict()
   .superRefine((proposal, context) => {
@@ -322,7 +329,9 @@ export const presentationQuestionSuggestionsRequestHash = (value: unknown) =>
   );
 export const presentationQuestionSuggestionsProposalHash = (value: unknown) =>
   presentationSourceFingerprintDigest(
-    JSON.stringify(PresentationQuestionSuggestionsProposalSchema.parse(value)),
+    JSON.stringify(
+      presentationProposalV1Content(PresentationQuestionSuggestionsProposalSchema.parse(value)),
+    ),
   );
 
 export const PresentationQuestionSuggestionsErrorCodeSchema = PresentationAssistanceErrorCodeSchema;
@@ -364,9 +373,25 @@ export const PresentationQuestionSuggestionsJobSchema = z
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
+    requestContract: PresentationQuestionsAuthoringJobRequestV1Schema.optional(),
   })
   .strict()
   .superRefine((job, context) => {
+    const request = job.requestContract;
+    if (
+      request &&
+      (request.requestId !== job.requestId ||
+        request.presentationId !== job.presentationId ||
+        request.blockId !== job.blockId ||
+        request.sourceRevision !== job.sourceRevision ||
+        request.sourceDigest !== job.sourceDigest ||
+        request.outputLocale !== job.outputLanguage)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["requestContract"],
+        message: "The request contract must match the admitted job",
+      });
     if (job.id !== job.requestId)
       context.addIssue({
         code: "custom",

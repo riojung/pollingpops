@@ -4,9 +4,9 @@ import {
   QuizDraftSchema,
   type ApplyAuthoringJob,
   type AuthoringJob,
-  type AuthoringJobRequestV1,
   type CreateAuthoringJob,
   type QuizDraft,
+  type SourceAuthoringJobRequestV1,
 } from "@openround/contracts";
 import {
   AuthoringJobAdmissionDisabledError,
@@ -175,7 +175,7 @@ export class AuthoringService {
     }
     const sourceBytes = sourceBlob ?? Buffer.from(sourceText!, "utf8");
     const sourceDigest = createHash("sha256").update(sourceBytes).digest("hex");
-    const requestContract: AuthoringJobRequestV1 | undefined = requestId
+    const requestContract: SourceAuthoringJobRequestV1 | undefined = requestId
       ? {
           schemaVersion: 1,
           requestId,

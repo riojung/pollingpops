@@ -1,4 +1,4 @@
-import { AuthoringJobRequestV1Schema } from "@openround/contracts";
+import { SourceAuthoringJobRequestV1Schema } from "@openround/contracts";
 import {
   AuthoringJobRequestConflictError,
   AuthoringJobUnavailableError,
@@ -46,7 +46,7 @@ export function matchAuthoringJobRequest(
   now: Date,
 ) {
   if (!prior || prior.expiresAt <= now) throw new AuthoringJobUnavailableError();
-  const request = AuthoringJobRequestV1Schema.parse(input.requestContract);
+  const request = SourceAuthoringJobRequestV1Schema.parse(input.requestContract);
   if (
     prior.createdBy !== input.createdBy ||
     prior.sourceType !== input.sourceType ||

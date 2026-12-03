@@ -17,6 +17,7 @@ export { presentationAssistanceProviderAvailable as presentationQuestionSuggesti
 export interface PresentationQuestionSuggestionsProvider {
   readonly providerName: string;
   readonly modelName: string;
+  readonly modelVersion?: string;
   generate(
     input: {
       title: string;
@@ -60,6 +61,7 @@ export function validatePresentationQuestionSuggestionsOutput(input: {
   source: PresentationQuestionSuggestionSource;
   provider: string;
   model: string;
+  modelVersion?: string;
   generatedAt: Date;
 }): PresentationQuestionSuggestionsProposal {
   const serialized = JSON.stringify(input.raw);
@@ -79,6 +81,7 @@ export function validatePresentationQuestionSuggestionsOutput(input: {
     })),
     provider: input.provider,
     model: input.model,
+    ...(input.modelVersion ? { modelVersion: input.modelVersion } : {}),
     generatedAt: input.generatedAt.toISOString(),
     reviewWarning: PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING,
   });
@@ -91,6 +94,7 @@ export class OpenAiCompatiblePresentationQuestionSuggestionsProvider implements 
     private readonly apiKey: string | undefined,
     public readonly modelName: string,
     public readonly providerName: string,
+    public readonly modelVersion?: string,
   ) {}
   async generate(
     input: Parameters<PresentationQuestionSuggestionsProvider["generate"]>[0],

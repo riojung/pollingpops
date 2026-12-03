@@ -1,7 +1,7 @@
 import {
   authoringAiOperations,
   authoringDraftContentHash,
-  AuthoringJobRequestV1Schema,
+  SourceAuthoringJobRequestV1Schema,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
   type AuthoringAiOperation,
@@ -5633,7 +5633,7 @@ export class MemoryRepository implements Repository {
     )
       throw new Error("Authoring job already exists");
     if (input.requestContract) {
-      const contract = AuthoringJobRequestV1Schema.parse(input.requestContract);
+      const contract = SourceAuthoringJobRequestV1Schema.parse(input.requestContract);
       if (contract.sourceDigest !== input.sourceDigest)
         throw new AuthoringJobRequestConflictError();
     }

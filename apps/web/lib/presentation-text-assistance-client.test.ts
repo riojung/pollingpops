@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   PRESENTATION_TEXT_ASSISTANCE_REVIEW_WARNING,
   presentationTextAssistanceSourceDigest,
   presentationTextAssistanceProposalHash,
@@ -256,6 +257,11 @@ describe("selected text assistance controller", () => {
         call.path.includes("/status?") ? "status" : (call.init.method ?? "GET"),
       ),
     ).toEqual(["GET", "status", "POST"]);
+    expect(
+      f.calls
+        .filter(({ path }) => path.includes("/jobs"))
+        .map(({ init }) => new Headers(init.headers).get("Accept")),
+    ).toEqual([PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT]);
     expect(f.applied).not.toHaveBeenCalled();
   });
   it("recovers an accepted lost create response with a stable read and prevents reset while uncertain", async () => {

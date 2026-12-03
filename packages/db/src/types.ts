@@ -6,7 +6,7 @@ import type {
   AuthoringAiOperation,
   AuthoringApplyReceiptV1,
   AuthoringDraft,
-  AuthoringJobRequestV1,
+  SourceAuthoringJobRequestV1,
   AuthoringSourceType,
   ChatReaction,
   ConfidenceValue,
@@ -606,7 +606,7 @@ export interface AuthoringJobRecord {
   sourceText: string | null;
   sourceBlob: Buffer | null;
   sourceDigest: string;
-  requestContract?: AuthoringJobRequestV1;
+  requestContract?: SourceAuthoringJobRequestV1;
   status: "pending" | "processing" | "ready" | "failed";
   attempts: number;
   appliedQuizId: string | null;

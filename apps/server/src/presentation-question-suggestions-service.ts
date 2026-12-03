@@ -19,6 +19,7 @@ import {
   type PresentationRepository,
   type Repository,
 } from "@openround/db";
+import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
 
 export class PresentationQuestionSuggestionsServiceError extends Error {
   constructor(
@@ -204,12 +205,7 @@ export class PresentationQuestionSuggestionsService {
         "This reviewed insertion could not be recovered",
       );
     return {
-      presentation: {
-        ...presentation,
-        hasUnpublishedChanges:
-          presentation.currentVersionId === null ||
-          presentation.publishedDraftRevision !== presentation.draftRevision,
-      },
+      ...presentationAuthoringApplyResult(presentation, input),
       ...ids,
       jobId: input.jobId,
       proposalHash: input.proposalHash,
@@ -237,14 +233,14 @@ export class PresentationQuestionSuggestionsService {
         }),
       )
       .digest("hex");
-    const receipt = await this.presentations.recoverPresentationDraftMutation({
+    const recovered = await this.presentations.recoverPresentationDraftMutation({
       workspaceId: actor.workspaceId,
       presentationId,
       expectedRevision: input.expectedRevision,
       mutationId: input.mutationId,
       draftHash,
     });
-    if (receipt) return this.result(receipt, input);
+    if (recovered) return this.result(recovered, input);
     const job = await this.jobs.get({ ...this.context(actor, presentationId), jobId: input.jobId });
     if (
       !job ||

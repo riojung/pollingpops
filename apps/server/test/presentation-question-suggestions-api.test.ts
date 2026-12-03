@@ -14,6 +14,10 @@ import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
+import {
+  expectPresentationAiJobResponses,
+  testPresentationAiModelVersion,
+} from "./support/presentation-ai-job-responses.js";
 import { nativeSceneBlock } from "./support/presentation-native-scene.js";
 import type { PresentationQuestionSuggestionsProvider } from "../src/presentation-question-suggestions-provider.js";
 
@@ -76,7 +80,12 @@ async function fixture(
         },
       },
       presentationQuestionSuggestionsProvider: generate
-        ? { providerName: "approved-test", modelName, generate }
+        ? {
+            providerName: "approved-test",
+            modelName,
+            modelVersion: testPresentationAiModelVersion,
+            generate,
+          }
         : null,
     },
   );
@@ -214,6 +223,21 @@ async function ready(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("Reviewed native question suggestions API", () => {
+  it("preserves v1 job responses and exposes versioned metadata by opt-in", async () => {
+    const f = await fixture();
+    const job = await expectPresentationAiJobResponses({
+      app: f.app,
+      path: "/v1/presentation-question-suggestions/jobs",
+      cookie: f.cookie,
+      payload: f.request,
+      operation: "presentation_questions",
+      runWorker: () => f.presentationQuestionSuggestionsWorker.runOnce(),
+      parseJob: PresentationQuestionSuggestionsJobSchema.parse,
+    });
+    const applied = await f.apply(job);
+    expect(applied.statusCode, applied.body).toBe(200);
+  });
+
   it("does not generate until explicit admission, sends only selected wording and inserts exactly one normal opinion activity", async () => {
     const generate = vi.fn().mockResolvedValue(generated),
       f = await fixture(generate);
@@ -258,6 +282,17 @@ describe("Reviewed native question suggestions API", () => {
       mutationId = randomUUID();
     const accepted = await f.apply(job, { mutationId });
     expect(accepted.statusCode).toBe(200);
+    expect(accepted.json().receipt).toEqual({
+      schemaVersion: 1,
+      mutationId,
+      jobId: job.id,
+      destination: "presentation",
+      artifactId: f.presentation.id,
+      draftRevision: 2,
+    });
+    const stale = await f.apply(job);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("STALE_DRAFT");
     await f.edit((draft) => {
       const source = draft.blocks[0]!;
       if (source.kind === "content")
@@ -268,15 +303,20 @@ describe("Reviewed native question suggestions API", () => {
         );
     });
     expect((await f.post()).statusCode).toBe(200);
-    await f.presentationQuestionSuggestions.jobs.purgeExpired(
-      new Date(Date.now() + 25 * 60 * 60_000),
-    );
+    expect(
+      await f.presentationQuestionSuggestions.jobs.purgeExpired(
+        new Date(Date.now() + 25 * 60 * 60_000),
+      ),
+    ).toContain(job.id);
     const replay = await f.apply(job, { mutationId });
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json()).toEqual(accepted.json());
     expect(
       (await f.presentations.getPresentation(workspaceId, f.presentation.id))?.draftRevision,
     ).toBe(3);
+    const changedIntent = await f.apply(job, { mutationId, suggestionId: randomUUID() });
+    expect(changedIntent.statusCode).toBe(409);
+    expect(changedIntent.json().error.code).toBe("CONFLICT");
     expect((await f.apply(job, { expectedRevision: 3 })).statusCode).toBe(409);
   });
   it("rejects changed source/language before provider invocation while retaining exact admitted retries", async () => {

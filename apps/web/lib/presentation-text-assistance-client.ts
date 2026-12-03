@@ -1,4 +1,5 @@
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   ApplyPresentationTextAssistanceSchema,
   CreatePresentationTextAssistanceJobSchema,
   PresentationDraftSchema,
@@ -376,6 +377,7 @@ export function createPresentationTextAssistance({
       let result: { job: unknown };
       try {
         result = await request<{ job: unknown }>(jobPath(saved.jobId), {
+          headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
           signal,
           cache: "no-store",
         });
@@ -402,6 +404,7 @@ export function createPresentationTextAssistance({
         attemptedPost = true;
         result = await request<{ job: unknown }>(`${base}/jobs`, {
           method: "POST",
+          headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
           body: saved.createBody,
           signal,
         });

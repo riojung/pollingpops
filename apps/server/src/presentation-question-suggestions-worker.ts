@@ -149,6 +149,7 @@ export class PresentationQuestionSuggestionsWorker {
           source: job.source,
           provider: provider.providerName,
           model: provider.modelName,
+          modelVersion: provider.modelVersion,
           generatedAt: currentTime(),
         }),
     });

@@ -91,7 +91,7 @@ describe("presentation outline assistance contracts", () => {
         false,
       );
   });
-  it("requires exact cited text proposal structure and binds every normalized output field", () => {
+  it("binds exact cited proposal content with or without model version metadata", () => {
     const output = proposal(),
       hash = presentationAssistanceProposalHash(output);
     expect(presentationAssistanceProposalHash(reverse(output))).toBe(hash);
@@ -100,6 +100,9 @@ describe("presentation outline assistance contracts", () => {
         ...output,
         slides: output.slides.map((slide) => ({ ...slide, id: slide.id.toUpperCase() })),
       }),
+    ).toBe(hash);
+    expect(
+      presentationAssistanceProposalHash({ ...output, modelVersion: " approved-version " }),
     ).toBe(hash);
     for (const patch of [
       { model: "other" },
@@ -114,6 +117,8 @@ describe("presentation outline assistance contracts", () => {
       expect(presentationAssistanceProposalHash({ ...output, ...patch })).not.toBe(hash);
     for (const patch of [
       { reviewWarning: "Verified facts" },
+      { modelVersion: " " },
+      { modelVersion: "x".repeat(121) },
       { checkpointSet: {} },
       { slides: [output.slides[0], output.slides[0], output.slides[2]] },
       { slides: output.slides.map((slide) => ({ ...slide, citations: [] })) },
@@ -145,6 +150,33 @@ describe("presentation outline assistance contracts", () => {
       expiresAt: "2026-11-06T00:00:00.000Z",
     };
     expect(PresentationAssistanceJobSchema.safeParse(job).success).toBe(true);
+    const requestContract = {
+      schemaVersion: 1,
+      requestId: job.requestId,
+      operation: "presentation_outline",
+      destination: "presentation",
+      presentationId: job.presentationId,
+      sourceDigest: job.sourceDigest,
+      inputLocale: null,
+      outputLocale: null,
+      promptVersion: 1,
+      outputSchemaVersion: 1,
+    };
+    expect(
+      PresentationAssistanceJobSchema.parse({ ...job, requestContract }).requestContract,
+    ).toEqual(requestContract);
+    for (const patch of [
+      { requestId: randomUUID() },
+      { presentationId: randomUUID() },
+      { sourceDigest: "c".repeat(64) },
+      { operation: "round_source", destination: "source_proposal" },
+    ])
+      expect(
+        PresentationAssistanceJobSchema.safeParse({
+          ...job,
+          requestContract: { ...requestContract, ...patch },
+        }).success,
+      ).toBe(false);
     expect(
       PresentationAssistanceJobSchema.safeParse({ ...job, proposalHash: "a".repeat(64) }).success,
     ).toBe(false);

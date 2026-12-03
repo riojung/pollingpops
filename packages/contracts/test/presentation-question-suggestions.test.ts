@@ -421,10 +421,13 @@ describe("source-grounded presentation question suggestion contracts", () => {
       ).toBe(false);
   });
 
-  it("rejects forged source identities/digests and binds the entire canonical proposal including metadata", () => {
+  it("binds the existing canonical proposal with or without model version metadata", () => {
     const valid = proposal(),
       expected = presentationQuestionSuggestionsProposalHash(valid);
     expect(expected).toBe(hash(JSON.stringify(valid)));
+    expect(
+      presentationQuestionSuggestionsProposalHash({ ...valid, modelVersion: " approved-version " }),
+    ).toBe(expected);
     expect(
       presentationQuestionSuggestionsProposalHash(
         Object.fromEntries(Object.entries(valid).reverse()),
@@ -437,6 +440,8 @@ describe("source-grounded presentation question suggestion contracts", () => {
       { reviewWarning: "Verified" },
       { provider: "x".repeat(81) },
       { model: "x".repeat(121) },
+      { modelVersion: " " },
+      { modelVersion: "x".repeat(121) },
     ])
       expect(
         PresentationQuestionSuggestionsProposalSchema.safeParse({ ...valid, ...patch }).success,
@@ -605,6 +610,37 @@ describe("source-grounded presentation question suggestion contracts", () => {
   it("binds ready job identity and proposal, and keeps nonready/failed/expired private bodies erased", () => {
     const valid = job();
     expect(PresentationQuestionSuggestionsJobSchema.safeParse(valid).success).toBe(true);
+    const requestContract = {
+      schemaVersion: 1,
+      requestId: valid.requestId,
+      operation: "presentation_questions",
+      destination: "presentation",
+      presentationId: valid.presentationId,
+      blockId: valid.blockId,
+      sourceRevision: valid.sourceRevision,
+      sourceDigest: valid.sourceDigest,
+      inputLocale: null,
+      outputLocale: valid.outputLanguage,
+      promptVersion: 1,
+      outputSchemaVersion: 1,
+    };
+    expect(
+      PresentationQuestionSuggestionsJobSchema.parse({ ...valid, requestContract }).requestContract,
+    ).toEqual(requestContract);
+    for (const patch of [
+      { requestId: id(99) },
+      { presentationId: id(99) },
+      { blockId: id(99) },
+      { sourceRevision: valid.sourceRevision + 1 },
+      { sourceDigest: "c".repeat(64) },
+      { operation: "presentation_outline" },
+    ])
+      expect(
+        PresentationQuestionSuggestionsJobSchema.safeParse({
+          ...valid,
+          requestContract: { ...requestContract, ...patch },
+        }).success,
+      ).toBe(false);
     for (const patch of [
       { requestId: id(99) },
       { blockId: id(99) },

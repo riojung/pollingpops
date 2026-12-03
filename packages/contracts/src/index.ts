@@ -27,9 +27,9 @@ export * from "./presentation-assistance";
 export * from "./presentation-text-assistance";
 import {
   authoringApplyBindingFields,
-  AuthoringJobRequestV1Schema,
   AuthoringRequestIdSchema,
   requireAuthoringApplyBinding,
+  SourceAuthoringJobRequestV1Schema,
 } from "./authoring-ai";
 export * from "./authoring-ai";
 export * from "./presentation-languages";
@@ -4705,7 +4705,7 @@ export type ApproveRecoveryPackSource = z.infer<typeof ApproveRecoveryPackSource
 
 export const AuthoringJobSchema = z.object({
   id: z.string().uuid(),
-  requestContract: AuthoringJobRequestV1Schema.optional(),
+  requestContract: SourceAuthoringJobRequestV1Schema.optional(),
   sourceType: AuthoringSourceTypeSchema,
   sourceName: z.string(),
   status: z.enum(["pending", "processing", "ready", "failed"]),

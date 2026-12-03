@@ -227,6 +227,7 @@ export async function expectPresentationTranslationConformance(repository: Repos
     operation: "translate",
     targetLanguage: "fr",
     sourceLanguage: null,
+    requestContract: { textOperation: "translate", inputLocale: null, outputLocale: "fr" },
   });
   expect((await f.jobs.create(input)).status).toBe("duplicate");
   await expect(
@@ -239,7 +240,10 @@ export async function expectPresentationTranslationConformance(repository: Repos
     }),
   ).rejects.toMatchObject({ code: "CONFLICT" });
   const claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 1000)))!;
-  const proposal = textProposal(claim, "Texte privé à examiner avant utilisation.");
+  const proposal = {
+    ...textProposal(claim, "Texte privé à examiner avant utilisation."),
+    modelVersion: 'qualified-"2026-12"',
+  };
   await expect(
     f.jobs.complete({
       ...textFence(claim, f.now),
@@ -247,6 +251,10 @@ export async function expectPresentationTranslationConformance(repository: Repos
     }),
   ).rejects.toMatchObject({ code: "CONFLICT" });
   expect(await f.jobs.complete({ ...textFence(claim, f.now), proposal })).toBe(true);
+  expect(await f.jobs.get({ ...f.context, jobId: claim.id })).toMatchObject({
+    proposal,
+    proposalHash: presentationTextAssistanceProposalHash(proposal),
+  });
   const application = textApplication(f, claim.id, proposal);
   await expect(
     f.presentations.updatePresentationDraft({ ...application, textAssistanceTargetLanguage: "de" }),
@@ -416,6 +424,23 @@ export async function expectPresentationTextAssistanceConformance(repository: Re
     input = f.create();
   const created = await Promise.all([f.jobs.create(input), f.jobs.create(input)]);
   expect(created.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+  const requestContract = {
+    schemaVersion: 1,
+    requestId: input.request.requestId,
+    operation: "presentation_text",
+    promptVersion: 1,
+    outputSchemaVersion: 1,
+    sourceDigest: input.request.sourceDigest,
+    destination: "presentation",
+    presentationId: f.presentation.id,
+    blockId: f.blockId,
+    nodeId: f.nodeId,
+    sourceRevision: f.presentation.draftRevision,
+    textOperation: "rewrite",
+    inputLocale: null,
+    outputLocale: null,
+  };
+  for (const result of created) expect(result.job.requestContract).toEqual(requestContract);
   const uppercase = {
     ...input,
     workspaceId: input.workspaceId.toUpperCase(),
@@ -486,6 +511,7 @@ export async function expectPresentationTextAssistanceConformance(repository: Re
     status: "expired",
     proposal: null,
     proposalHash: null,
+    requestContract,
   });
   expect(await f.presentations.updatePresentationDraft(application)).toEqual(accepted);
   expect(await repository.countAuthoringJobsSince(f.actor.workspaceId, f.since)).toBe(1);

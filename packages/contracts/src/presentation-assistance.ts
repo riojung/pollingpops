@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import {
+  AuthoringModelVersionSchema,
+  PresentationOutlineAuthoringJobRequestV1Schema,
+  presentationProposalV1Content,
+} from "./authoring-ai";
 
 export const PRESENTATION_ASSISTANCE_MAX_ACTIVE_JOBS = 2;
 export const PRESENTATION_ASSISTANCE_MAX_ATTEMPTS = 3;
@@ -47,6 +52,7 @@ export const PresentationAssistanceProposalSchema = z
     generatedAt: z.string().datetime(),
     provider: z.string().trim().min(1).max(80),
     model: z.string().trim().min(1).max(120),
+    modelVersion: AuthoringModelVersionSchema.optional(),
     reviewWarning: z.literal(PRESENTATION_ASSISTANCE_REVIEW_WARNING),
   })
   .strict()
@@ -90,6 +96,7 @@ export const PresentationAssistanceJobSchema = z
     proposal: PresentationAssistanceProposalSchema.nullable(),
     proposalHash: digest.nullable(),
     sourceDigest: digest,
+    requestContract: PresentationOutlineAuthoringJobRequestV1Schema.optional(),
     error: z
       .object({ code: PresentationAssistanceErrorCodeSchema, message: z.string().min(1).max(160) })
       .strict()
@@ -100,6 +107,18 @@ export const PresentationAssistanceJobSchema = z
   })
   .strict()
   .superRefine((job, context) => {
+    const request = job.requestContract;
+    if (
+      request &&
+      (request.requestId !== job.requestId ||
+        request.presentationId !== job.presentationId ||
+        request.sourceDigest !== job.sourceDigest)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["requestContract"],
+        message: "The request contract must match the admitted job",
+      });
     if (job.id !== job.requestId)
       context.addIssue({
         code: "custom",
@@ -166,7 +185,11 @@ export const presentationAssistanceSourceDigest = (outline: string) =>
   hash(CreatePresentationAssistanceJobSchema.shape.outline.parse(outline));
 /** Canonical complete normalized proposal binding, stable across JSONB key reordering. */
 export const presentationAssistanceProposalHash = (proposal: unknown) =>
-  hash(JSON.stringify(PresentationAssistanceProposalSchema.parse(proposal)));
+  hash(
+    JSON.stringify(
+      presentationProposalV1Content(PresentationAssistanceProposalSchema.parse(proposal)),
+    ),
+  );
 
 /** Compact recovery binding for an explicitly selected, ordered set of content slides. */
 export const presentationAssistanceSlideProjectionHash = (slides: unknown) =>

@@ -4,6 +4,7 @@ import {
   PresentationDraftSchema,
   PRESENTATION_ASSISTANCE_REVIEW_WARNING,
   presentationAssistanceProposalHash,
+  presentationAssistanceSourceDigest,
   type PresentationAssistanceJob,
   type PresentationAssistanceProposal,
 } from "@openround/contracts";
@@ -136,6 +137,19 @@ export async function expectPresentationAssistanceConformance(repository: Reposi
   const duplicate = await Promise.all([f.jobs.create(input), f.jobs.create(input)]);
   expect(duplicate.map((item) => item.status).sort()).toEqual(["created", "duplicate"]);
   expect(duplicate[0]!.job.id).toBe(input.request.requestId);
+  const requestContract = {
+    schemaVersion: 1,
+    requestId: input.request.requestId,
+    operation: "presentation_outline",
+    promptVersion: 1,
+    outputSchemaVersion: 1,
+    sourceDigest: presentationAssistanceSourceDigest(input.request.outline),
+    destination: "presentation",
+    presentationId: f.presentation.id,
+    inputLocale: null,
+    outputLocale: null,
+  };
+  for (const result of duplicate) expect(result.job.requestContract).toEqual(requestContract);
   const capitalized = await f.jobs.create({
     ...input,
     workspaceId: input.workspaceId.toUpperCase(),
@@ -222,6 +236,7 @@ export async function expectPresentationAssistanceConformance(repository: Reposi
     sourceName: "Erased outline",
     proposal: null,
     proposalHash: null,
+    requestContract,
   });
   expect((await f.jobs.create({ ...input, now: expiry })).job.status).toBe("expired");
   expect(await repository.countAuthoringJobsSince(f.actor.workspaceId, f.since)).toBe(3);

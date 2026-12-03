@@ -12,11 +12,13 @@ import {
   presentationQuestionSuggestionsRequestHash,
   presentationQuestionSuggestionsSourceDigest,
   presentationQuestionSuggestionsProposalHash,
+  presentationProposalV1Content,
   type PresentationDraft,
   type PresentationQuestionSuggestionsJob,
   type PresentationQuestionSuggestionsErrorCode,
   type PresentationQuestionSuggestionSource,
   type PresentationQuestionSuggestionsProposal,
+  type PresentationQuestionsAuthoringJobRequestV1,
   buildPresentationQuestionSuggestionBlock,
   PresentationDraftSchema,
   resolvePresentationSpatialFrames,
@@ -181,6 +183,24 @@ const stamp = (value: unknown) =>
 const active = (row: Row, now: Date) =>
   ["pending", "processing"].includes(row.job.status) &&
   Date.parse(row.job.expiresAt) > now.getTime();
+function requestContract({
+  outputLanguage,
+  ...identity
+}: Pick<
+  PresentationQuestionSuggestionsJob,
+  "requestId" | "presentationId" | "sourceDigest" | "blockId" | "sourceRevision" | "outputLanguage"
+>): PresentationQuestionsAuthoringJobRequestV1 {
+  return {
+    ...identity,
+    schemaVersion: 1,
+    operation: "presentation_questions",
+    destination: "presentation",
+    promptVersion: 1,
+    outputSchemaVersion: 1,
+    inputLocale: null,
+    outputLocale: outputLanguage,
+  };
+}
 function checked(input: PresentationQuestionSuggestionsCreateInput): Row {
   const request = CreatePresentationQuestionSuggestionsJobSchema.parse(input.request),
     now = input.now ?? new Date();
@@ -201,6 +221,14 @@ function checked(input: PresentationQuestionSuggestionsCreateInput): Row {
   );
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= now)
     throw new PresentationQuestionSuggestionsError("CONFLICT");
+  const identity = {
+    requestId: request.requestId,
+    presentationId: request.presentationId,
+    blockId: request.blockId,
+    outputLanguage: request.outputLanguage,
+    sourceRevision: request.expectedRevision,
+    sourceDigest: request.sourceDigest,
+  };
   return {
     workspaceId: input.workspaceId,
     createdBy: input.actorId,
@@ -210,18 +238,14 @@ function checked(input: PresentationQuestionSuggestionsCreateInput): Row {
     leaseToken: null,
     leaseUntil: null,
     job: PresentationQuestionSuggestionsJobSchema.parse({
+      ...identity,
       schemaVersion: 1,
       id: request.requestId,
-      requestId: request.requestId,
-      presentationId: request.presentationId,
-      blockId: request.blockId,
-      outputLanguage: request.outputLanguage,
-      sourceRevision: request.expectedRevision,
       status: "pending",
       attempts: 0,
       proposal: null,
       proposalHash: null,
-      sourceDigest: request.sourceDigest,
+      requestContract: requestContract(identity),
       error: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -638,6 +662,14 @@ export class MemoryPresentationQuestionSuggestionsRepository
   }
 }
 function mapped(row: QueryResultRow): Row {
+  const identity = {
+    requestId: row.id,
+    presentationId: row.presentation_id,
+    blockId: row.block_id,
+    outputLanguage: row.output_language,
+    sourceRevision: row.source_revision,
+    sourceDigest: row.source_digest,
+  };
   return {
     workspaceId: row.workspace_id,
     createdBy: row.created_by,
@@ -647,18 +679,17 @@ function mapped(row: QueryResultRow): Row {
     leaseToken: row.lease_token,
     leaseUntil: row.lease_until ? new Date(row.lease_until) : null,
     job: PresentationQuestionSuggestionsJobSchema.parse({
+      ...identity,
       schemaVersion: 1,
       id: row.id,
-      requestId: row.id,
-      presentationId: row.presentation_id,
-      blockId: row.block_id,
-      outputLanguage: row.output_language,
-      sourceRevision: row.source_revision,
       status: row.status,
       attempts: row.attempts,
-      proposal: row.proposal,
+      proposal:
+        row.proposal_model_version === null
+          ? row.proposal
+          : { ...row.proposal, modelVersion: row.proposal_model_version },
       proposalHash: row.proposal_hash,
-      sourceDigest: row.source_digest,
+      ...(row.request_contract_version === 1 ? { requestContract: requestContract(identity) } : {}),
       error: row.error_code
         ? {
             code: row.error_code,
@@ -743,8 +774,9 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
     return permitted;
   }
   private async save(client: PoolClient, row: Row) {
+    const { proposal } = row.job;
     await client.query(
-      `UPDATE presentation_question_suggestions_jobs SET created_by=$2,source_snapshot=$3,status=$4,attempts=$5,available_at=$6,lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12 WHERE id=$1`,
+      `UPDATE presentation_question_suggestions_jobs SET created_by=$2,source_snapshot=$3,status=$4,attempts=$5,available_at=$6,lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,proposal_model_version=$13 WHERE id=$1`,
       [
         row.job.id,
         row.createdBy,
@@ -754,10 +786,11 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
         row.availableAt,
         row.leaseToken,
         row.leaseUntil,
-        row.job.proposal ? JSON.stringify(row.job.proposal) : null,
+        proposal ? JSON.stringify(presentationProposalV1Content(proposal)) : null,
         row.job.proposalHash,
         row.job.error?.code ?? null,
         row.job.updatedAt,
+        proposal?.modelVersion ?? null,
       ],
     );
   }
@@ -846,7 +879,7 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
       if (count >= PRESENTATION_QUESTION_SUGGESTIONS_MAX_ACTIVE_JOBS)
         throw new PresentationQuestionSuggestionsError("ACTIVE_LIMIT_REACHED");
       const result = await client.query(
-        `INSERT INTO presentation_question_suggestions_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,block_id,output_language,source_revision,source_snapshot,status,attempts,available_at,created_at,updated_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',0,$11,$11,$11,$12) RETURNING *`,
+        `INSERT INTO presentation_question_suggestions_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,block_id,output_language,source_revision,source_snapshot,status,attempts,available_at,created_at,updated_at,expires_at,request_contract_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',0,$11,$11,$11,$12,1) RETURNING *`,
         [
           row.job.id,
           row.workspaceId,

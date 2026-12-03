@@ -112,12 +112,11 @@ reconciliation rehearsal on hosted evidence remain pending.
 
 ### AI-04 Shared authoring job and receipt contract
 
-**P0 · M · Trusted-source slice implemented · Contracts, data and editor engineering.** Use the newer Presentation queues
-and Recovery Pack apply flow as references. Add typed, versioned requests for operation and
-destination, stable request identity, selected immutable source digest, input and output locale,
-prompt/schema/model version, and accepted apply receipt. Use the existing artifact mutation
-paths. Close duplicate-request risks in legacy source submission and new Presentation apply
-when migrating those entry points.
+**P0 · M · Trusted-source and in-deck Presentation slices implemented · Contracts, data and editor
+engineering.** Give authoring queues typed, versioned requests that record the operation,
+destination, request ID, selected source digest, locales, and prompt and output schema versions.
+Record the qualified model version when available. Use the existing artifact mutation paths to
+return a receipt for each accepted apply.
 
 **Acceptance.** Repeat the same request or apply after a lost acknowledgement and get the
 original receipt. A changed request with the same key returns a conflict. Draft revisions fence
@@ -134,10 +133,17 @@ job, destination, and created draft. A reviewed proposal hash fences creation. A
 can recover an existing draft after the source expires, when the caller retains edit access.
 Existing browser retry identities live in the current authoring view.
 
-**Pending.** Adopt the same contract in the in-deck Presentation outline, text, and question queues,
-and align Recovery Pack and existing-draft application receipts. Add explicit cancellation and
-locale selection with revision fencing for the migrated operations. Verify the shared lifecycle
-before using it for AI-05.
+New in-deck outline, text, and question jobs use the same versioned contract. Text and question
+requests bind the selected slide and its draft revision. Text requests also bind the selected
+node and operation. Locale metadata reflects the supported translation choices and English
+question output. Updated editors request this metadata explicitly. Existing v1 readers can still
+review and apply a proposal using the same hash. Applying a reviewed proposal returns a receipt
+with the accepted draft revision. Exact retries recover that revision from retained mutation
+history, including after a later deck edit or source expiry.
+
+**Pending.** Align Recovery Pack and trusted-source insertion into existing decks with the
+shared receipts. Add explicit cancellation and expand locale selection within each operation's
+supported scope. Verify the shared lifecycle across queues before using it for AI-05.
 
 ### AI-05 Source brief and cited summary
 
@@ -332,8 +338,8 @@ AI-02 includes workspace settings, a compatible provider registry, synthetic qua
 operator approval and revocation, versioned credential rotation, and an approved standby route.
 Hosted qualification remains open. AI-03 has execution-attempt, token, and USD budgets, bounded
 transport, provider usage settlement and reconciliation, observability, and the independent
-pause. AI-04 covers keyed trusted-source submissions and creation of new Round and Presentation
-drafts. Shared migration of the remaining queues and apply paths is the next foundation work.
-AI-05–AI-17 cover the
-proposed creation, Help, reporting, and later rollout milestones. Hosted model approval,
-independent review and measured facilitator outcomes remain pending.
+pause. AI-04 covers keyed trusted-source submissions, creation of new Round and Presentation
+drafts, and the in-deck Presentation outline, text, and question queues. Recovery Pack,
+trusted-source insertion into existing decks, and the remaining lifecycle work are pending.
+AI-05–AI-17 cover the proposed creation, Help, reporting, and rollout milestones. Hosted model
+approval, independent review and measured facilitator outcomes remain pending.

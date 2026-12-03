@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING,
   buildPresentationQuestionSuggestionBlock,
   presentationQuestionSuggestionSource,
@@ -266,6 +267,11 @@ describe("reviewed discussion suggestion controller", () => {
     expect(c.state().reviewed).toBe(false);
     expect(c.state().pending).toBe(false);
     expect(posts(f, "/jobs")).toHaveLength(1);
+    expect(
+      f.calls
+        .filter(({ path }) => path.includes("/jobs"))
+        .map(({ init }) => new Headers(init.headers).get("Accept")),
+    ).toEqual([PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT]);
     const stored = JSON.stringify(f.saved);
     expect(stored).not.toContain(target.source.title.text);
     expect(stored).not.toContain(target.source.body[0]!.text);

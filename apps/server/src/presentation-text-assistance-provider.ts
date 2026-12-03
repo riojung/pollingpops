@@ -7,7 +7,10 @@ import {
   type PresentationTextAssistanceProposal,
   type PresentationTextLanguage,
 } from "@openround/contracts";
-import { requestAuthoringAiOutput } from "./authoring-ai-transport.js";
+import {
+  requestAuthoringAiOutput,
+  type AuthoringAiUsageContext,
+} from "./authoring-ai-transport.js";
 export { presentationAssistanceProviderAvailable as presentationTextAssistanceProviderAvailable } from "./presentation-assistance-provider.js";
 
 export interface PresentationTextAssistanceProvider {
@@ -21,6 +24,7 @@ export interface PresentationTextAssistanceProvider {
       | { operation: "rewrite" | "shorten" }
       | { operation: "translate"; targetLanguage: PresentationTextLanguage }
     ),
+    usage?: AuthoringAiUsageContext,
   ): Promise<unknown>;
 }
 
@@ -72,7 +76,10 @@ export class OpenAiCompatiblePresentationTextAssistanceProvider implements Prese
     public readonly providerName: string,
   ) {}
 
-  async generate(input: Parameters<PresentationTextAssistanceProvider["generate"]>[0]) {
+  async generate(
+    input: Parameters<PresentationTextAssistanceProvider["generate"]>[0],
+    usage?: AuthoringAiUsageContext,
+  ) {
     if (
       !["title", "body"].includes(input.role) ||
       !["rewrite", "shorten", "translate"].includes(input.operation) ||
@@ -89,6 +96,7 @@ export class OpenAiCompatiblePresentationTextAssistanceProvider implements Prese
       apiKey: this.apiKey,
       modelName: this.modelName,
       providerName: this.providerName,
+      ...usage,
       messages: [
         {
           role: "system",

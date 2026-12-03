@@ -8,7 +8,10 @@ import {
   type QuestionDraft,
 } from "@openround/contracts";
 import type { ExtractedSource } from "./source-extraction.js";
-import { requestAuthoringAiOutput } from "./authoring-ai-transport.js";
+import {
+  requestAuthoringAiOutput,
+  type AuthoringAiUsageContext,
+} from "./authoring-ai-transport.js";
 
 const GeneratedChoiceSchema = z.object({
   label: z.string().trim().min(1).max(180),
@@ -63,7 +66,7 @@ const GeneratedOutputSchema = z.object({
 export interface AuthoringAssistant {
   readonly providerName: string;
   readonly modelName: string;
-  generate(source: ExtractedSource): Promise<unknown>;
+  generate(source: ExtractedSource, usage?: AuthoringAiUsageContext): Promise<unknown>;
 }
 
 function promptSource(source: ExtractedSource) {
@@ -87,7 +90,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
     public readonly providerName: string,
   ) {}
 
-  async generate(source: ExtractedSource) {
+  async generate(source: ExtractedSource, usage?: AuthoringAiUsageContext) {
     const exampleLocator = JSON.stringify(source.sections[0]?.locator ?? "");
     return requestAuthoringAiOutput({
       operation: "round_source",
@@ -95,6 +98,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
       apiKey: this.apiKey,
       modelName: this.modelName,
       providerName: this.providerName,
+      ...usage,
       messages: [
         {
           role: "system",

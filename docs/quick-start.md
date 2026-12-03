@@ -695,7 +695,7 @@ second send to the standby.
 
 ### Manage AI execution budgets and pause provider calls
 
-Apply migration 128 and deploy matching API, jobs, and Control versions. Set the same limits in
+Apply migrations 128 and 129 and deploy matching API, jobs, and Control versions. Set the same limits in
 API and jobs. `AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT` defaults to 300 provider attempts across all AI
 authoring operations in each workspace per UTC month. `AUTHORING_AI_CONCURRENT_ATTEMPT_LIMIT`
 defaults to two simultaneous attempts per workspace and operation. The existing customer request
@@ -718,8 +718,87 @@ failure category.
 
 The compatible adapters bound serialized request bytes and response bytes, and request a
 completion token limit. Request deadlines are 60 seconds for Round drafts and 45 seconds for
-Presentation requests. Execution units meter dispatch attempts. Provider token reconciliation
-and currency budgets still require qualified provider usage evidence.
+Presentation requests.
+
+#### Configure provider usage budgets
+
+An optional usage profile records reported input and output tokens for a route, including calls
+whose generated content fails validation. `AUTHORING_AI_MONTHLY_TOKEN_LIMIT` and
+`AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT` cap execution per workspace across authoring operations
+and routes in each UTC month. Leave a limit blank to disable that cap. Caps require a matching
+profile for each configured route. A USD cap also requires rates for both token types.
+Before enabling caps on a running deployment, pause outbound AI calls, let in-flight calls
+settle, and update all API and worker replicas. Resume after all replicas use the same settings.
+
+Set `AUTHORING_AI_PRIMARY_USAGE_PROFILE` and, for an approved standby,
+`AUTHORING_AI_FALLBACK_USAGE_PROFILE` to JSON objects like the following. The values are synthetic.
+
+```json
+{
+  "endpoint": "https://provider.example.test/v1/chat/completions",
+  "provider": "example",
+  "model": "qualified-model",
+  "billingAccount": "internal-example",
+  "inputTokenLimit": 16384,
+  "pricing": { "inputUsdMicrosPerMillion": 1000000, "outputUsdMicrosPerMillion": 3000000 }
+}
+```
+
+Match the exact endpoint, provider label, and model. Use an internal alias for the provider
+billing account. Keep it stable across credential rotations within that account and change it
+when switching accounts. Use a provider-enforced upper bound on billed input tokens, including
+provider-added context. Confirm that the provider honors the adapter's completion limit and
+returns complete token counters. Rates are integer USD millionths per million tokens. For
+example, `1000000` means USD 1.00 per million tokens. Qualify conservative rates against the
+provider's billing terms. Omit `pricing` for token-only metering, such as for internal Ollama.
+
+Before dispatch, each priced attempt holds the maximum expected cost and each metered attempt
+holds its input and completion token ceilings. Workers check the budget and record the attempt in
+one transaction. Round workers also check budget headroom before extracting the source.
+Confirmed unsent attempts release their holds even if the worker lease has expired.
+Reported usage replaces the token hold and supplies the rate-based spend estimate. Missing or
+invalid usage and expired unknown attempts keep their holds until evidence is available.
+Control shows observed tokens, estimates, reconciled charges, and outstanding holds separately.
+On activation, existing unmetered attempts remain visible as unmetered and their historical
+spend is unknown. Start enforcing limits at a UTC month boundary for a complete accounting period.
+
+Treat the USD cap as dispatch control based on qualified rates and usage. Provider-side changes,
+fees beyond those rates, and billing adjustments can create discrepancies. Use the provider's own
+spend controls as well. Investigate over-limit results and pause outbound calls if the provider's
+pricing or usage needs requalification.
+
+#### Reconcile provider charges
+
+From the built server directory, run the operator CLI with the restricted runtime `DATABASE_URL`.
+Keep the output in the restricted billing workspace. It contains attempt and provider request
+references for matching a reviewed per-request statement. The `key` command uses the route's
+usage profile. Set the earlier profile in the command environment when reconciling a rotated
+billing account.
+
+```sh
+billing_key=$(node dist/authoring-ai-reconcile.js key --route primary)
+node dist/authoring-ai-reconcile.js list --month "$billing_month" --billing-key "$billing_key"
+printf '%s\n' "$verified_request_id" |
+  node dist/authoring-ai-reconcile.js apply --month "$billing_month" --billing-key "$billing_key" \
+    --attempt-id "$attempt_id" --billed-usd-micros "$amount" \
+    --confirm "$billing_month:$attempt_id:$amount"
+```
+
+Follow `nextAfterAttemptId` with `--after-attempt-id` to list another page. Review the amount in
+integer USD millionths and match the provider's `x-request-id`, which workers capture before
+reading the response body. Calls sent with a usage profile
+include the attempt UUID as `x-client-request-id` so a provider or approved gateway can correlate
+a timed-out call. Use that trail when a response request ID is missing. Leave unmatched billing
+lines or statements that only show aggregate charges for manual follow-up. Reapplying the same
+verified amount succeeds without changing the attempt. A conflicting amount or request reference
+requires review.
+[OpenAI request ID reference](https://developers.openai.com/api/reference/overview#supplying-your-own-request-id-with-x-client-request-id)
+
+A reconciled charge replaces that attempt's estimate or outstanding USD hold. Missing token counts
+still hold the qualified token ceiling. This workflow leaves customer job allowances unchanged.
+Reconcile the previous UTC month before its attempt records expire at the end of the current
+month. Workspace erasure removes its attempt records. Keep statements and approval records in the
+approved billing system according to its retention policy.
 
 ## Optional: enable institution integration in a test environment
 

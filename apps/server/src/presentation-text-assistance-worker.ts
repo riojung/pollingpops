@@ -122,17 +122,20 @@ export class PresentationTextAssistanceWorker {
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),
-      send: async () => {
+      send: async (...observer) => {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
-            provider.generate({
-              text: job.originalText,
-              role: job.role,
-              ...(job.operation === "translate"
-                ? { operation: "translate" as const, targetLanguage: job.targetLanguage! }
-                : { operation: job.operation }),
-            }),
+            provider.generate(
+              {
+                text: job.originalText,
+                role: job.role,
+                ...(job.operation === "translate"
+                  ? { operation: "translate" as const, targetLanguage: job.targetLanguage! }
+                  : { operation: job.operation }),
+              },
+              ...observer,
+            ),
             new Promise<never>((_, reject) => {
               deadline = setTimeout(
                 () => reject(new AuthoringAiProviderError("timed_out")),

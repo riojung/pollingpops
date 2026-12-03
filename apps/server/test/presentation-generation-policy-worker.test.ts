@@ -5,17 +5,21 @@ import {
   presentationAssistanceFixture,
 } from "../../../packages/db/test/support/presentation-assistance-conformance.js";
 import { questionSuggestionsFixture } from "../../../packages/db/test/support/presentation-question-suggestions-conformance.js";
+import { createAuthoringAiExecutionBudget } from "../src/authoring-ai-execution.js";
 import {
   AUTHORING_AI_PAUSE_RETRY_MS,
   type AuthoringAiGenerationDecision,
   type AuthoringAiWorkerDecision,
 } from "../src/authoring-ai-policy.js";
+import { authoringAiUsageBillingKey } from "../src/authoring-ai-usage-config.js";
+import { ConfigSchema } from "../src/config.js";
 import { OpenAiCompatiblePresentationAssistanceProvider } from "../src/presentation-assistance-provider.js";
 import { PresentationAssistanceService } from "../src/presentation-assistance-service.js";
 import { PresentationAssistanceWorker } from "../src/presentation-assistance-worker.js";
 import { questionSuggestionsProviderInput } from "../src/presentation-question-suggestions-provider.js";
 import { PresentationQuestionSuggestionsService } from "../src/presentation-question-suggestions-service.js";
 import { PresentationQuestionSuggestionsWorker } from "../src/presentation-question-suggestions-worker.js";
+import { OpenAiCompatiblePresentationTextAssistanceProvider } from "../src/presentation-text-assistance-provider.js";
 import { PresentationTextAssistanceService } from "../src/presentation-text-assistance-service.js";
 import { PresentationTextAssistanceWorker } from "../src/presentation-text-assistance-worker.js";
 
@@ -26,6 +30,92 @@ describe("Presentation provider output", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("keeps the billing reference when the worker times out while reading the response body", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const repository = new MemoryRepository();
+    const f = await questionSuggestionsFixture(repository);
+    await f.textJobs.create(f.textCreate());
+    const profile = {
+      endpoint: "https://approved.example",
+      model: "test-model",
+      provider: "test-provider",
+      billingAccount: "fixture",
+      inputTokenLimit: 512,
+    };
+    const budget = createAuthoringAiExecutionBudget(
+      repository,
+      ConfigSchema.parse({
+        NODE_ENV: "test",
+        AUTHORING_AI_MODE: "openai_compatible",
+        AUTHORING_AI_ENDPOINT: profile.endpoint,
+        AUTHORING_AI_MODEL: profile.model,
+        AUTHORING_AI_PROVIDER_NAME: profile.provider,
+        AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify(profile),
+      }),
+    );
+    const provider = new OpenAiCompatiblePresentationTextAssistanceProvider(
+      profile.endpoint,
+      undefined,
+      profile.model,
+      profile.provider,
+    );
+    const service = new PresentationTextAssistanceService(
+      repository,
+      f.presentations,
+      true,
+      async () => true,
+    );
+    const worker = new PresentationTextAssistanceWorker(
+      repository,
+      provider,
+      service,
+      120_000,
+      undefined,
+      budget,
+    );
+    let startReading!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      startReading = resolve;
+    });
+    let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          bodyController = controller;
+        },
+        pull() {
+          startReading();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const providerRequestId = "req_stalled_body";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { headers: { "x-request-id": providerRequestId } })),
+    );
+
+    try {
+      const processing = worker.runOnce(f.now);
+      await reading;
+      await vi.advanceTimersByTimeAsync(45_000);
+      await expect(processing).resolves.toBe("retry_scheduled");
+      const rows = await budget.attempts.listUsageForReconciliation({
+        month: f.now,
+        billingKey: authoringAiUsageBillingKey(profile),
+        limit: 1,
+      });
+      expect(rows[0]).toMatchObject({
+        outcome: "timed_out",
+        providerRequestId,
+        inputTokens: null,
+        outputTokens: null,
+      });
+    } finally {
+      bodyController?.close();
+    }
   });
 
   it.each(["[]", "null"])("fails decoded %s after one provider attempt", async (content) => {

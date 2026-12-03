@@ -1,6 +1,7 @@
 import type { Repository } from "@openround/db";
 import {
   AUTHORING_AI_BUDGET_RETRY_MS,
+  authoringAiUsageForRoute,
   executeAuthoringAiAttempt,
   type AuthoringAiExecutionBudget,
 } from "./authoring-ai-execution.js";
@@ -47,6 +48,7 @@ export class AuthoringWorker {
     if (!job) return "idle";
     const primaryRoute = this.executionBudget?.primaryRoute ?? "legacy";
     let standby = false;
+    const route = () => (standby ? "fallback" : primaryRoute);
     const claim = { jobId: job.id, attempts: job.attempts, claimedAt: job.updatedAt };
     const failGeneration = async (
       message: string,
@@ -107,6 +109,23 @@ export class AuthoringWorker {
       // The atomic reservation still checks capacity at dispatch.
       if (usage >= monthlyLimit)
         return defer(new Date(currentTime().getTime() + AUTHORING_AI_BUDGET_RETRY_MS));
+
+      const routeBudget = authoringAiUsageForRoute(this.executionBudget, "round_source", route());
+      if (routeBudget === "unavailable")
+        return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
+      if (
+        routeBudget &&
+        (routeBudget.monthlyTokenLimit !== null || routeBudget.monthlyUsdMicrosLimit !== null)
+      ) {
+        const capacity = await attempts
+          .checkUsageCapacity({ ...routeBudget, workspaceId: job.workspaceId, now: currentTime() })
+          .catch(() => "unavailable" as const);
+        if (capacity !== "available") {
+          const delay =
+            capacity === "budget" ? AUTHORING_AI_BUDGET_RETRY_MS : AUTHORING_AI_PAUSE_RETRY_MS;
+          return defer(new Date(currentTime().getTime() + delay));
+        }
+      }
     }
 
     let source: ExtractedSource;
@@ -155,8 +174,8 @@ export class AuthoringWorker {
         return checkGenerationPolicy();
       },
       defer,
-      route: () => (standby ? "fallback" : primaryRoute),
-      send: () => assistant.generate(source),
+      route,
+      send: (...observer) => assistant.generate(source, ...observer),
       validate: (raw) =>
         validateAuthoringOutput({
           raw,

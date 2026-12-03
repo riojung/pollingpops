@@ -8,17 +8,23 @@ import {
   type PresentationQuestionSuggestionSource,
   type PresentationQuestionSuggestionsProposal,
 } from "@openround/contracts";
-import { requestAuthoringAiOutput } from "./authoring-ai-transport.js";
+import {
+  requestAuthoringAiOutput,
+  type AuthoringAiUsageContext,
+} from "./authoring-ai-transport.js";
 export { presentationAssistanceProviderAvailable as presentationQuestionSuggestionsProviderAvailable } from "./presentation-assistance-provider.js";
 
 export interface PresentationQuestionSuggestionsProvider {
   readonly providerName: string;
   readonly modelName: string;
-  generate(input: {
-    title: string;
-    sections: { locator: string; text: string }[];
-    outputLanguage: "en";
-  }): Promise<unknown>;
+  generate(
+    input: {
+      title: string;
+      sections: { locator: string; text: string }[];
+      outputLanguage: "en";
+    },
+    usage?: AuthoringAiUsageContext,
+  ): Promise<unknown>;
 }
 
 const GeneratedSuggestion = z
@@ -86,7 +92,10 @@ export class OpenAiCompatiblePresentationQuestionSuggestionsProvider implements 
     public readonly modelName: string,
     public readonly providerName: string,
   ) {}
-  async generate(input: Parameters<PresentationQuestionSuggestionsProvider["generate"]>[0]) {
+  async generate(
+    input: Parameters<PresentationQuestionSuggestionsProvider["generate"]>[0],
+    usage?: AuthoringAiUsageContext,
+  ) {
     if (
       input.outputLanguage !== "en" ||
       !input.title.trim() ||
@@ -101,6 +110,7 @@ export class OpenAiCompatiblePresentationQuestionSuggestionsProvider implements 
       apiKey: this.apiKey,
       modelName: this.modelName,
       providerName: this.providerName,
+      ...usage,
       messages: [
         {
           role: "system",

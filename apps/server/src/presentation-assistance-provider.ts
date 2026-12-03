@@ -7,12 +7,18 @@ import {
   presentationAssistanceSourceDigest,
   type PresentationAssistanceProposal,
 } from "@openround/contracts";
-import { requestAuthoringAiOutput } from "./authoring-ai-transport.js";
+import {
+  requestAuthoringAiOutput,
+  type AuthoringAiUsageContext,
+} from "./authoring-ai-transport.js";
 
 export interface PresentationAssistanceProvider {
   readonly providerName: string;
   readonly modelName: string;
-  generate(input: { sourceName: string; outline: string; slideCount: number }): Promise<unknown>;
+  generate(
+    input: { sourceName: string; outline: string; slideCount: number },
+    usage?: AuthoringAiUsageContext,
+  ): Promise<unknown>;
 }
 
 /** Keep the exact approved identity within both proposal and persisted disclosure contracts. */
@@ -127,7 +133,10 @@ export class OpenAiCompatiblePresentationAssistanceProvider implements Presentat
     public readonly providerName: string,
   ) {}
 
-  async generate(input: { sourceName: string; outline: string; slideCount: number }) {
+  async generate(
+    input: Parameters<PresentationAssistanceProvider["generate"]>[0],
+    usage?: AuthoringAiUsageContext,
+  ) {
     // Validate bounds even when called outside the ordinary request admission path.
     if (
       input.outline.length < 50 ||
@@ -143,6 +152,7 @@ export class OpenAiCompatiblePresentationAssistanceProvider implements Presentat
       apiKey: this.apiKey,
       modelName: this.modelName,
       providerName: this.providerName,
+      ...usage,
       messages: [
         {
           role: "system",

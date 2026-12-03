@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   PRESENTATION_ASSISTANCE_REVIEW_WARNING,
   presentationAssistanceProposalHash,
   presentationAssistanceSourceDigest,
@@ -200,6 +201,11 @@ describe("Outline assistance retained requests", () => {
     await reloaded.refresh();
     expect(reloaded.state().job?.id).toBe(retainedId);
     expect(f.calls.filter(({ init }) => init.method === "POST")).toHaveLength(1);
+    expect(
+      f.calls
+        .filter(({ path }) => path.includes("/jobs"))
+        .map(({ init }) => new Headers(init.headers).get("Accept")),
+    ).toEqual([PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT]);
     expect(f.inserted).not.toHaveBeenCalled();
   });
 

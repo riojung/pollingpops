@@ -6,6 +6,11 @@ import {
   type PresentationTextLanguage,
 } from "./presentation-languages";
 import { PresentationAssistanceErrorCodeSchema } from "./presentation-assistance";
+import {
+  AuthoringModelVersionSchema,
+  PresentationTextAuthoringJobRequestV1Schema,
+  presentationProposalV1Content,
+} from "./authoring-ai";
 
 export const PRESENTATION_TEXT_ASSISTANCE_MAX_ACTIVE_JOBS = 2;
 export const PRESENTATION_TEXT_ASSISTANCE_MAX_ATTEMPTS = 3;
@@ -117,6 +122,8 @@ export const PresentationTextAssistanceProposalSchema = z
     originalText: text,
     text,
     ...languageFields,
+    // Keep the version after the legacy fields for the canonical PostgreSQL hash.
+    modelVersion: AuthoringModelVersionSchema.optional(),
   })
   .strict()
   .superRefine((proposal, context) => {
@@ -200,11 +207,30 @@ export const PresentationTextAssistanceJobSchema = z
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
+    requestContract: PresentationTextAuthoringJobRequestV1Schema.optional(),
     ...languageFields,
   })
   .strict()
   .superRefine((job, context) => {
     refineTranslation(job, context);
+    const request = job.requestContract;
+    if (
+      request &&
+      (request.requestId !== job.requestId ||
+        request.presentationId !== job.presentationId ||
+        request.blockId !== job.blockId ||
+        request.nodeId !== job.nodeId ||
+        request.sourceRevision !== job.sourceRevision ||
+        request.sourceDigest !== job.sourceDigest ||
+        request.textOperation !== job.operation ||
+        request.inputLocale !== (job.sourceLanguage ?? null) ||
+        request.outputLocale !== (job.targetLanguage ?? null))
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["requestContract"],
+        message: "The request contract must match the admitted job",
+      });
     if (job.id !== job.requestId)
       context.addIssue({
         code: "custom",
@@ -231,7 +257,7 @@ export const PresentationTextAssistanceJobSchema = z
         parsedProposal.data.sourceDigest !== job.sourceDigest ||
         parsedProposal.data.targetLanguage !== job.targetLanguage ||
         parsedProposal.data.sourceLanguage !== job.sourceLanguage ||
-        hash(JSON.stringify(parsedProposal.data)) !== job.proposalHash)
+        presentationTextAssistanceProposalHash(parsedProposal.data) !== job.proposalHash)
     )
       context.addIssue({
         code: "custom",
@@ -279,4 +305,8 @@ export type ApplyPresentationTextAssistance = z.infer<typeof ApplyPresentationTe
 export const presentationTextAssistanceRequestHash = (value: unknown) =>
   hash(JSON.stringify(CreatePresentationTextAssistanceJobSchema.parse(value)));
 export const presentationTextAssistanceProposalHash = (value: unknown) =>
-  hash(JSON.stringify(PresentationTextAssistanceProposalSchema.parse(value)));
+  hash(
+    JSON.stringify(
+      presentationProposalV1Content(PresentationTextAssistanceProposalSchema.parse(value)),
+    ),
+  );

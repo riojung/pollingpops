@@ -1,4 +1,5 @@
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   CreatePresentationAssistanceJobSchema,
   InsertPresentationAssistanceProposalsSchema,
   PresentationAssistanceJobSchema,
@@ -233,6 +234,7 @@ export function createPresentationAssistance({
     publish({ ...state, busy: "refresh", error: "" });
     try {
       const result = await request<{ job: unknown }>(jobPath(recovery.jobId), {
+        headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
         signal,
         cache: "no-store",
       });
@@ -329,6 +331,7 @@ export function createPresentationAssistance({
         let result: { job: unknown };
         try {
           result = await request<{ job: unknown }>(jobPath(candidate.requestId), {
+            headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
             signal,
             cache: "no-store",
           });
@@ -338,6 +341,7 @@ export function createPresentationAssistance({
           attemptedPost = true;
           result = await request<{ job: unknown }>(`${base}/jobs`, {
             method: "POST",
+            headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
             body: createBody,
             signal,
           });

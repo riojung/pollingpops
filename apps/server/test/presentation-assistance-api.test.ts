@@ -5,12 +5,17 @@ import { MemoryRepository } from "@openround/db";
 import {
   PresentationAssistanceJobSchema,
   PresentationDraftSchema,
+  type AuthoringApplyReceiptV1,
   type PresentationAssistanceJob,
 } from "@openround/contracts";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
+import {
+  expectPresentationAiJobResponses,
+  testPresentationAiModelVersion,
+} from "./support/presentation-ai-job-responses.js";
 import type { PresentationAssistanceProvider } from "../src/presentation-assistance-provider.js";
 
 const workspaceId = "10000000-0000-4000-8000-000000000006";
@@ -63,7 +68,12 @@ async function fixture(
       repository,
       cache: new MemorySessionCache(),
       presentationAssistanceProvider: generate
-        ? { providerName: "approved-test", modelName, generate }
+        ? {
+            providerName: "approved-test",
+            modelName,
+            modelVersion: testPresentationAiModelVersion,
+            generate,
+          }
         : null,
     },
   );
@@ -113,6 +123,35 @@ async function fixture(
 }
 
 describe("Presentation outline assistance API", () => {
+  it("preserves v1 job responses and exposes versioned metadata by opt-in", async () => {
+    const f = await fixture();
+    const job = await expectPresentationAiJobResponses({
+      app: f.app,
+      path: "/v1/presentation-assistance/jobs",
+      cookie: f.cookie,
+      payload: f.request,
+      operation: "presentation_outline",
+      runWorker: () => f.presentationAssistanceWorker.runOnce(),
+      parseJob: PresentationAssistanceJobSchema.parse,
+    });
+    const applied = await f.app.inject({
+      method: "POST",
+      url: `/v1/presentations/${f.presentation.id}/blocks/assistance-proposals`,
+      headers: { cookie: f.cookie },
+      payload: {
+        schemaVersion: 1,
+        jobId: job.id,
+        proposalHash: job.proposalHash,
+        selectedSlideIds: [job.proposal!.slides[0]!.id],
+        reviewed: true,
+        expectedRevision: f.presentation.draftRevision,
+        mutationId: randomUUID(),
+        afterBlockId: f.presentation.draft.blocks[0]!.id,
+      },
+    });
+    expect(applied.statusCode, applied.body).toBe(200);
+  });
+
   it("refuses unsupported provider identities before spending an allowance", async () => {
     const generate = vi.fn(),
       f = await fixture(generate, "m".repeat(121));
@@ -209,11 +248,20 @@ describe("Presentation outline assistance API", () => {
         draft: unknown;
       };
       insertedBlockIds: string[];
+      receipt: AuthoringApplyReceiptV1;
     }>();
     expect(result.presentation).toMatchObject({
       id: f.presentation.id,
       status: "draft",
       currentVersionId: null,
+      draftRevision: 1,
+    });
+    expect(result.receipt).toEqual({
+      schemaVersion: 1,
+      mutationId: input.mutationId,
+      jobId: job.id,
+      destination: "presentation",
+      artifactId: f.presentation.id,
       draftRevision: 1,
     });
     const draft = PresentationDraftSchema.parse(result.presentation.draft);
@@ -266,15 +314,15 @@ describe("Presentation outline assistance API", () => {
       draftHash: "later-edit-after-assistance",
       editorId: original!.lastEditedBy!,
     });
-    await f.presentationAssistance.jobs.purgeExpired(new Date(Date.now() + 25 * 60 * 60_000));
+    const stale = await insert({ ...input, mutationId: randomUUID(), afterBlockId: null });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("STALE_DRAFT");
+    expect(
+      await f.presentationAssistance.jobs.purgeExpired(new Date(Date.now() + 25 * 60 * 60_000)),
+    ).toContain(job.id);
     const recovered = await insert();
     expect(recovered.statusCode).toBe(200);
-    expect(recovered.json<{ insertedBlockIds: string[] }>().insertedBlockIds).toEqual(
-      result.insertedBlockIds,
-    );
-    expect(
-      recovered.json<{ presentation: { draftRevision: number } }>().presentation.draftRevision,
-    ).toBe(1);
+    expect(recovered.json()).toEqual(result);
     expect(
       (await f.presentations.getPresentation(workspaceId, f.presentation.id))?.draftRevision,
     ).toBe(2);

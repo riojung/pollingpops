@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   presentationQuestionSuggestionsSourceFingerprint,
@@ -20,9 +20,12 @@ import {
   questionFence,
 } from "./support/presentation-question-suggestions-conformance.js";
 import {
+  assistanceIdentity,
   assistanceProposal,
   assistanceFence,
 } from "./support/presentation-assistance-conformance.js";
+import { textFence, textProposal } from "./support/presentation-text-assistance-conformance.js";
+import { summaryMember } from "./support/session-summary-conformance.js";
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL,
   runtimeUrl = process.env.TEST_DATABASE_URL;
 describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions PostgreSQL", () => {
@@ -74,6 +77,158 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
       }
     }
   });
+  it.each(["assistance", "text_assistance", "question_suggestions"] as const)(
+    "persists an immutable version marker for %s requests under the runtime role",
+    async (queue) => {
+      const f = await questionSuggestionsFixture(repository);
+      const { job } =
+        queue === "assistance"
+          ? await f.outlineJobs.create(f.outlineCreate())
+          : queue === "text_assistance"
+            ? await f.textJobs.create(f.textCreate())
+            : await f.jobs.create(f.create());
+      const table = `presentation_${queue}_jobs`;
+      const client = await repository.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.workspace_id', $1, true)", [
+          f.actor.workspaceId,
+        ]);
+        expect(
+          (
+            await client.query(`SELECT request_contract_version FROM ${table} WHERE id=$1`, [
+              job.id,
+            ])
+          ).rows,
+        ).toEqual([{ request_contract_version: 1 }]);
+        await expect(
+          client.query(`UPDATE ${table} SET request_contract_version=NULL WHERE id=$1`, [job.id]),
+        ).rejects.toMatchObject({ code: "23514" });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+        await repository.deleteAccount(f.actor.userId);
+      }
+    },
+  );
+  it.each(["assistance", "text_assistance", "question_suggestions"] as const)(
+    "persists rollback-compatible %s proposals and clears model versions on expiry and erasure",
+    async (queue) => {
+      const f = await questionSuggestionsFixture(repository);
+      const jobs =
+        queue === "assistance" ? f.outlineJobs : queue === "text_assistance" ? f.textJobs : f.jobs;
+      const table = `presentation_${queue}_jobs`;
+      const modelVersion = "test-2026-12-03";
+      async function complete({
+        actorId = f.actor.userId,
+        expiresAt,
+      }: {
+        actorId?: string;
+        expiresAt?: Date;
+      }) {
+        const leaseUntil = new Date(f.now.getTime() + 10_000);
+        if (queue === "assistance") {
+          const { job } = await f.outlineJobs.create({ ...f.outlineCreate(), actorId, expiresAt });
+          const claim = (await f.outlineJobs.claim(f.now, leaseUntil))!;
+          expect(claim.id).toBe(job.id);
+          const proposal = assistanceProposal(job);
+          await expect(
+            f.outlineJobs.complete({
+              ...assistanceFence(claim, f.now),
+              proposal: { ...proposal, modelVersion },
+            }),
+          ).resolves.toBe(true);
+          return { job, proposal };
+        }
+        if (queue === "text_assistance") {
+          const { job } = await f.textJobs.create({ ...f.textCreate(), actorId, expiresAt });
+          const claim = (await f.textJobs.claim(f.now, leaseUntil))!;
+          expect(claim.id).toBe(job.id);
+          const proposal = textProposal(claim);
+          await expect(
+            f.textJobs.complete({
+              ...textFence(claim, f.now),
+              proposal: { ...proposal, modelVersion },
+            }),
+          ).resolves.toBe(true);
+          return { job, proposal };
+        }
+        const { job } = await f.jobs.create({ ...f.create(), actorId, expiresAt });
+        const claim = (await f.jobs.claim(f.now, leaseUntil))!;
+        expect(claim.id).toBe(job.id);
+        const proposal = questionProposal(claim);
+        await expect(
+          f.jobs.complete({
+            ...questionFence(claim, f.now),
+            proposal: { ...proposal, modelVersion },
+          }),
+        ).resolves.toBe(true);
+        return { job, proposal };
+      }
+
+      const expiresAt = new Date(f.now.getTime() + 60_000);
+      const { job, proposal } = await complete({ expiresAt });
+      // The fixtures produce the canonical v1 field order.
+      const proposalHash = createHash("sha256").update(JSON.stringify(proposal)).digest("hex");
+      const client = await repository.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.workspace_id',$1,true)", [f.actor.workspaceId]);
+        const { rows } = await client.query(
+          `SELECT proposal,proposal_hash,proposal_model_version FROM ${table} WHERE id=$1`,
+          [job.id],
+        );
+        expect(rows).toEqual([
+          { proposal, proposal_hash: proposalHash, proposal_model_version: modelVersion },
+        ]);
+        await expect(
+          client.query(`UPDATE ${table} SET proposal_model_version='substituted' WHERE id=$1`, [
+            job.id,
+          ]),
+        ).rejects.toMatchObject({ code: "23514" });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      await expect(jobs.get({ ...f.context, jobId: job.id })).resolves.toMatchObject({
+        status: "ready",
+        proposal: { ...proposal, modelVersion },
+        proposalHash,
+      });
+      const exportKeys = {
+        assistance: "presentationAssistanceJobs",
+        text_assistance: "presentationTextAssistanceJobs",
+        question_suggestions: "presentationQuestionSuggestionsJobs",
+      } as const;
+      const exported = await repository.exportAccount(f.actor.userId);
+      expect(exported[exportKeys[queue]]).toMatchObject([
+        { id: job.id, proposal: { ...proposal, modelVersion }, proposal_hash: proposalHash },
+      ]);
+
+      const editor = await assistanceIdentity(repository);
+      await summaryMember(repository, f.actor, editor, "editor");
+      const { job: erasedJob } = await complete({ actorId: editor.userId });
+      await expect(jobs.purgeExpired(expiresAt)).resolves.toContain(job.id);
+      await repository.deleteAccount(editor.userId);
+      const { rows } = await administrator.pool.query(
+        `SELECT id,status,proposal,proposal_hash,proposal_model_version FROM ${table} WHERE id=ANY($1::uuid[])`,
+        [[job.id, erasedJob.id]],
+      );
+      expect(rows).toHaveLength(2);
+      for (const [id, status] of [
+        [job.id, "expired"],
+        [erasedJob.id, "failed"],
+      ]) {
+        expect(rows).toContainEqual({
+          id,
+          status,
+          proposal: null,
+          proposal_hash: null,
+          proposal_model_version: null,
+        });
+      }
+    },
+  );
   it.each(["assistance", "text_assistance", "question_suggestions"] as const)(
     "refunds a deferred %s attempt under its live lease and retains the retry receipt",
     async (queue) => {

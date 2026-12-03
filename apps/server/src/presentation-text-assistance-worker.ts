@@ -157,6 +157,7 @@ export class PresentationTextAssistanceWorker {
           operation: job.operation,
           provider: provider.providerName,
           model: provider.modelName,
+          modelVersion: provider.modelVersion,
           generatedAt: currentTime(),
           ...(job.operation === "translate"
             ? { targetLanguage: job.targetLanguage, sourceLanguage: job.sourceLanguage }

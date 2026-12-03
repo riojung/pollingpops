@@ -11,8 +11,10 @@ import {
   presentationAssistanceRequestHash,
   presentationAssistanceSourceDigest,
   presentationAssistanceProposalHash,
+  presentationProposalV1Content,
   type PresentationAssistanceJob,
   type PresentationAssistanceErrorCode,
+  type PresentationOutlineAuthoringJobRequestV1,
 } from "@openround/contracts";
 import {
   MemoryRepository,
@@ -64,6 +66,20 @@ const stamp = (value: unknown) =>
 const active = (row: Row, now: Date) =>
   ["pending", "processing"].includes(row.job.status) &&
   Date.parse(row.job.expiresAt) > now.getTime();
+function requestContract(
+  identity: Pick<PresentationAssistanceJob, "requestId" | "presentationId" | "sourceDigest">,
+): PresentationOutlineAuthoringJobRequestV1 {
+  return {
+    ...identity,
+    schemaVersion: 1,
+    operation: "presentation_outline",
+    destination: "presentation",
+    promptVersion: 1,
+    outputSchemaVersion: 1,
+    inputLocale: null,
+    outputLocale: null,
+  };
+}
 function checked(input: PresentationAssistanceCreateInput): Row {
   const request = CreatePresentationAssistanceJobSchema.parse(input.request),
     now = input.now ?? new Date();
@@ -84,6 +100,11 @@ function checked(input: PresentationAssistanceCreateInput): Row {
   );
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= now)
     throw new PresentationAssistanceError("CONFLICT");
+  const identity = {
+    requestId: request.requestId,
+    presentationId: request.presentationId,
+    sourceDigest: presentationAssistanceSourceDigest(request.outline),
+  };
   return {
     workspaceId: input.workspaceId,
     createdBy: input.actorId,
@@ -93,17 +114,16 @@ function checked(input: PresentationAssistanceCreateInput): Row {
     leaseToken: null,
     leaseUntil: null,
     job: PresentationAssistanceJobSchema.parse({
+      ...identity,
       schemaVersion: 1,
       id: request.requestId,
-      requestId: request.requestId,
-      presentationId: request.presentationId,
       sourceName: request.sourceName,
       slideCount: request.slideCount,
       status: "pending",
       attempts: 0,
       proposal: null,
       proposalHash: null,
-      sourceDigest: presentationAssistanceSourceDigest(request.outline),
+      requestContract: requestContract(identity),
       error: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -472,6 +492,11 @@ export class MemoryPresentationAssistanceRepository
   }
 }
 function mapped(row: QueryResultRow): Row {
+  const identity = {
+    requestId: row.id,
+    presentationId: row.presentation_id,
+    sourceDigest: row.source_digest,
+  };
   return {
     workspaceId: row.workspace_id,
     createdBy: row.created_by,
@@ -481,17 +506,19 @@ function mapped(row: QueryResultRow): Row {
     leaseToken: row.lease_token,
     leaseUntil: row.lease_until ? new Date(row.lease_until) : null,
     job: PresentationAssistanceJobSchema.parse({
+      ...identity,
       schemaVersion: 1,
       id: row.id,
-      requestId: row.id,
-      presentationId: row.presentation_id,
       sourceName: row.source_name,
       slideCount: row.slide_count,
       status: row.status,
       attempts: row.attempts,
-      proposal: row.proposal,
+      proposal:
+        row.proposal_model_version === null
+          ? row.proposal
+          : { ...row.proposal, modelVersion: row.proposal_model_version },
       proposalHash: row.proposal_hash,
-      sourceDigest: row.source_digest,
+      ...(row.request_contract_version === 1 ? { requestContract: requestContract(identity) } : {}),
       error: row.error_code
         ? {
             code: row.error_code,
@@ -571,8 +598,9 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
     return permitted;
   }
   private async save(client: PoolClient, row: Row) {
+    const { proposal } = row.job;
     await client.query(
-      `UPDATE presentation_assistance_jobs SET created_by=$2,source_name=$3,outline=$4,status=$5,attempts=$6,available_at=$7,lease_token=$8,lease_until=$9,proposal=$10,proposal_hash=$11,error_code=$12,updated_at=$13 WHERE id=$1`,
+      `UPDATE presentation_assistance_jobs SET created_by=$2,source_name=$3,outline=$4,status=$5,attempts=$6,available_at=$7,lease_token=$8,lease_until=$9,proposal=$10,proposal_hash=$11,error_code=$12,updated_at=$13,proposal_model_version=$14 WHERE id=$1`,
       [
         row.job.id,
         row.createdBy,
@@ -583,10 +611,11 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
         row.availableAt,
         row.leaseToken,
         row.leaseUntil,
-        row.job.proposal ? JSON.stringify(row.job.proposal) : null,
+        proposal ? JSON.stringify(presentationProposalV1Content(proposal)) : null,
         row.job.proposalHash,
         row.job.error?.code ?? null,
         row.job.updatedAt,
+        proposal?.modelVersion ?? null,
       ],
     );
   }
@@ -642,7 +671,7 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
       if (count >= PRESENTATION_ASSISTANCE_MAX_ACTIVE_JOBS)
         throw new PresentationAssistanceError("ACTIVE_LIMIT_REACHED");
       const result = await client.query(
-        `INSERT INTO presentation_assistance_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,source_name,slide_count,outline,status,attempts,available_at,created_at,updated_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$10,$10,$11) RETURNING *`,
+        `INSERT INTO presentation_assistance_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,source_name,slide_count,outline,status,attempts,available_at,created_at,updated_at,expires_at,request_contract_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$10,$10,$11,1) RETURNING *`,
         [
           row.job.id,
           row.workspaceId,

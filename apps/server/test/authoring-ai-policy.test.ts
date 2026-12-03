@@ -15,6 +15,7 @@ import {
   createAuthoringAiPolicy,
   configuredAuthoringAiProviderArgs,
 } from "../src/authoring-ai-policy.js";
+import { configureAuthoringAiProviders } from "../src/authoring-ai-providers.js";
 import { ConfigSchema } from "../src/config.js";
 
 const workspaceId = "10000000-0000-4000-8000-000000000001";
@@ -57,6 +58,20 @@ const providers = {
 };
 
 describe("deployment-managed authoring AI", () => {
+  it("passes the configured model version to each Presentation adapter", () => {
+    const config = ConfigSchema.parse({
+      ...configInput,
+      AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true",
+    });
+    const { outline, text, questions } = configureAuthoringAiProviders(
+      new MemoryRepository(),
+      config,
+    );
+    for (const route of [outline, text, questions]) {
+      expect(route.primary?.modelVersion).toBe(profile.modelVersion);
+    }
+  });
+
   it("binds approval to the configured route and exposes only per-operation decisions", async () => {
     const config = ConfigSchema.parse(configInput);
     const policy = createAuthoringAiPolicy(new MemoryRepository(), config, providers);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PresentationTextLanguageSchema } from "./presentation-languages";
 
 export const authoringAiOperations = [
   "round_source",
@@ -12,9 +13,22 @@ export type AuthoringAiOperation = z.infer<typeof AuthoringAiOperationSchema>;
 
 export const AuthoringRequestIdSchema = z.uuid().transform((value) => value.toLowerCase());
 export const AuthoringContentHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+export const AuthoringModelVersionSchema = z.string().trim().min(1).max(120);
+export const PRESENTATION_AI_JOB_CONTRACT_MEDIA_TYPE =
+  "application/vnd.pollingpops.presentation-ai-job+json";
+export const PRESENTATION_AI_JOB_ACCEPT = `${PRESENTATION_AI_JOB_CONTRACT_MEDIA_TYPE}, application/json`;
+
+/** Keep v1 proposal bytes and apply hashes stable across response formats and rollbacks. */
+export function presentationProposalV1Content<T extends { modelVersion?: string }>(
+  proposal: T,
+): Omit<T, "modelVersion"> {
+  const content = { ...proposal };
+  delete content.modelVersion;
+  return content;
+}
 
 /** Immutable, server-authored description for the shared source proposal queue. */
-export const AuthoringJobRequestV1Schema = z.strictObject({
+export const SourceAuthoringJobRequestV1Schema = z.strictObject({
   schemaVersion: z.literal(1),
   requestId: AuthoringRequestIdSchema,
   operation: z.literal("round_source"),
@@ -25,16 +39,100 @@ export const AuthoringJobRequestV1Schema = z.strictObject({
   promptVersion: z.literal(1),
   outputSchemaVersion: z.literal(1),
 });
+export type SourceAuthoringJobRequestV1 = z.infer<typeof SourceAuthoringJobRequestV1Schema>;
+
+const presentationRequestFields = {
+  schemaVersion: z.literal(1),
+  requestId: AuthoringRequestIdSchema,
+  destination: z.literal("presentation"),
+  presentationId: AuthoringRequestIdSchema,
+  sourceDigest: AuthoringContentHashSchema,
+  promptVersion: z.literal(1),
+  outputSchemaVersion: z.literal(1),
+};
+const presentationBlockRequestFields = {
+  blockId: AuthoringRequestIdSchema,
+  sourceRevision: z.number().int().nonnegative(),
+};
+export const PresentationOutlineAuthoringJobRequestV1Schema = z.strictObject({
+  ...presentationRequestFields,
+  operation: z.literal("presentation_outline"),
+  inputLocale: z.null(),
+  outputLocale: z.null(),
+});
+export type PresentationOutlineAuthoringJobRequestV1 = z.infer<
+  typeof PresentationOutlineAuthoringJobRequestV1Schema
+>;
+
+export const PresentationTextAuthoringJobRequestV1Schema = z
+  .strictObject({
+    ...presentationRequestFields,
+    ...presentationBlockRequestFields,
+    operation: z.literal("presentation_text"),
+    nodeId: z.string().min(1).max(200),
+    textOperation: z.enum(["rewrite", "shorten", "translate"]),
+    inputLocale: PresentationTextLanguageSchema.nullable(),
+    outputLocale: PresentationTextLanguageSchema.nullable(),
+  })
+  .superRefine((request, context) => {
+    if (request.textOperation === "translate") {
+      if (request.outputLocale === null || request.inputLocale === request.outputLocale)
+        context.addIssue({
+          code: "custom",
+          path: ["outputLocale"],
+          message: "Choose a supported output locale different from the input locale",
+        });
+    } else if (request.inputLocale !== null || request.outputLocale !== null) {
+      context.addIssue({
+        code: "custom",
+        path: [request.inputLocale === null ? "outputLocale" : "inputLocale"],
+        message: "Locales are supported only for translation",
+      });
+    }
+  });
+export type PresentationTextAuthoringJobRequestV1 = z.infer<
+  typeof PresentationTextAuthoringJobRequestV1Schema
+>;
+
+export const PresentationQuestionsAuthoringJobRequestV1Schema = z.strictObject({
+  ...presentationRequestFields,
+  ...presentationBlockRequestFields,
+  operation: z.literal("presentation_questions"),
+  inputLocale: z.null(),
+  outputLocale: z.literal("en"),
+});
+export type PresentationQuestionsAuthoringJobRequestV1 = z.infer<
+  typeof PresentationQuestionsAuthoringJobRequestV1Schema
+>;
+
+/** Immutable operation and source bindings shared by the authoring queues. */
+export const AuthoringJobRequestV1Schema = z.discriminatedUnion("operation", [
+  SourceAuthoringJobRequestV1Schema,
+  PresentationOutlineAuthoringJobRequestV1Schema,
+  PresentationTextAuthoringJobRequestV1Schema,
+  PresentationQuestionsAuthoringJobRequestV1Schema,
+]);
 export type AuthoringJobRequestV1 = z.infer<typeof AuthoringJobRequestV1Schema>;
 
-/** The accepted application identifies the created draft without duplicating its content. */
-export const AuthoringApplyReceiptV1Schema = z.strictObject({
+const applyReceiptFields = {
   schemaVersion: z.literal(1),
   mutationId: AuthoringRequestIdSchema,
   jobId: z.uuid(),
-  destination: z.enum(["round", "presentation"]),
-  artifactId: z.uuid(),
-});
+};
+/** The accepted application identifies the draft without duplicating its content. */
+export const AuthoringApplyReceiptV1Schema = z.discriminatedUnion("destination", [
+  z.strictObject({
+    ...applyReceiptFields,
+    destination: z.literal("round"),
+    artifactId: z.uuid(),
+  }),
+  z.strictObject({
+    ...applyReceiptFields,
+    destination: z.literal("presentation"),
+    artifactId: z.uuid(),
+    draftRevision: z.number().int().nonnegative().optional(),
+  }),
+]);
 export type AuthoringApplyReceiptV1 = z.infer<typeof AuthoringApplyReceiptV1Schema>;
 
 export const authoringApplyBindingFields = {

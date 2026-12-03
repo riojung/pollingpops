@@ -13,6 +13,7 @@ import {
 import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
+import { presentationAiJobResponse } from "./presentation-ai-job-response.js";
 import {
   PresentationAssistanceServiceError,
   type PresentationAssistanceService,
@@ -131,7 +132,9 @@ export async function registerPresentationAssistanceRoutes(
           actor.plan,
         );
         const result = await service.create(actor, input, entitlements.authoringJobsPerMonth);
-        return reply.code(result.status === "created" ? 202 : 200).send({ job: result.job });
+        return reply.code(result.status === "created" ? 202 : 200).send({
+          job: presentationAiJobResponse(result.job, request.headers.accept),
+        });
       });
     },
   );
@@ -140,7 +143,9 @@ export async function registerPresentationAssistanceRoutes(
     if (!actor) return;
     const { presentationId } = Query.parse(request.query);
     return safe(reply, request.id, async () => ({
-      jobs: await service.list(actor, presentationId),
+      jobs: (await service.list(actor, presentationId)).map((job) =>
+        presentationAiJobResponse(job, request.headers.accept),
+      ),
     }));
   });
   app.get("/v1/presentation-assistance/jobs/:id", async (request, reply) => {
@@ -149,7 +154,10 @@ export async function registerPresentationAssistanceRoutes(
     const { presentationId } = Query.parse(request.query),
       { id } = Params.parse(request.params);
     return safe(reply, request.id, async () => ({
-      job: await service.get(actor, presentationId, id),
+      job: presentationAiJobResponse(
+        await service.get(actor, presentationId, id),
+        request.headers.accept,
+      ),
     }));
   });
   app.post(

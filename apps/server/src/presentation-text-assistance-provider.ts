@@ -16,6 +16,7 @@ export { presentationAssistanceProviderAvailable as presentationTextAssistancePr
 export interface PresentationTextAssistanceProvider {
   readonly providerName: string;
   readonly modelName: string;
+  readonly modelVersion?: string;
   generate(
     input: {
       text: string;
@@ -40,6 +41,7 @@ export function validatePresentationTextAssistanceOutput(input: {
   sourceLanguage?: PresentationTextLanguage | null;
   provider: string;
   model: string;
+  modelVersion?: string;
   generatedAt: Date;
 }): PresentationTextAssistanceProposal {
   // Bound overrides as well as HTTP providers, before parsing any proposed content.
@@ -59,6 +61,7 @@ export function validatePresentationTextAssistanceOutput(input: {
     outputDigest: presentationTextAssistanceSourceDigest(text),
     provider: input.provider,
     model: input.model,
+    ...(input.modelVersion ? { modelVersion: input.modelVersion } : {}),
     generatedAt: input.generatedAt.toISOString(),
     reviewWarning: PRESENTATION_TEXT_ASSISTANCE_REVIEW_WARNING,
     ...(input.operation === "translate"
@@ -74,6 +77,7 @@ export class OpenAiCompatiblePresentationTextAssistanceProvider implements Prese
     private readonly apiKey: string | undefined,
     public readonly modelName: string,
     public readonly providerName: string,
+    public readonly modelVersion?: string,
   ) {}
 
   async generate(

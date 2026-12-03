@@ -17,6 +17,7 @@ import {
   type PresentationRepository,
   type Repository,
 } from "@openround/db";
+import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
 
 export class PresentationTextAssistanceServiceError extends Error {
   constructor(
@@ -198,12 +199,7 @@ export class PresentationTextAssistanceService {
         "This reviewed edit could not be recovered",
       );
     return {
-      presentation: {
-        ...presentation,
-        hasUnpublishedChanges:
-          presentation.currentVersionId === null ||
-          presentation.publishedDraftRevision !== presentation.draftRevision,
-      },
+      ...presentationAuthoringApplyResult(presentation, input),
       jobId: input.jobId,
       blockId: input.blockId,
       nodeId: input.nodeId,
@@ -234,14 +230,14 @@ export class PresentationTextAssistanceService {
         }),
       )
       .digest("hex");
-    const receipt = await this.presentations.recoverPresentationDraftMutation({
+    const recovered = await this.presentations.recoverPresentationDraftMutation({
       workspaceId: actor.workspaceId,
       presentationId,
       expectedRevision: input.expectedRevision,
       mutationId: input.mutationId,
       draftHash,
     });
-    if (receipt) return this.result(receipt, input);
+    if (recovered) return this.result(recovered, input);
     const job = await this.jobs.get({ ...this.context(actor, presentationId), jobId: input.jobId });
     if (!job || job.status !== "ready" || !job.proposal || !job.proposalHash)
       throw new PresentationTextAssistanceServiceError(

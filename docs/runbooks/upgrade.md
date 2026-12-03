@@ -925,6 +925,19 @@ admission/mutation receipts to make an older binary appear compatible. Free loca
 manual editing remain available without the AI provider. See the
 [discussion-suggestion record](../evidence/presentation-question-suggestions.md).
 
+### Shared Presentation AI job metadata
+
+Apply `131_presentation_authoring_request_contracts.sql` before activating the new API and jobs
+images. Retain migration 131 during an image rollback. The migration stores the optional approved
+model version separately from the proposal JSON. Existing expiry and erasure paths clear both.
+Historical proposal JSON, apply hashes, and mutation identities carry forward.
+
+The existing v1 job endpoints return the legacy job shape by default. Updated editors send
+`Accept: application/vnd.pollingpops.presentation-ai-job+json, application/json` to request the
+new metadata and can still read plain JSON replies from the previous API image. When rehearsing
+the rollout, recover and apply a ready job from an editor opened before the upgrade. Verify the
+same job and apply hash are readable after rolling the images back with the migration retained.
+
 ## Self-paced Presentation reading assignments
 
 Apply migration105 after104 before enabling new reading-assignment writes. Deploy matching HTTP,

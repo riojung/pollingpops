@@ -12,6 +12,10 @@ import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
+import {
+  expectPresentationAiJobResponses,
+  testPresentationAiModelVersion,
+} from "./support/presentation-ai-job-responses.js";
 import { nativeSceneBlock } from "./support/presentation-native-scene.js";
 import type { PresentationTextAssistanceProvider } from "../src/presentation-text-assistance-provider.js";
 
@@ -61,7 +65,12 @@ async function fixture(
         },
       },
       presentationTextAssistanceProvider: generate
-        ? { providerName: "approved-test", modelName, generate }
+        ? {
+            providerName: "approved-test",
+            modelName,
+            modelVersion: testPresentationAiModelVersion,
+            generate,
+          }
         : null,
     },
   );
@@ -190,6 +199,21 @@ async function ready(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("Reviewed native text assistance API", () => {
+  it("preserves v1 job responses and exposes versioned metadata by opt-in", async () => {
+    const f = await fixture();
+    const job = await expectPresentationAiJobResponses({
+      app: f.app,
+      path: "/v1/presentation-text-assistance/jobs",
+      cookie: f.cookie,
+      payload: f.request,
+      operation: "presentation_text",
+      runWorker: () => f.presentationTextAssistanceWorker.runOnce(),
+      parseJob: PresentationTextAssistanceJobSchema.parse,
+    });
+    const applied = await f.apply(job);
+    expect(applied.statusCode, applied.body).toBe(200);
+  });
+
   it("preserves scene8/document17 and its motion background when translating selected text", async () => {
     const f = await fixture();
     await f.edit((draft) => {
@@ -399,6 +423,14 @@ describe("Reviewed native text assistance API", () => {
     });
     expect(accepted.statusCode, accepted.body).toBe(200);
     const result = accepted.json();
+    expect(result.receipt).toEqual({
+      schemaVersion: 1,
+      mutationId,
+      jobId: job.id,
+      destination: "presentation",
+      artifactId: f.presentation.id,
+      draftRevision: 2,
+    });
     expect(result).toMatchObject({
       jobId: job.id,
       blockId: f.block.id,
@@ -429,7 +461,9 @@ describe("Reviewed native text assistance API", () => {
     await f.edit((draft) => {
       draft.description = "Later author edit";
     });
-    await f.presentationTextAssistance.jobs.purgeExpired(new Date(Date.now() + 25 * 60 * 60_000));
+    expect(
+      await f.presentationTextAssistance.jobs.purgeExpired(new Date(Date.now() + 25 * 60 * 60_000)),
+    ).toContain(job.id);
     const replay = await f.apply(job, { mutationId });
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json()).toEqual(result);

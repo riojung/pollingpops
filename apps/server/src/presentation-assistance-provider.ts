@@ -15,6 +15,7 @@ import {
 export interface PresentationAssistanceProvider {
   readonly providerName: string;
   readonly modelName: string;
+  readonly modelVersion?: string;
   generate(
     input: { sourceName: string; outline: string; slideCount: number },
     usage?: AuthoringAiUsageContext,
@@ -78,6 +79,7 @@ export function validatePresentationAssistanceOutput(input: {
   slideCount: number;
   provider: string;
   model: string;
+  modelVersion?: string;
   generatedAt: Date;
 }): PresentationAssistanceProposal {
   const generated = GeneratedSlidesSchema.parse(input.raw);
@@ -120,6 +122,7 @@ export function validatePresentationAssistanceOutput(input: {
     generatedAt: input.generatedAt.toISOString(),
     provider: input.provider,
     model: input.model,
+    ...(input.modelVersion ? { modelVersion: input.modelVersion } : {}),
     reviewWarning: PRESENTATION_ASSISTANCE_REVIEW_WARNING,
   });
 }
@@ -131,6 +134,7 @@ export class OpenAiCompatiblePresentationAssistanceProvider implements Presentat
     private readonly apiKey: string | undefined,
     public readonly modelName: string,
     public readonly providerName: string,
+    public readonly modelVersion?: string,
   ) {}
 
   async generate(

@@ -2,6 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  presentationAssistanceRequestHash,
+  presentationAssistanceSourceDigest,
+} from "@openround/contracts";
+import {
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
   createPresentationAssistanceRepository,
@@ -111,6 +115,52 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation outline assistance Post
       ).rows[0].used,
     ).toBe(3);
   });
+  it("reads and replays a historical outline job with its original response shape", async () => {
+    const f = await presentationAssistanceFixture(repository);
+    const input = f.create();
+    const { request } = input;
+    const client = await repository.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [input.workspaceId]);
+      const inserted = await client.query(
+        `INSERT INTO presentation_assistance_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,source_name,slide_count,outline,status,attempts,available_at,created_at,updated_at,expires_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$10,$10,$11)
+         RETURNING request_contract_version`,
+        [
+          request.requestId,
+          input.workspaceId,
+          input.presentationId,
+          input.actorId,
+          presentationAssistanceRequestHash(request),
+          presentationAssistanceSourceDigest(request.outline),
+          request.sourceName,
+          request.slideCount,
+          request.outline,
+          f.now,
+          new Date(f.now.getTime() + 60_000),
+        ],
+      );
+      expect(inserted.rows).toEqual([{ request_contract_version: null }]);
+      await client.query("SAVEPOINT immutable_version");
+      await expect(
+        client.query(
+          "UPDATE presentation_assistance_jobs SET request_contract_version=1 WHERE id=$1",
+          [request.requestId],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+      await client.query("ROLLBACK TO SAVEPOINT immutable_version");
+      await client.query("COMMIT");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    const job = await f.jobs.get({ ...f.context, jobId: request.requestId });
+    expect(job).toMatchObject({ status: "pending", requestId: request.requestId });
+    expect(job).not.toHaveProperty("requestContract");
+    expect(await f.jobs.create(input)).toEqual({ status: "duplicate", job });
+    await repository.deleteAccount(f.actor.userId);
+  });
   it("serializes the final allowance across both admission paths and distinguishes cross-stream UUIDs", async () => {
     await expectPresentationAssistanceQuota(repository);
   });
@@ -138,7 +188,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation outline assistance Post
       created = await f.jobs.create(f.create()),
       claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 60_000)))!;
     expect(claim.id).toBe(created.job.id);
-    const proposal = assistanceProposal(claim);
+    const proposal = { ...assistanceProposal(claim), modelVersion: 'qualified-"2026-12"' };
     expect(await f.jobs.complete({ ...assistanceFence(claim, f.now), proposal })).toBe(true);
     const reopened = new PostgresRepository(runtimeDatabaseUrl);
     try {

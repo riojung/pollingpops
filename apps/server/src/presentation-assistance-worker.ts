@@ -131,6 +131,7 @@ export class PresentationAssistanceWorker {
           slideCount: job.slideCount,
           provider: provider.providerName,
           model: provider.modelName,
+          modelVersion: provider.modelVersion,
           generatedAt: currentTime(),
         }),
     });

@@ -4,6 +4,7 @@ import {
   ApplyPresentationAuthoringJobSchema,
   AuthoringApplyReceiptV1Schema,
   AuthoringJobRequestV1Schema,
+  AuthoringJobSchema,
   CreateAuthoringJobSchema,
   authoringAiOperations,
   WorkspaceAuthoringAiPreferenceUpdateSchema,
@@ -13,6 +14,8 @@ import {
 describe("shared authoring request and apply contracts", () => {
   const requestId = "11111111-1111-4111-8111-aaaaaaaaaaaa";
   const sourceDigest = "a".repeat(64);
+  const presentationId = "22222222-2222-4222-8222-bbbbbbbbbbbb";
+  const blockId = "33333333-3333-4333-8333-cccccccccccc";
 
   it("accepts legacy source requests and stamps the canonical keyed descriptor", () => {
     const source = {
@@ -42,6 +45,94 @@ describe("shared authoring request and apply contracts", () => {
     );
   });
 
+  it("validates strict, operation-specific Presentation requests", () => {
+    const common = {
+      schemaVersion: 1,
+      requestId,
+      destination: "presentation",
+      presentationId,
+      sourceDigest,
+      promptVersion: 1,
+      outputSchemaVersion: 1,
+    };
+    const outline = {
+      ...common,
+      operation: "presentation_outline",
+      inputLocale: null,
+      outputLocale: null,
+    };
+    const text = {
+      ...common,
+      operation: "presentation_text",
+      blockId,
+      nodeId: "Body:Exact",
+      sourceRevision: 0,
+      textOperation: "translate",
+      inputLocale: null,
+      outputLocale: "zh-Hant",
+    };
+    const questions = {
+      ...common,
+      operation: "presentation_questions",
+      blockId,
+      sourceRevision: 2,
+      inputLocale: null,
+      outputLocale: "en",
+    };
+    for (const descriptor of [
+      outline,
+      text,
+      { ...text, inputLocale: "fr" },
+      { ...text, textOperation: "rewrite", outputLocale: null },
+      { ...text, textOperation: "shorten", outputLocale: null },
+      questions,
+    ])
+      expect(AuthoringJobRequestV1Schema.parse(descriptor)).toEqual(descriptor);
+    expect(
+      AuthoringJobRequestV1Schema.parse({
+        ...text,
+        requestId: requestId.toUpperCase(),
+        presentationId: presentationId.toUpperCase(),
+        blockId: blockId.toUpperCase(),
+      }),
+    ).toEqual(text);
+    for (const invalid of [
+      { ...outline, outputLocale: "en" },
+      { ...outline, blockId },
+      { ...text, nodeId: "" },
+      { ...text, sourceRevision: -1 },
+      { ...text, outputLocale: null },
+      { ...text, inputLocale: undefined },
+      { ...text, inputLocale: "zh-Hant" },
+      { ...text, outputLocale: "zh-hant" },
+      { ...text, textOperation: "rewrite" },
+      { ...text, textOperation: "shorten", inputLocale: "fr", outputLocale: null },
+      { ...questions, inputLocale: "en" },
+      { ...questions, outputLocale: "fr" },
+      { ...questions, destination: "source_proposal" },
+      { ...questions, promptVersion: 2 },
+      { ...questions, outputSchemaVersion: 2 },
+      { ...questions, rawSource: "private outline" },
+    ])
+      expect(AuthoringJobRequestV1Schema.safeParse(invalid).success).toBe(false);
+    const sourceJob = {
+      id: requestId,
+      sourceType: "pasted_text",
+      sourceName: "Pasted source",
+      status: "pending",
+      attempts: 0,
+      appliedQuizId: null,
+      output: null,
+      error: null,
+      createdAt: "2026-11-05T00:00:00.000Z",
+      updatedAt: "2026-11-05T00:00:00.000Z",
+    };
+    expect(AuthoringJobSchema.safeParse(sourceJob).success).toBe(true);
+    expect(AuthoringJobSchema.safeParse({ ...sourceJob, requestContract: outline }).success).toBe(
+      false,
+    );
+  });
+
   it("requires a reviewed proposal hash and mutation ID together and keeps the accepted receipt compact", () => {
     for (const schema of [ApplyAuthoringJobSchema, ApplyPresentationAuthoringJobSchema]) {
       expect(schema.safeParse({}).success).toBe(true);
@@ -59,6 +150,19 @@ describe("shared authoring request and apply contracts", () => {
       artifactId: requestId,
     };
     expect(AuthoringApplyReceiptV1Schema.parse(receipt)).toEqual(receipt);
+    const presentation = { ...receipt, destination: "presentation", artifactId: presentationId };
+    expect(AuthoringApplyReceiptV1Schema.parse(presentation)).toEqual(presentation);
+    expect(AuthoringApplyReceiptV1Schema.parse({ ...presentation, draftRevision: 3 })).toEqual({
+      ...presentation,
+      draftRevision: 3,
+    });
+    for (const invalid of [
+      { ...receipt, draftRevision: 1 },
+      { ...presentation, draftRevision: -1 },
+      { ...presentation, draftRevision: 1.5 },
+      { ...presentation, draftRevision: null },
+    ])
+      expect(AuthoringApplyReceiptV1Schema.safeParse(invalid).success).toBe(false);
     expect(
       AuthoringApplyReceiptV1Schema.safeParse({ ...receipt, proposalHash: sourceDigest }).success,
     ).toBe(false);

@@ -5,6 +5,7 @@ import {
   authoringDraftContentHash,
   type AuthoringAiOperation,
   type AuthoringDraft,
+  type PresentationOutlineAuthoringJobRequestV1,
 } from "@openround/contracts";
 import {
   AuthoringJobAdmissionDisabledError,
@@ -327,6 +328,32 @@ for (const backend of ["memory", "postgres"] as const) {
         await expect(admit(1)).resolves.toBeNull();
         expect(await repository.listAuthoringJobs(workspaceId, 10)).toHaveLength(1);
         expect(await repository.countAuthoringJobsSince(workspaceId, now)).toBe(1);
+      });
+
+      it("rejects an in-deck request contract in the source queue", async () => {
+        const owner = await createCreator(repository);
+        const now = new Date();
+        const job = sourceJob(owner, now);
+        const requestContract = {
+          schemaVersion: 1,
+          requestId: randomUUID(),
+          destination: "presentation",
+          presentationId: randomUUID(),
+          operation: "presentation_outline",
+          sourceDigest: job.sourceDigest,
+          inputLocale: null,
+          outputLocale: null,
+          promptVersion: 1,
+          outputSchemaVersion: 1,
+        } satisfies PresentationOutlineAuthoringJobRequestV1;
+
+        await expect(
+          repository.createAuthoringJob({
+            ...job,
+            requestContract: requestContract as unknown as AuthoringJobRecord["requestContract"],
+          }),
+        ).rejects.toMatchObject({ name: "ZodError" });
+        expect(await repository.countAuthoringJobsSince(owner.workspaceId, now)).toBe(0);
       });
 
       it("recovers concurrent keyed admissions and protects quotas after source retention", async () => {

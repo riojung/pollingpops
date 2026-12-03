@@ -99,7 +99,11 @@ describe("reviewed Presentation text assistance contracts", () => {
   });
   it("requires changed, bounded, honest proposals and complete canonical hashes", () => {
     const value = proposal();
-    expect(PresentationTextAssistanceProposalSchema.parse(value)).toEqual(value);
+    const canonical = PresentationTextAssistanceProposalSchema.parse(value);
+    expect(canonical).toEqual(value);
+    expect(
+      presentationTextAssistanceProposalHash({ ...value, modelVersion: " approved-version " }),
+    ).toBe(createHash("sha256").update(JSON.stringify(canonical)).digest("hex"));
     expect(presentationTextAssistanceProposalHash(reverse(value))).toBe(
       presentationTextAssistanceProposalHash(value),
     );
@@ -116,6 +120,8 @@ describe("reviewed Presentation text assistance contracts", () => {
       { citations: [{ excerpt: "invented" }] },
       { provider: "x".repeat(81) },
       { model: "x".repeat(121) },
+      { modelVersion: " " },
+      { modelVersion: "x".repeat(121) },
       {
         role: "title",
         originalText: "x".repeat(161),
@@ -160,6 +166,63 @@ describe("reviewed Presentation text assistance contracts", () => {
       expiresAt: "2026-11-07T00:00:00.000Z",
     };
     expect(PresentationTextAssistanceJobSchema.safeParse(job).success).toBe(true);
+    const requestContract = {
+      schemaVersion: 1,
+      requestId: job.requestId,
+      operation: "presentation_text",
+      destination: "presentation",
+      presentationId: job.presentationId,
+      blockId: job.blockId,
+      nodeId: job.nodeId,
+      sourceRevision: job.sourceRevision,
+      sourceDigest: job.sourceDigest,
+      textOperation: job.operation,
+      inputLocale: null,
+      outputLocale: null,
+      promptVersion: 1,
+      outputSchemaVersion: 1,
+    };
+    expect(
+      PresentationTextAssistanceJobSchema.parse({ ...job, requestContract }).requestContract,
+    ).toEqual(requestContract);
+    for (const patch of [
+      { requestId: randomUUID() },
+      { presentationId: randomUUID() },
+      { blockId: randomUUID() },
+      { nodeId: job.nodeId.toLowerCase() },
+      { sourceRevision: job.sourceRevision + 1 },
+      { sourceDigest: "c".repeat(64) },
+      { textOperation: "rewrite" },
+    ])
+      expect(
+        PresentationTextAssistanceJobSchema.safeParse({
+          ...job,
+          requestContract: { ...requestContract, ...patch },
+        }).success,
+      ).toBe(false);
+    const pendingTranslation = {
+      ...job,
+      status: "pending",
+      operation: "translate",
+      proposal: null,
+      proposalHash: null,
+      sourceLanguage: "fr",
+      targetLanguage: "en",
+      requestContract: {
+        ...requestContract,
+        textOperation: "translate",
+        inputLocale: "fr",
+        outputLocale: "en",
+      },
+    };
+    expect(PresentationTextAssistanceJobSchema.safeParse(pendingTranslation).success).toBe(true);
+    for (const patch of [{ inputLocale: null }, { outputLocale: "es" }])
+      expect(
+        PresentationTextAssistanceJobSchema.safeParse({
+          ...pendingTranslation,
+          requestContract: { ...pendingTranslation.requestContract, ...patch },
+        }).success,
+      ).toBe(false);
     for (const patch of [
       { nodeId: value.nodeId.toLowerCase() },
       { role: "title" },

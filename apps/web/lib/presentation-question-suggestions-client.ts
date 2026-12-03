@@ -1,4 +1,5 @@
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   CreatePresentationQuestionSuggestionsJobSchema,
   InsertPresentationQuestionSuggestionSchema,
   PresentationDraftSchema,
@@ -301,6 +302,7 @@ export function createPresentationQuestionSuggestions({
       let result: { job: unknown };
       try {
         result = await request<{ job: unknown }>(jobPath(saved.jobId), {
+          headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
           signal,
           cache: "no-store",
         });
@@ -325,6 +327,7 @@ export function createPresentationQuestionSuggestions({
         posted = true;
         result = await request<{ job: unknown }>(`${base}/jobs`, {
           method: "POST",
+          headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
           body: saved.createBody,
           signal,
         });

@@ -32,7 +32,7 @@ import { reportHistoryInitialAccuracyPercent } from "./report-history.js";
 import {
   authoringAiOperations,
   authoringDraftContentHash,
-  AuthoringJobRequestV1Schema,
+  SourceAuthoringJobRequestV1Schema,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
   MAX_SESSION_DECISION_EVENTS,
@@ -999,7 +999,7 @@ function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
     sourceBlob: row.source_blob ? Buffer.from(row.source_blob) : null,
     sourceDigest: String(row.source_digest),
     ...(row.request_contract
-      ? { requestContract: AuthoringJobRequestV1Schema.parse(row.request_contract) }
+      ? { requestContract: SourceAuthoringJobRequestV1Schema.parse(row.request_contract) }
       : {}),
     status: row.status,
     attempts: Number(row.attempts),
@@ -7847,7 +7847,7 @@ export class PostgresRepository implements Repository {
 
   private async insertAuthoringJob(client: PoolClient, input: AuthoringJobRecord) {
     const contract = input.requestContract
-      ? AuthoringJobRequestV1Schema.parse(input.requestContract)
+      ? SourceAuthoringJobRequestV1Schema.parse(input.requestContract)
       : null;
     if (contract && contract.sourceDigest !== input.sourceDigest)
       throw new AuthoringJobRequestConflictError();
@@ -9152,21 +9152,30 @@ export class PostgresRepository implements Repository {
         );
         const presentationAssistanceJobs = await client.query(
           `SELECT id,workspace_id,presentation_id,created_by,source_name,source_digest,slide_count,
-                  status,attempts,proposal,proposal_hash,error_code,created_at,updated_at,expires_at
+                  status,attempts,
+                  CASE WHEN proposal_model_version IS NULL THEN proposal
+                       ELSE proposal || jsonb_build_object('modelVersion',proposal_model_version) END AS proposal,
+                  proposal_hash,error_code,created_at,updated_at,expires_at
            FROM presentation_assistance_jobs
            WHERE workspace_id=ANY($1::uuid[]) OR created_by=$2 ORDER BY created_at,id`,
           [workspaceIds, userId],
         );
         const presentationTextAssistanceJobs = await client.query(
           `SELECT id,workspace_id,presentation_id,created_by,block_id,node_id,operation,role,source_revision,source_digest,target_language,source_language,
-                  status,attempts,proposal,proposal_hash,error_code,created_at,updated_at,expires_at
+                  status,attempts,
+                  CASE WHEN proposal_model_version IS NULL THEN proposal
+                       ELSE proposal || jsonb_build_object('modelVersion',proposal_model_version) END AS proposal,
+                  proposal_hash,error_code,created_at,updated_at,expires_at
            FROM presentation_text_assistance_jobs
            WHERE workspace_id=ANY($1::uuid[]) OR created_by=$2 ORDER BY created_at,id`,
           [workspaceIds, userId],
         );
         const presentationQuestionSuggestionsJobs = await client.query(
           `SELECT id,workspace_id,presentation_id,created_by,block_id,source_revision,source_digest,output_language,
-                  status,attempts,source_snapshot,proposal,proposal_hash,error_code,created_at,updated_at,expires_at
+                  status,attempts,source_snapshot,
+                  CASE WHEN proposal_model_version IS NULL THEN proposal
+                       ELSE proposal || jsonb_build_object('modelVersion',proposal_model_version) END AS proposal,
+                  proposal_hash,error_code,created_at,updated_at,expires_at
            FROM presentation_question_suggestions_jobs
            WHERE workspace_id=ANY($1::uuid[]) OR created_by=$2 ORDER BY created_at,id`,
           [workspaceIds, userId],

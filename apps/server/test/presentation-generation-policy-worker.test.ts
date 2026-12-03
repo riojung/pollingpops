@@ -300,9 +300,14 @@ async function queuedWorker(
 }
 
 describe.each(operations)("Presentation %s worker policy", (operation) => {
-  it("uses and records the provider selected immediately before sending", async () => {
+  it("uses and records the provider and model version selected immediately before sending", async () => {
     const generate = vi.fn<WorkerProvider["generate"]>();
-    const standby = { providerName: "standby-provider", modelName: "standby-model", generate };
+    const standby = {
+      providerName: "standby-provider",
+      modelName: "standby-model",
+      modelVersion: "standby-revision",
+      generate,
+    };
     const canGenerate = vi
       .fn<() => Promise<AuthoringAiWorkerDecision<WorkerProvider>>>()
       .mockResolvedValueOnce("allowed")
@@ -317,7 +322,11 @@ describe.each(operations)("Presentation %s worker policy", (operation) => {
     expect(generate).toHaveBeenCalledOnce();
     await expect(f.getJob()).resolves.toMatchObject({
       status: "ready",
-      proposal: { provider: standby.providerName, model: standby.modelName },
+      proposal: {
+        provider: standby.providerName,
+        model: standby.modelName,
+        modelVersion: standby.modelVersion,
+      },
     });
   });
 

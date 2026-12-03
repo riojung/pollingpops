@@ -132,13 +132,35 @@ export async function expectQuestionSuggestionsConformance(repository: Repositor
     input = f.create();
   const created = await f.jobs.create(input);
   expect(created.job.requestId).toBe(created.job.id);
-  expect((await f.jobs.create({ ...input, source: null })).status).toBe("duplicate");
+  const requestContract = {
+    schemaVersion: 1,
+    requestId: input.request.requestId,
+    operation: "presentation_questions",
+    promptVersion: 1,
+    outputSchemaVersion: 1,
+    sourceDigest: input.request.sourceDigest,
+    destination: "presentation",
+    presentationId: f.presentation.id,
+    blockId: f.blockId,
+    sourceRevision: f.presentation.draftRevision,
+    inputLocale: null,
+    outputLocale: "en",
+  };
+  expect(created.job.requestContract).toEqual(requestContract);
+  expect(await f.jobs.create({ ...input, source: null })).toEqual({
+    status: "duplicate",
+    job: created.job,
+  });
   await expect(
     f.jobs.create({ ...input, request: { ...input.request, sourceDigest: "f".repeat(64) } }),
   ).rejects.toMatchObject({ code: "CONFLICT" });
   const claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 60_000)))!,
-    proposal = questionProposal(claim);
+    proposal = { ...questionProposal(claim), modelVersion: 'qualified-"2026-12"' };
   expect(await f.jobs.complete({ ...questionFence(claim, f.now), proposal })).toBe(true);
+  expect(await f.jobs.get({ ...f.context, jobId: claim.id })).toMatchObject({
+    proposal,
+    proposalHash: presentationQuestionSuggestionsProposalHash(proposal),
+  });
   expect(await f.jobs.complete({ ...questionFence(claim, f.now), proposal })).toBe(false);
   const application = questionInsertion(f, { jobId: created.job.id, claim, proposal });
   const changed = await f.presentations.updatePresentationDraft(application);
@@ -151,14 +173,12 @@ export async function expectQuestionSuggestionsConformance(repository: Repositor
   expect(changed?.draft.blocks[1]).not.toHaveProperty("provenance");
   await f.jobs.purgeExpired(new Date(f.now.getTime() + 25 * 60 * 60_000));
   expect(
-    (
-      await f.jobs.get({
-        ...f.context,
-        jobId: claim.id,
-        now: new Date(f.now.getTime() + 25 * 60 * 60_000),
-      })
-    )?.status,
-  ).toBe("expired");
+    await f.jobs.get({
+      ...f.context,
+      jobId: claim.id,
+      now: new Date(f.now.getTime() + 25 * 60 * 60_000),
+    }),
+  ).toMatchObject({ status: "expired", proposal: null, proposalHash: null, requestContract });
   expect(await f.presentations.updatePresentationDraft(application)).toEqual(changed);
   expect(await repository.countAuthoringJobsSince(f.actor.workspaceId, f.since)).toBe(1);
   return f;

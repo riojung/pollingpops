@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AuthoringApplyReceiptV1Schema,
   authoringDraftContentHash,
   type AuthoringJob,
   type AuthoringSourceType,
@@ -156,7 +157,7 @@ function WorkspaceAuthoringAssistant({
   const submitting = useRef(false);
   const sourceRequestId = useRef<string | null>(null);
   const applying = useRef(false);
-  const applyMutationIds = useRef(new Map<string, string>());
+  const pendingApplies = useRef(new Map<string, { mutationId: string; body: string }>());
   const submissionGeneration = useRef(0);
   const availabilityGeneration = useRef(0);
   const historyGeneration = useRef(0);
@@ -351,46 +352,44 @@ function WorkspaceAuthoringAssistant({
           : {}),
         selectedQuestionIds: selection.selectedQuestionIds,
       };
+      const sortedPresentationSelection = {
+        selectedContentSlideIds: presentationSelection.selectedContentSlideIds?.slice().sort(),
+        selectedQuestionIds: [...presentationSelection.selectedQuestionIds].sort(),
+      };
       const path = insertionTarget
         ? `/v1/presentations/${insertionTarget.presentationId}/blocks/source-proposals`
         : artifactType === "presentation"
           ? `/v1/authoring/jobs/${job.id}/apply-presentation`
           : `/v1/authoring/jobs/${job.id}/apply`;
-      let intent: string | undefined;
-      let body: Record<string, unknown>;
-      if (insertionTarget) {
-        body = {
-          authoringJobId: job.id,
-          ...presentationSelection,
-          afterBlockId: insertionTarget.afterBlockId,
-          expectedRevision: insertionTarget.expectedRevision,
-          mutationId: clientUuid(),
-        };
-      } else {
-        const proposalHash = authoringDraftContentHash(job.output);
-        const selectedIds =
-          artifactType === "presentation"
-            ? {
-                ...(presentationSelection.selectedContentSlideIds
-                  ? {
-                      selectedContentSlideIds: [
-                        ...presentationSelection.selectedContentSlideIds,
-                      ].sort(),
-                    }
-                  : {}),
-                selectedQuestionIds: [...selection.selectedQuestionIds].sort(),
-              }
-            : {};
-        intent = JSON.stringify({ path, proposalHash, ...selectedIds });
-        const mutationId = applyMutationIds.current.get(intent) ?? clientUuid();
-        applyMutationIds.current.set(intent, mutationId);
-        body = { proposalHash, ...selectedIds, mutationId };
+      const proposalHash = authoringDraftContentHash(job.output);
+      const body = insertionTarget
+        ? {
+            authoringJobId: job.id,
+            proposalHash,
+            ...presentationSelection,
+            afterBlockId: insertionTarget.afterBlockId,
+            expectedRevision: insertionTarget.expectedRevision,
+          }
+        : { proposalHash, ...(artifactType === "presentation" ? sortedPresentationSelection : {}) };
+      // Reselecting a slide can change its position in the array. Replay the original request.
+      const intent = JSON.stringify({
+        workspaceId,
+        path,
+        ...body,
+        ...(insertionTarget ? sortedPresentationSelection : {}),
+      });
+      let pending = pendingApplies.current.get(intent);
+      if (!pending) {
+        const mutationId = clientUuid();
+        pending = { mutationId, body: JSON.stringify({ ...body, mutationId }) };
+        pendingApplies.current.set(intent, pending);
       }
       const result = await apiFetch<{
         quiz?: { id: string };
         presentation?: { id: string };
         insertedBlockIds?: string[];
-      }>(path, { method: "POST", body: JSON.stringify(body) });
+        receipt?: unknown;
+      }>(path, { method: "POST", body: pending.body });
       if (!mounted.current || !sourcePermission.current) return;
       if (trackCreation) {
         recordCreationEvent("creation_completed", "source", artifactType);
@@ -398,15 +397,39 @@ function WorkspaceAuthoringAssistant({
           recordAuthoringEvent("first_block_created", artifactType);
         }
       }
-      if (insertionTarget && result.insertedBlockIds) {
-        insertionTarget.onInserted(result.insertedBlockIds);
+      if (insertionTarget) {
+        const ids = result?.insertedBlockIds;
+        if (
+          !Array.isArray(ids) ||
+          ids.length === 0 ||
+          ids.some((id) => typeof id !== "string" || !id.trim()) ||
+          new Set(ids).size !== ids.length
+        ) {
+          throw new LocalizedAuthoringError(t("delivery.assistant.error.openDraft"));
+        }
+        if (result.receipt !== undefined) {
+          const receipt = AuthoringApplyReceiptV1Schema.safeParse(result.receipt);
+          if (
+            !receipt.success ||
+            receipt.data.destination !== "presentation" ||
+            receipt.data.artifactId.toLowerCase() !==
+              insertionTarget.presentationId.toLowerCase() ||
+            receipt.data.jobId.toLowerCase() !== job.id.toLowerCase() ||
+            receipt.data.mutationId !== pending.mutationId ||
+            receipt.data.draftRevision !== insertionTarget.expectedRevision + 1
+          ) {
+            throw new LocalizedAuthoringError(t("delivery.assistant.error.openDraft"));
+          }
+        }
+        pendingApplies.current.delete(intent);
+        insertionTarget.onInserted(ids);
       } else {
         const id = artifactType === "presentation" ? result.presentation?.id : result.quiz?.id;
-        if (!id || insertionTarget) {
+        if (!id) {
           throw new LocalizedAuthoringError(t("delivery.assistant.error.openDraft"));
         }
         router.push(`/${artifactType === "presentation" ? "presentation" : "quiz"}/${id}`);
-        if (intent) applyMutationIds.current.delete(intent);
+        pendingApplies.current.delete(intent);
         navigating = true;
       }
     } catch (caught) {

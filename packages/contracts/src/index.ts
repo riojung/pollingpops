@@ -27,6 +27,7 @@ export * from "./presentation-assistance";
 export * from "./presentation-text-assistance";
 import {
   authoringApplyBindingFields,
+  AuthoringContentHashSchema,
   AuthoringRequestIdSchema,
   requireAuthoringApplyBinding,
   SourceAuthoringJobRequestV1Schema,
@@ -5928,6 +5929,7 @@ export type InsertRecoveryPackIntoPresentation = z.infer<
 export const InsertAuthoringProposalsIntoPresentationSchema = z
   .object({
     authoringJobId: z.string().uuid(),
+    proposalHash: AuthoringContentHashSchema.optional(),
     ...AuthoringProposalSelectionFields,
     afterBlockId: z.string().uuid().nullable().default(null),
     expectedRevision: z.number().int().nonnegative(),

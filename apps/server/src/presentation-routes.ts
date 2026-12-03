@@ -3,6 +3,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   ApplyPresentationAuthoringJobSchema,
+  AuthoringDraftSchema,
+  authoringDraftContentHash,
   CopyRoundQuestionsToPresentationSchema,
   CreatePresentationSchema,
   CreateOutlinePresentationSchema,
@@ -29,13 +31,16 @@ import {
   PresentationDraftConflictError,
   PresentationMutationConflictError,
   PresentationCreationError,
+  PresentationSourceProposalError,
   type CreatorContext,
   type PresentationRecord,
   type PresentationRepository,
+  type PresentationSourceProposalDraftResult,
   type PresentationSummaryRecord,
   type Repository,
 } from "@openround/db";
 import type { AuthService } from "./auth.js";
+import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
 import type { ProductEventDispatcher } from "./product-events.js";
 import { professionalFeatureUnavailable } from "./workspace-rollout.js";
 
@@ -872,105 +877,125 @@ export async function registerPresentationRoutes(
   });
 
   app.post("/v1/presentations/:id/blocks/source-proposals", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if ((await requirePresentationWorkspace(creator, reply, request.id)) !== true) return;
     if (requireEditor(creator, reply, request.id) !== true) return;
-    const { id } = IdParamsSchema.parse(request.params);
+    const id = IdParamsSchema.parse(request.params).id.toLowerCase();
     const input = InsertAuthoringProposalsIntoPresentationSchema.parse(request.body);
-    const [presentation, job] = await Promise.all([
-      presentations.getPresentation(creator.workspaceId, id),
-      repository.getAuthoringJob(creator.workspaceId, input.authoringJobId),
-    ]);
-    if (!presentation || !job) {
-      return apiError(
-        reply,
-        404,
-        "NOT_FOUND",
-        "Presentation or source proposal not found",
-        request.id,
-      );
-    }
-    if (presentation.status === "archived") return archivedConflict(reply, request.id);
-    if (job.status !== "ready" || !job.output) {
-      return apiError(
-        reply,
-        409,
-        "CONFLICT",
-        "The source-grounded proposal is not ready to review",
-        request.id,
-      );
-    }
-    const selection = selectedSourceProposals(job.output, input);
-    if ("error" in selection) {
-      return apiError(reply, 422, "VALIDATION_ERROR", selection.error, request.id);
-    }
-    const inserted = sourceProposalBlocks(job.output, selection, input.mutationId, true);
-    if (!job.output.contentSlideProposals?.length && input.selectedContentSlideIds === undefined) {
-      inserted.unshift(legacyIntroductionBlock(job.output, input.mutationId, true));
-    }
-    const existingBlockIds = new Set(presentation.draft.blocks.map((block) => block.id));
-    const retryCandidate = inserted.some((block) => existingBlockIds.has(block.id));
-    const blocks = [...presentation.draft.blocks];
-    if (!retryCandidate) {
-      let insertionIndex = blocks.length;
-      if (input.afterBlockId) {
-        const anchorIndex = blocks.findIndex((block) => block.id === input.afterBlockId);
-        if (anchorIndex === -1) {
-          return apiError(
-            reply,
-            422,
-            "VALIDATION_ERROR",
-            "The selected insertion point is not in this presentation",
-            request.id,
-          );
-        }
-        insertionIndex = anchorIndex + 1;
-      }
-      blocks.splice(insertionIndex, 0, ...inserted);
-    }
-    const nextDraft = PresentationDraftSchema.parse({
-      ...presentation.draft,
-      sourceDisclosure: presentation.draft.sourceDisclosure ?? sourceDisclosure(job.output),
-      blocks,
-    });
-    const draftHash = jsonHash({
-      kind: "source-proposal-import",
-      authoringJobId: job.id,
-      selectedContentSlideIds: input.selectedContentSlideIds,
-      selectedQuestionIds: input.selectedQuestionIds,
-      afterBlockId: input.afterBlockId,
-    });
+    const jobId = input.authoringJobId.toLowerCase();
+    const { mutationId } = input;
+    // Keep the previous writer's mutation binding and raw UUID seed through upgrades and rollback.
+    const identity = {
+      workspaceId: creator.workspaceId,
+      presentationId: id,
+      expectedRevision: input.expectedRevision,
+      mutationId,
+      draftHash: jsonHash({
+        kind: "source-proposal-import",
+        authoringJobId: jobId,
+        selectedContentSlideIds: input.selectedContentSlideIds,
+        selectedQuestionIds: input.selectedQuestionIds,
+        afterBlockId: input.afterBlockId,
+      }),
+      requestedSourceProposalHash: input.proposalHash,
+    };
+    const notFound = () =>
+      apiError(reply, 404, "NOT_FOUND", "Presentation or source proposal not found", request.id);
+    const sendApplied = ({
+      presentation,
+      insertedBlockIds,
+    }: PresentationSourceProposalDraftResult) => {
+      reply.header("etag", `"draft-${presentation.draftRevision}"`);
+      return {
+        ...presentationAuthoringApplyResult(presentation, {
+          jobId,
+          mutationId: mutationId.toLowerCase(),
+        }),
+        insertedBlockIds,
+      };
+    };
+    const recover = () =>
+      presentations.recoverPresentationDraftMutation({
+        ...identity,
+        sourceProposalEditorId: creator.userId,
+      });
     try {
+      const presentation = await presentations.getPresentation(creator.workspaceId, id);
+      if (!presentation) return notFound();
+      const recovered = await recover();
+      if (recovered) return sendApplied(recovered);
+      if (presentation.status === "archived") return archivedConflict(reply, request.id);
+
+      const job = await repository.getAuthoringJob(creator.workspaceId, jobId);
+      if (!job || job.expiresAt.getTime() <= Date.now()) {
+        // A parallel request may have committed just before the source became unavailable.
+        const accepted = await recover();
+        return accepted ? sendApplied(accepted) : notFound();
+      }
+      const output = AuthoringDraftSchema.safeParse(job.output);
+      if (job.status !== "ready" || !output.success)
+        throw new PresentationSourceProposalError("SOURCE_CONFLICT");
+      const proposalHash = authoringDraftContentHash(output.data);
+      if (input.proposalHash && input.proposalHash !== proposalHash)
+        throw new PresentationSourceProposalError("SOURCE_CONFLICT");
+      if (presentation.draftRevision !== input.expectedRevision)
+        throw new PresentationDraftConflictError(
+          input.expectedRevision,
+          presentation.draftRevision,
+          presentation.lastEditedBy,
+        );
+
+      const selection = selectedSourceProposals(output.data, input);
+      if ("error" in selection) {
+        return apiError(reply, 422, "VALIDATION_ERROR", selection.error, request.id);
+      }
+      const inserted = sourceProposalBlocks(output.data, selection, mutationId, true);
+      if (
+        !output.data.contentSlideProposals?.length &&
+        input.selectedContentSlideIds === undefined
+      ) {
+        inserted.unshift(legacyIntroductionBlock(output.data, mutationId, true));
+      }
+      const existingBlockIds = new Set(
+        presentation.draft.blocks.map((block) => block.id.toLowerCase()),
+      );
+      if (inserted.some((block) => existingBlockIds.has(block.id)))
+        return apiError(
+          reply,
+          409,
+          "CONFLICT",
+          "A source proposal block already exists in this presentation",
+          request.id,
+        );
+      const blocks = [...presentation.draft.blocks];
+      const anchorIndex = input.afterBlockId
+        ? blocks.findIndex((block) => block.id === input.afterBlockId)
+        : blocks.length - 1;
+      if (input.afterBlockId && anchorIndex === -1) {
+        return apiError(
+          reply,
+          422,
+          "VALIDATION_ERROR",
+          "The selected insertion point is not in this presentation",
+          request.id,
+        );
+      }
+      blocks.splice(anchorIndex + 1, 0, ...inserted);
+      const draft = PresentationDraftSchema.parse({
+        ...presentation.draft,
+        sourceDisclosure: presentation.draft.sourceDisclosure ?? sourceDisclosure(output.data),
+        blocks,
+      });
       const updated = await presentations.updatePresentationDraft({
-        workspaceId: creator.workspaceId,
-        presentationId: id,
-        draft: nextDraft,
-        expectedRevision: input.expectedRevision,
-        mutationId: input.mutationId,
+        ...identity,
+        draft,
         editorId: creator.userId,
-        draftHash,
+        sourceProposal: { jobId, proposalHash, requestId: request.id },
       });
       if (!updated) return apiError(reply, 404, "NOT_FOUND", "Presentation not found", request.id);
-      await repository.recordAudit({
-        workspaceId: creator.workspaceId,
-        actorId: creator.userId,
-        action: "presentation.source_proposal.insert",
-        targetType: "presentation",
-        targetId: id,
-        requestId: request.id,
-        metadata: {
-          authoringJobId: job.id,
-          sourceType: job.sourceType,
-          sourceDigest: job.sourceDigest,
-          count: inserted.length,
-        },
-      });
-      reply.header("etag", `"draft-${updated.draftRevision}"`);
-      return {
-        presentation: presentationView(updated),
-        insertedBlockIds: inserted.map((block) => block.id),
-      };
+      return sendApplied(updated);
     } catch (error) {
       if (error instanceof PresentationDraftConflictError) {
         return conflict(reply, request.id, id, error);
@@ -981,6 +1006,26 @@ export async function registerPresentationRoutes(
       if (error instanceof PresentationArchivedError) {
         return archivedConflict(reply, request.id);
       }
+      if (error instanceof PresentationSourceProposalError) {
+        if (error.code === "SOURCE_NOT_FOUND") return notFound();
+        return apiError(
+          reply,
+          409,
+          "CONFLICT",
+          error.code === "RECOVERY_UNAVAILABLE"
+            ? "This reviewed insertion could not be recovered"
+            : "The source-grounded proposal is no longer available to insert",
+          request.id,
+        );
+      }
+      if (error instanceof PresentationCreationError && error.code === "UNAUTHORIZED")
+        return apiError(
+          reply,
+          403,
+          "UNAUTHORIZED",
+          "Your workspace role does not allow this action",
+          request.id,
+        );
       throw error;
     }
   });

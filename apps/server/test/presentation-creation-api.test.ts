@@ -1,9 +1,17 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
-import { authoringDraftContentHash, AuthoringApplyReceiptV1Schema } from "@openround/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  authoringDraftContentHash,
+  AuthoringApplyReceiptV1Schema,
+  type InsertAuthoringProposalsIntoPresentation,
+  type PresentationDraft,
+} from "@openround/contracts";
 import { MemoryRepository } from "@openround/db";
-import { presentationSourceJobFixture } from "../../../packages/db/test/support/presentation-creation-conformance.js";
+import {
+  legacySourceProposalImportHash,
+  presentationSourceJobFixture,
+} from "../../../packages/db/test/support/presentation-creation-conformance.js";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
@@ -273,5 +281,250 @@ describe("reviewed source to new Presentation", () => {
     expect(first.json().presentation.draft.title).toBe("Library visit");
     f.repository.authoringJobs.get(job.id)!.expiresAt = new Date(Date.now() - 1);
     expect((await f.post({}, url)).statusCode).toBe(404);
+  });
+});
+
+async function insertionFixture() {
+  const f = await fixture();
+  const { job, output } = await presentationSourceJobFixture(f.repository, {
+    userId: f.actor.userId,
+    workspaceId: f.workspaceId,
+  });
+  const created = await f.post({ title: "Itinerary" }, "/v1/presentations");
+  expect(created.statusCode).toBe(201);
+  const presentation = created.json<{ presentation: { id: string; draft: PresentationDraft } }>()
+    .presentation;
+  const request = {
+    authoringJobId: job.id,
+    proposalHash: authoringDraftContentHash(output),
+    selectedContentSlideIds: output.contentSlideProposals!.map(({ id }) => id).reverse(),
+    afterBlockId: presentation.draft.blocks[0]!.id,
+    expectedRevision: 0,
+    mutationId: randomUUID(),
+  };
+  const insert = (payload: unknown = request) =>
+    f.post(payload, `/v1/presentations/${presentation.id}/blocks/source-proposals`);
+  return { ...f, job, output, presentation, request, insert };
+}
+
+function legacyInsertionBinding(
+  f: Awaited<ReturnType<typeof insertionFixture>>,
+  request: InsertAuthoringProposalsIntoPresentation,
+) {
+  return {
+    workspaceId: f.workspaceId,
+    presentationId: f.presentation.id,
+    expectedRevision: request.expectedRevision,
+    mutationId: request.mutationId,
+    draftHash: legacySourceProposalImportHash({ ...request, authoringJobId: f.job.id }),
+  };
+}
+
+function mixedVersionInsertion(f: Awaited<ReturnType<typeof insertionFixture>>, uppercase = false) {
+  const proposals = f.output.contentSlideProposals!;
+  const mutationId = "abcdef01-2345-4678-89ab-cdef12345678";
+  const request = {
+    ...f.request,
+    mutationId: uppercase ? mutationId.toUpperCase() : mutationId,
+    selectedContentSlideIds: proposals
+      .map(({ id }) => id)
+      .toSorted()
+      .toReversed(),
+    selectedQuestionIds: [],
+  };
+  const blockIds = proposals.map(({ id }) => {
+    // The previous writer used the case-sensitive wire UUID as a deterministic seed.
+    const hex = createHash("sha256")
+      .update(`${request.mutationId}:source-block:content:${id}`)
+      .digest("hex");
+    const variant = (8 + (Number.parseInt(hex[16]!, 16) & 3)).toString(16);
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  });
+  return { request, blockIds };
+}
+
+describe("reviewed source insertion into an existing Presentation", () => {
+  it("recovers a reviewed request accepted by the previous writer after source erasure", async () => {
+    const f = await insertionFixture();
+    const { request, blockIds } = mixedVersionInsertion(f);
+    const existing = f.presentation.draft.blocks[0]!;
+    const accepted = await f.presentations.updatePresentationDraft({
+      ...legacyInsertionBinding(f, request),
+      editorId: f.actor.userId,
+      draft: {
+        ...f.presentation.draft,
+        blocks: [existing, ...blockIds.map((id) => ({ ...existing, id }))],
+      },
+    });
+    expect(accepted?.draftRevision).toBe(1);
+    f.repository.authoringJobs.delete(f.job.id);
+
+    const recovered = await f.insert(request);
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({
+      insertedBlockIds: blockIds,
+      receipt: { draftRevision: 1, mutationId: request.mutationId.toLowerCase() },
+    });
+    expect(
+      (
+        await f.insert({
+          ...request,
+          selectedContentSlideIds: request.selectedContentSlideIds.toReversed(),
+        })
+      ).statusCode,
+    ).toBe(409);
+  });
+
+  it.each(["lowercase", "uppercase"])(
+    "lets the previous writer replay a new insert with the original binding and %s seed",
+    async (casing) => {
+      const f = await insertionFixture();
+      const { request, blockIds } = mixedVersionInsertion(f, casing === "uppercase");
+      const accepted = await f.insert(request);
+      expect(accepted.statusCode).toBe(200);
+      const draft = accepted.json<{ presentation: { draft: PresentationDraft } }>().presentation
+        .draft;
+      // The previous route detected its deterministic IDs and skipped reinsertion before replaying.
+      const replay = await f.presentations.updatePresentationDraft({
+        ...legacyInsertionBinding(f, request),
+        editorId: f.actor.userId,
+        draft,
+      });
+      expect(replay).toMatchObject({ draftRevision: 1, draft });
+      expect(accepted.json().insertedBlockIds).toEqual(blockIds);
+
+      const legacyRetry = await f.insert({ ...request, proposalHash: undefined });
+      expect(legacyRetry.statusCode).toBe(200);
+      expect(legacyRetry.json()).toEqual(accepted.json());
+      expect(
+        await f.presentations.listPresentationHistory(f.workspaceId, f.presentation.id),
+      ).toHaveLength(2);
+    },
+  );
+
+  it("returns the accepted revision and ordered IDs for concurrent and later source-free replays", async () => {
+    const f = await insertionFixture();
+    const responses = await Promise.all([f.insert(), f.insert(), f.insert()]);
+    expect(responses.map((response) => response.statusCode)).toEqual([200, 200, 200]);
+    const first = responses[0]!.json();
+    expect(AuthoringApplyReceiptV1Schema.parse(first.receipt)).toEqual({
+      schemaVersion: 1,
+      mutationId: f.request.mutationId,
+      jobId: f.job.id,
+      destination: "presentation",
+      artifactId: f.presentation.id,
+      draftRevision: 1,
+    });
+    const blocks = first.presentation.draft.blocks.slice(1);
+    expect(blocks.map(({ kind }: { kind: string }) => kind)).toEqual([
+      "content",
+      "question",
+      "content",
+    ]);
+    expect(first.insertedBlockIds).toEqual(blocks.map(({ id }: { id: string }) => id));
+    for (const response of responses) {
+      expect(response.headers.etag).toBe('"draft-1"');
+      expect(response.json()).toEqual(first);
+    }
+    expect(
+      f.repository.audits.filter(({ action }) => action === "presentation.source_proposal.insert"),
+    ).toHaveLength(1);
+
+    const saved = await app!.inject({
+      method: "PUT",
+      url: `/v1/presentations/${f.presentation.id}/draft`,
+      headers: { cookie: f.cookie },
+      payload: {
+        schemaVersion: 2,
+        draft: { ...f.presentation.draft, title: "Manual edit" },
+        expectedRevision: 1,
+        mutationId: randomUUID(),
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    f.repository.authoringJobs.get(f.job.id)!.expiresAt = new Date(0);
+    expect(
+      (await f.insert({ ...f.request, expectedRevision: 2, mutationId: randomUUID() })).statusCode,
+    ).toBe(404);
+    await f.repository.purgeExpired(new Date());
+    const lookup = vi.spyOn(f.repository, "getAuthoringJob");
+    const replay = await f.insert({ ...f.request, authoringJobId: f.job.id.toUpperCase() });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(first);
+    for (const changed of [
+      { proposalHash: "a".repeat(64) },
+      { authoringJobId: randomUUID() },
+      { expectedRevision: 2 },
+      { afterBlockId: null },
+      { selectedContentSlideIds: f.request.selectedContentSlideIds.toReversed() },
+      {
+        selectedQuestionIds: [],
+        selectedContentSlideIds: [f.output.contentSlideProposals![0]!.id],
+      },
+    ]) {
+      expect((await f.insert({ ...f.request, ...changed })).json().error.code).toBe("CONFLICT");
+    }
+    expect(lookup).not.toHaveBeenCalled();
+    expect(await f.presentations.getPresentation(f.workspaceId, f.presentation.id)).toMatchObject({
+      title: "Manual edit",
+      draftRevision: 2,
+    });
+    await f.presentations.archivePresentation(f.workspaceId, f.presentation.id, true);
+    expect((await f.insert()).statusCode).toBe(409);
+    f.repository.workspaceMembers.get(`${f.workspaceId}:${f.actor.userId}`)!.role = "viewer";
+    expect((await f.insert()).statusCode).toBe(403);
+  });
+
+  it("recovers a legacy import with omitted selections and the original intent hash", async () => {
+    const f = await insertionFixture();
+    const legacyMutationId = f.request.mutationId.toUpperCase();
+    const existingBlock = f.presentation.draft.blocks[0]!;
+    const checkpoint = f.output.checkpointSet.questions[0]!;
+    const imported = [
+      { ...existingBlock, id: randomUUID() },
+      { kind: "question" as const, id: randomUUID(), question: checkpoint },
+    ];
+    const legacyRequest = {
+      ...f.request,
+      mutationId: legacyMutationId,
+      proposalHash: undefined,
+      selectedContentSlideIds: undefined,
+    };
+    await f.presentations.updatePresentationDraft({
+      ...legacyInsertionBinding(f, legacyRequest),
+      editorId: f.actor.userId,
+      draft: { ...f.presentation.draft, blocks: [existingBlock, ...imported] },
+    });
+    f.repository.authoringJobs.delete(f.job.id);
+    const replay = await f.insert(legacyRequest);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({
+      insertedBlockIds: imported.map(({ id }) => id),
+      receipt: { draftRevision: 1, mutationId: f.request.mutationId, jobId: f.job.id },
+    });
+    expect((await f.insert({ ...legacyRequest, afterBlockId: null })).json().error.code).toBe(
+      "CONFLICT",
+    );
+  });
+
+  it("checks the reviewed source and draft revision on fresh inserts", async () => {
+    const f = await insertionFixture();
+    expect((await f.insert({ ...f.request, proposalHash: "a".repeat(64) })).statusCode).toBe(409);
+    expect((await f.insert({ ...f.request, expectedRevision: 1 })).json().error.code).toBe(
+      "STALE_DRAFT",
+    );
+    const lookup = f.repository.getAuthoringJob.bind(f.repository);
+    vi.spyOn(f.repository, "getAuthoringJob").mockImplementation(async (workspaceId, jobId) => {
+      const job = await lookup(workspaceId, jobId);
+      f.repository.authoringJobs.delete(jobId);
+      return job;
+    });
+    expect((await f.insert()).statusCode).toBe(404);
+    expect(await f.presentations.getPresentation(f.workspaceId, f.presentation.id)).toMatchObject({
+      draftRevision: 0,
+    });
+    expect(
+      f.repository.audits.filter(({ action }) => action === "presentation.source_proposal.insert"),
+    ).toHaveLength(0);
   });
 });

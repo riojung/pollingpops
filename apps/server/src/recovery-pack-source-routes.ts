@@ -5,7 +5,9 @@ import { z } from "zod";
 import {
   ApplySourceRecoveryPackSchema,
   ApproveRecoveryPackSourceSchema,
+  AUTHORING_APPLY_RECEIPT_MEDIA_TYPE,
   recoveryPackContentHash,
+  type AuthoringApplyReceiptV1,
 } from "@openround/contracts";
 import {
   RecoveryPackDraftConflictError,
@@ -17,6 +19,7 @@ import {
   RecoveryPackSourceCitationValidationError,
   WorkspaceDeletionInProgressError,
   type CreatorContext,
+  type RecoveryPackRecord,
   type RecoveryPackRepository,
   type Repository,
 } from "@openround/db";
@@ -29,6 +32,7 @@ import {
 } from "./recovery-pack-source-authoring.js";
 
 const Params = z.object({ id: z.string().uuid() });
+const CREATION_DRAFT_REVISION = 0;
 
 function apiError(reply: FastifyReply, status: number, code: string, message: string, id: string) {
   return reply.code(status).send({ error: { code, message, requestId: id } });
@@ -142,6 +146,23 @@ export async function registerRecoveryPackSourceRoutes(
       const requestHash = createHash("sha256")
         .update(JSON.stringify({ kind: "source-recovery-pack-create", authoringJobId: id, input }))
         .digest("hex");
+      const sendAppliedPack = (pack: RecoveryPackRecord) => {
+        if (
+          !request.headers.accept
+            ?.split(",")
+            .some((type) => type.trim().toLowerCase() === AUTHORING_APPLY_RECEIPT_MEDIA_TYPE)
+        )
+          return reply.code(201).send({ pack });
+        const receipt = {
+          schemaVersion: 1,
+          mutationId: input.mutationId.toLowerCase(),
+          jobId: id.toLowerCase(),
+          destination: "recovery_pack",
+          artifactId: pack.id.toLowerCase(),
+          draftRevision: CREATION_DRAFT_REVISION,
+        } satisfies AuthoringApplyReceiptV1;
+        return reply.code(201).send({ pack, receipt });
+      };
       try {
         // Recover an accepted creation before source retention or rollout checks.
         const existing = await packs.replaySourceRecoveryPack(
@@ -149,7 +170,7 @@ export async function registerRecoveryPackSourceRoutes(
           input.mutationId,
           requestHash,
         );
-        if (existing) return reply.code(201).send({ pack: existing });
+        if (existing) return sendAppliedPack(existing);
         if (!(await enabled(creator, request, reply))) return;
         const result = await source(creator, id, request, reply);
         if (!result) return;
@@ -166,14 +187,15 @@ export async function registerRecoveryPackSourceRoutes(
             request.id,
           );
         const now = new Date();
+        const packId = randomUUID();
         const pack = await packs.createSourceRecoveryPack(
           {
-            id: randomUUID(),
+            id: packId,
             workspaceId: creator.workspaceId,
             title: input.draft.title,
             description: input.draft.description,
             draft: input.draft,
-            draftRevision: 0,
+            draftRevision: CREATION_DRAFT_REVISION,
             draftSchemaVersion: 1,
             currentVersionId: null,
             publishedDraftRevision: null,
@@ -191,8 +213,10 @@ export async function registerRecoveryPackSourceRoutes(
           input.mutationId,
           requestHash,
         );
-        await audit(creator, request, "recovery_pack.source.create", pack.id);
-        return reply.code(201).send({ pack });
+        // A concurrent replay returns the accepted Pack ID from the creation binding.
+        if (pack.id === packId)
+          await audit(creator, request, "recovery_pack.source.create", pack.id);
+        return sendAppliedPack(pack);
       } catch (error) {
         return failure(error, request, reply);
       }

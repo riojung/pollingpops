@@ -1,5 +1,6 @@
 import type { QuestionDraft, SupportedLocale } from "@openround/contracts";
 import { confidenceControlCopy } from "./confidence-control-copy";
+import { packWorkspaceFeedback } from "./pack-workspace-copy";
 
 const locales = [
   "fr-FR",
@@ -764,6 +765,8 @@ const feedbackKeys = [
 ] as const satisfies readonly PackSourceCopyKey[];
 const feedback = new Set<string>(feedbackKeys);
 export function packSourceFeedback(locale: SupportedLocale, raw: string) {
+  if (raw === "Latest saved draft loaded.")
+    return { ...packWorkspaceFeedback(locale, raw), known: true };
   const known = feedback.has(raw);
   return {
     text: known ? packSourceCopy(locale)(raw as (typeof feedbackKeys)[number]) : raw,

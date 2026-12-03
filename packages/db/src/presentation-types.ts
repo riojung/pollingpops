@@ -89,6 +89,26 @@ export interface PresentationDraftUpdate {
   questionSuggestionsSuggestionId?: string;
 }
 
+export type PresentationDraftMutationIdentity = Pick<
+  PresentationDraftUpdate,
+  "workspaceId" | "presentationId" | "expectedRevision" | "mutationId" | "draftHash"
+>;
+
+export interface PresentationSourceProposalDraftUpdate extends PresentationDraftUpdate {
+  sourceProposal: { jobId: string; proposalHash: string; requestId: string };
+  requestedSourceProposalHash?: string;
+}
+
+export interface PresentationSourceProposalDraftRecovery extends PresentationDraftMutationIdentity {
+  sourceProposalEditorId: string;
+  requestedSourceProposalHash?: string;
+}
+
+export interface PresentationSourceProposalDraftResult {
+  presentation: PresentationRecord;
+  insertedBlockIds: string[];
+}
+
 export interface PresentationRepository {
   listPresentations(
     workspaceId: string,
@@ -104,12 +124,15 @@ export interface PresentationRepository {
     buildDraft: (output: AuthoringDraft) => PresentationDraft,
   ): Promise<{ status: "created" | "duplicate"; presentation: PresentationRecord }>;
   getPresentation(workspaceId: string, presentationId: string): Promise<PresentationRecord | null>;
+  updatePresentationDraft(
+    input: PresentationSourceProposalDraftUpdate,
+  ): Promise<PresentationSourceProposalDraftResult | null>;
   updatePresentationDraft(input: PresentationDraftUpdate): Promise<PresentationRecord | null>;
   recoverPresentationDraftMutation(
-    input: Pick<
-      PresentationDraftUpdate,
-      "workspaceId" | "presentationId" | "expectedRevision" | "mutationId" | "draftHash"
-    >,
+    input: PresentationSourceProposalDraftRecovery,
+  ): Promise<PresentationSourceProposalDraftResult | null>;
+  recoverPresentationDraftMutation(
+    input: PresentationDraftMutationIdentity,
   ): Promise<PresentationRecord | null>;
   publishPresentation(
     input: PresentationVersionRecord,
@@ -159,6 +182,13 @@ export class PresentationCreationError extends Error {
   ) {
     super("This presentation creation request is unavailable");
     this.name = "PresentationCreationError";
+  }
+}
+
+export class PresentationSourceProposalError extends Error {
+  constructor(readonly code: "SOURCE_NOT_FOUND" | "SOURCE_CONFLICT" | "RECOVERY_UNAVAILABLE") {
+    super("This presentation source proposal insertion is unavailable");
+    this.name = "PresentationSourceProposalError";
   }
 }
 

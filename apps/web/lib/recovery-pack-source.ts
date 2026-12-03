@@ -1,6 +1,10 @@
 import {
+  AUTHORING_APPLY_RECEIPT_ACCEPT,
+  AuthoringApplyReceiptV1Schema,
   AuthoringJobSchema,
+  AuthoringRequestIdSchema,
   RecoveryPackContentSchema,
+  RecoveryPackDraftSchema,
   RecoveryPackSourceProposalSchema,
   RecoveryPackSourceReviewSchema,
   authoringDraftContentHash,
@@ -56,8 +60,10 @@ function sourceCitationGroups(draft: RecoveryPackDraft) {
   ];
 }
 
-function validateSourcePackReceipt(pack: RecoveryPackRecord) {
-  const draft = RecoveryPackContentSchema.parse(pack.draft);
+function validateSourcePackReceipt(pack: RecoveryPackRecord, allowIncompleteDraft = false) {
+  const draft = (allowIncompleteDraft ? RecoveryPackDraftSchema : RecoveryPackContentSchema).parse(
+    pack.draft,
+  );
   const review = RecoveryPackSourceReviewSchema.parse(pack.sourceReview);
   rejectUnknownFields(pack.draft, draft);
   rejectUnknownFields(pack.sourceReview, review);
@@ -83,6 +89,10 @@ function validateSourcePackReceipt(pack: RecoveryPackRecord) {
 
 export function recoveryPackSourceGeneration(job: AuthoringJob) {
   return `${job.id}:${job.status}:${JSON.stringify(job.output)}`;
+}
+
+export function isInitialSourcePackDraft(pack: RecoveryPackRecord) {
+  return pack.draftRevision === 0 && pack.currentVersionId === null && !pack.sourceReview?.approved;
 }
 
 export function validateRecoveryPackSourceProposal(raw: unknown, job: AuthoringJob) {
@@ -186,8 +196,7 @@ export function createRecoveryPackSourceAuthoring({
   let generation = 0;
   let cancelled = false;
   let controller: AbortController | null = null;
-  let retryBody: string | null = null;
-  let retryKey: string | null = null;
+  let retry: { body: string; mutationId: string; proposalKey: string } | null = null;
   let state: PackSourceAuthoringState = { proposal: null, busy: null, error: "", status: "" };
   const publish = (next: PackSourceAuthoringState) => {
     state = next;
@@ -224,10 +233,8 @@ export function createRecoveryPackSourceAuthoring({
         if (!current(captured, signal)) return;
         rejectUnknownFields(result, { proposal: result.proposal });
         const proposal = validateRecoveryPackSourceProposal(result.proposal, source);
-        if (retryKey && retryKey !== `${proposal.sourceOutputHash}:${proposal.contentHash}`) {
-          retryBody = null;
-          retryKey = null;
-        }
+        if (retry && retry.proposalKey !== `${proposal.sourceOutputHash}:${proposal.contentHash}`)
+          retry = null;
         publish({
           proposal,
           busy: null,
@@ -244,13 +251,20 @@ export function createRecoveryPackSourceAuthoring({
       if (cancelled || state.busy || !state.proposal || !canCreate() || !beforeCreate()) return;
       const proposal = state.proposal;
       const { captured, signal } = begin();
-      retryBody ??= JSON.stringify({
-        draft: proposal.draft,
-        sourceOutputHash: proposal.sourceOutputHash,
-        expectedContentHash: proposal.contentHash,
-        mutationId: clientUuid(),
-      });
-      retryKey = `${proposal.sourceOutputHash}:${proposal.contentHash}`;
+      if (!retry) {
+        const mutationId = clientUuid();
+        retry = {
+          body: JSON.stringify({
+            draft: proposal.draft,
+            sourceOutputHash: proposal.sourceOutputHash,
+            expectedContentHash: proposal.contentHash,
+            mutationId,
+          }),
+          mutationId,
+          proposalKey: `${proposal.sourceOutputHash}:${proposal.contentHash}`,
+        };
+      }
+      const { body, mutationId } = retry;
       publish({
         ...state,
         busy: "create",
@@ -258,50 +272,67 @@ export function createRecoveryPackSourceAuthoring({
         status: "Creating an unpublished Pack draft…",
       });
       try {
-        const result = await request<{ pack: RecoveryPackRecord }>(
+        const result = await request<{ pack: RecoveryPackRecord; receipt?: unknown }>(
           `/v1/authoring/jobs/${encodeURIComponent(source.id)}/apply-recovery-pack`,
-          { method: "POST", body: retryBody, signal },
+          { method: "POST", body, signal, headers: { Accept: AUTHORING_APPLY_RECEIPT_ACCEPT } },
         );
         if (!current(captured, signal) || !canCreate()) return;
-        rejectUnknownFields(result, { pack: result.pack });
-        const { pack } = result;
-        validateSourcePackReceipt(pack);
+        const { pack, receipt } = result;
+        rejectUnknownFields(result, { pack, receipt });
+        // A later saved revision may differ from the draft that the receipt proves was created.
+        const mustMatchReviewedDraft = receipt === undefined || pack.draftRevision === 0;
+        const { review } = validateSourcePackReceipt(pack, !mustMatchReviewedDraft);
+        const packId = AuthoringRequestIdSchema.safeParse(pack.id);
         if (
-          pack.currentVersionId ||
-          !pack.sourceReview ||
-          !RecoveryPackSourceReviewSchema.safeParse(pack.sourceReview).success ||
-          !RecoveryPackSourceReviewSchema.shape.authoringJobId.safeParse(pack.id).success ||
+          !packId.success ||
+          pack.title !== pack.draft.title ||
           !Number.isInteger(pack.draftRevision) ||
           pack.draftRevision < 0 ||
-          pack.sourceReview.authoringJobId !== proposal.authoringJobId ||
-          pack.sourceReview.sourceName !== proposal.sourceName ||
-          pack.sourceReview.sourceDigest !== proposal.sourceDigest ||
-          pack.sourceReview.sourceOutputHash !== proposal.sourceOutputHash ||
-          pack.sourceReview.contentHash !== proposal.contentHash ||
-          pack.title !== proposal.draft.title ||
-          pack.publishedDraftRevision !== null ||
-          recoveryPackContentHash(pack.draft) !== proposal.contentHash ||
-          pack.sourceReview.approved
+          (pack.currentVersionId !== null &&
+            !AuthoringRequestIdSchema.safeParse(pack.currentVersionId).success) ||
+          (pack.publishedDraftRevision !== null &&
+            (!Number.isInteger(pack.publishedDraftRevision) ||
+              pack.publishedDraftRevision < 0 ||
+              pack.publishedDraftRevision > pack.draftRevision)) ||
+          review.authoringJobId !== proposal.authoringJobId ||
+          review.sourceName !== proposal.sourceName ||
+          review.sourceDigest !== proposal.sourceDigest ||
+          review.sourceOutputHash !== proposal.sourceOutputHash ||
+          (receipt === undefined &&
+            (pack.currentVersionId || pack.publishedDraftRevision !== null || review.approved)) ||
+          (mustMatchReviewedDraft &&
+            (review.contentHash !== proposal.contentHash ||
+              recoveryPackContentHash(pack.draft) !== proposal.contentHash))
         )
           throw new Error(
             "The created draft does not match the reviewed source. Reload your Packs before retrying.",
           );
-        retryBody = null;
-        retryKey = null;
+        if (receipt !== undefined) {
+          const applied = AuthoringApplyReceiptV1Schema.safeParse(receipt);
+          if (
+            !applied.success ||
+            applied.data.destination !== "recovery_pack" ||
+            applied.data.mutationId !== mutationId ||
+            applied.data.jobId !== source.id.toLowerCase() ||
+            applied.data.artifactId !== packId.data
+          )
+            throw new Error(
+              "The creation receipt conflicts with the requested Pack draft. Reload your Packs before retrying.",
+            );
+        }
+        retry = null;
         publish({
           ...state,
           busy: null,
           error: "",
-          status:
-            "Unpublished Pack draft created. Review and approve saved content and citations before publishing.",
+          status: isInitialSourcePackDraft(pack)
+            ? "Unpublished Pack draft created. Review and approve saved content and citations before publishing."
+            : "Latest saved draft loaded.",
         });
         onCreated(pack);
       } catch (error) {
         if (current(captured, signal)) {
-          if (error instanceof ApiClientError && error.status === 409) {
-            retryBody = null;
-            retryKey = null;
-          }
+          if (error instanceof ApiClientError && error.status === 409) retry = null;
           publish({
             ...state,
             busy: null,

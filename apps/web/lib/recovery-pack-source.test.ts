@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { recoveryPackContentHash } from "@openround/contracts";
+import { AUTHORING_APPLY_RECEIPT_ACCEPT, recoveryPackContentHash } from "@openround/contracts";
 import { sourcePackFixtures } from "../test-utils/recovery-pack-source";
 import {
   createRecoveryPackSourceApproval,
@@ -153,6 +153,7 @@ describe("Recovery Pack source integrity and approval", () => {
     await manager.create();
     expect(request).toHaveBeenCalledTimes(4);
     expect(request.mock.calls[1]![1].body).toEqual(request.mock.calls[3]![1].body);
+    expect(request.mock.calls[3]![1].headers).toEqual({ Accept: AUTHORING_APPLY_RECEIPT_ACCEPT });
     const body = JSON.parse(request.mock.calls[3]![1].body);
     expect(body).toMatchObject({
       draft: proposal.draft,
@@ -163,6 +164,130 @@ describe("Recovery Pack source integrity and approval", () => {
     resolve({ pack });
     await first;
     expect(onCreated).toHaveBeenCalledExactlyOnceWith(pack);
+  });
+
+  it.each([
+    { name: "matching", changes: {}, accepted: true },
+    { name: "wrong mutation", changes: { mutationId: "10000000-0000-4000-8000-000000000021" } },
+    { name: "wrong job", changes: { jobId: "10000000-0000-4000-8000-000000000022" } },
+    { name: "wrong Pack", changes: { artifactId: "10000000-0000-4000-8000-000000000023" } },
+    { name: "wrong destination", changes: { destination: "presentation" } },
+    { name: "wrong revision", changes: { draftRevision: 1 } },
+    { name: "extra field", changes: { sourceText: "Private" } },
+  ])("validates a $name shared creation receipt", async ({ changes, accepted }) => {
+    const { job, proposal, pack } = sourcePackFixtures();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ proposal })
+      .mockImplementationOnce((_path: string, init: RequestInit) => {
+        const { mutationId } = JSON.parse(String(init.body));
+        return {
+          pack,
+          receipt: {
+            schemaVersion: 1,
+            mutationId,
+            jobId: job.id,
+            destination: "recovery_pack",
+            artifactId: pack.id,
+            draftRevision: 0,
+            ...changes,
+          },
+        };
+      });
+    const onCreated = vi.fn();
+    const manager = createRecoveryPackSourceAuthoring({
+      job,
+      canCreate: () => true,
+      beforeCreate: () => true,
+      request,
+      onCreated,
+      onState: vi.fn(),
+    });
+    await manager.preview();
+    await manager.create();
+    if (accepted) {
+      expect(onCreated).toHaveBeenCalledExactlyOnceWith(pack);
+    } else {
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(manager.state().error).toContain("creation receipt");
+    }
+  });
+
+  it.each([
+    "published",
+    "incomplete",
+    "legacy response",
+    "different source",
+    "different initial draft",
+  ] as const)("checks a later Pack after a lost acknowledgement (%s)", async (kind) => {
+    const { job, proposal, pack, approvedPack } = sourcePackFixtures();
+    const draft = { ...pack.draft, title: "Edited after creation" };
+    const draftRevision = kind === "different initial draft" ? 0 : pack.draftRevision + 1;
+    const contentHash = recoveryPackContentHash(draft);
+    const updated =
+      kind !== "incomplete"
+        ? {
+            ...approvedPack,
+            title: draft.title,
+            draft,
+            draftRevision,
+            publishedDraftRevision: draftRevision,
+            currentVersionId: "10000000-0000-4000-8000-000000000024",
+            sourceReview: {
+              ...approvedPack.sourceReview!,
+              sourceName: kind === "different source" ? "Different source" : proposal.sourceName,
+              contentHash,
+              approvedContentHash: contentHash,
+              approvedDraftRevision: draftRevision,
+            },
+          }
+        : {
+            ...pack,
+            title: draft.title,
+            draft: { ...draft, interventions: [] },
+            draftRevision,
+            sourceReview: { ...pack.sourceReview!, contentHash: null },
+          };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ proposal })
+      .mockRejectedValueOnce(new Error("Lost acknowledgement"))
+      .mockImplementationOnce((_path: string, init: RequestInit) => {
+        if (kind === "legacy response") return { pack: updated };
+        const { mutationId } = JSON.parse(String(init.body));
+        return {
+          pack: updated,
+          receipt: {
+            schemaVersion: 1,
+            mutationId,
+            jobId: job.id,
+            destination: "recovery_pack",
+            artifactId: updated.id,
+            draftRevision: 0,
+          },
+        };
+      });
+    const onCreated = vi.fn();
+    const manager = createRecoveryPackSourceAuthoring({
+      job,
+      canCreate: () => true,
+      beforeCreate: () => true,
+      request,
+      onCreated,
+      onState: vi.fn(),
+    });
+    await manager.preview();
+    await manager.create();
+    expect(manager.state().error).toContain("Lost acknowledgement");
+    await manager.create();
+    expect(request.mock.calls[1]![1].body).toEqual(request.mock.calls[2]![1].body);
+    if (kind === "published" || kind === "incomplete") {
+      expect(onCreated).toHaveBeenCalledExactlyOnceWith(updated);
+      expect(manager.state().status).toBe("Latest saved draft loaded.");
+    } else {
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(manager.state().error).toContain("does not match the reviewed source");
+    }
   });
 
   it("cancels replaced source/workspace previews and fences late creation acknowledgements", async () => {

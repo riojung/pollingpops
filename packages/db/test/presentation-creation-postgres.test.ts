@@ -13,6 +13,7 @@ import {
   expectPresentationCreationRecovery,
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
+  legacySourceProposalImportHash,
   presentationCreationFixture,
   presentationSourceJobFixture,
 } from "./support/presentation-creation-conformance.js";
@@ -425,46 +426,249 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
     await expect(apply()).rejects.toMatchObject({ code: "DELETED" });
   });
 
-  it("checks current expiry after waiting on the reviewed source row", async () => {
+  it("retains ordered source insert IDs with the accepted revision after source erasure and predecessor pruning", async () => {
+    const f = await presentationCreationFixture(repository);
+    const member = await assistanceIdentity(repository);
+    await summaryMember(repository, f.actor, member, "editor");
+    const { job, output } = await presentationSourceJobFixture(repository, {
+      ...member,
+      workspaceId: f.actor.workspaceId,
+    });
+    const target = await f.presentations.createPresentation(f.record());
+    const inserted = [f.record().draft.blocks[0]!, f.record().draft.blocks[0]!];
+    const identity = {
+      workspaceId: target.workspaceId,
+      presentationId: target.id,
+      expectedRevision: 0,
+      mutationId: randomUUID(),
+      draftHash: legacySourceProposalImportHash({
+        authoringJobId: job.id,
+        selectedContentSlideIds: output
+          .contentSlideProposals!.map(({ id }) => id)
+          .toSorted()
+          .toReversed(),
+        selectedQuestionIds: [],
+        afterBlockId: null,
+      }),
+    };
+    const sourceProposal = {
+      jobId: job.id,
+      proposalHash: authoringDraftContentHash(output),
+      requestId: randomUUID(),
+    };
+    const command = {
+      ...identity,
+      editorId: f.actor.userId,
+      draft: { ...target.draft, blocks: [...inserted, ...target.draft.blocks] },
+      sourceProposal,
+      requestedSourceProposalHash: sourceProposal.proposalHash,
+    };
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => f.presentations.updatePresentationDraft(command)),
+    );
+    const accepted = results[0]!;
+    expect(accepted.presentation.draftRevision).toBe(1);
+    expect(accepted.insertedBlockIds).toEqual(inserted.map(({ id }) => id));
+    expect(results).toEqual(Array.from({ length: 4 }, () => accepted));
+    expect(
+      (
+        await administrator.pool.query(
+          `SELECT draft_hash, source_proposal_hash, source_proposal_inserted_block_ids
+         FROM presentation_draft_mutations WHERE workspace_id=$1 AND mutation_id=$2`,
+          [identity.workspaceId, identity.mutationId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        draft_hash: identity.draftHash,
+        source_proposal_hash: sourceProposal.proposalHash,
+        source_proposal_inserted_block_ids: accepted.insertedBlockIds,
+      },
+    ]);
+    const legacyCommand = { ...identity, editorId: f.actor.userId, draft: command.draft };
+    expect(await f.presentations.updatePresentationDraft(legacyCommand)).toEqual(
+      accepted.presentation,
+    );
+    await f.presentations.updatePresentationDraft({
+      ...identity,
+      expectedRevision: 1,
+      mutationId: randomUUID(),
+      draftHash: "b".repeat(64),
+      editorId: f.actor.userId,
+      draft: { ...target.draft, title: "Later edit" },
+    });
+    await repository.deleteUserIdentity(member.userId);
+    expect(await repository.getAuthoringJob(target.workspaceId, job.id)).toBeNull();
+    await administrator.pool.query(
+      "DELETE FROM presentation_draft_history WHERE presentation_id=$1 AND revision=0",
+      [target.id],
+    );
+    const recovery = {
+      ...identity,
+      sourceProposalEditorId: f.actor.userId,
+      requestedSourceProposalHash: sourceProposal.proposalHash,
+    };
+    expect(await f.presentations.recoverPresentationDraftMutation(recovery)).toEqual(accepted);
+    expect(
+      await f.presentations.recoverPresentationDraftMutation({
+        ...recovery,
+        requestedSourceProposalHash: undefined,
+      }),
+    ).toEqual(accepted);
+    expect(await f.presentations.updatePresentationDraft(command)).toEqual(accepted);
+    const wrongHash = { requestedSourceProposalHash: "b".repeat(64) };
+    await expect(
+      f.presentations.recoverPresentationDraftMutation({ ...recovery, ...wrongHash }),
+    ).rejects.toMatchObject({ mutationId: identity.mutationId });
+    await expect(
+      f.presentations.updatePresentationDraft({ ...command, ...wrongHash }),
+    ).rejects.toMatchObject({
+      mutationId: identity.mutationId,
+    });
+    await expect(
+      f.presentations.updatePresentationDraft({
+        ...command,
+        expectedRevision: 2,
+        mutationId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
+    expect(await f.presentations.getPresentation(target.workspaceId, target.id)).toMatchObject({
+      title: "Later edit",
+      draftRevision: 2,
+    });
+    expect(
+      (await repository.listAuditEvents(target.workspaceId, null, 30)).filter(
+        ({ action }) => action === "presentation.source_proposal.insert",
+      ),
+    ).toMatchObject([
+      { targetId: target.id, requestId: sourceProposal.requestId, metadata: { count: 2 } },
+    ]);
+  });
+
+  it("recovers an old writer's exact insert through migration 132 after the source is erased", async () => {
     const f = await presentationCreationFixture(repository);
     const { job, output } = await presentationSourceJobFixture(repository, f.actor);
-    const blocker = await administrator.pool.connect();
-    let pending: Promise<unknown> | undefined;
-    try {
-      await blocker.query("BEGIN");
-      await blocker.query("SELECT id FROM authoring_jobs WHERE id=$1 FOR UPDATE", [job.id]);
-      pending = f.presentations.createPresentationFromAuthoringJob(
-        {
-          workspaceId: f.actor.workspaceId,
-          actorId: f.actor.userId,
-          jobId: job.id,
-          requestId: randomUUID(),
-          mutationId: randomUUID(),
-          proposalHash: authoringDraftContentHash(output),
-        },
-        () => f.record().draft,
+    const target = await f.presentations.createPresentation(f.record());
+    const inserted = [f.record().draft.blocks[0]!, f.record().draft.blocks[0]!];
+    const draft = { ...target.draft, blocks: [...target.draft.blocks, ...inserted] };
+    const identity = {
+      workspaceId: target.workspaceId,
+      presentationId: target.id,
+      expectedRevision: 0,
+      mutationId: randomUUID().toUpperCase(),
+      draftHash: legacySourceProposalImportHash({
+        authoringJobId: job.id,
+        selectedContentSlideIds: output
+          .contentSlideProposals!.map(({ id }) => id)
+          .toSorted()
+          .toReversed(),
+        selectedQuestionIds: [],
+        afterBlockId: target.draft.blocks[0]!.id,
+      }),
+    };
+    await repository.systemTransaction(async (client) => {
+      const receipt = await client.query(
+        `INSERT INTO presentation_draft_mutations
+           (mutation_id, workspace_id, presentation_id, expected_revision, resulting_revision,
+            draft_hash, recovery_pack_update_source_revision)
+         VALUES ($1,$2,$3,0,1,$4,NULL) RETURNING source_proposal_hash, source_proposal_inserted_block_ids`,
+        [identity.mutationId, target.workspaceId, target.id, identity.draftHash],
       );
-      const rejected = expect(pending).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
-      let waiting = false;
-      for (let index = 0; index < 100 && !waiting; index++) {
-        const result = await administrator.pool.query(
-          "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE '%FROM authoring_jobs%FOR SHARE%'",
-          [database],
-        );
-        waiting = result.rows.length > 0;
-        if (!waiting) await delay(10);
-      }
-      expect(waiting).toBe(true);
-      await blocker.query("UPDATE authoring_jobs SET expires_at=clock_timestamp() WHERE id=$1", [
-        job.id,
+      expect(receipt.rows).toEqual([
+        { source_proposal_hash: null, source_proposal_inserted_block_ids: null },
       ]);
-      await blocker.query("COMMIT");
-      await rejected;
-      expect(await f.presentations.listPresentations(f.actor.workspaceId)).toEqual([]);
-    } finally {
-      await blocker.query("ROLLBACK");
-      blocker.release();
-      await pending?.catch(() => undefined);
-    }
+      await client.query(
+        `UPDATE presentations SET draft=$3,draft_revision=1,updated_at=now(),last_edited_by=$4
+         WHERE workspace_id=$1 AND id=$2`,
+        [target.workspaceId, target.id, JSON.stringify(draft), f.actor.userId],
+      );
+    });
+    await repository.purgeExpired(job.expiresAt);
+    const proposalHash = authoringDraftContentHash(output);
+    const recovered = await f.presentations.recoverPresentationDraftMutation({
+      ...identity,
+      sourceProposalEditorId: f.actor.userId,
+      requestedSourceProposalHash: proposalHash,
+    });
+    expect(recovered).toMatchObject({
+      presentation: { draftRevision: 1, draft },
+      insertedBlockIds: inserted.map(({ id }) => id),
+    });
+    expect(
+      await f.presentations.updatePresentationDraft({
+        ...identity,
+        editorId: f.actor.userId,
+        draft,
+        sourceProposal: { jobId: job.id, proposalHash, requestId: randomUUID() },
+        requestedSourceProposalHash: proposalHash,
+      }),
+    ).toEqual(recovered);
   });
+
+  it.each(["creation", "insertion"])(
+    "checks current expiry after %s waits on the reviewed source row",
+    async (operation) => {
+      const f = await presentationCreationFixture(repository);
+      const { job, output } = await presentationSourceJobFixture(repository, f.actor);
+      const target =
+        operation === "insertion" ? await f.presentations.createPresentation(f.record()) : null;
+      const sourceProposal = {
+        jobId: job.id,
+        requestId: randomUUID(),
+        proposalHash: authoringDraftContentHash(output),
+      };
+      const blocker = await administrator.pool.connect();
+      let pending: Promise<unknown> | undefined;
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query("SELECT id FROM authoring_jobs WHERE id=$1 FOR UPDATE", [job.id]);
+        pending = target
+          ? f.presentations.updatePresentationDraft({
+              workspaceId: target.workspaceId,
+              presentationId: target.id,
+              editorId: f.actor.userId,
+              expectedRevision: 0,
+              mutationId: randomUUID(),
+              draftHash: "a".repeat(64),
+              draft: {
+                ...target.draft,
+                blocks: [...target.draft.blocks, ...f.record().draft.blocks],
+              },
+              sourceProposal,
+            })
+          : f.presentations.createPresentationFromAuthoringJob(
+              {
+                ...sourceProposal,
+                workspaceId: f.actor.workspaceId,
+                actorId: f.actor.userId,
+                mutationId: randomUUID(),
+              },
+              () => f.record().draft,
+            );
+        const rejected = expect(pending).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
+        let waiting = false;
+        for (let index = 0; index < 100 && !waiting; index++) {
+          const result = await administrator.pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE '%FROM authoring_jobs%FOR SHARE%'",
+            [database],
+          );
+          waiting = result.rows.length > 0;
+          if (!waiting) await delay(10);
+        }
+        expect(waiting).toBe(true);
+        await blocker.query("UPDATE authoring_jobs SET expires_at=clock_timestamp() WHERE id=$1", [
+          job.id,
+        ]);
+        await blocker.query("COMMIT");
+        await rejected;
+        expect(await f.presentations.listPresentations(f.actor.workspaceId)).toMatchObject(
+          target ? [{ id: target.id, draftRevision: 0 }] : [],
+        );
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+        await pending?.catch(() => undefined);
+      }
+    },
+  );
 });

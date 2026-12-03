@@ -5,6 +5,7 @@ import {
   createPresentationDesignScene,
   PresentationDraftSchema,
   PresentationContentSchema,
+  type InsertAuthoringProposalsIntoPresentation,
 } from "@openround/contracts";
 import {
   createPresentationRepository,
@@ -14,6 +15,28 @@ import {
 } from "../../src/index.js";
 import { assistanceIdentity } from "./presentation-assistance-conformance.js";
 import { summaryMember } from "./session-summary-conformance.js";
+
+export function legacySourceProposalImportHash({
+  authoringJobId,
+  selectedContentSlideIds,
+  selectedQuestionIds,
+  afterBlockId,
+}: Pick<
+  InsertAuthoringProposalsIntoPresentation,
+  "authoringJobId" | "selectedContentSlideIds" | "selectedQuestionIds" | "afterBlockId"
+>) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        kind: "source-proposal-import",
+        authoringJobId,
+        selectedContentSlideIds,
+        selectedQuestionIds,
+        afterBlockId,
+      }),
+    )
+    .digest("hex");
+}
 
 export async function presentationSourceJobFixture(
   repository: Repository,

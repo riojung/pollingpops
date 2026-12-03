@@ -938,6 +938,23 @@ new metadata and can still read plain JSON replies from the previous API image. 
 the rollout, recover and apply a ready job from an editor opened before the upgrade. Verify the
 same job and apply hash are readable after rolling the images back with the migration retained.
 
+### Trusted-source apply receipts
+
+Apply `132_presentation_source_apply_receipt_blocks.sql` before activating the new API image.
+Keep the migration during image rollback. The nullable columns retain the exact inserted block
+IDs and reviewed proposal hash with the existing draft mutation record. The mutation fingerprint
+still uses the selections in their original request order. The editor reuses the original body
+when the selected IDs are the same, even after they are reordered. Older records can recover the
+IDs when both the accepted draft and its preceding revision are retained. The existing history
+retention limits still apply.
+
+The Recovery Pack endpoint returns a Pack-only response by default. Updated editors request the
+shared receipt with `Accept: application/vnd.pollingpops.authoring-apply-receipt+json, application/json`.
+Verify exact apply retries after a later draft edit and after source cleanup. Check that retries
+recover the accepted revision and that a changed request with the same mutation ID conflicts.
+Rehearse an exact insertion retry across a server upgrade and after an image rollback. The
+previous API image still needs the source to return the accepted insertion.
+
 ## Self-paced Presentation reading assignments
 
 Apply migration105 after104 before enabling new reading-assignment writes. Deploy matching HTTP,

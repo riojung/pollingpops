@@ -112,7 +112,7 @@ reconciliation rehearsal on hosted evidence remain pending.
 
 ### AI-04 Shared authoring job and receipt contract
 
-**P0 · M · Trusted-source and in-deck Presentation slices implemented · Contracts, data and editor
+**P0 · M · Shared apply receipts implemented, lifecycle work pending · Contracts, data and editor
 engineering.** Give authoring queues typed, versioned requests that record the operation,
 destination, request ID, selected source digest, locales, and prompt and output schema versions.
 Record the qualified model version when available. Use the existing artifact mutation paths to
@@ -141,8 +141,15 @@ review and apply a proposal using the same hash. Applying a reviewed proposal re
 with the accepted draft revision. Exact retries recover that revision from retained mutation
 history, including after a later deck edit or source expiry.
 
-**Pending.** Align Recovery Pack and trusted-source insertion into existing decks with the
-shared receipts. Add explicit cancellation and expand locale selection within each operation's
+Source-grounded Recovery Pack creation returns a shared receipt on request. It identifies the
+initial draft revision even after the Pack is edited. Trusted-source insertion into an existing
+Presentation returns the accepted revision and exact inserted blocks. The editor keeps the
+original request body and mutation ID when retrying the same selection in its current view.
+New mutations retain the ordered block IDs and reviewed proposal hash. The mutation fingerprint
+matches the previous API's so exact retries can cross an upgrade or rollback. Historical
+insertions use retained draft history when it can recover the result exactly.
+
+**Pending.** Add explicit cancellation and expand locale selection within each operation's
 supported scope. Verify the shared lifecycle across queues before using it for AI-05.
 
 ### AI-05 Source brief and cited summary
@@ -338,8 +345,9 @@ AI-02 includes workspace settings, a compatible provider registry, synthetic qua
 operator approval and revocation, versioned credential rotation, and an approved standby route.
 Hosted qualification remains open. AI-03 has execution-attempt, token, and USD budgets, bounded
 transport, provider usage settlement and reconciliation, observability, and the independent
-pause. AI-04 covers keyed trusted-source submissions, creation of new Round and Presentation
-drafts, and the in-deck Presentation outline, text, and question queues. Recovery Pack,
-trusted-source insertion into existing decks, and the remaining lifecycle work are pending.
+pause. AI-04 covers keyed trusted-source submissions and shared receipts for Round and
+Presentation creation, in-deck outline, text, and question queues, Recovery Pack creation, and
+trusted-source insertion into existing Presentations. Cancellation, broader locale selection,
+and cross-queue lifecycle verification remain pending.
 AI-05–AI-17 cover the proposed creation, Help, reporting, and rollout milestones. Hosted model
 approval, independent review and measured facilitator outcomes remain pending.

@@ -1,13 +1,20 @@
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ApplySourceRecoveryPackSchema,
+  AUTHORING_APPLY_RECEIPT_ACCEPT,
+  AuthoringApplyReceiptV1Schema,
   RecoveryPackSourceProposalSchema,
   recoveryPackContentHash,
   type RecoveryPackSourceProposal,
 } from "@openround/contracts";
-import { MemoryRepository, type RecoveryPackRecord } from "@openround/db";
+import {
+  createRecoveryPackRepository,
+  MemoryRepository,
+  type RecoveryPackRecord,
+} from "@openround/db";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
@@ -140,7 +147,9 @@ async function create(fixture: Fixture) {
     payload: input,
   });
   expect(response.statusCode, response.body).toBe(201);
-  return { pack: response.json<{ pack: RecoveryPackRecord }>().pack, input };
+  const result = response.json<{ pack: RecoveryPackRecord }>();
+  expect(result).toEqual({ pack: result.pack });
+  return { pack: result.pack, input };
 }
 async function approve(fixture: Fixture, pack: RecoveryPackRecord) {
   const input = approval(pack);
@@ -261,38 +270,130 @@ describe("source-assisted Recovery Packs", () => {
   it("recovers concurrent accepted creation after source expiry and rollout pause, without duplicates", async () => {
     const fixture = await setup();
     const input = creation(fixture.proposal);
-    const request = () =>
+    const request = (payload = input, accept = AUTHORING_APPLY_RECEIPT_ACCEPT) =>
       fixture.app.inject({
         method: "POST",
         url: `/v1/authoring/jobs/${fixture.jobId}/apply-recovery-pack`,
-        headers: { cookie: fixture.cookie },
-        payload: input,
+        headers: { cookie: fixture.cookie, accept },
+        payload,
       });
     const [first, duplicate] = await Promise.all([request(), request()]);
     expect(first.statusCode, first.body).toBe(201);
     expect(duplicate.statusCode, duplicate.body).toBe(201);
-    expect(duplicate.json().pack.id).toBe(first.json().pack.id);
+    const { pack, receipt } = first.json<{ pack: RecoveryPackRecord; receipt: unknown }>();
+    expect(receipt).toEqual({
+      schemaVersion: 1,
+      mutationId: input.mutationId,
+      jobId: fixture.jobId,
+      destination: "recovery_pack",
+      artifactId: pack.id,
+      draftRevision: 0,
+    });
+    expect(AuthoringApplyReceiptV1Schema.parse(receipt)).toEqual(receipt);
+    expect(duplicate.json()).toEqual({ pack, receipt });
+
+    const edited = await save(fixture, pack, "Edited after creation");
+    expect(edited.draftRevision).toBe(1);
+    fixture.repository.authoringJobs.get(fixture.jobId)!.expiresAt = new Date(0);
+    const afterExpiry = await request();
+    expect(afterExpiry.statusCode, afterExpiry.body).toBe(201);
+    expect(afterExpiry.json()).toEqual({ pack: edited, receipt });
+
     fixture.repository.authoringJobs.delete(fixture.jobId);
     fixture.config.FEATURE_RECOVERY_PACKS = false;
-    expect((await request()).json().pack.id).toBe(first.json().pack.id);
+    const afterPause = await request();
+    expect(afterPause.statusCode, afterPause.body).toBe(201);
+    expect(afterPause.json()).toEqual({ pack: edited, receipt });
+    expect(afterPause.headers["cache-control"]).toBe("private, no-store");
+    const legacy = await request(input, "application/json");
+    expect(legacy.statusCode, legacy.body).toBe(201);
+    expect(legacy.json()).toEqual({ pack: edited });
+
+    const changed = { ...input, draft: { ...input.draft, title: "Changed intent" } };
+    changed.expectedContentHash = recoveryPackContentHash(changed.draft);
+    const conflict = await request(changed);
+    expect(conflict.statusCode, conflict.body).toBe(409);
+    expect(conflict.json()).not.toHaveProperty("receipt");
+
     const list = await fixture.app.inject({
       method: "GET",
       url: "/v1/recovery-packs",
       headers: { cookie: fixture.cookie },
     });
-    expect(list.json().packs).toHaveLength(1);
-    const changed = { ...input, draft: { ...input.draft, title: "Changed intent" } };
-    changed.expectedContentHash = recoveryPackContentHash(changed.draft);
+    expect(list.json().packs).toEqual([edited]);
+    const history = await createRecoveryPackRepository(fixture.repository).listRecoveryPackHistory(
+      fixture.workspaceId,
+      pack.id,
+    );
+    expect(history.map(({ revision }) => revision)).toEqual([1, 0]);
     expect(
-      (
-        await fixture.app.inject({
-          method: "POST",
-          url: `/v1/authoring/jobs/${fixture.jobId}/apply-recovery-pack`,
-          headers: { cookie: fixture.cookie },
-          payload: changed,
-        })
-      ).statusCode,
-    ).toBe(409);
+      fixture.repository.audits.filter(({ action }) => action === "recovery_pack.source.create"),
+    ).toHaveLength(1);
+  });
+
+  it("recovers a preexisting creation binding with a canonical receipt", async () => {
+    const { app, config, cookie, jobId, proposal, repository, workspaceId } = await setup();
+    const job = repository.authoringJobs.get(jobId)!;
+    const { citationCatalog } = sourceRecoveryPackProposal(job);
+    const mutationId = "1A2B3C4D-5E6F-4789-ABCD-0123456789EF";
+    const input = ApplySourceRecoveryPackSchema.parse({
+      ...creation(proposal),
+      mutationId,
+    });
+    expect(input.mutationId).toBe(mutationId);
+    // Persist the original binding independently of the apply route.
+    const requestHash = createHash("sha256")
+      .update(JSON.stringify({ kind: "source-recovery-pack-create", authoringJobId: jobId, input }))
+      .digest("hex");
+    const now = new Date();
+    const pack = await createRecoveryPackRepository(repository).createSourceRecoveryPack(
+      {
+        id: randomUUID(),
+        workspaceId,
+        title: input.draft.title,
+        description: input.draft.description,
+        draft: input.draft,
+        draftRevision: 0,
+        draftSchemaVersion: 1,
+        currentVersionId: null,
+        publishedDraftRevision: null,
+        lastEditedBy: job.createdBy,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        authoringJobId: jobId,
+        sourceName: proposal.sourceName,
+        sourceDigest: proposal.sourceDigest,
+        sourceOutputHash: proposal.sourceOutputHash,
+        citationCatalog,
+      },
+      input.mutationId,
+      requestHash,
+    );
+    repository.authoringJobs.delete(jobId);
+    config.FEATURE_RECOVERY_PACKS = false;
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/authoring/jobs/${jobId}/apply-recovery-pack`,
+      headers: { cookie, accept: AUTHORING_APPLY_RECEIPT_ACCEPT },
+      payload: input,
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.json()).toMatchObject({
+      pack: { id: pack.id },
+      receipt: {
+        schemaVersion: 1,
+        mutationId: input.mutationId.toLowerCase(),
+        jobId,
+        destination: "recovery_pack",
+        artifactId: pack.id,
+        draftRevision: 0,
+      },
+    });
+    expect(repository.audits.some(({ action }) => action === "recovery_pack.source.create")).toBe(
+      false,
+    );
   });
 
   it.each(["content", "output", "extra"])(
@@ -477,10 +578,19 @@ describe("source-assisted Recovery Packs", () => {
 
   it("denies unauthenticated, cross-tenant, viewer, and paused new writes but preserves reads", async () => {
     const fixture = await setup();
-    const { pack } = await create(fixture);
+    const { pack, input } = await create(fixture);
     const proposalUrl = `/v1/authoring/jobs/${fixture.jobId}/recovery-pack-proposal`;
+    const apply = (cookie?: string, payload = input) =>
+      fixture.app.inject({
+        method: "POST",
+        url: `/v1/authoring/jobs/${fixture.jobId}/apply-recovery-pack`,
+        headers: cookie ? { cookie } : undefined,
+        payload,
+      });
     expect((await fixture.app.inject({ method: "GET", url: proposalUrl })).statusCode).toBe(401);
+    expect((await apply()).statusCode).toBe(401);
     const otherCookie = await signIn(fixture.app, "foreign-source-pack@example.com");
+    expect((await apply(otherCookie)).statusCode).toBe(404);
     expect(
       (
         await fixture.app.inject({
@@ -505,6 +615,7 @@ describe("source-assisted Recovery Packs", () => {
     )!;
     owner.role = "viewer";
     fixture.repository.users.get(owner.userId)!.role = "viewer";
+    expect((await apply(fixture.cookie)).statusCode).toBe(403);
     expect(
       (
         await fixture.app.inject({
@@ -536,16 +647,7 @@ describe("source-assisted Recovery Packs", () => {
         })
       ).statusCode,
     ).toBe(200);
-    expect(
-      (
-        await fixture.app.inject({
-          method: "POST",
-          url: `/v1/authoring/jobs/${fixture.jobId}/apply-recovery-pack`,
-          headers: { cookie: fixture.cookie },
-          payload: creation(fixture.proposal),
-        })
-      ).statusCode,
-    ).toBe(404);
+    expect((await apply(fixture.cookie, creation(fixture.proposal))).statusCode).toBe(404);
     expect(
       (
         await fixture.app.inject({

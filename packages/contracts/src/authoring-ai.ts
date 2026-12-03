@@ -17,6 +17,9 @@ export const AuthoringModelVersionSchema = z.string().trim().min(1).max(120);
 export const PRESENTATION_AI_JOB_CONTRACT_MEDIA_TYPE =
   "application/vnd.pollingpops.presentation-ai-job+json";
 export const PRESENTATION_AI_JOB_ACCEPT = `${PRESENTATION_AI_JOB_CONTRACT_MEDIA_TYPE}, application/json`;
+export const AUTHORING_APPLY_RECEIPT_MEDIA_TYPE =
+  "application/vnd.pollingpops.authoring-apply-receipt+json";
+export const AUTHORING_APPLY_RECEIPT_ACCEPT = `${AUTHORING_APPLY_RECEIPT_MEDIA_TYPE}, application/json`;
 
 /** Keep v1 proposal bytes and apply hashes stable across response formats and rollbacks. */
 export function presentationProposalV1Content<T extends { modelVersion?: string }>(
@@ -131,6 +134,12 @@ export const AuthoringApplyReceiptV1Schema = z.discriminatedUnion("destination",
     destination: z.literal("presentation"),
     artifactId: z.uuid(),
     draftRevision: z.number().int().nonnegative().optional(),
+  }),
+  z.strictObject({
+    ...applyReceiptFields,
+    destination: z.literal("recovery_pack"),
+    artifactId: z.uuid(),
+    draftRevision: z.literal(0),
   }),
 ]);
 export type AuthoringApplyReceiptV1 = z.infer<typeof AuthoringApplyReceiptV1Schema>;

@@ -50,12 +50,17 @@ import {
   PresentationDraftConflictError,
   PresentationMutationConflictError,
   PresentationCreationError,
+  PresentationSourceProposalError,
   type PresentationCreationIntent,
+  type PresentationDraftMutationIdentity,
   type PresentationDraftUpdate,
   type PresentationHistoryRecord,
   type PresentationRecord,
   type PresentationRepository,
   type PresentationSourceCreation,
+  type PresentationSourceProposalDraftRecovery,
+  type PresentationSourceProposalDraftResult,
+  type PresentationSourceProposalDraftUpdate,
   type PresentationSummaryRecord,
   type PresentationVersionRecord,
 } from "./presentation-types.js";
@@ -67,8 +72,22 @@ interface PresentationMutationReceipt {
   resultingRevision: number;
   draftHash: string;
   recoveryPackUpdateSourceRevision: number | null;
+  sourceProposalInsertedBlockIds?: string[] | null;
+  sourceProposalHash?: string | null;
   createdAt: Date;
 }
+
+type DraftUpdate = PresentationDraftUpdate &
+  Partial<
+    Pick<PresentationSourceProposalDraftUpdate, "sourceProposal" | "requestedSourceProposalHash">
+  >;
+type DraftRecovery = PresentationDraftMutationIdentity &
+  Partial<
+    Pick<
+      PresentationSourceProposalDraftRecovery,
+      "sourceProposalEditorId" | "requestedSourceProposalHash"
+    >
+  >;
 
 interface PresentationCreationReceipt {
   workspaceId: string;
@@ -208,6 +227,71 @@ function sourcePresentationAudit(
   };
 }
 
+function sourceProposalInsertionAudit(
+  input: PresentationSourceProposalDraftUpdate,
+  source: Pick<AuthoringJobRecord, "sourceType" | "sourceDigest">,
+  result: PresentationSourceProposalDraftResult,
+): AuditEventRecord {
+  return {
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    actorId: input.editorId,
+    action: "presentation.source_proposal.insert",
+    targetType: "presentation",
+    targetId: input.presentationId,
+    requestId: input.sourceProposal.requestId,
+    metadata: {
+      authoringJobId: input.sourceProposal.jobId,
+      sourceType: source.sourceType,
+      sourceDigest: source.sourceDigest,
+      count: result.insertedBlockIds.length,
+    },
+    createdAt: result.presentation.updatedAt,
+  };
+}
+
+function addedPresentationBlockIds(previous: PresentationDraft, accepted: PresentationDraft) {
+  const previousIds = new Set(previous.blocks.map(({ id }) => id));
+  return accepted.blocks.filter(({ id }) => !previousIds.has(id)).map(({ id }) => id);
+}
+
+function sourceProposalInsertionIds(previous: PresentationDraft, draft: PresentationDraft) {
+  const insertedBlockIds = addedPresentationBlockIds(previous, draft);
+  if (!insertedBlockIds.length) throw new PresentationSourceProposalError("SOURCE_CONFLICT");
+  return insertedBlockIds;
+}
+
+function sourceProposalReplay(
+  presentation: PresentationRecord,
+  receipt: PresentationMutationReceipt,
+  previous?: PresentationDraft,
+): PresentationSourceProposalDraftResult {
+  const insertedBlockIds =
+    receipt.sourceProposalInsertedBlockIds ??
+    (receipt.resultingRevision === receipt.expectedRevision
+      ? []
+      : previous && addedPresentationBlockIds(previous, presentation.draft));
+  if (!insertedBlockIds) throw new PresentationSourceProposalError("RECOVERY_UNAVAILABLE");
+  return { presentation, insertedBlockIds: [...insertedBlockIds] };
+}
+
+function assertReviewedSourceProposal(
+  job: { status: AuthoringJobRecord["status"]; output: unknown },
+  proposalHash: string,
+  ownerCanEdit: boolean,
+  requestedHash?: string,
+) {
+  const output = AuthoringDraftSchema.safeParse(job.output);
+  if (
+    !ownerCanEdit ||
+    job.status !== "ready" ||
+    !output.success ||
+    (requestedHash !== undefined && requestedHash !== proposalHash) ||
+    authoringDraftContentHash(output.data) !== proposalHash
+  )
+    throw new PresentationSourceProposalError("SOURCE_CONFLICT");
+}
+
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
@@ -268,22 +352,18 @@ function mutationKey(workspaceId: string, mutationId: string) {
 
 function assertMutationMatches(
   receipt: PresentationMutationReceipt,
-  input: Pick<
-    PresentationDraftUpdate,
-    | "workspaceId"
-    | "presentationId"
-    | "expectedRevision"
-    | "mutationId"
-    | "draftHash"
-    | "recoveryPackUpdateSourceRevision"
-  >,
+  input: DraftRecovery & Pick<PresentationDraftUpdate, "recoveryPackUpdateSourceRevision">,
 ) {
   if (
     receipt.workspaceId !== input.workspaceId ||
     receipt.presentationId !== input.presentationId ||
     receipt.expectedRevision !== input.expectedRevision ||
     receipt.draftHash !== input.draftHash ||
-    receipt.recoveryPackUpdateSourceRevision !== (input.recoveryPackUpdateSourceRevision ?? null)
+    receipt.recoveryPackUpdateSourceRevision !== (input.recoveryPackUpdateSourceRevision ?? null) ||
+    // Historical writers have no reviewed hash. Requests omitting it can still use the old binding.
+    (receipt.sourceProposalHash != null &&
+      input.requestedSourceProposalHash !== undefined &&
+      receipt.sourceProposalHash !== input.requestedSourceProposalHash)
   ) {
     throw new PresentationMutationConflictError(input.mutationId);
   }
@@ -402,6 +482,8 @@ function mapMutationReceipt(row: QueryResultRow): PresentationMutationReceipt {
       row.recovery_pack_update_source_revision == null
         ? null
         : Number(row.recovery_pack_update_source_revision),
+    sourceProposalInsertedBlockIds: row.source_proposal_inserted_block_ids ?? null,
+    sourceProposalHash: row.source_proposal_hash ?? null,
     createdAt: row.created_at instanceof Date ? row.created_at : new Date(String(row.created_at)),
   };
 }
@@ -678,13 +760,22 @@ export class MemoryPresentationRepository
     return clone(normalizePresentationRecord(presentation));
   }
 
-  async updatePresentationDraft(input: PresentationDraftUpdate) {
+  async updatePresentationDraft(
+    input: PresentationSourceProposalDraftUpdate,
+  ): Promise<PresentationSourceProposalDraftResult | null>;
+  async updatePresentationDraft(input: PresentationDraftUpdate): Promise<PresentationRecord | null>;
+  async updatePresentationDraft(input: DraftUpdate) {
     const draft = upcastPresentationDraft(input.draft, input.draft.schemaVersion);
     const presentation = this.presentations.get(input.presentationId);
     if (!presentation || presentation.workspaceId !== input.workspaceId) {
       return null;
     }
     assertRecoveryPackUpdateSource(input);
+    const sourceProposal = input.sourceProposal;
+    if (sourceProposal) {
+      this.assertPresentationCreationActor(input.workspaceId, input.editorId);
+      if (presentation.status === "archived") throw new PresentationArchivedError();
+    }
     if (
       (input.assistanceJobId || input.textAssistanceJobId || input.questionSuggestionsJobId) &&
       this.repository instanceof MemoryRepository
@@ -708,7 +799,8 @@ export class MemoryPresentationRepository
     const retry = this.mutations.get(key);
     if (retry) {
       assertMutationMatches(retry, input);
-      return this.replayPresentationDraftMutation(presentation, retry);
+      const recovered = this.replayPresentationDraftMutation(presentation, retry);
+      return sourceProposal ? this.replaySourceProposal(recovered, retry) : recovered;
     }
     if (presentation.status === "archived") return null;
     if (input.visualImportId && this.repository instanceof MemoryRepository) {
@@ -765,14 +857,42 @@ export class MemoryPresentationRepository
         presentation.lastEditedBy,
       );
     }
-    const meaningful =
-      JSON.stringify(normalizePresentationRecord(presentation).draft) !== JSON.stringify(draft);
+    const currentDraft = normalizePresentationRecord(presentation).draft;
+    const meaningful = JSON.stringify(currentDraft) !== JSON.stringify(draft);
     if (input.recoveryPackUpdateSourceRevision != null && !meaningful) {
       throw new PresentationMutationConflictError(input.mutationId);
     }
     if (meaningful) {
       this.repository?.validateMediaReferences(input.workspaceId, presentationMediaIds(draft));
     }
+    const source = sourceProposal && this.repository?.authoringJobs.get(sourceProposal.jobId);
+    if (sourceProposal) {
+      if (
+        !source ||
+        source.workspaceId !== input.workspaceId ||
+        source.expiresAt.getTime() <= Date.now()
+      )
+        throw new PresentationSourceProposalError("SOURCE_NOT_FOUND");
+      assertReviewedSourceProposal(
+        source,
+        sourceProposal.proposalHash,
+        !!source.createdBy && this.canCreatePresentation(input.workspaceId, source.createdBy),
+        input.requestedSourceProposalHash,
+      );
+      if (source.expiresAt.getTime() <= Date.now())
+        throw new PresentationSourceProposalError("SOURCE_NOT_FOUND");
+    }
+    const insertedBlockIds = sourceProposal
+      ? sourceProposalInsertionIds(currentDraft, draft)
+      : null;
+    const finish = (record: PresentationRecord) => {
+      if (!sourceProposal || !source || !insertedBlockIds) return record;
+      const result = { presentation: record, insertedBlockIds: [...insertedBlockIds] };
+      this.repository!.audits.push(
+        sourceProposalInsertionAudit({ ...input, sourceProposal }, source, result),
+      );
+      return result;
+    };
     const revision = meaningful ? presentation.draftRevision + 1 : presentation.draftRevision;
     const updatedAt = new Date();
     this.mutations.set(key, {
@@ -782,6 +902,8 @@ export class MemoryPresentationRepository
       resultingRevision: revision,
       draftHash: input.draftHash,
       recoveryPackUpdateSourceRevision: input.recoveryPackUpdateSourceRevision ?? null,
+      sourceProposalInsertedBlockIds: insertedBlockIds,
+      sourceProposalHash: sourceProposal?.proposalHash ?? null,
       createdAt: updatedAt,
     });
     if (!meaningful) return clone(normalizePresentationRecord(presentation));
@@ -809,6 +931,7 @@ export class MemoryPresentationRepository
       mutationId: input.mutationId,
       createdAt: updated.updatedAt,
     });
+    const result = finish(clone(normalizePresentationRecord(updated)));
     await this.repository?.replaceMediaReferences(
       updated.workspaceId,
       "presentation_draft",
@@ -824,21 +947,44 @@ export class MemoryPresentationRepository
       updated.updatedAt,
     );
     await this.pruneHistory(updated.id, updated.updatedAt);
-    return clone(normalizePresentationRecord(updated));
+    return result;
   }
 
   async recoverPresentationDraftMutation(
-    input: Pick<
-      PresentationDraftUpdate,
-      "workspaceId" | "presentationId" | "expectedRevision" | "mutationId" | "draftHash"
-    >,
-  ) {
+    input: PresentationSourceProposalDraftRecovery,
+  ): Promise<PresentationSourceProposalDraftResult | null>;
+  async recoverPresentationDraftMutation(
+    input: PresentationDraftMutationIdentity,
+  ): Promise<PresentationRecord | null>;
+  async recoverPresentationDraftMutation(input: DraftRecovery) {
     const presentation = this.presentations.get(input.presentationId);
     if (!presentation || presentation.workspaceId !== input.workspaceId) return null;
+    if (input.sourceProposalEditorId) {
+      this.assertPresentationCreationActor(input.workspaceId, input.sourceProposalEditorId);
+      if (presentation.status === "archived") throw new PresentationArchivedError();
+    }
     const receipt = this.mutations.get(mutationKey(input.workspaceId, input.mutationId));
     if (!receipt) return null;
     assertMutationMatches(receipt, input);
-    return this.replayPresentationDraftMutation(presentation, receipt);
+    const recovered = this.replayPresentationDraftMutation(presentation, receipt);
+    return input.sourceProposalEditorId ? this.replaySourceProposal(recovered, receipt) : recovered;
+  }
+
+  private replaySourceProposal(
+    presentation: PresentationRecord,
+    receipt: PresentationMutationReceipt,
+  ) {
+    if (
+      receipt.sourceProposalInsertedBlockIds ||
+      receipt.resultingRevision === receipt.expectedRevision
+    )
+      return sourceProposalReplay(presentation, receipt);
+    const previous = this.history.get(`${receipt.presentationId}:${receipt.expectedRevision}`);
+    return sourceProposalReplay(
+      presentation,
+      receipt,
+      previous && normalizePresentationHistory(previous).draft,
+    );
   }
 
   private replayPresentationDraftMutation(
@@ -1120,17 +1266,22 @@ export class PostgresPresentationRepository implements PresentationRepository {
   }
 
   async recoverPresentationDraftMutation(
-    input: Pick<
-      PresentationDraftUpdate,
-      "workspaceId" | "presentationId" | "expectedRevision" | "mutationId" | "draftHash"
-    >,
-  ) {
+    input: PresentationSourceProposalDraftRecovery,
+  ): Promise<PresentationSourceProposalDraftResult | null>;
+  async recoverPresentationDraftMutation(
+    input: PresentationDraftMutationIdentity,
+  ): Promise<PresentationRecord | null>;
+  async recoverPresentationDraftMutation(input: DraftRecovery) {
     return this.transaction(input.workspaceId, async (client) => {
+      if (input.sourceProposalEditorId)
+        await this.lockAuthoringEditors(client, input.workspaceId, input.sourceProposalEditorId);
       const current = await client.query(
         "SELECT * FROM presentations WHERE workspace_id=$1 AND id=$2 FOR SHARE",
         [input.workspaceId, input.presentationId],
       );
       if (!current.rows[0]) return null;
+      if (input.sourceProposalEditorId && current.rows[0].status === "archived")
+        throw new PresentationArchivedError();
       const stored = await client.query(
         "SELECT * FROM presentation_draft_mutations WHERE workspace_id=$1 AND mutation_id=$2",
         [input.workspaceId, input.mutationId],
@@ -1138,8 +1289,37 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (!stored.rows[0]) return null;
       const receipt = mapMutationReceipt(stored.rows[0]);
       assertMutationMatches(receipt, input);
-      return this.replayPresentationDraftMutation(client, input, receipt, current.rows[0]);
+      const recovered = await this.replayPresentationDraftMutation(
+        client,
+        input,
+        receipt,
+        current.rows[0],
+      );
+      if (!recovered || !input.sourceProposalEditorId) return recovered;
+      return this.replaySourceProposal(client, recovered, receipt);
     });
+  }
+
+  private async replaySourceProposal(
+    client: PoolClient,
+    presentation: PresentationRecord,
+    receipt: PresentationMutationReceipt,
+  ) {
+    if (
+      receipt.sourceProposalInsertedBlockIds ||
+      receipt.resultingRevision === receipt.expectedRevision
+    )
+      return sourceProposalReplay(presentation, receipt);
+    const previous = await client.query(
+      `SELECT * FROM presentation_draft_history
+       WHERE workspace_id=$1 AND presentation_id=$2 AND revision=$3`,
+      [receipt.workspaceId, receipt.presentationId, receipt.expectedRevision],
+    );
+    return sourceProposalReplay(
+      presentation,
+      receipt,
+      previous.rows[0] && mapPresentationHistory(previous.rows[0]).draft,
+    );
   }
 
   async listPresentations(workspaceId: string, includeArchived = false) {
@@ -1212,7 +1392,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
     ]);
   }
 
-  private async lockCreationActors(
+  private async lockAuthoringEditors(
     client: PoolClient,
     workspaceId: string,
     actorId: string,
@@ -1237,6 +1417,32 @@ export class PostgresPresentationRepository implements PresentationRepository {
     if (workspace.rowCount !== 1 || !canCreate(actorId))
       throw new PresentationCreationError("UNAUTHORIZED");
     return sourceOwnerId != null && canCreate(sourceOwnerId);
+  }
+
+  private async lockAuthoringSource(client: PoolClient, workspaceId: string, jobId: string) {
+    const source = await client.query<{
+      created_by: string | null;
+      source_type: AuthoringJobRecord["sourceType"];
+      source_digest: string;
+      status: AuthoringJobRecord["status"];
+      output: unknown;
+      unexpired: boolean;
+    }>(
+      `WITH source AS MATERIALIZED (
+         SELECT created_by, source_type, source_digest, status, output, expires_at
+         FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 FOR SHARE
+       ) SELECT *, expires_at > clock_timestamp() AS unexpired FROM source`,
+      [workspaceId, jobId],
+    );
+    return source.rows[0];
+  }
+
+  private async sourceUnexpired(client: PoolClient, workspaceId: string, jobId: string) {
+    const live = await client.query(
+      "SELECT id FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 AND expires_at>clock_timestamp()",
+      [workspaceId, jobId],
+    );
+    return live.rowCount === 1;
   }
 
   private async findCreatedPresentationReceipt(
@@ -1293,7 +1499,11 @@ export class PostgresPresentationRepository implements PresentationRepository {
     try {
       return await this.transaction(input.workspaceId, async (client) => {
         await this.lockCreationKey(client, identity.requestId);
-        await this.lockCreationActors(client, input.workspaceId, input.lastEditedBy!.toLowerCase());
+        await this.lockAuthoringEditors(
+          client,
+          input.workspaceId,
+          input.lastEditedBy!.toLowerCase(),
+        );
         const prior = await this.findCreatedPresentationReceipt(
           client,
           input.workspaceId,
@@ -1329,7 +1539,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
           identity.requestId,
         );
         if (prior) {
-          await this.lockCreationActors(client, input.workspaceId, input.actorId);
+          await this.lockAuthoringEditors(client, input.workspaceId, input.actorId);
           return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
         }
       }
@@ -1340,36 +1550,19 @@ export class PostgresPresentationRepository implements PresentationRepository {
         params,
       );
       const owner = ownership.rows[0]?.created_by;
-      const sourceOwnerReady = await this.lockCreationActors(
+      const sourceOwnerReady = await this.lockAuthoringEditors(
         client,
         input.workspaceId,
         input.actorId,
         owner,
       );
-      const source = await client.query<{
-        created_by: string | null;
-        source_type: AuthoringJobRecord["sourceType"];
-        source_digest: string;
-        status: AuthoringJobRecord["status"];
-        output: unknown;
-        unexpired: boolean;
-      }>(
-        `WITH source AS MATERIALIZED (
-           SELECT created_by, source_type, source_digest, status, output, expires_at
-           FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 FOR SHARE
-         ) SELECT *, expires_at > clock_timestamp() AS unexpired FROM source`,
-        params,
-      );
-      const job = source.rows[0];
+      const job = await this.lockAuthoringSource(client, input.workspaceId, input.jobId);
       if (!job?.unexpired) throw new PresentationCreationError("SOURCE_NOT_FOUND");
       if (!sourceOwnerReady || job.created_by !== owner || job.status !== "ready" || !job.output)
         throw new PresentationCreationError("SOURCE_CONFLICT");
       const record = sourcePresentationRecord(input, job.output, buildDraft);
-      const live = await client.query(
-        "SELECT id FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 AND expires_at>clock_timestamp()",
-        params,
-      );
-      if (live.rowCount !== 1) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+      if (!(await this.sourceUnexpired(client, input.workspaceId, input.jobId)))
+        throw new PresentationCreationError("SOURCE_NOT_FOUND");
       const presentation = await this.insertPresentation(client, record);
       if (identity) await this.recordCreatedPresentation(client, identity, presentation);
       await this.repository.insertAuditEvent(
@@ -1393,12 +1586,32 @@ export class PostgresPresentationRepository implements PresentationRepository {
     });
   }
 
-  async updatePresentationDraft(input: PresentationDraftUpdate) {
+  async updatePresentationDraft(
+    input: PresentationSourceProposalDraftUpdate,
+  ): Promise<PresentationSourceProposalDraftResult | null>;
+  async updatePresentationDraft(input: PresentationDraftUpdate): Promise<PresentationRecord | null>;
+  async updatePresentationDraft(input: DraftUpdate) {
     const draft = upcastPresentationDraft(input.draft, input.draft.schemaVersion);
     return this.transaction(input.workspaceId, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
         mutationKey(input.workspaceId, input.mutationId),
       ]);
+      const sourceProposal = input.sourceProposal;
+      let sourceOwner: string | null | undefined;
+      let sourceOwnerReady = false;
+      if (sourceProposal) {
+        const owner = await client.query<{ created_by: string | null }>(
+          "SELECT created_by FROM authoring_jobs WHERE workspace_id=$1 AND id=$2",
+          [input.workspaceId, sourceProposal.jobId],
+        );
+        sourceOwner = owner.rows[0]?.created_by;
+        sourceOwnerReady = await this.lockAuthoringEditors(
+          client,
+          input.workspaceId,
+          input.editorId,
+          sourceOwner,
+        );
+      }
       let assistanceActorsReady = false;
       let assistanceEditorReady = false;
       if (input.assistanceJobId || input.textAssistanceJobId || input.questionSuggestionsJobId) {
@@ -1440,6 +1653,8 @@ export class PostgresPresentationRepository implements PresentationRepository {
       );
       if (!locked.rows[0]) return null;
       assertRecoveryPackUpdateSource(input);
+      if (sourceProposal && locked.rows[0].status === "archived")
+        throw new PresentationArchivedError();
       if (
         (input.assistanceJobId || input.textAssistanceJobId || input.questionSuggestionsJobId) &&
         !assistanceEditorReady
@@ -1457,7 +1672,14 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (retried.rows[0]) {
         const receipt = mapMutationReceipt(retried.rows[0]);
         assertMutationMatches(receipt, input);
-        return this.replayPresentationDraftMutation(client, input, receipt, locked.rows[0]);
+        const recovered = await this.replayPresentationDraftMutation(
+          client,
+          input,
+          receipt,
+          locked.rows[0],
+        );
+        if (!recovered || !sourceProposal) return recovered;
+        return this.replaySourceProposal(client, recovered, receipt);
       }
       if (locked.rows[0].status === "archived") return null;
       if (input.assistanceJobId) {
@@ -1592,12 +1814,43 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (input.recoveryPackUpdateSourceRevision != null && !meaningful) {
         throw new PresentationMutationConflictError(input.mutationId);
       }
+      const source =
+        sourceProposal &&
+        (await this.lockAuthoringSource(client, input.workspaceId, sourceProposal.jobId));
+      if (sourceProposal) {
+        if (!source?.unexpired) throw new PresentationSourceProposalError("SOURCE_NOT_FOUND");
+        assertReviewedSourceProposal(
+          source,
+          sourceProposal.proposalHash,
+          sourceOwnerReady && source.created_by === sourceOwner,
+          input.requestedSourceProposalHash,
+        );
+        if (!(await this.sourceUnexpired(client, input.workspaceId, sourceProposal.jobId)))
+          throw new PresentationSourceProposalError("SOURCE_NOT_FOUND");
+      }
+      const insertedBlockIds = sourceProposal
+        ? sourceProposalInsertionIds(mapPresentation(locked.rows[0]).draft, draft)
+        : null;
+      const finish = async (record: PresentationRecord) => {
+        if (!sourceProposal || !source || !insertedBlockIds) return record;
+        const result = { presentation: record, insertedBlockIds };
+        await this.repository.insertAuditEvent(
+          client,
+          sourceProposalInsertionAudit(
+            { ...input, sourceProposal },
+            { sourceType: source.source_type, sourceDigest: source.source_digest },
+            result,
+          ),
+        );
+        return result;
+      };
       const revision = meaningful ? currentRevision + 1 : currentRevision;
       await client.query(
         `INSERT INTO presentation_draft_mutations
            (mutation_id, workspace_id, presentation_id, expected_revision, resulting_revision,
-            draft_hash, recovery_pack_update_source_revision)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            draft_hash, recovery_pack_update_source_revision, source_proposal_inserted_block_ids,
+            source_proposal_hash)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [
           input.mutationId,
           input.workspaceId,
@@ -1606,6 +1859,8 @@ export class PostgresPresentationRepository implements PresentationRepository {
           revision,
           input.draftHash,
           input.recoveryPackUpdateSourceRevision ?? null,
+          insertedBlockIds,
+          sourceProposal?.proposalHash ?? null,
         ],
       );
       if (!meaningful) return mapPresentation(locked.rows[0]);
@@ -1643,7 +1898,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
         ],
       );
       await this.pruneHistory(client, input.workspaceId, input.presentationId);
-      return mapPresentation(updated.rows[0]!);
+      return finish(mapPresentation(updated.rows[0]!));
     });
   }
 

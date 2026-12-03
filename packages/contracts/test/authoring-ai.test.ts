@@ -6,6 +6,7 @@ import {
   AuthoringJobRequestV1Schema,
   AuthoringJobSchema,
   CreateAuthoringJobSchema,
+  InsertAuthoringProposalsIntoPresentationSchema,
   authoringAiOperations,
   WorkspaceAuthoringAiPreferenceUpdateSchema,
   WorkspaceAuthoringAiSettingsSchema,
@@ -166,6 +167,43 @@ describe("shared authoring request and apply contracts", () => {
     expect(
       AuthoringApplyReceiptV1Schema.safeParse({ ...receipt, proposalHash: sourceDigest }).success,
     ).toBe(false);
+  });
+
+  it("binds a Recovery Pack apply receipt to the initial draft revision", () => {
+    const receipt = {
+      schemaVersion: 1,
+      mutationId: requestId,
+      jobId: blockId,
+      destination: "recovery_pack",
+      artifactId: presentationId,
+      draftRevision: 0,
+    };
+    expect(
+      AuthoringApplyReceiptV1Schema.parse({ ...receipt, mutationId: requestId.toUpperCase() }),
+    ).toEqual(receipt);
+    for (const invalid of [
+      { ...receipt, draftRevision: 1 },
+      { ...receipt, draftRevision: undefined },
+      { ...receipt, artifactId: "invalid" },
+      { ...receipt, draft: { title: "Private draft" } },
+    ])
+      expect(AuthoringApplyReceiptV1Schema.safeParse(invalid).success).toBe(false);
+  });
+
+  it("keeps legacy source insertion requests and validates the optional reviewed proposal hash", () => {
+    const request = {
+      authoringJobId: blockId,
+      expectedRevision: 2,
+      mutationId: requestId,
+      afterBlockId: null,
+    };
+    const schema = InsertAuthoringProposalsIntoPresentationSchema;
+    expect(schema.parse(request)).toEqual(request);
+    expect(schema.parse({ ...request, proposalHash: sourceDigest })).toEqual({
+      ...request,
+      proposalHash: sourceDigest,
+    });
+    expect(schema.safeParse({ ...request, proposalHash: "invalid" }).success).toBe(false);
   });
 });
 

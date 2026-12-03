@@ -30,6 +30,7 @@ import {
 } from "../../components/recovery-pack-source";
 import {
   createRecoveryPackSourceApproval,
+  isInitialSourcePackDraft,
   newRecoveryPackInterventionCard,
   recoveryPackSourceApproved,
   type RecoveryPackRecord as PackRecord,
@@ -499,7 +500,9 @@ function PackLibrary() {
                       retryRestore.current = null;
                       adopt(pack);
                       setAnnouncement(
-                        "Source Pack created as an unpublished draft. Review and approve its saved content and citations before publishing.",
+                        isInitialSourcePackDraft(pack)
+                          ? "Source Pack created as an unpublished draft. Review and approve its saved content and citations before publishing."
+                          : "Latest saved draft loaded.",
                       );
                       detailHeading.current?.focus();
                     },

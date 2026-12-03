@@ -1,5 +1,6 @@
 import { SURVEY_READER_HEADER } from "@openround/contracts/surveys";
 import { registerPresentationInsightsRoutes } from "./presentation-insights-routes.js";
+import { registerPresentationQnaTranscriptRoutes } from "./presentation-qna-transcript-routes.js";
 import type { Plan } from "@openround/contracts";
 import type { Socket } from "node:net";
 import { resolveWorkspaceFeatures, workspaceFeatureEnabled } from "./feature-policy.js";
@@ -783,6 +784,15 @@ export async function buildApp(
     auth,
     consumeAdmission: cache.consumeRateLimit.bind(cache),
     metrics,
+  });
+  await registerPresentationQnaTranscriptRoutes(app, {
+    repository,
+    sessions: presentationSessions,
+    scopes: audienceScopes,
+    qna: scopedQna,
+    auth,
+    config,
+    consumeAdmission: cache.consumeRateLimit.bind(cache),
   });
   await registerPresentationSessionRoutes(app, {
     repository,

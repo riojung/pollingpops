@@ -96,6 +96,57 @@
   font-size: 0.8125rem;
 }
 
+.transcriptDescription {
+  margin: 0 0 12px;
+  color: var(--ui-text-subtle);
+}
+
+.transcript > .transcriptStatus {
+  margin: 12px 0 0;
+  color: var(--ui-text-subtle);
+}
+
+.transcriptActions {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.transcriptActions > button[aria-disabled="true"] {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.transcriptQuestions {
+  padding-inline-start: 2.5rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 10px;
+}
+
+.transcriptQuestions > li {
+  min-width: 0;
+  padding: 12px 14px 12px 0;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.transcriptQuestions > li:last-child {
+  border-bottom: 0;
+}
+
+.transcriptQuestion {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.transcriptMetadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 4px 0 0;
+  color: var(--ui-text-subtle);
+  font-size: 0.8125rem;
+}
+
 .evidenceList {
   display: grid;
   gap: 12px;

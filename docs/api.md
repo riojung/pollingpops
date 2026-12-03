@@ -398,6 +398,26 @@ Finished rooms are read-only while credentials remain valid; accepted receipts r
 Companion credentials cannot submit, vote, change settings or moderate.
 
 Additional errors: `QNA_DISABLED`, `MODERATION_REQUIRED` (409) and `QNA_RATE_LIMITED` (429).
+
+### Private Presentation Q&A transcript
+
+`GET /v1/presentation-sessions/:id/qna-transcript` reads up to 30 rows from a retained, finished
+Presentation with a ready report. Current workspace owners and editors authenticate with their
+creator session. Keep the same `audienceSeq` when appending pages and pass `nextCursor` as `cursor`
+until it is null. A fresh read starts from the newest question.
+
+Version 1 returns `sessionId`, `status`, `audienceSeq`, `questions`, `nextCursor`, and `canExport`.
+Available rows contain the question ID, text, published or answered status, vote count and
+submission time. The state is `not_enabled` when Q&A was never activated or is disabled and
+`suppressed` for one to four public questions. Both return an empty list with no cursor or export. An enabled empty Q&A is
+available with zero rows. Author aliases/IDs, moderation labels and nonpublic text are excluded.
+
+`GET /v1/presentation-sessions/:id/qna-transcript.csv` downloads the complete eligible transcript
+with formula-safe UTF-8 cells when workspace CSV export is allowed. The export supports up to
+2,000 questions. Both reads are private and
+uncached and recheck report authority and Q&A state before returning content. The transcript has
+its own read path. Aggregate insights, public summary links and summary exports keep their existing
+projections.
 Durable accepted-action limits are five questions or thirty vote actions per actor/minute;
 moderator actions allow 120/minute. Capacity is 200 questions per participant and 2,000 per scope.
 A separate shared request limit allows 120 mutation requests per credential/scope/minute,

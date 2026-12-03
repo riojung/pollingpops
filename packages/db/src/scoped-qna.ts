@@ -14,6 +14,7 @@ import {
   qnaIsPublic,
   qnaQuestionVisible,
   type PresentationQnaSpotlightCommand,
+  type PresentationQnaTranscriptQuestion,
   type ScopedQnaPage,
   type QnaSettings,
   type ScopedQnaCommand,
@@ -62,15 +63,30 @@ type Receipt = { requestHash: string; receipt: ScopedQnaReceipt };
 type Rate = { startedAt: Date; count: number };
 type ScopeContext = { workspaceId: string; scopeId: string; now: Date };
 type Context = ScopeContext & { tokenHash: string };
-type PageOptions = { limit: number; cursor?: string; includeSpotlight?: boolean };
+type Pagination = { limit: number; cursor?: string };
+type PageOptions = Pagination & { includeSpotlight?: boolean };
 type SpotlightInput = Context & PresentationQnaSpotlightCommand;
 type SpotlightSelection = { spotlightQuestionId: string | null };
 type StageSpotlight = { questionId: string; body: string };
 type Mutation = { receipt: ScopedQnaReceipt; duplicate: boolean };
+type TranscriptQuestion = Omit<PresentationQnaTranscriptQuestion, "createdAt"> & {
+  createdAt: Date;
+};
+type ScopedQnaTranscript = {
+  status: "available" | "not_enabled" | "suppressed";
+  audienceSeq: number | null;
+  questions: PresentationQnaTranscriptQuestion[];
+  nextCursor: string | null;
+};
+const QNA_SCOPE_QUESTION_LIMIT = 2_000;
+const MIN_QNA_TRANSCRIPT_QUESTIONS = 5;
+
 export interface ScopedQnaRepository {
   /** Creator reporting read; returns public-state counts, never question content or principals. */
   getInsightsCounts(input: ScopedQnaInsightsContext): Promise<ScopedQnaInsightsCounts | null>;
   getInsightsSequence(input: ScopedQnaInsightsContext): Promise<number | null>;
+  /** Creator reporting read for retained, finished sessions. */
+  getTranscript(input: ScopedQnaInsightsContext & Pagination): Promise<ScopedQnaTranscript | null>;
   page(input: Context & PageOptions): Promise<ScopedQnaPage>;
   mutate(input: Context & { command: ScopedQnaCommand }): Promise<Mutation>;
   setSpotlight(input: SpotlightInput): Promise<SpotlightSelection>;
@@ -169,7 +185,7 @@ function nextRate(current: Rate | undefined, action: ScopedQnaCommand["type"], n
     );
   return next;
 }
-function cursor(question: Question) {
+function cursor(question: Pick<Question, "createdAt" | "id">) {
   return Buffer.from(JSON.stringify([question.createdAt.toISOString(), question.id])).toString(
     "base64url",
   );
@@ -200,7 +216,7 @@ function decodeCursor(value?: string): { date: Date; id: string } | null {
     const date = new Date(parsed[0]);
     if (!Number.isFinite(date.getTime()) || date.getTime() < MIN_CURSOR_TIMESTAMP)
       throw new Error();
-    return { date, id: parsed[1] };
+    return { date, id: parsed[1].toLowerCase() };
   } catch {
     throw new ScopedQnaError("CONFLICT", "The Q&A pagination cursor is invalid; refresh the list");
   }
@@ -246,10 +262,52 @@ function pageView(
     })),
   };
 }
-function validatePage(options: PageOptions) {
-  if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 50)
-    throw new ScopedQnaError("CONFLICT", "Choose a page size between 1 and 50");
+function validatePage(options: Pagination, maximum = 50) {
+  if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > maximum)
+    throw new ScopedQnaError("CONFLICT", `Choose a page size between 1 and ${maximum}`);
   return decodeCursor(options.cursor);
+}
+
+function questionPage<T extends Pick<Question, "createdAt" | "id">>(
+  questions: T[],
+  after: ReturnType<typeof decodeCursor>,
+  limit: number,
+) {
+  return questions
+    .filter(
+      (q) =>
+        !after ||
+        q.createdAt < after.date ||
+        (q.createdAt.getTime() === after.date.getTime() && q.id < after.id),
+    )
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+    .slice(0, limit + 1);
+}
+
+function transcriptView(
+  audienceSeq: number | null,
+  publicQuestionCount: number | null,
+  limit: number,
+  questions: TranscriptQuestion[],
+): ScopedQnaTranscript {
+  const status =
+    publicQuestionCount === null
+      ? "not_enabled"
+      : publicQuestionCount > 0 && publicQuestionCount < MIN_QNA_TRANSCRIPT_QUESTIONS
+        ? "suppressed"
+        : "available";
+  return {
+    status,
+    audienceSeq,
+    questions: questions.slice(0, limit).map((q) => ({
+      id: q.id,
+      body: q.body,
+      status: q.status,
+      voteCount: q.voteCount,
+      createdAt: q.createdAt.toISOString(),
+    })),
+    nextCursor: questions.length > limit ? cursor(questions[limit - 1]!) : null,
+  };
 }
 
 type MemoryState = {
@@ -331,31 +389,49 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
       ? scope.audienceSeq
       : null;
   }
+  async getTranscript(input: ScopedQnaInsightsContext & Pagination) {
+    const after = validatePage(input, QNA_SCOPE_QUESTION_LIMIT);
+    const now = input.now ?? new Date();
+    if (this.repository.workspaceMediaDeletionClaims.has(input.workspaceId)) return null;
+    const session = this.sessions.getSessionForWorkspaceSync(input.workspaceId, input.scopeId);
+    if (session?.status !== "finished" || session.retentionExpiresAt <= now) return null;
+    const scope = this.scopes.getSync(input.workspaceId, input.scopeId);
+    if (scope && scope.expiresAt <= now) return null;
+    const state = this.states.get(input.scopeId);
+    const audienceSeq = scope?.audienceSeq ?? null;
+    if (!scope || state?.settings.enabled === false)
+      return transcriptView(audienceSeq, null, input.limit, []);
+    const questions = [...(state?.questions.values() ?? [])].filter(
+      (q): q is Question & Pick<TranscriptQuestion, "status"> => qnaIsPublic(q.status),
+    );
+    const page =
+      questions.length >= MIN_QNA_TRANSCRIPT_QUESTIONS
+        ? questionPage(questions, after, input.limit).map((q) => ({
+            id: q.id,
+            body: q.body,
+            status: q.status,
+            createdAt: q.createdAt,
+            voteCount: state?.votes.get(q.id)?.size ?? 0,
+          }))
+        : [];
+    return transcriptView(audienceSeq, questions.length, input.limit, page);
+  }
   async page(input: Context & PageOptions) {
     const after = validatePage(input);
     const { actor, scope, settings, session } = this.context(input);
     const state = this.states.get(input.scopeId);
-    const questions = [...(state?.questions.values() ?? [])]
-      .filter((q) =>
-        qnaQuestionVisible(
-          q.status,
-          actor.role === "host",
-          actor.role === "participant" && actor.id === q.participantId,
-        ),
-      )
-      .filter(
-        (q) =>
-          !after ||
-          q.createdAt < after.date ||
-          (q.createdAt.getTime() === after.date.getTime() && q.id < after.id),
-      )
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
-      .slice(0, input.limit + 1)
-      .map((q) => ({
-        ...q,
-        voteCount: state?.votes.get(q.id)?.size ?? 0,
-        votedByMe: actor.role === "participant" && Boolean(state?.votes.get(q.id)?.has(actor.id)),
-      }));
+    const visible = [...(state?.questions.values() ?? [])].filter((q) =>
+      qnaQuestionVisible(
+        q.status,
+        actor.role === "host",
+        actor.role === "participant" && actor.id === q.participantId,
+      ),
+    );
+    const questions = questionPage(visible, after, input.limit).map((q) => ({
+      ...q,
+      voteCount: state?.votes.get(q.id)?.size ?? 0,
+      votedByMe: actor.role === "participant" && Boolean(state?.votes.get(q.id)?.has(actor.id)),
+    }));
     return structuredClone(
       pageView(
         actor,
@@ -440,7 +516,7 @@ class MemoryScopedQnaRepository implements ScopedQnaRepository, MemoryRepository
     const rate = nextRate(existing?.rates.get(rateKey), command.type, input.now);
     if (
       command.type === "question.create" &&
-      ((existing?.questions.size ?? 0) >= 2_000 ||
+      ((existing?.questions.size ?? 0) >= QNA_SCOPE_QUESTION_LIMIT ||
         [...(existing?.questions.values() ?? [])].filter((q) => q.participantId === actor.id)
           .length >= 200)
     )
@@ -567,6 +643,20 @@ function mapQuestion(row: QueryResultRow): Question {
     updatedAt: new Date(row.updated_at),
   };
 }
+type PostgresTranscriptRow = {
+  audience_seq: string | null;
+  public_question_count: number | null;
+} & (
+  | { id: null }
+  | {
+      id: string;
+      body: string;
+      status: TranscriptQuestion["status"];
+      vote_count: number;
+      created_at: Date;
+    }
+);
+
 class PostgresScopedQnaRepository implements ScopedQnaRepository {
   constructor(private readonly repository: PostgresRepository) {}
   private async transaction<T>(
@@ -654,14 +744,29 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
       client.release();
     }
   }
+  private async withInsightsReader<T>(
+    workspaceId: string,
+    read: (client: PoolClient) => Promise<T>,
+  ) {
+    const client = await this.repository.pool.connect();
+    try {
+      await client.query("BEGIN READ ONLY");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [workspaceId]);
+      const result = await read(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   private async insightsRead(
     input: ScopedQnaInsightsContext,
     counts: boolean,
   ): Promise<ScopedQnaInsightsCounts | null> {
-    const client = await this.repository.pool.connect();
-    try {
-      await client.query("BEGIN READ ONLY");
-      await client.query("SELECT set_config('app.workspace_id',$1,true)", [input.workspaceId]);
+    return this.withInsightsReader(input.workspaceId, async (client) => {
       const result = await client.query(
         `SELECT GREATEST($3::timestamptz,clock_timestamp()) AS as_of, scope.audience_seq, scope.expires_at AS scope_expires_at, COALESCE(settings.enabled,true) AS enabled,
       ${
@@ -675,7 +780,6 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
       WHERE session.workspace_id=$1 AND session.id=$2 AND session.retention_expires_at>GREATEST($3::timestamptz,clock_timestamp()) AND workspace.deletion_started_at IS NULL`,
         [input.workspaceId, input.scopeId, input.now ?? new Date()],
       );
-      await client.query("COMMIT");
       const row = result.rows[0];
       if (!row) return null;
       const asOf = new Date(row.as_of),
@@ -695,12 +799,7 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
         unansweredQuestionCount: available ? Number(row.questions) - Number(row.answered) : 0,
         upvoteCount: available ? Number(row.votes) : 0,
       };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
   async getInsightsCounts(input: ScopedQnaInsightsContext) {
     return this.insightsRead(input, true);
@@ -708,6 +807,71 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
   async getInsightsSequence(input: ScopedQnaInsightsContext) {
     const value = await this.insightsRead(input, false);
     return value && value.status !== "unavailable" ? value.audienceSeq : null;
+  }
+  async getTranscript(input: ScopedQnaInsightsContext & Pagination) {
+    const after = validatePage(input, QNA_SCOPE_QUESTION_LIMIT);
+    return this.withInsightsReader(input.workspaceId, async (client) => {
+      // The threshold, audience sequence and page use the same statement snapshot.
+      const { rows } = await client.query<PostgresTranscriptRow>(
+        `WITH transcript AS MATERIALIZED (
+          SELECT scope.audience_seq,
+            CASE WHEN scope.id IS NOT NULL AND COALESCE(settings.enabled, true) THEN (
+              SELECT count(*)::integer FROM scoped_qna_questions q
+              WHERE q.workspace_id = $1 AND q.scope_id = $2 AND q.status IN ('published', 'answered')
+            ) END AS public_question_count
+          FROM presentation_live_sessions session
+          JOIN workspaces workspace ON workspace.id = session.workspace_id
+          LEFT JOIN audience_scopes scope ON scope.workspace_id = session.workspace_id AND scope.id = session.id
+          LEFT JOIN scoped_qna_settings settings ON settings.workspace_id = scope.workspace_id AND settings.scope_id = scope.id
+          WHERE session.workspace_id = $1 AND session.id = $2 AND session.status = 'finished'
+            AND session.retention_expires_at > GREATEST($3::timestamptz, statement_timestamp())
+            AND (scope.id IS NULL OR scope.expires_at > GREATEST($3::timestamptz, statement_timestamp()))
+            AND workspace.deletion_started_at IS NULL
+        )
+        SELECT transcript.audience_seq, transcript.public_question_count,
+          question.id, question.body, question.status, question.created_at, question.vote_count
+        FROM transcript LEFT JOIN LATERAL (
+          SELECT q.id, q.body, q.status, q.created_at,
+            (SELECT count(*)::integer FROM scoped_qna_votes vote
+             WHERE vote.workspace_id = q.workspace_id AND vote.scope_id = q.scope_id AND vote.question_id = q.id) AS vote_count
+          FROM scoped_qna_questions q
+          WHERE q.workspace_id = $1 AND q.scope_id = $2 AND q.status IN ('published', 'answered')
+            AND transcript.public_question_count >= $7::integer
+            AND ($4::timestamptz IS NULL OR (q.created_at, q.id) < ($4::timestamptz, $5::uuid))
+          ORDER BY q.created_at DESC, q.id DESC LIMIT $6
+        ) question ON true
+        ORDER BY question.created_at DESC, question.id DESC`,
+        [
+          input.workspaceId,
+          input.scopeId,
+          input.now ?? new Date(),
+          after ? cursorTimestamp(after.date) : null,
+          after?.id ?? null,
+          input.limit + 1,
+          MIN_QNA_TRANSCRIPT_QUESTIONS,
+        ],
+      );
+      const head = rows[0];
+      if (!head) return null;
+      return transcriptView(
+        head.audience_seq === null ? null : Number(head.audience_seq),
+        head.public_question_count,
+        input.limit,
+        rows.flatMap((row) =>
+          row.id === null
+            ? []
+            : [
+                {
+                  id: row.id,
+                  body: row.body,
+                  status: row.status,
+                  createdAt: row.created_at,
+                  voteCount: row.vote_count,
+                },
+              ],
+        ),
+      );
+    });
   }
   async page(input: Context & PageOptions) {
     const after = validatePage(input);
@@ -897,7 +1061,7 @@ class PostgresScopedQnaRepository implements ScopedQnaRepository {
             [input.workspaceId, input.scopeId, actor.id],
           )
         ).rows[0]!;
-        if (counts.total >= 2_000 || counts.own >= 200)
+        if (counts.total >= QNA_SCOPE_QUESTION_LIMIT || counts.own >= 200)
           throw new ScopedQnaError(
             "QNA_RATE_LIMITED",
             "The Q&A capacity for this room has been reached",

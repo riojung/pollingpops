@@ -8,10 +8,29 @@ trademark review.
 
 ## Staged implementation plan checkpoint
 
+### Private Presentation Q&A transcript
+
+The [P1 reporting backlog](slido-feature-gap-analysis-and-development-plan-2026-10.md#analytics-reports-and-portability)
+adds a post-session workflow to the existing Presentation report. Workspace owners and editors
+can review published and answered questions, page through older entries, and download the complete
+eligible transcript where CSV export is enabled. The transcript excludes author fields, internal
+moderation labels and nonpublic questions. It applies the existing five-public-question floor to
+positive samples and distinguishes empty, withheld and inactive Q&A. The current creator session,
+workspace role, retained report and Q&A sequence are checked before returning each page or export.
+
+The transcript reads the stored scoped Q&A records directly. Public share links, insights and
+summary exports use aggregate data.
+[Facilitator guide](user-guide.md#review-presentation-qa-after-finish) · [API](api.md#private-presentation-qa-transcript)
+
+Local verification passed 40 server tests, 42 focused web tests, and shared Memory and
+PostgreSQL 18 conformance. Browser journeys in desktop Chromium and mobile WebKit verified private
+report access, pagination, CSV download, accessibility checks and the Stage spotlight regression.
+
 ### Presentation Q&A stage spotlight
 
-The Presentation delivery completes the E04/Q07 host-to-stage workflow alongside the Round
-spotlight merged in [PR #368](https://github.com/riojung/pollingpops/pull/368). Hosts select a
+Merged in [PR #372](https://github.com/riojung/pollingpops/pull/372), the Presentation delivery
+completes the E04/Q07 host-to-stage workflow alongside the Round spotlight in
+[PR #368](https://github.com/riojung/pollingpops/pull/368). Hosts select a
 published question in the moderated queue, replace it, or hide it to restore the current slide.
 The dedicated Stage polls for the same selection in normal and Slide-only views. It receives
 only the selected question ID and text and preserves open inline reveals on the covered slide.

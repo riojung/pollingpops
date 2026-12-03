@@ -11,8 +11,37 @@ import {
   ScopedAudienceEventSchema,
   ScopedQnaPageSchema,
   PresentationAudienceAvailabilitySchema,
+  PresentationQnaTranscriptPageSchema,
 } from "../src/index.js";
 describe("shared Q&A policy and scoped protocol", () => {
+  it("limits private transcript pages to public questions without author fields", () => {
+    const question = {
+      id: randomUUID(),
+      status: "answered",
+      body: "What should we try next?",
+      voteCount: 2,
+      createdAt: new Date().toISOString(),
+    };
+    const page = {
+      schemaVersion: 1,
+      sessionId: randomUUID(),
+      audienceSeq: 8,
+      status: "available",
+      questions: [question],
+      nextCursor: null,
+      canExport: true,
+    };
+    expect(PresentationQnaTranscriptPageSchema.parse(page)).toEqual(page);
+    for (const unsupported of [
+      { ...page, audienceSeq: null },
+      { ...page, status: "suppressed" },
+      { ...page, questions: [{ ...question, status: "pending" }] },
+      { ...page, questions: [{ ...question, author: { displayName: "Private name" } }] },
+      { ...page, questions: Array(31).fill(question) },
+    ]) {
+      expect(PresentationQnaTranscriptPageSchema.safeParse(unsupported).success).toBe(false);
+    }
+  });
   it("validates rollout discovery without allowing contradictory or future states", () => {
     expect(
       PresentationAudienceAvailabilitySchema.safeParse({

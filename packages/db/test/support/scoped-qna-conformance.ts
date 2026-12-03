@@ -1,6 +1,6 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { expect } from "vitest";
-import type { ScopedQnaCommand } from "@openround/contracts";
+import type { PresentationQnaTranscriptQuestion, ScopedQnaCommand } from "@openround/contracts";
 import { ScopedQnaPageSchema } from "@openround/contracts";
 import type {
   Repository,
@@ -10,7 +10,7 @@ import type {
 } from "../../src/index.js";
 import { presentationSessionConformanceContent } from "./presentation-session-conformance.js";
 
-export async function expectScopedQnaConformance(input: {
+type ScopedQnaFixture = {
   repository: Repository;
   sessions: PresentationSessionRepository;
   scopes: AudienceScopeRepository;
@@ -19,10 +19,10 @@ export async function expectScopedQnaConformance(input: {
   presentationId: string;
   presentationVersionId: string;
   createdBy: string;
-  beforeDelete?: (scopeId: string) => Promise<void>;
-}) {
-  const now = new Date();
-  const session = await input.sessions.createSession({
+};
+
+function createSession(input: ScopedQnaFixture, now: Date) {
+  return input.sessions.createSession({
     id: randomUUID(),
     workspaceId: input.workspaceId,
     presentationId: input.presentationId,
@@ -41,6 +41,13 @@ export async function expectScopedQnaConformance(input: {
     liveExpiresAt: new Date(now.getTime() + 600_000),
     retentionExpiresAt: new Date(now.getTime() + 86_400_000),
   });
+}
+
+export async function expectScopedQnaConformance(
+  input: ScopedQnaFixture & { beforeDelete?: (scopeId: string) => Promise<void> },
+) {
+  const now = new Date();
+  const session = await createSession(input, now);
   const hashes = {
     host: createHash("sha256").update(randomUUID()).digest("hex"),
     companion: createHash("sha256").update(randomUUID()).digest("hex"),
@@ -397,4 +404,170 @@ export async function expectScopedQnaConformance(input: {
   expect(await stageSpotlight()).toBeNull();
   expect(await input.scopes.claimOutbox(now, new Date(now.getTime() + 10_000))).toBeNull();
   return { sessionId: session.id };
+}
+
+export async function expectScopedQnaTranscriptConformance(
+  input: ScopedQnaFixture & { otherWorkspaceId: string },
+) {
+  const now = new Date();
+  const cases = [
+    { status: "not_enabled", activeScope: false, enabled: true, publicCount: 0 },
+    { status: "available", activeScope: true, enabled: true, publicCount: 0 },
+    { status: "suppressed", activeScope: true, enabled: true, publicCount: 1 },
+    { status: "suppressed", activeScope: true, enabled: true, publicCount: 4 },
+    { status: "not_enabled", activeScope: true, enabled: false, publicCount: 5 },
+    { status: "available", activeScope: true, enabled: true, publicCount: 5 },
+  ];
+  for (const scenario of cases) {
+    const session = await createSession(input, now);
+    const context = { workspaceId: input.workspaceId, scopeId: session.id, now };
+    expect(await input.qna.getTranscript({ ...context, limit: 30 })).toBeNull();
+    const expected: PresentationQnaTranscriptQuestion[] = [];
+    let audienceSeq: number | null = null;
+    if (scenario.activeScope) {
+      const { scope } = await input.scopes.activatePresentation({
+        workspaceId: input.workspaceId,
+        sessionId: session.id,
+        idempotencyKey: randomUUID(),
+        now,
+      });
+      audienceSeq = scope.audienceSeq;
+      const host = createHash("sha256").update(randomUUID()).digest("hex");
+      const author = createHash("sha256").update(randomUUID()).digest("hex");
+      await input.sessions.createCredential({
+        id: randomUUID(),
+        workspaceId: input.workspaceId,
+        sessionId: session.id,
+        role: "host",
+        tokenHash: host,
+        createdAt: now,
+        expiresAt: session.liveExpiresAt,
+        revokedAt: null,
+      });
+      await input.sessions.addParticipant({
+        id: randomUUID(),
+        workspaceId: input.workspaceId,
+        sessionId: session.id,
+        nickname: "Private author alias",
+        tokenHash: author,
+        joinedAt: now,
+        lastSeenAt: now,
+      });
+      const command = async (tokenHash: string, command: ScopedQnaCommand, at = now) => {
+        const { receipt } = await input.qna.mutate({ ...context, tokenHash, command, now: at });
+        audienceSeq = receipt.audienceSeq;
+        return receipt.resourceId;
+      };
+      const setEnabled = (enabled: boolean) =>
+        command(host, {
+          type: "settings.update",
+          settings: {
+            enabled,
+            displayMode: "alias_public",
+            moderationMode: "pre",
+            participantReplies: false,
+          },
+          expectedAudienceSeq: audienceSeq!,
+          idempotencyKey: randomUUID(),
+        });
+      await setEnabled(true);
+      const statuses = [
+        ...Array.from({ length: scenario.publicCount }, (_, index) =>
+          index === 0 ? ("answered" as const) : ("published" as const),
+        ),
+        "pending",
+        "dismissed",
+        "removed",
+      ] as const;
+      for (const [index, status] of statuses.entries()) {
+        // Allow the submitter's next rate window after the first three rows. Each
+        // group has matching timestamps so the cursor must also use the UUID.
+        const at = new Date(now.getTime() + (index >= 3 ? 60_000 : 0));
+        const body = `Question ${index + 1}`;
+        const id = await command(
+          author,
+          { type: "question.create", body, idempotencyKey: randomUUID() },
+          at,
+        );
+        if (status === "pending") continue;
+        await command(
+          host,
+          {
+            type: "question.moderate",
+            questionId: id,
+            status,
+            label: "Private label",
+            banAuthor: false,
+            expectedAudienceSeq: audienceSeq!,
+            idempotencyKey: randomUUID(),
+          },
+          at,
+        );
+        if (status === "published" || status === "answered") {
+          const voteCount = index === 0 ? 1 : 0;
+          if (voteCount)
+            await command(author, {
+              type: "vote.set",
+              questionId: id,
+              voted: true,
+              idempotencyKey: randomUUID(),
+            });
+          expected.push({ id, body, status, voteCount, createdAt: at.toISOString() });
+        }
+      }
+      if (!scenario.enabled) await setEnabled(false);
+    }
+
+    await input.sessions.transitionSession({
+      workspaceId: input.workspaceId,
+      sessionId: session.id,
+      expectedRevision: session.revision,
+      phase: "finished",
+      status: "finished",
+      currentBlockIndex: -1,
+      occurredAt: new Date(now.getTime() + 60_000),
+      event: { type: "presentation.finished", blockId: null, blockIndex: -1 },
+    });
+    const read = { ...context, now: session.liveExpiresAt };
+    const all = await input.qna.getTranscript({ ...read, limit: 2_000 });
+    expected.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+    expect(all).toEqual({
+      status: scenario.status,
+      audienceSeq,
+      questions: scenario.status === "available" ? expected : [],
+      nextCursor: null,
+    });
+    if (scenario.status !== "available" || !expected.length) continue;
+
+    const first = await input.qna.getTranscript({ ...read, limit: 1 });
+    expect(first).toMatchObject({
+      status: "available",
+      audienceSeq,
+      questions: expected.slice(0, 1),
+    });
+    expect(first?.nextCursor).toEqual(expect.any(String));
+    expect(
+      await input.qna.getTranscript({ ...read, limit: 4, cursor: first!.nextCursor! }),
+    ).toEqual({
+      status: "available",
+      audienceSeq,
+      questions: expected.slice(1),
+      nextCursor: null,
+    });
+    expect(await input.qna.getInsightsSequence(read)).toBe(audienceSeq);
+    expect(
+      await input.qna.getTranscript({ ...read, workspaceId: input.otherWorkspaceId, limit: 30 }),
+    ).toBeNull();
+    expect(
+      await input.qna.getTranscript({ ...read, now: session.retentionExpiresAt, limit: 30 }),
+    ).toBeNull();
+    await expect(input.qna.getTranscript({ ...read, limit: 2_001 })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(
+      input.qna.getTranscript({ ...read, limit: 30, cursor: "broken" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await input.repository.claimWorkspaceMediaDeletion(input.workspaceId);
+    expect(await input.qna.getTranscript({ ...read, limit: 30 })).toBeNull();
+  }
 }

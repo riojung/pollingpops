@@ -183,15 +183,16 @@ export class MemoryPlatformStore implements PlatformStore {
       value: structuredClone(value),
     });
   }
-  async get<T>(kind: string, id: string) {
+  async read<T>(work: () => T): Promise<T> {
     if (!this.bound && this.root().busy && memoryTransaction.getStore()?.root() !== this.root())
       await this.root().tail;
-    return this.getSync<T>(kind, id);
+    return work();
   }
-  async list<T>(kind: string, org?: string) {
-    if (!this.bound && this.root().busy && memoryTransaction.getStore()?.root() !== this.root())
-      await this.root().tail;
-    return this.listSync<T>(kind, org);
+  get<T>(kind: string, id: string) {
+    return this.read(() => this.getSync<T>(kind, id));
+  }
+  list<T>(kind: string, org?: string) {
+    return this.read(() => this.listSync<T>(kind, org));
   }
   async put<T>(kind: string, id: string, org: string | null, value: T): Promise<void> {
     if (!this.bound)

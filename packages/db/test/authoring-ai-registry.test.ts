@@ -144,9 +144,40 @@ for (const backend of ["memory", "postgres"] as const) {
           test: { actorId: test.actorId, result: "passed", at: expect.any(String) },
           approved: { actorId: approve.actorId, at: expect.any(String) },
         });
+        const platform = createPlatformRepository(repository);
+        const deployment = { id, revision, fingerprint: input.fingerprint };
+        const getDispatchState = () =>
+          reader.getDispatchState({
+            primary: { ...deployment, fingerprint: "0".repeat(64) },
+            fallback: deployment,
+          });
+        expect(await getDispatchState()).toEqual({
+          paused: false,
+          primaryApproved: false,
+          fallbackApproved: true,
+        });
+        expect(await reader.getDispatchState({ primary: deployment })).toEqual({
+          paused: false,
+          primaryApproved: true,
+          fallbackApproved: false,
+        });
+        for (const workerId of ["authoring", "authoring-ai"]) {
+          await platform.setWorkerControl(workerId, true);
+          try {
+            expect(await getDispatchState()).toMatchObject({ paused: true });
+            expect(await reader.getDispatchState({})).toEqual({
+              paused: true,
+              primaryApproved: false,
+              fallbackApproved: false,
+            });
+          } finally {
+            await platform.setWorkerControl(workerId, false);
+          }
+        }
         expect(await registry.recordTest({ ...test, expectedVersion: 4 })).toBeNull();
         expect(await registry.revoke(action(3))).toBeNull();
         expect(await registry.revoke(action(4))).toMatchObject({ status: "revoked", version: 5 });
+        expect(await getDispatchState()).toMatchObject({ paused: false, fallbackApproved: false });
         expect(await registry.approve(action(5))).toBeNull();
         expect(await registry.recordTest({ ...test, expectedVersion: 5 })).toMatchObject({
           status: "tested",
@@ -161,7 +192,6 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(allRevisions.map((row) => row.profile.revision)).toEqual([revision + 1, revision]);
         expect(await registry.list(0)).toEqual([]);
 
-        const platform = createPlatformRepository(repository);
         const audit = (await platform.listAuditEvents()).filter(
           (event) => event.targetId === `${id}:${revision}`,
         );

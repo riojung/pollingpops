@@ -25,6 +25,34 @@ afterEach(() => {
 });
 
 describe("dedicated jobs runtime worker controls", () => {
+  it("suspends AI authoring while deterministic visual imports keep running", async () => {
+    const onError = vi.fn();
+    const runtime = await createJobsRuntime(config, onError);
+    const authoring = vi.fn().mockResolvedValue(undefined);
+    const conversion = vi.fn().mockResolvedValue(undefined);
+    const job = (name: string, run: () => Promise<void>) => ({ name, intervalMs: 1_000, run });
+    const names = [
+      "authoring",
+      "presentation-assistance",
+      "presentation-text-assistance",
+      "presentation-question-suggestions",
+    ];
+    try {
+      await runtime.platform.setWorkerControl("authoring-ai", true);
+      for (const name of names) await runtime.runner.run(job(name, authoring));
+      await runtime.runner.run(job("visual-imports", conversion));
+      expect(authoring).not.toHaveBeenCalled();
+      expect(conversion).toHaveBeenCalledOnce();
+
+      await runtime.platform.setWorkerControl("authoring-ai", false);
+      for (const name of names) await runtime.runner.run(job(name, authoring));
+      expect(authoring).toHaveBeenCalledTimes(names.length);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("pauses and resumes local product workers with the business platform disabled by default", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     const reports = vi.spyOn(ReportWorker.prototype, "runUntilIdle");

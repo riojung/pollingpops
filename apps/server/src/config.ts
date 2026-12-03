@@ -231,6 +231,8 @@ const configSchema = z
     AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_CREDENTIALS: AuthoringAiCredentialMapEnvSchema,
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: booleanString,
+    AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(100_000).default(300),
+    AUTHORING_AI_CONCURRENT_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(32).default(2),
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     AUTHORING_EXTRACTION_TIMEOUT_MS: z.coerce

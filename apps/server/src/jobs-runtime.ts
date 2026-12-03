@@ -70,6 +70,7 @@ export async function createJobsRuntime(
     undefined,
     undefined,
     authoringAi.workerDecision("round_source", aiProviders.round.fallback),
+    aiProviders.executionBudget,
   );
   const presentationRepository = createPresentationRepository(repository);
   const presentationEnabled = (workspaceId: string) =>
@@ -86,6 +87,7 @@ export async function createJobsRuntime(
     assistanceService,
     config.AUTHORING_WORKER_LEASE_MS,
     authoringAi.workerDecision("presentation_outline", aiProviders.outline.fallback),
+    aiProviders.executionBudget,
   );
   const textAssistanceService = new PresentationTextAssistanceService(
     repository,
@@ -99,6 +101,7 @@ export async function createJobsRuntime(
     textAssistanceService,
     config.AUTHORING_WORKER_LEASE_MS,
     authoringAi.workerDecision("presentation_text", aiProviders.text.fallback),
+    aiProviders.executionBudget,
   );
   const questionSuggestionsService = new PresentationQuestionSuggestionsService(
     repository,
@@ -112,6 +115,7 @@ export async function createJobsRuntime(
     questionSuggestionsService,
     config.AUTHORING_WORKER_LEASE_MS,
     authoringAi.workerDecision("presentation_questions", aiProviders.questions.fallback),
+    aiProviders.executionBudget,
   );
   const retention = new RetentionService(
     repository,
@@ -211,7 +215,8 @@ export async function createJobsRuntime(
       if (
         controlId === "authoring" &&
         name !== "visual-imports" &&
-        config.AUTHORING_AI_PROVIDER_PROFILE?.status === "paused"
+        (config.AUTHORING_AI_PROVIDER_PROFILE?.status === "paused" ||
+          (await platform.getWorkerControl("authoring-ai"))?.paused)
       ) {
         return false;
       }

@@ -83,7 +83,8 @@ native adapter selection depends on AI-01's comparison evidence.
 
 ### AI-03 Job budgets, observability and independent pause
 
-**P0 · M · Ready · Platform and operations.** Reuse the shared monthly admission ledger. Add
+**P0 · M · Attempt budgets and outbound pause implemented · Platform and operations.** Reuse the
+shared monthly admission ledger. Add
 atomic per-workspace operation concurrency and budget reservation with per-call timeout,
 input/output token and response-size ceilings. Reconcile billed attempts independently of the
 single customer request charge. Surface queue age, approved route, sanitized failure and retry
@@ -95,6 +96,16 @@ Canceled, failed and abandoned jobs reconcile their reservation. The service exp
 queue and outcome metrics with no sensitive identifiers or text. Simulate 429, timeout, missing
 usage, outage, and paused-provider recovery. An author can continue manually with their saved
 draft. See the [existing queue health implementation](../packages/db/src/platform-postgres.ts).
+
+**Current progress.** API and jobs reserve from a shared workspace attempt budget at outbound
+time, with a separate concurrency limit per workspace and operation. Final authorization blocks
+refund unsent reservations. Expired unresolved reservations retain their budget charge and
+release concurrency. Compatible authoring adapters bound serialized input, output tokens,
+response bytes, and timeout. Control includes an audited outbound pause and aggregate queue age,
+attempt status, routes, and sanitized outcomes. Provider-reported token and currency
+reconciliation, provider-specific input token measurements, and hosted usage evidence remain
+pending.
+[Execution budgets and pause controls](quick-start.md#manage-ai-execution-budgets-and-pause-provider-calls)
 
 ### AI-04 Shared authoring job and receipt contract
 
@@ -302,6 +313,8 @@ on the exact candidate. Update Help and public claims only for qualified operati
 The existing authoring and Presentation operations have a reproducible local AI-01 baseline.
 AI-02 includes workspace settings, a compatible provider registry, synthetic qualification,
 operator approval and revocation, versioned credential rotation, and an approved standby route.
-Hosted qualification remains open. AI-03 and AI-04 are the next foundation work. AI-05–AI-17 cover the
+Hosted qualification remains open. AI-03 has execution-attempt budgets, transport bounds,
+observability, and the independent pause. Provider usage reconciliation and AI-04 are the next
+foundation work. AI-05–AI-17 cover the
 proposed creation, Help, reporting, and later rollout milestones. Hosted model approval,
 independent review and measured facilitator outcomes remain pending.

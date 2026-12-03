@@ -111,9 +111,33 @@ describe("authoring provider request", () => {
 
       const request = JSON.parse(fetcher.mock.calls[0]![1].body);
       expect(request.reasoning_effort).toBe(effort);
+      expect(request.max_tokens).toBe(4_096);
       expect(request.messages[1].content).toContain('"locator":"paragraph 1"');
     },
   );
+
+  it("reads both checkpoints and their evidence from text parts without usage metadata", async () => {
+    const output = generatedOutput();
+    const text = JSON.stringify(output);
+    const midpoint = Math.floor(text.length / 2);
+    const parts = [{ text: text.slice(0, midpoint) }, { text: text.slice(midpoint) }];
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ choices: [{ message: { content: parts } }] })),
+        ),
+    );
+    const assistant = new OpenAiCompatibleAuthoringAssistant(
+      "https://approved.example/v1/chat/completions",
+      undefined,
+      "approved-model",
+      "approved-provider",
+    );
+
+    await expect(assistant.generate(source)).resolves.toEqual(output);
+  });
 });
 
 describe("source-grounded authoring validation", () => {

@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ProductFeatureRulesSchema, productFeatureCatalog } from "@openround/contracts";
+import {
+  AuthoringAiOperationSchema,
+  authoringAiOperations,
+  ProductFeatureRulesSchema,
+  productFeatureCatalog,
+} from "@openround/contracts";
 import {
   hasUsableFounderReplacement,
   type PlatformOperator,
@@ -81,6 +86,42 @@ export function requireOperatorCapability(context: OperatorContext, capability: 
     );
 }
 const envelope = { idempotencyKey: z.string().uuid(), reason: z.string().trim().min(10).max(500) };
+const workerIds = [
+  "reports",
+  "authoring",
+  "authoring-ai",
+  "retention",
+  "billing-reconciliation",
+  "business-integrations",
+] as const;
+const count = z.int().nonnegative();
+const authoringAiAttemptSummaries = z
+  .array(
+    z.object({
+      operation: AuthoringAiOperationSchema,
+      queued: count,
+      oldestQueuedAgeSeconds: count.nullable(),
+      active: count,
+      attempts: count,
+      uncertain: count,
+      outcomes: z.object({
+        canceled: count.optional(),
+        succeeded: count.optional(),
+        rate_limited: count.optional(),
+        timed_out: count.optional(),
+        provider_unavailable: count.optional(),
+        invalid_response: count.optional(),
+      }),
+      routes: z.object({
+        primary: count.optional(),
+        fallback: count.optional(),
+        legacy: count.optional(),
+      }),
+    }),
+  )
+  .max(authoringAiOperations.length);
+export type AuthoringAiAttemptSummary = z.infer<typeof authoringAiAttemptSummaries>[number];
+
 export const OperatorCommandSchema = z.discriminatedUnion("action", [
   ...authoringAiRegistryCommandSchemas,
   z
@@ -238,13 +279,7 @@ export const OperatorCommandSchema = z.discriminatedUnion("action", [
     .object({
       ...envelope,
       action: z.literal("worker.pause"),
-      workerId: z.enum([
-        "reports",
-        "authoring",
-        "retention",
-        "billing-reconciliation",
-        "business-integrations",
-      ]),
+      workerId: z.enum(workerIds),
       paused: z.boolean(),
     })
     .strict(),
@@ -310,6 +345,7 @@ export class OperatorService {
     private readonly integrationSecretKey?: string,
     private readonly feedbackReader?: () => Promise<Record<string, unknown>[]>,
     private readonly authoringAiRegistry?: AuthoringAiRegistryService,
+    private readonly authoringAiAttemptReader?: () => Promise<AuthoringAiAttemptSummary[]>,
   ) {}
   async view(context: OperatorContext, view: OperatorView, organizationId?: string) {
     requireOperatorCapability(context, `${view}.read`);
@@ -396,15 +432,12 @@ export class OperatorService {
       return {
         activeRooms: await this.platform.listActiveRooms(organizationId, 100),
         productQueues: await this.platform.getProductQueueHealth(),
+        authoringAiAttempts: authoringAiAttemptSummaries.parse(
+          (await this.authoringAiAttemptReader?.()) ?? [],
+        ),
         heartbeats: await this.platform.listHeartbeats(),
         workerControls: await Promise.all(
-          [
-            "reports",
-            "authoring",
-            "retention",
-            "billing-reconciliation",
-            "business-integrations",
-          ].map(async (id) => ({
+          workerIds.map(async (id) => ({
             id,
             paused: (await this.platform.getWorkerControl(id))?.paused ?? false,
           })),

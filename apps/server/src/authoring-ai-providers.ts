@@ -1,4 +1,5 @@
 import type { Repository } from "@openround/db";
+import { createAuthoringAiExecutionBudget } from "./authoring-ai-execution.js";
 import {
   configuredAuthoringAiFallbackArgs,
   configuredAuthoringAiProviderArgs,
@@ -85,5 +86,12 @@ export function configureAuthoringAiProviders(
       presentation_questions: Boolean(questions.fallback),
     },
   );
-  return { round, outline, text, questions, policy };
+  return {
+    round,
+    outline,
+    text,
+    questions,
+    policy,
+    executionBudget: createAuthoringAiExecutionBudget(repository, config),
+  };
 }

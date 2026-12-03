@@ -1,16 +1,17 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { AuthoringAiProviderError } from "../../apps/server/src/authoring-ai-transport.js";
 import { evaluateFixture, ollamaOrigin, sha256 } from "./evaluate.mjs";
 import { fixtures } from "./fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
 const controls = [
-  { id: "rate-limit", status: 429, expected: "policy_availability", errorName: "Error" },
-  { id: "unavailable", status: 503, expected: "transport", errorName: "Error" },
-  { id: "timeout", status: null, expected: "transport", errorName: "TimeoutError" },
-  { id: "invalid-json", status: 200, expected: "schema", errorName: "SyntaxError" },
-  { id: "interrupted-body", status: 200, expected: "transport", errorName: "TypeError" },
+  { id: "rate-limit", status: 429, expected: "policy_availability", failure: "rate_limited" },
+  { id: "unavailable", status: 503, expected: "transport", failure: "provider_unavailable" },
+  { id: "timeout", status: null, expected: "transport", failure: "timed_out" },
+  { id: "invalid-json", status: 200, expected: "schema", failure: "invalid_response" },
+  { id: "interrupted-body", status: 200, expected: "transport", failure: "provider_unavailable" },
 ] as const;
 
 const defaultModel = "qwen3:8b";
@@ -137,9 +138,8 @@ async function run() {
     const { summary, review } = await evaluateFixture(fixture, identity.model, transport);
     const status = summary.requests[0]?.status ?? null;
     const errorMatches =
-      review.error?.name === control.errorName &&
-      (control.errorName !== "Error" ||
-        review.error.message === "Presentation assistance provider unavailable");
+      review.error?.name === AuthoringAiProviderError.name &&
+      review.error.message === control.failure;
     transportChecks.push({
       id: control.id,
       expected: control.expected,

@@ -7,7 +7,11 @@ import {
   PlatformService,
   type PlatformStore,
 } from "./platform-service.js";
-import { PlatformError, type PlatformRepository } from "./platform-types.js";
+import {
+  PlatformError,
+  type PlatformRepository,
+  type PlatformWorkerControl,
+} from "./platform-types.js";
 import { PostgresRepository } from "./postgres.js";
 import type { Repository } from "./types.js";
 
@@ -59,9 +63,27 @@ export interface AuthoringAiRegistryAction extends OperatorAction {
   expectedVersion: number;
 }
 
+interface AuthoringAiDeployment {
+  id: string;
+  revision: number;
+  fingerprint: string;
+}
+
+interface AuthoringAiDispatchCandidates {
+  primary?: AuthoringAiDeployment;
+  fallback?: AuthoringAiDeployment;
+}
+
+interface AuthoringAiDispatchState {
+  paused: boolean;
+  primaryApproved: boolean;
+  fallbackApproved: boolean;
+}
+
 export interface AuthoringAiRegistryRepository {
   list(limit?: number): Promise<AuthoringAiRegistryRow[]>;
   get(id: string, revision: number): Promise<AuthoringAiRegistryRow | null>;
+  getDispatchState(candidates: AuthoringAiDispatchCandidates): Promise<AuthoringAiDispatchState>;
   register(input: AuthoringAiRegistryRegistration): Promise<AuthoringAiRegistryRow | null>;
   recordTest(
     input: AuthoringAiRegistryAction & { result: AuthoringAiProbeResult },
@@ -84,6 +106,7 @@ function isRegistryInteger(value: number) {
 interface RegistryRows {
   list(limit: number): Promise<AuthoringAiRegistryRow[]>;
   get(id: string, revision: number): Promise<AuthoringAiRegistryRow | null>;
+  getDispatchState: AuthoringAiRegistryRepository["getDispatchState"];
   insert(row: AuthoringAiRegistryRow): Promise<boolean>;
   update(row: AuthoringAiRegistryRow, expectedVersion: number): Promise<boolean>;
 }
@@ -164,6 +187,15 @@ class AuthoringAiRegistry implements AuthoringAiRegistryRepository {
   async get(id: string, revision: number) {
     if (!isRegistryInteger(revision)) return null;
     return this.read((rows) => rows.get(id, revision));
+  }
+
+  getDispatchState({ primary, fallback }: AuthoringAiDispatchCandidates) {
+    return this.read((rows) =>
+      rows.getDispatchState({
+        primary: primary && isRegistryInteger(primary.revision) ? primary : undefined,
+        fallback: fallback && isRegistryInteger(fallback.revision) ? fallback : undefined,
+      }),
+    );
   }
 
   withOperatorTransaction<T>(
@@ -248,12 +280,31 @@ const registryKind = "authoring_ai_provider_registry";
 const profileKey = (id: string, revision: number) => JSON.stringify([id, revision]);
 
 function memoryRegistryRows(store: PlatformStore): RegistryRows {
+  if (!(store instanceof MemoryPlatformStore))
+    throw new Error("Authoring AI provider registry requires the memory platform store");
   const get: RegistryRows["get"] = (id, revision) =>
     store.get(registryKind, profileKey(id, revision));
   const put = (row: AuthoringAiRegistryRow) =>
     store.put(registryKind, profileKey(row.profile.id, row.profile.revision), null, row);
+  const approved = (deployment?: AuthoringAiDeployment) => {
+    if (!deployment) return false;
+    const row = store.getSync<AuthoringAiRegistryRow>(
+      registryKind,
+      profileKey(deployment.id, deployment.revision),
+    );
+    return row?.status === "approved" && row.fingerprint === deployment.fingerprint;
+  };
   return {
     get,
+    getDispatchState({ primary, fallback }) {
+      return store.read(() => ({
+        paused:
+          store.getSync<PlatformWorkerControl>("worker_control", "authoring")?.paused === true ||
+          store.getSync<PlatformWorkerControl>("worker_control", "authoring-ai")?.paused === true,
+        primaryApproved: approved(primary),
+        fallbackApproved: approved(fallback),
+      }));
+    },
     async list(limit) {
       const rows = await store.list<AuthoringAiRegistryRow>(registryKind);
       return rows
@@ -339,6 +390,33 @@ function postgresRegistryRows(store: PlatformStore): RegistryRows {
         [id, revision],
       );
       return rows[0] ? mapPostgresRow(rows[0]) : null;
+    },
+    async getDispatchState({ primary, fallback }) {
+      const { rows } = await client.query<AuthoringAiDispatchState>(
+        `SELECT
+           EXISTS (
+             SELECT 1 FROM platform_records
+             WHERE kind='worker_control' AND id IN ('authoring', 'authoring-ai')
+               AND data @> '{"paused": true}'::jsonb
+           ) AS paused,
+           EXISTS (
+             SELECT 1 FROM authoring_ai_provider_registry
+             WHERE id=$1 AND revision=$2 AND fingerprint=$3 AND status='approved'
+           ) AS "primaryApproved",
+           EXISTS (
+             SELECT 1 FROM authoring_ai_provider_registry
+             WHERE id=$4 AND revision=$5 AND fingerprint=$6 AND status='approved'
+           ) AS "fallbackApproved"`,
+        [
+          primary?.id ?? null,
+          primary?.revision ?? null,
+          primary?.fingerprint ?? null,
+          fallback?.id ?? null,
+          fallback?.revision ?? null,
+          fallback?.fingerprint ?? null,
+        ],
+      );
+      return rows[0]!;
     },
     async list(limit) {
       const { rows } = await client.query<PostgresRegistryRow>(

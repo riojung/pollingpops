@@ -11,6 +11,7 @@ import {
   type SessionPolicy,
 } from "@openround/contracts";
 import { createFolderState, updateFolderState, deleteFolderState, folderOrder } from "./folders.js";
+import { summarizeAuthoringAiQueue, type AuthoringAiQueueSummary } from "./authoring-ai-queue.js";
 import { upgradeGameState, type EngineAnswer } from "@openround/game-engine";
 import { roundAnswerExportAllowed, roundStateForExport } from "./response-export.js";
 import { countHistoryActivity, reportHistoryInitialAccuracyPercent } from "./report-history.js";
@@ -269,6 +270,9 @@ export interface MemoryRepositoryLifecycleContext {
 }
 
 export interface MemoryRepositoryLifecycleExtension {
+  authoringAiOperation?: AuthoringAiOperation;
+  hasAuthoringAiExecutionJob?(workspaceId: string, jobId: string, now: Date): boolean;
+  authoringAiQueueSummary?(now: Date): AuthoringAiQueueSummary;
   deleteLibraryShareMetadata?(shareId: string): void;
   deleteOrganizationGroupMembership?(organizationId: string, userId: string): (() => void) | void;
   activePresentationAssistanceJobs?(workspaceId: string, now: Date): number;
@@ -456,6 +460,42 @@ export class MemoryRepository implements Repository {
         total + (lifecycle.activePresentationAssistanceJobs?.(workspaceId, now) ?? 0),
       0,
     );
+  }
+  hasAuthoringAiExecutionJob(
+    workspaceId: string,
+    jobId: string,
+    operation: AuthoringAiOperation,
+    now: Date,
+  ) {
+    const kind = operation === "round_source" ? "legacy" : "presentation";
+    if (
+      !this.workspaces.has(workspaceId) ||
+      this.workspaceMediaDeletionClaims.has(workspaceId) ||
+      !this.authoringAdmissions.has(`${workspaceId}:${kind}:${jobId}`)
+    )
+      return false;
+    if (operation === "round_source") {
+      const job = this.authoringJobs.get(jobId);
+      return (
+        job?.workspaceId === workspaceId &&
+        job.expiresAt > now &&
+        (job.status === "pending" || job.status === "processing")
+      );
+    }
+    return [...this.lifecycleExtensions.values()].some(
+      ({ lifecycle }) =>
+        lifecycle.authoringAiOperation === operation &&
+        lifecycle.hasAuthoringAiExecutionJob?.(workspaceId, jobId, now),
+    );
+  }
+
+  authoringAiQueueSummary(operation: AuthoringAiOperation, now: Date): AuthoringAiQueueSummary {
+    if (operation === "round_source")
+      return summarizeAuthoringAiQueue(this.authoringJobs.values(), now, (job) => job);
+    for (const { lifecycle } of this.lifecycleExtensions.values())
+      if (lifecycle.authoringAiOperation === operation && lifecycle.authoringAiQueueSummary)
+        return lifecycle.authoringAiQueueSummary(now);
+    return { queued: 0, oldestQueuedAgeSeconds: null };
   }
   readonly reportJobs = new Map<
     string,

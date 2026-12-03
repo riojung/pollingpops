@@ -2,6 +2,7 @@ import "server-only";
 import {
   PostgresRepository,
   createPlatformRepository,
+  createAuthoringAiAttemptRepository,
   createAuthoringAiRegistryRepository,
   createFeedbackRepository,
   assertRestrictedRuntimeDatabasePrincipal,
@@ -22,6 +23,7 @@ function buildRuntime() {
   const repository = new PostgresRepository(config.CONTROL_DATABASE_URL);
   const platform = createPlatformRepository(repository);
   const auth = new OperatorAuthService(platform, config, new ManagedOperatorOidcProvider(config));
+  const attempts = createAuthoringAiAttemptRepository(repository);
   const registry = new AuthoringAiRegistryService(createAuthoringAiRegistryRepository(repository), {
     profile: config.AUTHORING_AI_PROVIDER_PROFILE,
     fallbackProfile: config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE,
@@ -48,6 +50,7 @@ function buildRuntime() {
       }));
     },
     registry,
+    () => attempts.summary(),
   );
   return { config, repository, platform, auth, operators };
 }

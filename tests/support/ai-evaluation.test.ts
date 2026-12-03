@@ -78,14 +78,39 @@ describe("local AI evaluation", () => {
       stage: "generation",
       requests: [{ status: 200, usage: null, finishReason: null }],
     });
-    expect(interrupted.review.error).toEqual({ name: "TypeError", message: interruption.message });
-    expect(JSON.stringify(interrupted.summary)).not.toContain(interruption.message);
+    expect(interrupted.review.error).toEqual({
+      name: "AuthoringAiProviderError",
+      message: "provider_unavailable",
+    });
     expect(invalidJson.summary).toMatchObject({
       outcome: "schema",
       stage: "generation",
       requests: [{ status: 200, usage: null, finishReason: null }],
     });
-    expect(invalidJson.review.error?.name).toBe("SyntaxError");
+    expect(invalidJson.review.error).toEqual({
+      name: "AuthoringAiProviderError",
+      message: "invalid_response",
+    });
+  });
+
+  it.each([
+    { status: 429, outcome: "policy_availability", failure: "rate_limited" },
+    { status: 503, outcome: "transport", failure: "provider_unavailable" },
+    { status: null, outcome: "transport", failure: "timed_out" },
+  ])("reports $failure with HTTP status $status", async ({ status, outcome, failure }) => {
+    const transport = vi.fn<typeof fetch>(async () => {
+      if (status === null) throw new DOMException("Synthetic timeout", "TimeoutError");
+      return new Response("Synthetic provider detail", { status });
+    });
+
+    const result = await evaluateFixture(fixture, "qwen3:8b", transport);
+
+    expect(result.summary).toMatchObject({
+      outcome,
+      stage: "generation",
+      requests: [{ status, usage: null, finishReason: null }],
+    });
+    expect(result.review.error).toEqual({ name: "AuthoringAiProviderError", message: failure });
   });
 
   it("separates missing citation fields from structurally valid unsupported evidence", async () => {

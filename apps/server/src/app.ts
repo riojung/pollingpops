@@ -433,6 +433,7 @@ export async function buildApp(
     metrics,
     undefined,
     authoringAi.workerDecision("round_source", aiProviders.round.fallback),
+    aiProviders.executionBudget,
   );
   const presentationAssistance = new PresentationAssistanceService(
     repository,
@@ -447,6 +448,7 @@ export async function buildApp(
     presentationAssistance,
     config.AUTHORING_WORKER_LEASE_MS,
     authoringAi.workerDecision("presentation_outline", aiProviders.outline.fallback),
+    aiProviders.executionBudget,
   );
   const presentationTextAssistance = new PresentationTextAssistanceService(
     repository,
@@ -461,6 +463,7 @@ export async function buildApp(
     presentationTextAssistance,
     config.AUTHORING_WORKER_LEASE_MS,
     authoringAi.workerDecision("presentation_text", aiProviders.text.fallback),
+    aiProviders.executionBudget,
   );
   const presentationQuestionSuggestions = new PresentationQuestionSuggestionsService(
     repository,
@@ -475,6 +478,7 @@ export async function buildApp(
     presentationQuestionSuggestions,
     config.AUTHORING_WORKER_LEASE_MS,
     authoringAi.workerDecision("presentation_questions", aiProviders.questions.fallback),
+    aiProviders.executionBudget,
   );
   const storage = new StorageService(config, scanner);
   const presentationVisualImports = new PresentationVisualImportService(

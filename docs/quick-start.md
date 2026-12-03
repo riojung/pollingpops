@@ -693,6 +693,34 @@ apply to both paths. Each worker attempt checks the selected revision before its
 call. A provider error follows the existing job retry policy. It does not trigger an immediate
 second send to the standby.
 
+### Manage AI execution budgets and pause provider calls
+
+Apply migration 128 and deploy matching API, jobs, and Control versions. Set the same limits in
+API and jobs. `AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT` defaults to 300 provider attempts across all AI
+authoring operations in each workspace per UTC month. `AUTHORING_AI_CONCURRENT_ATTEMPT_LIMIT`
+defaults to two simultaneous attempts per workspace and operation. The existing customer request
+allowance still records an accepted job once. Each attempted provider send, including a retry,
+uses a separate execution unit.
+
+Workers reserve an execution unit before the final authorization and provider approval checks.
+A pause or policy block before sending refunds the unit. An expired reservation with an unknown
+outcome still counts for its original month, and its concurrency slot becomes available.
+Workers defer on a full budget or active concurrency limit without using up the queued job's
+retry allowance. A held job can resume if capacity becomes available before the source expires.
+Creators can continue editing or drafting manually while jobs wait.
+
+In Control, open **Operations → Service controls → Authoring AI provider calls** to pause or resume new
+outbound generation. The pause applies to Round source drafting, including Recovery Pack
+drafting, and Presentation outlines, text, and question suggestions. Visual import conversions
+continue. Calls that already started remain subject to their operation deadline. **Authoring AI
+activity** shows queue age, reserved attempts, uncertain outcomes, and counts by route and
+failure category.
+
+The compatible adapters bound serialized request bytes and response bytes, and request a
+completion token limit. Request deadlines are 60 seconds for Round drafts and 45 seconds for
+Presentation requests. Execution units meter dispatch attempts. Provider token reconciliation
+and currency budgets still require qualified provider usage evidence.
+
 ## Optional: enable institution integration in a test environment
 
 Generic creator OIDC and LTI 1.3 instructor launch/Deep Linking are disabled by default. They

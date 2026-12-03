@@ -68,8 +68,9 @@ Prioritize the **document or brief to editable draft** workflow. The AI-01 local
 AI-02 workspace controls, compatible provider registry, synthetic qualification, operator
 approval, versioned credential rotation, and standby routing are implemented. Compare candidate
 providers, complete independent evaluation, and qualify the exact creator-source route before
-widening use. Job budgets and shared authoring
-contracts are the next foundation work. The cited Round and linked recheck path comes before
+widening use. AI-03 now includes execution-attempt budgets, bounded transport, and an independent
+outbound pause. Provider usage reconciliation and shared authoring contracts are the next
+foundation work. The cited Round and linked recheck path comes before
 broader creation in Presentations, Surveys, and Idea Boards. Use separate approval for AI on
 retained report data or participant submissions. [Strategy and provider setup](ai-product-strategy-2026-12.md) ·
 [AI-01–AI-17 implementation backlog](ai-product-backlog-2026-12.md)

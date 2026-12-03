@@ -1,4 +1,6 @@
 import type {
+  ApplyPresentationAuthoringJob,
+  AuthoringDraft,
   PresentationContent,
   PresentationDraft,
   PresentationBlockDraft,
@@ -97,6 +99,10 @@ export interface PresentationRepository {
     input: PresentationRecord,
     intent: PresentationCreationIntent,
   ): Promise<{ status: "created" | "duplicate"; presentation: PresentationRecord }>;
+  createPresentationFromAuthoringJob(
+    input: PresentationSourceCreation,
+    buildDraft: (output: AuthoringDraft) => PresentationDraft,
+  ): Promise<{ status: "created" | "duplicate"; presentation: PresentationRecord }>;
   getPresentation(workspaceId: string, presentationId: string): Promise<PresentationRecord | null>;
   updatePresentationDraft(input: PresentationDraftUpdate): Promise<PresentationRecord | null>;
   recoverPresentationDraftMutation(
@@ -148,11 +154,20 @@ export interface PresentationRepository {
 }
 
 export class PresentationCreationError extends Error {
-  constructor(readonly code: "CONFLICT" | "DELETED" | "UNAUTHORIZED") {
+  constructor(
+    readonly code: "CONFLICT" | "DELETED" | "UNAUTHORIZED" | "SOURCE_NOT_FOUND" | "SOURCE_CONFLICT",
+  ) {
     super("This presentation creation request is unavailable");
     this.name = "PresentationCreationError";
   }
 }
+
+export type PresentationSourceCreation = ApplyPresentationAuthoringJob & {
+  workspaceId: string;
+  actorId: string;
+  jobId: string;
+  requestId: string;
+};
 
 export interface PresentationCreationIntent {
   creationRequestId: string;

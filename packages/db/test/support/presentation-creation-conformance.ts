@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import {
+  AuthoringDraftSchema,
   createPresentationDesignScene,
   PresentationDraftSchema,
   PresentationContentSchema,
@@ -13,6 +14,79 @@ import {
 } from "../../src/index.js";
 import { assistanceIdentity } from "./presentation-assistance-conformance.js";
 import { summaryMember } from "./session-summary-conformance.js";
+
+export async function presentationSourceJobFixture(
+  repository: Repository,
+  actor: Pick<CreatorContext, "userId" | "workspaceId">,
+) {
+  const now = new Date();
+  const sourceName = "Library visitor guide";
+  const sourceDigest = "a".repeat(64);
+  const questionId = randomUUID();
+  const citation = { locator: "Visitor guide", excerpt: "Morning visitors enter on Pine Street." };
+  const output = AuthoringDraftSchema.parse({
+    schemaVersion: 1,
+    sourceName,
+    sourceDigest,
+    provider: "test-provider",
+    model: "test-model",
+    generatedAt: now.toISOString(),
+    checkpointSet: {
+      title: "Library visit",
+      questions: [
+        {
+          id: questionId,
+          type: "single_select",
+          prompt: "Which entrance should the group use in the morning?",
+          purpose: "practice",
+          confidence: "optional",
+          timeLimitSeconds: 30,
+          basePoints: 1000,
+          explanation: "Pine Street is the morning entrance.",
+          mediaId: null,
+          mediaAlt: null,
+          choices: [
+            { id: randomUUID(), label: "Pine Street", isCorrect: true },
+            { id: randomUUID(), label: "Spruce Avenue", isCorrect: false },
+          ],
+        },
+      ],
+    },
+    citations: [
+      { checkpointId: questionId, ...citation },
+      { checkpointId: questionId, locator: "Hours", excerpt: "The library opens at nine." },
+    ],
+    contentSlideProposals: ["Library arrival", "Morning entrance"].map((title) => ({
+      id: randomUUID(),
+      kind: "content",
+      layout: "title_body",
+      title,
+      body: citation.excerpt,
+      citations: [citation],
+    })),
+  });
+  const job = await repository.createAuthoringJob({
+    id: randomUUID(),
+    workspaceId: actor.workspaceId,
+    createdBy: actor.userId,
+    sourceType: "pasted_text",
+    sourceName,
+    sourceMimeType: null,
+    sourceText: null,
+    sourceBlob: null,
+    sourceDigest,
+    status: "ready",
+    attempts: 1,
+    appliedQuizId: null,
+    availableAt: now,
+    output,
+    lastError: null,
+    expiresAt: new Date(now.getTime() + 60_000),
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { job, output };
+}
 
 export async function presentationCreationFixture(repository: Repository) {
   const actor = await assistanceIdentity(repository),

@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { AuthoringJob, AuthoringSourceType } from "@openround/contracts";
+import {
+  authoringDraftContentHash,
+  type AuthoringJob,
+  type AuthoringSourceType,
+} from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "../lib/api";
 import { isAiAuthoringUnavailable } from "../lib/authoring-ai-availability";
 import { clientUuid } from "../lib/uuid";
@@ -39,11 +43,16 @@ type AuthoringAvailability =
   | { kind: "needs-check"; detail: string };
 type SourceMode = "pasted_text" | "file";
 
-function canSubmitSource(status: AuthoringStatus | null, sourceMode: SourceMode) {
+function canSubmitSource(
+  status: AuthoringStatus | null,
+  sourceMode: SourceMode,
+  sourceReceiptPending: boolean,
+) {
   return (
-    status?.enabled === true &&
-    status.remaining !== 0 &&
-    (sourceMode !== "file" || status.fileUploadAvailable !== false)
+    sourceReceiptPending ||
+    (status?.enabled === true &&
+      status.remaining !== 0 &&
+      (sourceMode !== "file" || status.fileUploadAvailable !== false))
   );
 }
 
@@ -106,19 +115,21 @@ export function AuthoringAssistant(props: AuthoringAssistantProps) {
       {...props}
       key={`${creator.userId}:${creator.workspaceId}`}
       canEdit={props.canEdit && canEdit}
+      workspaceId={creator.workspaceId}
     />
   );
 }
 
 function WorkspaceAuthoringAssistant({
   canEdit,
+  workspaceId,
   plain = false,
   trackCreation = false,
   terminology = "legacy",
   artifactType = "round",
   insertionTarget,
   recoveryPackTarget,
-}: AuthoringAssistantProps) {
+}: AuthoringAssistantProps & { workspaceId: string }) {
   const router = useRouter();
   const { locale, t } = useLocale();
   const packSourceUi = packSourceCopy(locale);
@@ -140,8 +151,12 @@ function WorkspaceAuthoringAssistant({
   const [errorIsLocalized, setErrorIsLocalized] = useState(false);
   const [expanded, setExpanded] = useState(plain);
   const [sourceGeneration, setSourceGeneration] = useState(0);
+  const [sourceReceiptPending, setSourceReceiptPending] = useState(false);
   const mounted = useRef(true);
   const submitting = useRef(false);
+  const sourceRequestId = useRef<string | null>(null);
+  const applying = useRef(false);
+  const applyMutationIds = useRef(new Map<string, string>());
   const submissionGeneration = useRef(0);
   const availabilityGeneration = useRef(0);
   const historyGeneration = useRef(0);
@@ -156,6 +171,8 @@ function WorkspaceAuthoringAssistant({
   }
 
   function sourceChanged() {
+    sourceRequestId.current = null;
+    setSourceReceiptPending(false);
     submissionGeneration.current += 1;
     setSourceGeneration((current) => current + 1);
     recoveryPackTarget?.onSourceChanged?.();
@@ -215,11 +232,12 @@ function WorkspaceAuthoringAssistant({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const canReplay = sourceReceiptPending && sourceRequestId.current !== null;
     if (
       submitting.current ||
       !canEdit ||
       recoveryPackTarget?.disabled ||
-      !canSubmitSource(latestStatus.current, sourceMode)
+      !canSubmitSource(latestStatus.current, sourceMode, canReplay)
     )
       return;
     submitting.current = true;
@@ -229,6 +247,7 @@ function WorkspaceAuthoringAssistant({
     setErrorIsLocalized(false);
     if (trackCreation && artifactType !== "recovery_pack")
       recordCreationEvent("creation_started", "source", artifactType);
+    let requestId: string | undefined;
     try {
       let body: Record<string, unknown>;
       if (sourceMode === "pasted_text") {
@@ -255,15 +274,25 @@ function WorkspaceAuthoringAssistant({
         !mounted.current ||
         !sourcePermission.current ||
         generation !== submissionGeneration.current ||
-        !canSubmitSource(latestStatus.current, sourceMode)
+        !canSubmitSource(latestStatus.current, sourceMode, canReplay)
       )
         return;
-      const result = await apiFetch<{ job: AuthoringJob }>("/v1/authoring/jobs", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
+      requestId = sourceRequestId.current ?? clientUuid();
+      sourceRequestId.current = requestId;
+      const { job } = await apiFetch<{ job: AuthoringJob }>(
+        `/v1/authoring/jobs?expectedWorkspaceId=${encodeURIComponent(workspaceId)}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ ...body, requestId }),
+        },
+      );
       if (!mounted.current) return;
-      setJobs((current) => [result.job, ...current.filter((job) => job.id !== result.job.id)]);
+      const { id } = job;
+      if (sourceRequestId.current === requestId) {
+        sourceRequestId.current = null;
+        setSourceReceiptPending(false);
+      }
+      setJobs((current) => [job, ...current.filter((entry) => entry.id !== id)]);
       if (sourcePermission.current && generation === submissionGeneration.current) {
         setText("");
         setFile(null);
@@ -276,7 +305,17 @@ function WorkspaceAuthoringAssistant({
         sourcePermission.current &&
         generation === submissionGeneration.current
       ) {
-        if (isAiAuthoringUnavailable(caught)) {
+        const unavailable = isAiAuthoringUnavailable(caught);
+        if (
+          requestId &&
+          sourceRequestId.current === requestId &&
+          !unavailable &&
+          (!(caught instanceof ApiClientError) || caught.status >= 500)
+        ) {
+          // A lost response can leave a committed job to be recovered by request ID.
+          setSourceReceiptPending(true);
+        }
+        if (unavailable) {
           availabilityGeneration.current += 1;
           publishAvailability({ kind: "request-unavailable", sourceMode });
         } else if (
@@ -298,45 +337,61 @@ function WorkspaceAuthoringAssistant({
   }
 
   async function apply(job: AuthoringJob) {
-    if (artifactType === "recovery_pack") return;
+    if (artifactType === "recovery_pack" || !canEdit || !job.output || applying.current) return;
+    applying.current = true;
     setApplyingId(job.id);
     setError("");
     setErrorIsLocalized(false);
+    let navigating = false;
     try {
-      const selection = proposalSelections[job.id] ?? defaultAuthoringProposalSelection(job);
+      const selection = selectionFor(job);
       const presentationSelection = {
-        ...(job.output?.contentSlideProposals
+        ...(job.output.contentSlideProposals
           ? { selectedContentSlideIds: selection.selectedContentSlideIds }
           : {}),
         selectedQuestionIds: selection.selectedQuestionIds,
       };
+      const path = insertionTarget
+        ? `/v1/presentations/${insertionTarget.presentationId}/blocks/source-proposals`
+        : artifactType === "presentation"
+          ? `/v1/authoring/jobs/${job.id}/apply-presentation`
+          : `/v1/authoring/jobs/${job.id}/apply`;
+      let intent: string | undefined;
+      let body: Record<string, unknown>;
+      if (insertionTarget) {
+        body = {
+          authoringJobId: job.id,
+          ...presentationSelection,
+          afterBlockId: insertionTarget.afterBlockId,
+          expectedRevision: insertionTarget.expectedRevision,
+          mutationId: clientUuid(),
+        };
+      } else {
+        const proposalHash = authoringDraftContentHash(job.output);
+        const selectedIds =
+          artifactType === "presentation"
+            ? {
+                ...(presentationSelection.selectedContentSlideIds
+                  ? {
+                      selectedContentSlideIds: [
+                        ...presentationSelection.selectedContentSlideIds,
+                      ].sort(),
+                    }
+                  : {}),
+                selectedQuestionIds: [...selection.selectedQuestionIds].sort(),
+              }
+            : {};
+        intent = JSON.stringify({ path, proposalHash, ...selectedIds });
+        const mutationId = applyMutationIds.current.get(intent) ?? clientUuid();
+        applyMutationIds.current.set(intent, mutationId);
+        body = { proposalHash, ...selectedIds, mutationId };
+      }
       const result = await apiFetch<{
         quiz?: { id: string };
         presentation?: { id: string };
         insertedBlockIds?: string[];
-      }>(
-        insertionTarget
-          ? `/v1/presentations/${insertionTarget.presentationId}/blocks/source-proposals`
-          : artifactType === "presentation"
-            ? `/v1/authoring/jobs/${job.id}/apply-presentation`
-            : `/v1/authoring/jobs/${job.id}/apply`,
-        {
-          method: "POST",
-          body: JSON.stringify(
-            insertionTarget
-              ? {
-                  authoringJobId: job.id,
-                  ...presentationSelection,
-                  afterBlockId: insertionTarget.afterBlockId,
-                  expectedRevision: insertionTarget.expectedRevision,
-                  mutationId: clientUuid(),
-                }
-              : artifactType === "presentation"
-                ? presentationSelection
-                : {},
-          ),
-        },
-      );
+      }>(path, { method: "POST", body: JSON.stringify(body) });
+      if (!mounted.current || !sourcePermission.current) return;
       if (trackCreation) {
         recordCreationEvent("creation_completed", "source", artifactType);
         if (authoringProposalSelectionCount(selection) > 0) {
@@ -345,18 +400,25 @@ function WorkspaceAuthoringAssistant({
       }
       if (insertionTarget && result.insertedBlockIds) {
         insertionTarget.onInserted(result.insertedBlockIds);
-        setApplyingId("");
-      } else if (artifactType === "presentation" && result.presentation) {
-        router.push(`/presentation/${result.presentation.id}`);
-      } else if (result.quiz) {
-        router.push(`/quiz/${result.quiz.id}`);
       } else {
-        throw new LocalizedAuthoringError(t("delivery.assistant.error.openDraft"));
+        const id = artifactType === "presentation" ? result.presentation?.id : result.quiz?.id;
+        if (!id || insertionTarget) {
+          throw new LocalizedAuthoringError(t("delivery.assistant.error.openDraft"));
+        }
+        router.push(`/${artifactType === "presentation" ? "presentation" : "quiz"}/${id}`);
+        if (intent) applyMutationIds.current.delete(intent);
+        navigating = true;
       }
     } catch (caught) {
-      setError(humanError(caught));
-      setErrorIsLocalized(caught instanceof LocalizedAuthoringError);
-      setApplyingId("");
+      if (mounted.current && sourcePermission.current) {
+        setError(humanError(caught));
+        setErrorIsLocalized(caught instanceof LocalizedAuthoringError);
+      }
+    } finally {
+      if (!navigating) {
+        applying.current = false;
+        if (mounted.current) setApplyingId("");
+      }
     }
   }
 
@@ -483,8 +545,7 @@ function WorkspaceAuthoringAssistant({
             disabled={
               busy ||
               recoveryPackTarget?.disabled ||
-              status?.enabled === false ||
-              status?.remaining === 0
+              (!sourceReceiptPending && (status?.enabled === false || status?.remaining === 0))
             }
           >
             <legend>{t("delivery.assistant.sourceType")}</legend>
@@ -578,7 +639,7 @@ function WorkspaceAuthoringAssistant({
             )}
             <button
               className="button"
-              disabled={!canSubmitSource(status, sourceMode)}
+              disabled={!canSubmitSource(status, sourceMode, sourceReceiptPending)}
               type="submit"
             >
               {busy ? t("delivery.assistant.uploading") : t("delivery.assistant.createProposal")}
@@ -720,7 +781,7 @@ function WorkspaceAuthoringAssistant({
                       <button
                         className="button"
                         disabled={
-                          applyingId === job.id ||
+                          applyingId !== "" ||
                           (artifactType === "presentation" &&
                             authoringProposalSelectionCount(selection) === 0)
                         }

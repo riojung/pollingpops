@@ -2,6 +2,7 @@ import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { authoringDraftContentHash, type AuthoringJob } from "@openround/contracts";
 import { createPlatformRepository, MemoryRepository } from "@openround/db";
 import type { AuthoringAssistant } from "../src/authoring-assistant.js";
 import { buildApp } from "../src/app.js";
@@ -271,6 +272,122 @@ describe("authoring assistant API", () => {
     });
     expect(pasted.statusCode).toBe(202);
     expect(repository.authoringJobs.size).toBe(1);
+  });
+
+  it("replays keyed source admission and Round apply without another charge or draft", async () => {
+    const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
+    const assistant = testAssistant();
+    const built = await buildApp(config(), {
+      repository,
+      cache: new MemorySessionCache(),
+      authoringAssistant: assistant,
+    });
+    app = built.app;
+    const cookie = await signIn(app, "source-replay@example.com");
+    const payload = {
+      requestId: randomUUID(),
+      sourceType: "pasted_text",
+      sourceName: "Safety guide",
+      text: "Lockout physically isolates hazardous energy before maintenance. A warning sign does not provide isolation.",
+    };
+    const submit = (source = payload, expectedWorkspaceId = BETA_WORKSPACE_ID) =>
+      built.app.inject({
+        method: "POST",
+        url: `/v1/authoring/jobs?expectedWorkspaceId=${expectedWorkspaceId}`,
+        headers: { cookie },
+        payload: source,
+      });
+    expect((await submit(payload, randomUUID())).statusCode).toBe(409);
+    expect(repository.authoringJobs.size).toBe(0);
+    const submissions = await Promise.all([submit(), submit()]);
+    expect(submissions.map(({ statusCode }) => statusCode).sort()).toEqual([200, 202]);
+    const [job, replay] = submissions.map((result) => result.json<{ job: AuthoringJob }>().job);
+    expect(replay!.id).toBe(job!.id);
+    expect(job!.requestContract).toMatchObject({
+      schemaVersion: 1,
+      requestId: payload.requestId,
+      operation: "round_source",
+      destination: "source_proposal",
+      sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+      inputLocale: null,
+      outputLocale: null,
+      promptVersion: 1,
+      outputSchemaVersion: 1,
+    });
+    expect(submissions[0]!.body).not.toContain(payload.text);
+    expect(submissions[0]!.headers["cache-control"]).toBe("private, no-store");
+    expect((await submit({ ...payload, sourceName: "Changed source name" })).statusCode).toBe(409);
+    expect(await built.authoringWorker.runOnce()).toBe("completed");
+    expect(assistant.generate).toHaveBeenCalledOnce();
+    await createPlatformRepository(repository).setWorkerControl("authoring-ai", true);
+    const pausedReplay = await submit();
+    expect(pausedReplay.statusCode).toBe(200);
+    expect(pausedReplay.json()).toMatchObject({ job: { id: job!.id, status: "ready" } });
+
+    const reviewed = await built.app.inject({
+      method: "GET",
+      url: `/v1/authoring/jobs/${job!.id}`,
+      headers: { cookie },
+    });
+    const output = reviewed.json<{ job: AuthoringJob }>().job.output;
+    const applyInput = {
+      mutationId: randomUUID(),
+      proposalHash: authoringDraftContentHash(output),
+      title: "Reviewed Round",
+    };
+    const apply = (input = applyInput) =>
+      built.app.inject({
+        method: "POST",
+        url: `/v1/authoring/jobs/${job!.id}/apply`,
+        headers: { cookie },
+        payload: input,
+      });
+    expect((await apply({ ...applyInput, proposalHash: "b".repeat(64) })).statusCode).toBe(409);
+    const applications = await Promise.all([apply(), apply()]);
+    expect(applications.map(({ statusCode }) => statusCode).sort()).toEqual([200, 201]);
+    const accepted = applications[0]!.json();
+    expect(accepted.receipt).toEqual({
+      schemaVersion: 1,
+      mutationId: applyInput.mutationId,
+      jobId: job!.id,
+      destination: "round",
+      artifactId: accepted.quiz.id,
+    });
+    expect(applications[1]!.json().receipt).toEqual(accepted.receipt);
+    expect((await apply({ ...applyInput, title: "Different draft" })).statusCode).toBe(409);
+
+    repository.authoringJobs.get(job!.id)!.expiresAt = new Date(0);
+    expect((await submit()).statusCode).toBe(404);
+    expect((await apply({ ...applyInput, mutationId: randomUUID() })).statusCode).toBe(404);
+    expect((await apply()).json().receipt).toEqual(accepted.receipt);
+    expect(repository.authoringJobs.size).toBe(1);
+    expect(repository.quizzes.size).toBe(1);
+    expect(
+      repository.audits.filter(({ action }) => action === "authoring.job.create"),
+    ).toMatchObject([
+      {
+        workspaceId: BETA_WORKSPACE_ID,
+        targetType: "authoring_job",
+        targetId: job!.id,
+        requestId: submissions.find(({ statusCode }) => statusCode === 202)!.headers[
+          "x-request-id"
+        ],
+        metadata: { sourceType: payload.sourceType },
+      },
+    ]);
+    expect(
+      repository.audits.filter(({ action }) => action === "authoring.job.apply"),
+    ).toMatchObject([
+      {
+        workspaceId: BETA_WORKSPACE_ID,
+        targetType: "quiz",
+        targetId: accepted.quiz.id,
+        requestId: applications.find(({ statusCode }) => statusCode === 201)!.headers[
+          "x-request-id"
+        ],
+        metadata: { authoringJobId: job!.id },
+      },
+    ]);
   });
 
   it("queues, processes, reviews, and explicitly applies an unpublished draft", async () => {

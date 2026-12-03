@@ -157,9 +157,26 @@ export class AuthoringWorker {
 
     const execution = await executeAuthoringAiAttempt({
       budget: this.executionBudget,
-      claim: { workspaceId: job.workspaceId, jobId: job.id, operation: "round_source", expiresAt },
+      claim: {
+        workspaceId: job.workspaceId,
+        jobId: job.id,
+        operation: "round_source",
+        expiresAt: job.expiresAt < expiresAt ? job.expiresAt : expiresAt,
+      },
       currentTime,
       beforeSend: async () => {
+        if (job.expiresAt <= currentTime()) return "superseded" as const;
+        if (job.requestContract) {
+          const blocked = this.generationDecision ? await checkGenerationPolicy() : undefined;
+          if (blocked) return blocked;
+          try {
+            if (!(await this.repository.isAuthoringJobClaimCurrent(claim, currentTime())))
+              return "superseded" as const;
+          } catch {
+            return failGeneration("AI generation is temporarily unavailable");
+          }
+          return;
+        }
         if (!this.generationDecision) return;
         let creator;
         try {
@@ -183,6 +200,7 @@ export class AuthoringWorker {
           sourceDigest: job.sourceDigest,
           provider: assistant.providerName,
           model: assistant.modelName,
+          modelVersion: assistant.modelVersion,
           generatedAt: now,
         }),
     });
@@ -192,7 +210,11 @@ export class AuthoringWorker {
         execution.error instanceof Error ? execution.error.message : "Authoring generation failed",
       );
     try {
-      const completed = await this.repository.completeAuthoringJob(claim, execution.proposal, now);
+      const completed = await this.repository.completeAuthoringJob(
+        claim,
+        execution.proposal,
+        currentTime(),
+      );
       if (!completed) return "superseded";
       this.metrics?.recordAuthoringJob(
         job.sourceType,

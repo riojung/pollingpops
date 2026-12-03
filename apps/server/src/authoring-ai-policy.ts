@@ -25,6 +25,7 @@ type ProviderArguments = readonly [
   apiKey: string | undefined,
   model: string,
   provider: string,
+  qualifiedModelVersion?: string,
 ];
 
 export function configuredAuthoringAiProviderArgs(config: AppConfig): ProviderArguments | null {
@@ -38,12 +39,15 @@ export function configuredAuthoringAiProviderArgs(config: AppConfig): ProviderAr
         config.AUTHORING_AI_API_KEY,
       )?.apiKey
     : config.AUTHORING_AI_API_KEY;
-  return [
+  const args = [
     config.AUTHORING_AI_ENDPOINT,
     apiKey,
     config.AUTHORING_AI_MODEL,
     config.AUTHORING_AI_PROVIDER_NAME,
-  ];
+  ] as const;
+  return config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL && profile
+    ? [...args, profile.modelVersion]
+    : args;
 }
 
 export function configuredAuthoringAiFallbackArgs(config: AppConfig): ProviderArguments | null {
@@ -55,7 +59,9 @@ export function configuredAuthoringAiFallbackArgs(config: AppConfig): ProviderAr
   )
     return null;
   const credential = resolveAuthoringAiCredential(profile, config.AUTHORING_AI_CREDENTIALS);
-  return credential ? [profile.endpoint, credential.apiKey, profile.model, profile.provider] : null;
+  return credential
+    ? [profile.endpoint, credential.apiKey, profile.model, profile.provider, profile.modelVersion]
+    : null;
 }
 
 export function createAuthoringAiPolicy(

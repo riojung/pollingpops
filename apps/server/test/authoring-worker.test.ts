@@ -602,6 +602,7 @@ describe("authoring jobs", () => {
           ).toMatchObject({
             provider: standby.provider,
             model: standby.model,
+            modelVersion: standby.modelVersion,
           });
         }
       } finally {
@@ -682,21 +683,21 @@ describe("authoring jobs", () => {
   });
 
   it("extracts a private source, creates a validated proposal, clears source data, and applies a draft", async () => {
-    const repository = new MemoryRepository();
+    const { repository, creator, now } = await budgetFixture();
     const service = new AuthoringService(repository, true);
     const created = await service.create(
       creator,
       { sourceType: "pasted_text", sourceName: "Safety source", text: sourceText },
       100,
       365,
-      new Date("2026-09-17T12:00:00.000Z"),
+      now,
     );
     const provider = assistant(vi.fn().mockResolvedValue(rawOutput));
     const worker = new AuthoringWorker(repository, provider, 60_000, 20_000, undefined, (input) =>
       extractSource(input),
     );
 
-    await expect(worker.runOnce(new Date("2026-09-17T12:00:01.000Z"))).resolves.toBe("completed");
+    await expect(worker.runOnce(new Date(now.getTime() + 1_000))).resolves.toBe("completed");
     const ready = await repository.getAuthoringJob(creator.workspaceId, created.id);
     expect(ready).toMatchObject({
       status: "ready",
@@ -706,7 +707,8 @@ describe("authoring jobs", () => {
     });
     expect(ready?.output?.citations).toHaveLength(2);
 
-    const quiz = await service.apply(creator, created.id, undefined, new Date());
+    const applyAt = new Date(now.getTime() + 2_000);
+    const quiz = await service.apply(creator, created.id, undefined, applyAt);
     expect(quiz).toMatchObject({ status: "draft", currentVersionId: null, tags: ["ai-assisted"] });
     expect(quiz.draft.questions).toHaveLength(2);
     expect(quiz.draft.questions[0]?.id).not.toBe(ready?.output?.checkpointSet.questions[0]?.id);
@@ -714,7 +716,7 @@ describe("authoring jobs", () => {
       sourceName: "Safety source",
       locator: "paragraph 1",
     });
-    const retried = await service.apply(creator, created.id, "Ignored retry title", new Date());
+    const retried = await service.apply(creator, created.id, "Ignored retry title", applyAt);
     expect(retried.id).toBe(quiz.id);
     expect(repository.quizzes.size).toBe(1);
   });
@@ -763,6 +765,53 @@ describe("authoring jobs", () => {
     expect(results.filter((result) => result.status === "rejected")).toHaveLength(5);
     expect(repository.authoringJobs.size).toBe(3);
   });
+
+  it.each(["extraction", "the final policy check"] as const)(
+    "skips provider dispatch when a keyed source job is erased during %s",
+    async (stage) => {
+      const { repository, creator, now } = await budgetFixture();
+      const job = await new AuthoringService(repository, true).create(
+        creator,
+        {
+          requestId: randomUUID(),
+          sourceType: "pasted_text",
+          sourceName: "Private source",
+          text: sourceText,
+        },
+        null,
+        30,
+        now,
+      );
+      const generate = vi.fn().mockResolvedValue(rawOutput);
+      const erase = () => repository.deleteAccount(creator.userId);
+      const generationDecision =
+        stage === "the final policy check"
+          ? vi
+              .fn(async () => "allowed" as const)
+              .mockResolvedValueOnce("allowed")
+              .mockImplementationOnce(async () => {
+                await erase();
+                return "allowed";
+              })
+          : undefined;
+      const worker = new AuthoringWorker(
+        repository,
+        assistant(generate),
+        120_000,
+        20_000,
+        undefined,
+        async (source) => {
+          if (stage === "extraction") await erase();
+          return extractSource(source);
+        },
+        generationDecision,
+      );
+
+      await expect(worker.runOnce(now)).resolves.toBe("superseded");
+      expect(generate).not.toHaveBeenCalled();
+      await expect(repository.getAuthoringJob(creator.workspaceId, job.id)).resolves.toBeNull();
+    },
+  );
 
   it("prevents an expired worker lease from overwriting a newer claim", async () => {
     const repository = new MemoryRepository();

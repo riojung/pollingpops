@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
+import { authoringDraftContentHash, AuthoringApplyReceiptV1Schema } from "@openround/contracts";
 import { MemoryRepository } from "@openround/db";
+import { presentationSourceJobFixture } from "../../../packages/db/test/support/presentation-creation-conformance.js";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
@@ -148,5 +150,128 @@ describe("stable presentation creation API", () => {
     member.role = "viewer";
     expect((await f.post()).statusCode).toBe(403);
     expect(await f.presentations.listPresentations(f.workspaceId, true)).toEqual([]);
+  });
+});
+
+describe("reviewed source to new Presentation", () => {
+  it("accepts a reviewed selection once, retries across source erasure and rejects changed intent", async () => {
+    const f = await fixture();
+    const { job, output } = await presentationSourceJobFixture(f.repository, {
+      userId: f.actor.userId,
+      workspaceId: f.workspaceId,
+    });
+    const request = {
+      mutationId: randomUUID(),
+      proposalHash: authoringDraftContentHash(output),
+      title: "Library itinerary",
+      selectedContentSlideIds: output.contentSlideProposals!.map(({ id }) => id).reverse(),
+      selectedQuestionIds: [],
+    };
+    const apply = (payload: unknown = request, jobId = job.id) =>
+      f.post(payload, `/v1/authoring/jobs/${jobId}/apply-presentation`);
+    const changedHash = "f".repeat(64);
+    expect((await apply({ ...request, proposalHash: changedHash })).statusCode).toBe(409);
+    expect((await apply({ ...request, proposalHash: undefined })).statusCode).toBe(400);
+    expect(await f.presentations.listPresentations(f.workspaceId)).toEqual([]);
+
+    const responses = await Promise.all(Array.from({ length: 5 }, () => apply()));
+    expect(responses.map(({ statusCode }) => statusCode).sort()).toEqual([200, 200, 200, 200, 201]);
+    const receipt = AuthoringApplyReceiptV1Schema.parse(responses[0]!.json().receipt);
+    expect(receipt).toEqual({
+      schemaVersion: 1,
+      mutationId: request.mutationId,
+      jobId: job.id,
+      destination: "presentation",
+      artifactId: responses[0]!.json().presentation.id,
+    });
+    for (const response of responses) {
+      expect(response.json()).toMatchObject({
+        receipt,
+        presentation: {
+          id: receipt.artifactId,
+          currentVersionId: null,
+          status: "draft",
+          draft: {
+            title: request.title,
+            blocks: [
+              {
+                kind: "content",
+                textElements: expect.arrayContaining([
+                  expect.objectContaining({
+                    role: "title",
+                    text: "Library arrival",
+                  }),
+                ]),
+              },
+              {
+                kind: "content",
+                textElements: expect.arrayContaining([
+                  expect.objectContaining({
+                    role: "title",
+                    text: "Morning entrance",
+                  }),
+                ]),
+              },
+            ],
+          },
+        },
+      });
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.body).not.toContain(request.proposalHash);
+    }
+    const storedJob = f.repository.authoringJobs.get(job.id)!;
+    storedJob.expiresAt = new Date(Date.now() - 1);
+    expect((await apply({ ...request, mutationId: randomUUID() })).statusCode).toBe(404);
+    await f.repository.purgeExpired(new Date());
+    expect(f.repository.authoringJobs.has(job.id)).toBe(false);
+    const replay = await apply({
+      ...request,
+      title: ` ${request.title} `,
+      selectedContentSlideIds: [...request.selectedContentSlideIds].reverse(),
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().receipt).toEqual(receipt);
+    for (const payload of [
+      { ...request, title: "Updated itinerary" },
+      { ...request, proposalHash: changedHash },
+      { ...request, selectedContentSlideIds: request.selectedContentSlideIds.slice(0, 1) },
+      { ...request, selectedQuestionIds: undefined },
+    ])
+      expect((await apply(payload)).statusCode).toBe(409);
+    expect((await apply(request, randomUUID())).statusCode).toBe(409);
+    expect(await f.presentations.listPresentations(f.workspaceId)).toHaveLength(1);
+    expect(
+      await f.presentations.listPresentationHistory(f.workspaceId, receipt.artifactId),
+    ).toHaveLength(1);
+    expect(
+      f.repository.audits.filter(({ action }) => action === "presentation.source_proposal.apply"),
+    ).toHaveLength(1);
+
+    await f.presentations.archivePresentation(f.workspaceId, receipt.artifactId, true);
+    expect(await f.presentations.deletePresentation(f.workspaceId, receipt.artifactId)).toBe(
+      "deleted",
+    );
+    expect((await apply()).statusCode).toBe(410);
+    const member = f.repository.workspaceMembers.get(`${f.workspaceId}:${f.actor.userId}`)!;
+    member.role = "viewer";
+    expect((await apply()).statusCode).toBe(403);
+  });
+
+  it("accepts legacy unkeyed payloads while the source is available", async () => {
+    const f = await fixture();
+    const { job } = await presentationSourceJobFixture(f.repository, {
+      userId: f.actor.userId,
+      workspaceId: f.workspaceId,
+    });
+    const url = `/v1/authoring/jobs/${job.id}/apply-presentation`;
+    const first = await f.post({}, url);
+    const second = await f.post({}, url);
+    expect(first.statusCode).toBe(201);
+    expect(second.statusCode).toBe(201);
+    expect(first.json()).not.toHaveProperty("receipt");
+    expect(first.json().presentation.id).not.toBe(second.json().presentation.id);
+    expect(first.json().presentation.draft.title).toBe("Library visit");
+    f.repository.authoringJobs.get(job.id)!.expiresAt = new Date(Date.now() - 1);
+    expect((await f.post({}, url)).statusCode).toBe(404);
   });
 });

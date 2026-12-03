@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  AuthoringDraftSchema,
   CreatePresentationSchema,
   PresentationSlideTransitionSchema,
+  authoringDraftContentHash,
   authoredPresentationSlideTransition,
+  type AuthoringDraft,
   type PresentationDraft,
 } from "@openround/contracts";
 import type { PoolClient, QueryResultRow } from "pg";
@@ -28,7 +31,13 @@ import {
 } from "./presentation-question-suggestions.js";
 import { PresentationQuestionSuggestionsError } from "./presentation-question-suggestions-types.js";
 import { lockPresentationAssistanceActors } from "./presentation-assistance-identity.js";
-import { FolderError, type LibraryArtifactDeletionResult, type Repository } from "./types.js";
+import {
+  FolderError,
+  type AuditEventRecord,
+  type AuthoringJobRecord,
+  type LibraryArtifactDeletionResult,
+  type Repository,
+} from "./types.js";
 import { presentationMediaIds } from "./media-references.js";
 import {
   PRESENTATION_CONTENT_SCHEMA_VERSION,
@@ -46,6 +55,7 @@ import {
   type PresentationHistoryRecord,
   type PresentationRecord,
   type PresentationRepository,
+  type PresentationSourceCreation,
   type PresentationSummaryRecord,
   type PresentationVersionRecord,
 } from "./presentation-types.js";
@@ -65,6 +75,8 @@ interface PresentationCreationReceipt {
   presentationId: string;
   intentHash: string;
 }
+
+type PresentationCreationIdentity = { requestId: string; intentHash: string };
 
 function creationIdentity(input: PresentationRecord, intent: PresentationCreationIntent) {
   const request = CreatePresentationSchema.parse({
@@ -103,6 +115,96 @@ function creationIdentity(input: PresentationRecord, intent: PresentationCreatio
         }),
       )
       .digest("hex"),
+  };
+}
+
+function sourceCreationIdentity(
+  input: PresentationSourceCreation,
+): PresentationCreationIdentity | null {
+  if (input.mutationId === undefined && input.proposalHash === undefined) return null;
+  if (!input.mutationId || !input.proposalHash) throw new PresentationCreationError("CONFLICT");
+  // Derive a scoped key for the existing UUID receipt column. The request ID stays stable
+  // when the client changes job, title, or selection, so those changes conflict on reuse.
+  const key = createHash("sha256")
+    .update(
+      `presentation-source-apply-v1:${input.workspaceId}:${input.actorId}:${input.mutationId.toLowerCase()}`,
+    )
+    .digest();
+  key[6] = (key[6]! & 0x0f) | 0x80;
+  key[8] = (key[8]! & 0x3f) | 0x80;
+  const hex = key.subarray(0, 16).toString("hex");
+  return {
+    requestId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+    intentHash: createHash("sha256")
+      .update(
+        JSON.stringify({
+          kind: "presentation-source-apply-v1",
+          workspaceId: input.workspaceId,
+          actorId: input.actorId,
+          jobId: input.jobId,
+          proposalHash: input.proposalHash,
+          title: input.title,
+          // The proposal's own order determines the deck order. Omission uses the default selection.
+          selectedContentSlideIds: input.selectedContentSlideIds?.toSorted(),
+          selectedQuestionIds: input.selectedQuestionIds?.toSorted(),
+        }),
+      )
+      .digest("hex"),
+  };
+}
+
+function sourcePresentationRecord(
+  input: PresentationSourceCreation,
+  output: unknown,
+  buildDraft: (output: AuthoringDraft) => PresentationDraft,
+): PresentationRecord {
+  const reviewed = AuthoringDraftSchema.safeParse(output);
+  if (
+    !reviewed.success ||
+    (input.proposalHash && input.proposalHash !== authoringDraftContentHash(reviewed.data))
+  )
+    throw new PresentationCreationError("SOURCE_CONFLICT");
+  const draft = buildDraft(reviewed.data);
+  // These legacy source jobs produce text and question blocks with no uploaded media.
+  if (presentationMediaIds(draft).length) throw new PresentationCreationError("SOURCE_CONFLICT");
+  const now = new Date();
+  return normalizePresentationRecord({
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    title: draft.title,
+    description: draft.description,
+    status: "draft",
+    draft,
+    draftRevision: 0,
+    draftSchemaVersion: draft.schemaVersion,
+    currentVersionId: null,
+    folderId: null,
+    publishedDraftRevision: null,
+    lastEditedBy: input.actorId,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+function sourcePresentationAudit(
+  input: PresentationSourceCreation,
+  presentation: PresentationRecord,
+  source: Pick<AuthoringJobRecord, "sourceType" | "sourceDigest">,
+): AuditEventRecord {
+  return {
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    actorId: input.actorId,
+    action: "presentation.source_proposal.apply",
+    targetType: "presentation",
+    targetId: presentation.id,
+    requestId: input.requestId,
+    metadata: {
+      authoringJobId: input.jobId,
+      sourceType: source.sourceType,
+      sourceDigest: source.sourceDigest,
+    },
+    createdAt: presentation.createdAt,
   };
 }
 
@@ -329,6 +431,8 @@ export class MemoryPresentationRepository
       | "workspaceMembers"
       | "workspaces"
       | "workspaceMediaDeletionClaims"
+      | "authoringJobs"
+      | "audits"
     >,
   ) {}
 
@@ -411,7 +515,7 @@ export class MemoryPresentationRepository
       });
   }
 
-  async createPresentation(input: PresentationRecord) {
+  private insertPresentation(input: PresentationRecord) {
     const created = clone(normalizePresentationRecord(input));
     if (created.folderId) {
       const folder = this.repository?.folders.get(created.folderId);
@@ -439,6 +543,11 @@ export class MemoryPresentationRepository
       mutationId: null,
       createdAt: input.createdAt,
     });
+    return { created, historyId };
+  }
+
+  async createPresentation(input: PresentationRecord) {
+    const { created, historyId } = this.insertPresentation(input);
     await this.repository?.replaceMediaReferences(
       input.workspaceId,
       "presentation_draft",
@@ -456,56 +565,105 @@ export class MemoryPresentationRepository
     return clone(created);
   }
 
+  private async serializeCreation<T>(requestId: string, work: () => T): Promise<Awaited<T>> {
+    const previous = this.creationLocks.get(requestId) ?? Promise.resolve();
+    let release!: () => void;
+    const lock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.creationLocks.set(requestId, lock);
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.creationLocks.get(requestId) === lock) this.creationLocks.delete(requestId);
+    }
+  }
+
+  private canCreatePresentation(workspaceId: string, actorId: string) {
+    const actor = this.repository?.users.get(actorId);
+    const member = this.repository?.workspaceMembers.get(`${workspaceId}:${actorId}`);
+    return !!actor && !actor.deletedAt && !!member && ["owner", "editor"].includes(member.role);
+  }
+
+  private assertPresentationCreationActor(workspaceId: string, actorId: string) {
+    if (
+      !this.canCreatePresentation(workspaceId, actorId) ||
+      !this.repository?.workspaces.has(workspaceId) ||
+      this.repository.workspaceMediaDeletionClaims.has(workspaceId)
+    )
+      throw new PresentationCreationError("UNAUTHORIZED");
+  }
+
+  private recoverCreatedPresentation(workspaceId: string, identity: PresentationCreationIdentity) {
+    const prior = this.creations.get(identity.requestId);
+    if (!prior) return null;
+    if (prior.workspaceId !== workspaceId || prior.intentHash !== identity.intentHash)
+      throw new PresentationCreationError("CONFLICT");
+    const presentation = this.presentations.get(prior.presentationId);
+    if (!presentation) throw new PresentationCreationError("DELETED");
+    return {
+      status: "duplicate" as const,
+      presentation: clone(normalizePresentationRecord(presentation)),
+    };
+  }
+
+  private recordCreatedPresentation(
+    identity: PresentationCreationIdentity,
+    presentation: PresentationRecord,
+  ) {
+    this.creations.set(identity.requestId, {
+      workspaceId: presentation.workspaceId,
+      presentationId: presentation.id,
+      intentHash: identity.intentHash,
+    });
+  }
+
   async createPresentationIdempotently(
     input: PresentationRecord,
     intent: PresentationCreationIntent,
   ) {
     const identity = creationIdentity(input, intent);
-    const previous = this.creationLocks.get(identity.requestId) ?? Promise.resolve();
-    let release!: () => void;
-    const lock = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.creationLocks.set(identity.requestId, lock);
-    await previous;
-    try {
-      const actor = this.repository?.users.get(input.lastEditedBy!);
-      const member = this.repository?.workspaceMembers.get(
-        `${input.workspaceId}:${input.lastEditedBy}`,
-      );
-      if (
-        !actor ||
-        actor.deletedAt ||
-        !member ||
-        !["owner", "editor"].includes(member.role) ||
-        !this.repository?.workspaces.has(input.workspaceId) ||
-        this.repository.workspaceMediaDeletionClaims.has(input.workspaceId)
-      )
-        throw new PresentationCreationError("UNAUTHORIZED");
-      const prior = this.creations.get(identity.requestId);
-      if (prior) {
-        if (prior.workspaceId !== input.workspaceId || prior.intentHash !== identity.intentHash)
-          throw new PresentationCreationError("CONFLICT");
-        const presentation = this.presentations.get(prior.presentationId);
-        if (!presentation) throw new PresentationCreationError("DELETED");
-        return {
-          status: "duplicate" as const,
-          presentation: clone(normalizePresentationRecord(presentation)),
-        };
-      }
+    return this.serializeCreation(identity.requestId, async () => {
+      this.assertPresentationCreationActor(input.workspaceId, input.lastEditedBy!);
+      const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
+      if (prior) return prior;
       if (this.presentations.has(input.id)) throw new PresentationCreationError("CONFLICT");
       const presentation = await this.createPresentation(input);
-      this.creations.set(identity.requestId, {
-        workspaceId: input.workspaceId,
-        presentationId: presentation.id,
-        intentHash: identity.intentHash,
-      });
+      this.recordCreatedPresentation(identity, presentation);
       return { status: "created" as const, presentation };
-    } finally {
-      release();
-      if (this.creationLocks.get(identity.requestId) === lock)
-        this.creationLocks.delete(identity.requestId);
-    }
+    });
+  }
+
+  async createPresentationFromAuthoringJob(
+    input: PresentationSourceCreation,
+    buildDraft: (output: AuthoringDraft) => PresentationDraft,
+  ) {
+    const identity = sourceCreationIdentity(input);
+    const apply = () => {
+      this.assertPresentationCreationActor(input.workspaceId, input.actorId);
+      const prior = identity && this.recoverCreatedPresentation(input.workspaceId, identity);
+      if (prior) return prior;
+      const job = this.repository?.authoringJobs.get(input.jobId);
+      if (!job || job.workspaceId !== input.workspaceId || job.expiresAt.getTime() <= Date.now())
+        throw new PresentationCreationError("SOURCE_NOT_FOUND");
+      if (
+        !job.createdBy ||
+        !this.canCreatePresentation(input.workspaceId, job.createdBy) ||
+        job.status !== "ready" ||
+        !job.output
+      )
+        throw new PresentationCreationError("SOURCE_CONFLICT");
+      const record = sourcePresentationRecord(input, job.output, buildDraft);
+      if (job.expiresAt.getTime() <= Date.now())
+        throw new PresentationCreationError("SOURCE_NOT_FOUND");
+      const { created: presentation } = this.insertPresentation(record);
+      if (identity) this.recordCreatedPresentation(identity, presentation);
+      this.repository!.audits.push(sourcePresentationAudit(input, presentation, job));
+      return { status: "created" as const, presentation: clone(presentation) };
+    };
+    return identity ? this.serializeCreation(identity.requestId, apply) : apply();
   }
 
   async getPresentation(workspaceId: string, presentationId: string) {
@@ -1048,6 +1206,85 @@ export class PostgresPresentationRepository implements PresentationRepository {
     );
   }
 
+  private async lockCreationKey(client: PoolClient, requestId: string) {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `presentation-creation:${requestId}`,
+    ]);
+  }
+
+  private async lockCreationActors(
+    client: PoolClient,
+    workspaceId: string,
+    actorId: string,
+    sourceOwnerId?: string | null,
+  ) {
+    const actorIds = [...new Set([actorId, ...(sourceOwnerId ? [sourceOwnerId] : [])])].sort();
+    const active = await lockPresentationAssistanceActors(client, actorIds);
+    const workspace = await client.query(
+      `SELECT id FROM workspaces WHERE id=$1 AND deletion_started_at IS NULL
+       AND NOT EXISTS(SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id=workspaces.id)
+       FOR SHARE`,
+      [workspaceId],
+    );
+    const members = await client.query<{ user_id: string }>(
+      `SELECT user_id FROM workspace_members
+       WHERE workspace_id=$1 AND user_id=ANY($2::uuid[]) AND role IN('owner','editor')
+       ORDER BY user_id FOR SHARE`,
+      [workspaceId, actorIds],
+    );
+    const canCreate = (id: string) =>
+      active.rows.some((row) => row.id === id) && members.rows.some((row) => row.user_id === id);
+    if (workspace.rowCount !== 1 || !canCreate(actorId))
+      throw new PresentationCreationError("UNAUTHORIZED");
+    return sourceOwnerId != null && canCreate(sourceOwnerId);
+  }
+
+  private async findCreatedPresentationReceipt(
+    client: PoolClient,
+    workspaceId: string,
+    requestId: string,
+  ) {
+    const result = await client.query<{ presentation_id: string; intent_hash: string }>(
+      "SELECT presentation_id,intent_hash FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [workspaceId, requestId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  private async recoverCreatedPresentation(
+    client: PoolClient,
+    workspaceId: string,
+    identity: PresentationCreationIdentity,
+    prior: { presentation_id: string; intent_hash: string },
+  ) {
+    if (prior.intent_hash !== identity.intentHash) throw new PresentationCreationError("CONFLICT");
+    const current = await client.query(
+      "SELECT * FROM presentations WHERE workspace_id=$1 AND id=$2 FOR SHARE",
+      [workspaceId, prior.presentation_id],
+    );
+    if (!current.rows[0]) throw new PresentationCreationError("DELETED");
+    return { status: "duplicate" as const, presentation: mapPresentation(current.rows[0]) };
+  }
+
+  private async recordCreatedPresentation(
+    client: PoolClient,
+    identity: PresentationCreationIdentity,
+    presentation: PresentationRecord,
+  ) {
+    const receipt = await client.query(
+      `INSERT INTO presentation_creation_receipts(request_id,workspace_id,presentation_id,intent_hash,created_at)
+       VALUES($1,$2,$3,$4,$5) ON CONFLICT(request_id) DO NOTHING RETURNING request_id`,
+      [
+        identity.requestId,
+        presentation.workspaceId,
+        presentation.id,
+        identity.intentHash,
+        presentation.createdAt,
+      ],
+    );
+    if (receipt.rowCount !== 1) throw new PresentationCreationError("CONFLICT");
+  }
+
   async createPresentationIdempotently(
     input: PresentationRecord,
     intent: PresentationCreationIntent,
@@ -1055,49 +1292,20 @@ export class PostgresPresentationRepository implements PresentationRepository {
     const identity = creationIdentity(input, intent);
     try {
       return await this.transaction(input.workspaceId, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-          `presentation-creation:${identity.requestId}`,
-        ]);
-        const active = await lockPresentationAssistanceActors(client, [input.lastEditedBy!]);
-        const workspace = await client.query(
-          "SELECT id FROM workspaces WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id=workspaces.id) FOR SHARE",
-          [input.workspaceId],
+        await this.lockCreationKey(client, identity.requestId);
+        await this.lockCreationActors(client, input.workspaceId, input.lastEditedBy!.toLowerCase());
+        const prior = await this.findCreatedPresentationReceipt(
+          client,
+          input.workspaceId,
+          identity.requestId,
         );
-        const member = await client.query(
-          "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND role IN('owner','editor') FOR SHARE",
-          [input.workspaceId, input.lastEditedBy],
-        );
-        if (active.rowCount !== 1 || workspace.rowCount !== 1 || member.rowCount !== 1)
-          throw new PresentationCreationError("UNAUTHORIZED");
-        const prior = await client.query(
-          "SELECT presentation_id,intent_hash FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
-          [input.workspaceId, identity.requestId],
-        );
-        if (prior.rows[0]) {
-          if (prior.rows[0].intent_hash !== identity.intentHash)
-            throw new PresentationCreationError("CONFLICT");
-          const current = await client.query(
-            "SELECT * FROM presentations WHERE workspace_id=$1 AND id=$2 FOR SHARE",
-            [input.workspaceId, prior.rows[0].presentation_id],
-          );
-          if (!current.rows[0]) throw new PresentationCreationError("DELETED");
-          return { status: "duplicate" as const, presentation: mapPresentation(current.rows[0]) };
-        }
+        if (prior)
+          return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
         const presentation = await this.insertPresentation(
           client,
           normalizePresentationRecord(input),
         );
-        const receipt = await client.query(
-          "INSERT INTO presentation_creation_receipts(request_id,workspace_id,presentation_id,intent_hash,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(request_id) DO NOTHING RETURNING request_id",
-          [
-            identity.requestId,
-            input.workspaceId,
-            presentation.id,
-            identity.intentHash,
-            input.createdAt,
-          ],
-        );
-        if (receipt.rowCount !== 1) throw new PresentationCreationError("CONFLICT");
+        await this.recordCreatedPresentation(client, identity, presentation);
         return { status: "created" as const, presentation };
       });
     } catch (error) {
@@ -1105,6 +1313,74 @@ export class PostgresPresentationRepository implements PresentationRepository {
         throw new PresentationCreationError("CONFLICT");
       throw error;
     }
+  }
+
+  async createPresentationFromAuthoringJob(
+    input: PresentationSourceCreation,
+    buildDraft: (output: AuthoringDraft) => PresentationDraft,
+  ) {
+    const identity = sourceCreationIdentity(input);
+    return this.transaction(input.workspaceId, async (client) => {
+      if (identity) {
+        await this.lockCreationKey(client, identity.requestId);
+        const prior = await this.findCreatedPresentationReceipt(
+          client,
+          input.workspaceId,
+          identity.requestId,
+        );
+        if (prior) {
+          await this.lockCreationActors(client, input.workspaceId, input.actorId);
+          return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
+        }
+      }
+      // Read only the principal before locking actors in order. Recheck it with the locked source.
+      const params = [input.workspaceId, input.jobId];
+      const ownership = await client.query<{ created_by: string | null }>(
+        "SELECT created_by FROM authoring_jobs WHERE workspace_id=$1 AND id=$2",
+        params,
+      );
+      const owner = ownership.rows[0]?.created_by;
+      const sourceOwnerReady = await this.lockCreationActors(
+        client,
+        input.workspaceId,
+        input.actorId,
+        owner,
+      );
+      const source = await client.query<{
+        created_by: string | null;
+        source_type: AuthoringJobRecord["sourceType"];
+        source_digest: string;
+        status: AuthoringJobRecord["status"];
+        output: unknown;
+        unexpired: boolean;
+      }>(
+        `WITH source AS MATERIALIZED (
+           SELECT created_by, source_type, source_digest, status, output, expires_at
+           FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 FOR SHARE
+         ) SELECT *, expires_at > clock_timestamp() AS unexpired FROM source`,
+        params,
+      );
+      const job = source.rows[0];
+      if (!job?.unexpired) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+      if (!sourceOwnerReady || job.created_by !== owner || job.status !== "ready" || !job.output)
+        throw new PresentationCreationError("SOURCE_CONFLICT");
+      const record = sourcePresentationRecord(input, job.output, buildDraft);
+      const live = await client.query(
+        "SELECT id FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 AND expires_at>clock_timestamp()",
+        params,
+      );
+      if (live.rowCount !== 1) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+      const presentation = await this.insertPresentation(client, record);
+      if (identity) await this.recordCreatedPresentation(client, identity, presentation);
+      await this.repository.insertAuditEvent(
+        client,
+        sourcePresentationAudit(input, presentation, {
+          sourceType: job.source_type,
+          sourceDigest: job.source_digest,
+        }),
+      );
+      return { status: "created" as const, presentation };
+    });
   }
 
   async getPresentation(workspaceId: string, presentationId: string) {

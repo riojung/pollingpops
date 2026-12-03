@@ -16,6 +16,7 @@ import {
   requiresPresentationOpinionFormats,
   requiresPresentationTextOpinions,
   PublishPresentationSchema,
+  type AuthoringApplyReceiptV1,
   type AuthoringDraft,
   type ContentSlideRegion,
   type PresentationBlockDraft,
@@ -243,6 +244,8 @@ type AuthoringProposalSelection = {
   selectedContentSlideIds?: string[];
   selectedQuestionIds?: string[];
 };
+
+class SourceProposalSelectionError extends Error {}
 
 type SelectedSourceProposals = {
   contentSlides: NonNullable<AuthoringDraft["contentSlideProposals"]>;
@@ -1047,69 +1050,92 @@ export async function registerPresentationRoutes(
     if (!creator) return;
     if ((await requirePresentationWorkspace(creator, reply, request.id)) !== true) return;
     if (requireEditor(creator, reply, request.id) !== true) return;
-    const { jobId } = ApplySourceJobParamsSchema.parse(request.params);
+    const jobId = ApplySourceJobParamsSchema.parse(request.params).jobId.toLowerCase();
     const input = ApplyPresentationAuthoringJobSchema.parse(request.body ?? {});
-    const job = await repository.getAuthoringJob(creator.workspaceId, jobId);
-    if (!job) return apiError(reply, 404, "NOT_FOUND", "Authoring proposal not found", request.id);
-    if (job.status !== "ready" || !job.output) {
-      return apiError(
-        reply,
-        409,
-        "CONFLICT",
-        "The source-grounded proposal is not ready to review",
-        request.id,
+    if (input.mutationId)
+      reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
+    try {
+      const { presentation, status } = await presentations.createPresentationFromAuthoringJob(
+        {
+          ...input,
+          workspaceId: creator.workspaceId,
+          actorId: creator.userId,
+          jobId,
+          requestId: request.id,
+        },
+        (output) => {
+          const selection = selectedSourceProposals(output, input);
+          if ("error" in selection) throw new SourceProposalSelectionError(selection.error);
+          const blockSeed = randomUUID();
+          const blocks = sourceProposalBlocks(output, selection, blockSeed, false);
+          // Older jobs may predate structured slide proposals.
+          if (!output.contentSlideProposals?.length && input.selectedContentSlideIds === undefined)
+            blocks.unshift(legacyIntroductionBlock(output, blockSeed, false));
+          return PresentationDraftSchema.parse({
+            title: input.title ?? output.checkpointSet.title,
+            description: output.checkpointSet.description,
+            experiencePreset: output.checkpointSet.experiencePreset ?? { id: "focus", version: 1 },
+            schemaVersion: 2,
+            sourceDisclosure: sourceDisclosure(output),
+            blocks,
+          });
+        },
       );
+      const receipt: AuthoringApplyReceiptV1 | undefined = input.mutationId
+        ? {
+            schemaVersion: 1,
+            mutationId: input.mutationId.toLowerCase(),
+            jobId,
+            destination: "presentation",
+            artifactId: presentation.id,
+          }
+        : undefined;
+      return reply.code(status === "created" ? 201 : 200).send({
+        presentation: presentationView(presentation),
+        ...(receipt ? { receipt } : {}),
+      });
+    } catch (error) {
+      if (error instanceof SourceProposalSelectionError)
+        return apiError(reply, 422, "VALIDATION_ERROR", error.message, request.id);
+      if (error instanceof PresentationCreationError) {
+        switch (error.code) {
+          case "UNAUTHORIZED":
+            return apiError(
+              reply,
+              403,
+              "UNAUTHORIZED",
+              "Your current account or workspace cannot create presentations",
+              request.id,
+            );
+          case "DELETED":
+            return apiError(
+              reply,
+              410,
+              "CREATION_TARGET_DELETED",
+              "The draft created by this request was deleted",
+              request.id,
+            );
+          case "SOURCE_NOT_FOUND":
+            return apiError(reply, 404, "NOT_FOUND", "Authoring proposal not found", request.id);
+          case "SOURCE_CONFLICT":
+            return apiError(
+              reply,
+              409,
+              "CONFLICT",
+              "The reviewed source-grounded proposal is no longer available to apply",
+              request.id,
+            );
+          case "CONFLICT":
+            return apiError(
+              reply,
+              409,
+              "CONFLICT",
+              "This mutation ID was already used for a different source apply request",
+              request.id,
+            );
+        }
+      }
+      throw error;
     }
-    const selection = selectedSourceProposals(job.output, input);
-    if ("error" in selection) {
-      return apiError(reply, 422, "VALIDATION_ERROR", selection.error, request.id);
-    }
-    const mutationId = randomUUID();
-    const title = input.title ?? job.output.checkpointSet.title;
-    const blocks = sourceProposalBlocks(job.output, selection, mutationId, false);
-    // Existing schema-v1 jobs remain applicable even though they predate structured slide
-    // proposals. New jobs never need this compatibility introduction.
-    if (!job.output.contentSlideProposals?.length && input.selectedContentSlideIds === undefined) {
-      blocks.unshift(legacyIntroductionBlock(job.output, mutationId, false));
-    }
-    const draft = PresentationDraftSchema.parse({
-      title,
-      description: job.output.checkpointSet.description,
-      experiencePreset: job.output.checkpointSet.experiencePreset ?? { id: "focus", version: 1 },
-      schemaVersion: 2,
-      sourceDisclosure: sourceDisclosure(job.output),
-      blocks,
-    });
-    const now = new Date();
-    const presentation = await presentations.createPresentation({
-      id: randomUUID(),
-      workspaceId: creator.workspaceId,
-      title,
-      description: draft.description,
-      status: "draft",
-      draft,
-      draftRevision: 0,
-      draftSchemaVersion: 2,
-      currentVersionId: null,
-      folderId: null,
-      publishedDraftRevision: null,
-      lastEditedBy: creator.userId,
-      createdAt: now,
-      updatedAt: now,
-    });
-    await repository.recordAudit({
-      workspaceId: creator.workspaceId,
-      actorId: creator.userId,
-      action: "presentation.source_proposal.apply",
-      targetType: "presentation",
-      targetId: presentation.id,
-      requestId: request.id,
-      metadata: {
-        authoringJobId: job.id,
-        sourceType: job.sourceType,
-        sourceDigest: job.sourceDigest,
-      },
-    });
-    return reply.code(201).send({ presentation: presentationView(presentation) });
   });
 }

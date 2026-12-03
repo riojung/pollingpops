@@ -407,19 +407,22 @@ for (const packAction of ["Save draft", "Reload saved draft"] as const) {
     let queuedJobId = "";
     let packActionAccepted = false;
     try {
-      await page.route("**/v1/authoring/jobs", async (route) => {
-        if (route.request().method() !== "POST") {
-          jobListReads += 1;
-          await route.continue();
-          return;
-        }
-        sourcePosts += 1;
-        const response = await route.fetch();
-        expect(response.status()).toBe(202);
-        queuedJobId = (await response.json()).job.id as string;
-        await releaseSourceResponse.promise;
-        await route.fulfill({ response });
-      });
+      await page.route(
+        (url) => url.pathname === "/v1/authoring/jobs",
+        async (route) => {
+          if (route.request().method() !== "POST") {
+            jobListReads += 1;
+            await route.continue();
+            return;
+          }
+          sourcePosts += 1;
+          const response = await route.fetch();
+          expect(response.status()).toBe(202);
+          queuedJobId = (await response.json()).job.id as string;
+          await releaseSourceResponse.promise;
+          await route.fulfill({ response });
+        },
+      );
       const packPath = `${apiUrl}/v1/recovery-packs/${manualPack.id}${packAction === "Save draft" ? "/draft" : ""}`;
       await page.route(packPath, async (route) => {
         const response = await route.fetch();

@@ -73,21 +73,24 @@ test("Option B trusted-source insertion adopts an accepted proposal after editin
       json: { status: { enabled: true, monthlyLimit: 3, used, remaining: 3 - used } },
     });
   });
-  await page.route(`${e01ApiUrl}/v1/authoring/jobs`, async (route) => {
-    if (route.request().method() === "POST") {
-      payloads.push(route.request().postDataJSON());
-      await pendingPost;
-      used = 1;
-      await route.fulfill({ status: 202, json: { job } });
-      return;
-    }
-    if (used === 0) {
-      await route.fulfill({ json: { jobs: [] } });
-      return;
-    }
-    await pendingHistory;
-    await route.fulfill({ json: { jobs: [{ ...job, status: "failed", attempts: 1 }] } });
-  });
+  await page.route(
+    (url) => `${url.origin}${url.pathname}` === `${e01ApiUrl}/v1/authoring/jobs`,
+    async (route) => {
+      if (route.request().method() === "POST") {
+        payloads.push(route.request().postDataJSON());
+        await pendingPost;
+        used = 1;
+        await route.fulfill({ status: 202, json: { job } });
+        return;
+      }
+      if (used === 0) {
+        await route.fulfill({ json: { jobs: [] } });
+        return;
+      }
+      await pendingHistory;
+      await route.fulfill({ json: { jobs: [{ ...job, status: "failed", attempts: 1 }] } });
+    },
+  );
 
   try {
     await page.goto(`/presentation/${record.id}`);
@@ -103,7 +106,14 @@ test("Option B trusted-source insertion adopts an accepted proposal after editin
     await dialog.getByRole("button", { name: "Create review proposal", exact: true }).click();
     await expect
       .poll(() => payloads)
-      .toEqual([{ sourceType: "pasted_text", sourceName, text: sourceText }]);
+      .toEqual([
+        {
+          sourceType: "pasted_text",
+          sourceName,
+          text: sourceText,
+          requestId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+        },
+      ]);
 
     viewer = true;
     await refreshWorkspace(page);

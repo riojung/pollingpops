@@ -4,7 +4,9 @@ import type {
   AudienceSignal,
   BrandTheme,
   AuthoringAiOperation,
+  AuthoringApplyReceiptV1,
   AuthoringDraft,
+  AuthoringJobRequestV1,
   AuthoringSourceType,
   ChatReaction,
   ConfidenceValue,
@@ -604,9 +606,11 @@ export interface AuthoringJobRecord {
   sourceText: string | null;
   sourceBlob: Buffer | null;
   sourceDigest: string;
+  requestContract?: AuthoringJobRequestV1;
   status: "pending" | "processing" | "ready" | "failed";
   attempts: number;
   appliedQuizId: string | null;
+  appliedRoundId?: string;
   availableAt: Date;
   output: AuthoringDraft | null;
   lastError: string | null;
@@ -621,10 +625,49 @@ export interface AuthoringJobClaim {
   claimedAt: Date;
 }
 
+export type AuthoringJobRequestIdentity = Pick<
+  AuthoringJobRecord,
+  | "id"
+  | "workspaceId"
+  | "createdBy"
+  | "sourceType"
+  | "sourceName"
+  | "sourceMimeType"
+  | "sourceDigest"
+  | "requestContract"
+>;
+
+export interface AuthoringRoundApplyIdentity {
+  workspaceId: string;
+  actorId: string;
+  jobId: string;
+  mutationId: string;
+  applyHash: string;
+}
+
+export interface AuthoringRoundApplyResult {
+  quiz: QuizRecord;
+  receipt: AuthoringApplyReceiptV1;
+}
+
 export class AuthoringJobAdmissionDisabledError extends Error {
   constructor() {
     super("Round source authoring is disabled for this workspace");
     this.name = "AuthoringJobAdmissionDisabledError";
+  }
+}
+
+export class AuthoringJobRequestConflictError extends Error {
+  constructor() {
+    super("This authoring request key was already used with different input");
+    this.name = "AuthoringJobRequestConflictError";
+  }
+}
+
+export class AuthoringJobUnavailableError extends Error {
+  constructor() {
+    super("The authoring job or applied draft is no longer available");
+    this.name = "AuthoringJobUnavailableError";
   }
 }
 
@@ -1804,10 +1847,21 @@ export interface Repository {
     since: Date,
     monthlyLimit: number | null,
   ): Promise<AuthoringJobRecord | null>;
+  admitAuthoringJobWithinLimit(
+    input: AuthoringJobRecord,
+    since: Date,
+    monthlyLimit: number | null,
+    auditRequestId?: string,
+  ): Promise<{ job: AuthoringJobRecord; created: boolean } | null>;
+  recoverAuthoringJobRequest(
+    input: AuthoringJobRequestIdentity,
+    now: Date,
+  ): Promise<AuthoringJobRecord | null>;
   countAuthoringJobsSince(workspaceId: string, since: Date): Promise<number>;
   getAuthoringJob(workspaceId: string, jobId: string): Promise<AuthoringJobRecord | null>;
   listAuthoringJobs(workspaceId: string, limit: number): Promise<AuthoringJobRecord[]>;
   claimAuthoringJob(now: Date, leaseUntil: Date): Promise<AuthoringJobRecord | null>;
+  isAuthoringJobClaimCurrent(claim: AuthoringJobClaim, now: Date): Promise<boolean>;
   completeAuthoringJob(
     claim: AuthoringJobClaim,
     output: AuthoringDraft,
@@ -1818,6 +1872,17 @@ export interface Repository {
     jobId: string,
     quiz: QuizRecord,
   ): Promise<QuizRecord | null>;
+  recoverAuthoringRoundApply(
+    input: AuthoringRoundApplyIdentity,
+  ): Promise<AuthoringRoundApplyResult | null>;
+  applyAuthoringRoundDraft(
+    input: AuthoringRoundApplyIdentity & {
+      proposalHash: string;
+      buildQuiz: (output: AuthoringDraft) => QuizRecord;
+      now: Date;
+      auditRequestId?: string;
+    },
+  ): Promise<(AuthoringRoundApplyResult & { created: boolean }) | null>;
   retryAuthoringJob(
     claim: AuthoringJobClaim,
     error: string,

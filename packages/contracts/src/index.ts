@@ -25,6 +25,12 @@ export * from "./presentation-text";
 export * from "./presentation-visual-import";
 export * from "./presentation-assistance";
 export * from "./presentation-text-assistance";
+import {
+  authoringApplyBindingFields,
+  AuthoringJobRequestV1Schema,
+  AuthoringRequestIdSchema,
+  requireAuthoringApplyBinding,
+} from "./authoring-ai";
 export * from "./authoring-ai";
 export * from "./presentation-languages";
 import { PresentationTextResponseMetadataSchema } from "./presentation-text";
@@ -4545,12 +4551,14 @@ export const AuthoringSourceTypeSchema = z.enum(["pasted_text", "pdf", "docx", "
 export type AuthoringSourceType = z.infer<typeof AuthoringSourceTypeSchema>;
 
 const PastedAuthoringSourceSchema = z.object({
+  requestId: AuthoringRequestIdSchema.optional(),
   sourceType: z.literal("pasted_text"),
   sourceName: z.string().trim().min(1).max(200).default("Pasted source"),
   text: z.string().trim().min(50).max(100_000),
 });
 
 const FileAuthoringSourceSchema = z.object({
+  requestId: AuthoringRequestIdSchema.optional(),
   sourceType: z.enum(["pdf", "docx", "pptx"]),
   sourceName: z.string().trim().min(1).max(200),
   mimeType: z.enum([
@@ -4619,6 +4627,7 @@ export const AuthoringDraftSchema = z.object({
   generatedAt: z.string().datetime(),
   provider: z.string(),
   model: z.string(),
+  modelVersion: z.string().trim().min(1).max(120).optional(),
   conversionNotes: z.array(z.string().trim().min(1).max(300)).max(10).optional(),
 });
 export type AuthoringDraft = z.infer<typeof AuthoringDraftSchema>;
@@ -4696,6 +4705,7 @@ export type ApproveRecoveryPackSource = z.infer<typeof ApproveRecoveryPackSource
 
 export const AuthoringJobSchema = z.object({
   id: z.string().uuid(),
+  requestContract: AuthoringJobRequestV1Schema.optional(),
   sourceType: AuthoringSourceTypeSchema,
   sourceName: z.string(),
   status: z.enum(["pending", "processing", "ready", "failed"]),
@@ -4708,9 +4718,13 @@ export const AuthoringJobSchema = z.object({
 });
 export type AuthoringJob = z.infer<typeof AuthoringJobSchema>;
 
-export const ApplyAuthoringJobSchema = z.object({
-  title: z.string().trim().min(1).max(160).optional(),
-});
+export const ApplyAuthoringJobSchema = z
+  .object({
+    title: z.string().trim().min(1).max(160).optional(),
+    ...authoringApplyBindingFields,
+  })
+  .superRefine(requireAuthoringApplyBinding);
+export type ApplyAuthoringJob = z.infer<typeof ApplyAuthoringJobSchema>;
 
 const AuthoringProposalSelectionFields = {
   selectedContentSlideIds: z
@@ -4751,8 +4765,10 @@ function requireAuthoringProposalSelection(
 export const ApplyPresentationAuthoringJobSchema = z
   .object({
     title: z.string().trim().min(1).max(160).optional(),
+    ...authoringApplyBindingFields,
     ...AuthoringProposalSelectionFields,
   })
+  .superRefine(requireAuthoringApplyBinding)
   .superRefine(requireAuthoringProposalSelection);
 export type ApplyPresentationAuthoringJob = z.infer<typeof ApplyPresentationAuthoringJobSchema>;
 

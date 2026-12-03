@@ -112,7 +112,7 @@ reconciliation rehearsal on hosted evidence remain pending.
 
 ### AI-04 Shared authoring job and receipt contract
 
-**P0 · M · Ready · Contracts, data and editor engineering.** Use the newer Presentation queues
+**P0 · M · Trusted-source slice implemented · Contracts, data and editor engineering.** Use the newer Presentation queues
 and Recovery Pack apply flow as references. Add typed, versioned requests for operation and
 destination, stable request identity, selected immutable source digest, input and output locale,
 prompt/schema/model version, and accepted apply receipt. Use the existing artifact mutation
@@ -124,6 +124,20 @@ original receipt. A changed request with the same key returns a conflict. Draft 
 concurrent edits. Cancel, source expiry, account erasure and workspace change stop late output
 and block new apply. Preserve historical drafts and replay semantics using compatibility
 readers. [Recovery Pack request binding](../apps/server/src/recovery-pack-source-routes.ts)
+
+**Current progress.** Trusted-source submissions can use a stable request ID scoped to the actor
+and workspace. Exact retries recover the accepted job without another allowance charge. The
+versioned job descriptor binds the selected source digest and prompt and output schema versions.
+The source flow leaves locales unspecified and records the qualified model version when available.
+New Round and Presentation drafts use a shared apply receipt that binds the mutation ID, source
+job, destination, and created draft. A reviewed proposal hash fences creation. Accepted receipts
+can recover an existing draft after the source expires, when the caller retains edit access.
+Existing browser retry identities live in the current authoring view.
+
+**Pending.** Adopt the same contract in the in-deck Presentation outline, text, and question queues,
+and align Recovery Pack and existing-draft application receipts. Add explicit cancellation and
+locale selection with revision fencing for the migrated operations. Verify the shared lifecycle
+before using it for AI-05.
 
 ### AI-05 Source brief and cited summary
 
@@ -318,6 +332,8 @@ AI-02 includes workspace settings, a compatible provider registry, synthetic qua
 operator approval and revocation, versioned credential rotation, and an approved standby route.
 Hosted qualification remains open. AI-03 has execution-attempt, token, and USD budgets, bounded
 transport, provider usage settlement and reconciliation, observability, and the independent
-pause. AI-04 is the next implementation-ready foundation item. AI-05–AI-17 cover the
+pause. AI-04 covers keyed trusted-source submissions and creation of new Round and Presentation
+drafts. Shared migration of the remaining queues and apply paths is the next foundation work.
+AI-05–AI-17 cover the
 proposed creation, Help, reporting, and later rollout milestones. Hosted model approval,
 independent review and measured facilitator outcomes remain pending.

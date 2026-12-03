@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PresentationSessionSettingsSchema } from "@openround/contracts";
+import { authoringDraftContentHash, PresentationSessionSettingsSchema } from "@openround/contracts";
 import {
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
@@ -14,6 +14,7 @@ import {
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
   presentationCreationFixture,
+  presentationSourceJobFixture,
 } from "./support/presentation-creation-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
 import { presentationSharingFixture } from "./support/presentation-sharing-conformance.js";
@@ -360,6 +361,103 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         "UPDATE workspace_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2",
         [editor.workspaceId, editor.userId],
       );
+      await blocker.query("COMMIT");
+      await rejected;
+      expect(await f.presentations.listPresentations(f.actor.workspaceId)).toEqual([]);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
+  it("recovers a reviewed source apply after job erasure across runtime connections", async () => {
+    const f = await presentationCreationFixture(repository);
+    const member = await assistanceIdentity(repository);
+    await summaryMember(repository, f.actor, member, "editor");
+    const { job, output } = await presentationSourceJobFixture(repository, {
+      ...member,
+      workspaceId: f.actor.workspaceId,
+    });
+    const input = {
+      workspaceId: f.actor.workspaceId,
+      actorId: f.actor.userId,
+      jobId: job.id,
+      requestId: randomUUID(),
+      mutationId: randomUUID(),
+      proposalHash: authoringDraftContentHash(output),
+    };
+    const apply = (command = input) =>
+      f.presentations.createPresentationFromAuthoringJob(command, () => f.record().draft);
+    const results = await Promise.all(Array.from({ length: 5 }, () => apply()));
+    expect(results.filter(({ status }) => status === "created")).toHaveLength(1);
+    const { presentation } = results[0]!;
+    expect(new Set(results.map((result) => result.presentation.id))).toEqual(
+      new Set([presentation.id]),
+    );
+
+    await repository.updateWorkspaceMemberRole(input.workspaceId, member.userId, "viewer");
+    await expect(apply({ ...input, mutationId: randomUUID() })).rejects.toMatchObject({
+      code: "SOURCE_CONFLICT",
+    });
+    await repository.purgeExpired(job.expiresAt);
+    expect(await repository.getAuthoringJob(input.workspaceId, job.id)).toBeNull();
+    expect((await apply()).presentation.id).toBe(presentation.id);
+    await repository.updateWorkspaceMemberRole(input.workspaceId, member.userId, "editor");
+    await expect(apply({ ...input, actorId: member.userId })).rejects.toMatchObject({
+      code: "SOURCE_NOT_FOUND",
+    });
+    await expect(apply({ ...input, jobId: randomUUID() })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(await f.presentations.listPresentations(input.workspaceId)).toHaveLength(1);
+    expect(
+      await f.presentations.listPresentationHistory(input.workspaceId, presentation.id),
+    ).toHaveLength(1);
+    expect(
+      (await repository.listAuditEvents(input.workspaceId, null, 30)).filter(
+        ({ action }) => action === "presentation.source_proposal.apply",
+      ),
+    ).toHaveLength(1);
+    await f.presentations.archivePresentation(input.workspaceId, presentation.id, true);
+    expect(await f.presentations.deletePresentation(input.workspaceId, presentation.id)).toBe(
+      "deleted",
+    );
+    await expect(apply()).rejects.toMatchObject({ code: "DELETED" });
+  });
+
+  it("checks current expiry after waiting on the reviewed source row", async () => {
+    const f = await presentationCreationFixture(repository);
+    const { job, output } = await presentationSourceJobFixture(repository, f.actor);
+    const blocker = await administrator.pool.connect();
+    let pending: Promise<unknown> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM authoring_jobs WHERE id=$1 FOR UPDATE", [job.id]);
+      pending = f.presentations.createPresentationFromAuthoringJob(
+        {
+          workspaceId: f.actor.workspaceId,
+          actorId: f.actor.userId,
+          jobId: job.id,
+          requestId: randomUUID(),
+          mutationId: randomUUID(),
+          proposalHash: authoringDraftContentHash(output),
+        },
+        () => f.record().draft,
+      );
+      const rejected = expect(pending).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
+      let waiting = false;
+      for (let index = 0; index < 100 && !waiting; index++) {
+        const result = await administrator.pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE '%FROM authoring_jobs%FOR SHARE%'",
+          [database],
+        );
+        waiting = result.rows.length > 0;
+        if (!waiting) await delay(10);
+      }
+      expect(waiting).toBe(true);
+      await blocker.query("UPDATE authoring_jobs SET expires_at=clock_timestamp() WHERE id=$1", [
+        job.id,
+      ]);
       await blocker.query("COMMIT");
       await rejected;
       expect(await f.presentations.listPresentations(f.actor.workspaceId)).toEqual([]);

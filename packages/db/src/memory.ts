@@ -1,5 +1,7 @@
 import {
   authoringAiOperations,
+  authoringDraftContentHash,
+  AuthoringJobRequestV1Schema,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
   type AuthoringAiOperation,
@@ -12,6 +14,13 @@ import {
 } from "@openround/contracts";
 import { createFolderState, updateFolderState, deleteFolderState, folderOrder } from "./folders.js";
 import { summarizeAuthoringAiQueue, type AuthoringAiQueueSummary } from "./authoring-ai-queue.js";
+import {
+  authoringJobAdmissionAudit,
+  authoringJobSourceAccessLost,
+  authoringRoundApplyAudit,
+  authoringRoundApplyResult,
+  matchAuthoringJobRequest,
+} from "./authoring-round.js";
 import { upgradeGameState, type EngineAnswer } from "@openround/game-engine";
 import { roundAnswerExportAllowed, roundStateForExport } from "./response-export.js";
 import { countHistoryActivity, reportHistoryInitialAccuracyPercent } from "./report-history.js";
@@ -29,6 +38,8 @@ import { reserveRoomCoverageInMemory, releaseRoomCoverageInMemory } from "./plat
 import {
   AudienceStoreError,
   AuthoringJobAdmissionDisabledError,
+  AuthoringJobRequestConflictError,
+  AuthoringJobUnavailableError,
   FollowupAccessLimitError,
   FolderError,
   FollowupVersionConflictError,
@@ -50,6 +61,8 @@ import type {
   AuditInput,
   AnswerLookup,
   AuthoringJobRecord,
+  AuthoringJobRequestIdentity,
+  AuthoringRoundApplyIdentity,
   BillingEventInput,
   CapacityTestWorkspaceProvisionResult,
   ChatMessageListOptions,
@@ -429,6 +442,10 @@ export class MemoryRepository implements Repository {
   readonly followupAttempts = new Map<string, FollowupAttemptRecord>();
   readonly followupAnswers = new Map<string, FollowupAnswerRecord>();
   readonly authoringJobs = new Map<string, AuthoringJobRecord>();
+  private readonly authoringRoundApplies = new Map<
+    string,
+    AuthoringRoundApplyIdentity & { quizId: string }
+  >();
   /** Compact admission receipts survive private source/job/deck retention. Kind prevents UUID collisions across queues. */
   readonly authoringAdmissions = new Map<string, { workspaceId: string; createdAt: Date }>();
   recordAuthoringAdmission(
@@ -2223,6 +2240,12 @@ export class MemoryRepository implements Repository {
       ...[...historyIds].map((ownerId) => ({ ownerType: "quiz_history" as const, ownerId })),
     ]);
     this.quizzes.delete(quizId);
+    for (const job of this.authoringJobs.values()) {
+      if (job.workspaceId === workspaceId && job.appliedQuizId === quizId) {
+        job.appliedRoundId = quizId;
+        job.appliedQuizId = null;
+      }
+    }
     this.markLibraryArtifactDeleted(workspaceId, "round", quizId);
     this.deleteLibraryArtifactMetadata(workspaceId, "round", quizId);
     return "deleted";
@@ -5600,7 +5623,20 @@ export class MemoryRepository implements Repository {
   }
 
   async createAuthoringJob(input: AuthoringJobRecord) {
-    if (this.authoringJobs.has(input.id)) throw new Error("Authoring job already exists");
+    return this.insertAuthoringJob(input);
+  }
+
+  private insertAuthoringJob(input: AuthoringJobRecord) {
+    if (
+      this.authoringJobs.has(input.id) ||
+      this.authoringAdmissions.has(`${input.workspaceId}:legacy:${input.id}`)
+    )
+      throw new Error("Authoring job already exists");
+    if (input.requestContract) {
+      const contract = AuthoringJobRequestV1Schema.parse(input.requestContract);
+      if (contract.sourceDigest !== input.sourceDigest)
+        throw new AuthoringJobRequestConflictError();
+    }
     this.authoringJobs.set(input.id, structuredClone(input));
     this.recordAuthoringAdmission("legacy", input.workspaceId, input.id, input.createdAt);
     return structuredClone(input);
@@ -5611,20 +5647,81 @@ export class MemoryRepository implements Repository {
     since: Date,
     monthlyLimit: number | null,
   ) {
+    const result = await this.admitAuthoringJobWithinLimit(input, since, monthlyLimit);
+    return result?.job ?? null;
+  }
+
+  private canAuthorRound(workspaceId: string, actorId: string | null) {
+    if (
+      !actorId ||
+      !this.workspaces.has(workspaceId) ||
+      this.workspaceMediaDeletionClaims.has(workspaceId)
+    )
+      return false;
+    const actor = this.users.get(actorId);
+    const membership = this.workspaceMembers.get(`${workspaceId}:${actorId}`);
+    return Boolean(
+      actor && !actor.deletedAt && (membership?.role === "owner" || membership?.role === "editor"),
+    );
+  }
+
+  private authoringJobRequest(input: AuthoringJobRequestIdentity, now: Date) {
+    if (!input.requestContract) return null;
+    if (!this.canAuthorRound(input.workspaceId, input.createdBy))
+      throw new AuthoringJobUnavailableError();
+    const job = this.authoringJobs.get(input.id);
+    const prior = job?.workspaceId === input.workspaceId ? job : null;
+    return prior || this.authoringAdmissions.has(`${input.workspaceId}:legacy:${input.id}`)
+      ? structuredClone(matchAuthoringJobRequest(input, prior, now))
+      : null;
+  }
+
+  async recoverAuthoringJobRequest(input: AuthoringJobRequestIdentity, now: Date) {
+    return this.authoringJobRequest(input, now);
+  }
+
+  async admitAuthoringJobWithinLimit(
+    input: AuthoringJobRecord,
+    since: Date,
+    monthlyLimit: number | null,
+    auditRequestId?: string,
+  ) {
     const result = await getMemoryPlatformRepository(this).memoryStore.transaction(
       `workspace:${input.workspaceId}`,
       async () => {
         const workspace = this.workspaces.get(input.workspaceId);
-        if (workspace?.authoringAiDisabledOperations?.has("round_source")) return "disabled";
+        const prior = this.authoringJobRequest(input, input.createdAt);
+        if (prior) return { job: prior, created: false };
+        if (this.workspaceMediaDeletionClaims.has(input.workspaceId))
+          throw new AuthoringJobUnavailableError();
+        if (workspace?.authoringAiDisabledOperations?.has("round_source"))
+          throw new AuthoringJobAdmissionDisabledError();
         if (
           monthlyLimit !== null &&
           this.authoringUsageSince(input.workspaceId, since) >= monthlyLimit
         )
           return null;
-        return this.createAuthoringJob(input);
+        const stagedAudit: AuditEventRecord[] = [];
+        try {
+          if (auditRequestId !== undefined) {
+            await this.recordAudit(authoringJobAdmissionAudit(input, auditRequestId), stagedAudit);
+            if (
+              !this.workspaces.has(input.workspaceId) ||
+              this.workspaceMediaDeletionClaims.has(input.workspaceId) ||
+              (input.requestContract && !this.canAuthorRound(input.workspaceId, input.createdBy))
+            )
+              throw new AuthoringJobUnavailableError();
+          }
+          const job = this.insertAuthoringJob(input);
+          this.audits.push(...stagedAudit);
+          return { job, created: true };
+        } catch (error) {
+          // The acceptance was staged. Leave concurrent identity and workspace changes in place.
+          return { error };
+        }
       },
     );
-    if (result === "disabled") throw new AuthoringJobAdmissionDisabledError();
+    if (result && "error" in result) throw result.error;
     return result;
   }
 
@@ -5647,19 +5744,50 @@ export class MemoryRepository implements Repository {
 
   async claimAuthoringJob(now: Date, leaseUntil: Date) {
     getMemoryPlatformRepository(this).memoryStore.assertMutationAllowed();
-    const job = [...this.authoringJobs.values()]
-      .filter(
-        (candidate) =>
-          (candidate.status === "pending" || candidate.status === "processing") &&
-          candidate.availableAt <= now,
+    let job: AuthoringJobRecord | undefined;
+    for (const candidate of this.authoringJobs.values()) {
+      if (
+        (candidate.status !== "pending" && candidate.status !== "processing") ||
+        candidate.expiresAt <= now ||
+        this.workspaceMediaDeletionClaims.has(candidate.workspaceId)
       )
-      .sort((left, right) => left.availableAt.getTime() - right.availableAt.getTime())[0];
+        continue;
+      if (
+        candidate.requestContract &&
+        !this.canAuthorRound(candidate.workspaceId, candidate.createdBy)
+      ) {
+        candidate.status = "failed";
+        candidate.lastError = authoringJobSourceAccessLost;
+        candidate.sourceText = null;
+        candidate.sourceBlob = null;
+        candidate.updatedAt = now;
+        continue;
+      }
+      if (candidate.availableAt <= now && (!job || candidate.availableAt < job.availableAt))
+        job = candidate;
+    }
     if (!job) return null;
     job.status = "processing";
     job.attempts += 1;
     job.availableAt = leaseUntil;
     job.updatedAt = now;
     return structuredClone(job);
+  }
+
+  async isAuthoringJobClaimCurrent(
+    { jobId, attempts, claimedAt }: Parameters<Repository["isAuthoringJobClaimCurrent"]>[0],
+    now: Date,
+  ) {
+    const job = this.authoringJobs.get(jobId);
+    return (
+      job?.status === "processing" &&
+      job.attempts === attempts &&
+      job.updatedAt.getTime() === claimedAt.getTime() &&
+      job.availableAt > now &&
+      job.expiresAt > now &&
+      !this.workspaceMediaDeletionClaims.has(job.workspaceId) &&
+      (!job.requestContract || this.canAuthorRound(job.workspaceId, job.createdBy))
+    );
   }
 
   async completeAuthoringJob(
@@ -5672,9 +5800,13 @@ export class MemoryRepository implements Repository {
     if (
       !job ||
       !output ||
+      output.sourceDigest !== job.sourceDigest ||
       job.status !== "processing" ||
       job.attempts !== attempts ||
-      job.updatedAt.getTime() !== claimedAt.getTime()
+      job.updatedAt.getTime() !== claimedAt.getTime() ||
+      job.expiresAt <= completedAt ||
+      this.workspaceMediaDeletionClaims.has(job.workspaceId) ||
+      (job.requestContract && !this.canAuthorRound(job.workspaceId, job.createdBy))
     ) {
       return false;
     }
@@ -5689,17 +5821,111 @@ export class MemoryRepository implements Repository {
 
   async applyAuthoringJobDraft(workspaceId: string, jobId: string, quiz: QuizRecord) {
     const job = this.authoringJobs.get(jobId);
-    if (!job || job.workspaceId !== workspaceId || job.status !== "ready" || !job.output) {
+    if (
+      !job ||
+      job.workspaceId !== workspaceId ||
+      quiz.workspaceId !== workspaceId ||
+      !this.canAuthorRound(workspaceId, quiz.lastEditedBy ?? null) ||
+      job.expiresAt <= quiz.updatedAt ||
+      job.status !== "ready" ||
+      !job.output
+    ) {
       return null;
     }
-    if (job.appliedQuizId) {
-      const existing = this.quizzes.get(job.appliedQuizId);
-      return existing?.workspaceId === workspaceId ? structuredClone(existing) : null;
-    }
-    const created = await this.createQuiz(quiz);
+    const appliedId = job.appliedRoundId ?? job.appliedQuizId;
+    if (appliedId) return this.appliedAuthoringQuiz(workspaceId, appliedId);
+    if (!this.canAuthorRound(workspaceId, job.createdBy)) return null;
+    return this.insertAuthoringQuiz(job, quiz);
+  }
+
+  private appliedAuthoringQuiz(workspaceId: string, quizId: string) {
+    const existing = this.quizzes.get(quizId);
+    return existing?.workspaceId === workspaceId ? structuredClone(existing) : null;
+  }
+
+  private insertAuthoringQuiz(job: AuthoringJobRecord, quiz: QuizRecord) {
+    if (this.quizzes.has(quiz.id)) throw new Error("Round already exists");
+    const created = this.insertQuiz(quiz);
     job.appliedQuizId = created.id;
-    job.updatedAt = new Date();
+    job.appliedRoundId = created.id;
+    job.updatedAt = created.updatedAt;
     return created;
+  }
+
+  private roundApplyReceipt(input: AuthoringRoundApplyIdentity) {
+    if (!this.canAuthorRound(input.workspaceId, input.actorId))
+      throw new AuthoringJobUnavailableError();
+    const prior = this.authoringRoundApplies.get(
+      `${input.workspaceId}:${input.actorId}:${input.mutationId}`,
+    );
+    if (!prior) return null;
+    if (prior.jobId !== input.jobId || prior.applyHash !== input.applyHash)
+      throw new AuthoringJobRequestConflictError();
+    return authoringRoundApplyResult(
+      input,
+      this.appliedAuthoringQuiz(input.workspaceId, prior.quizId),
+    );
+  }
+
+  async recoverAuthoringRoundApply(input: AuthoringRoundApplyIdentity) {
+    return this.roundApplyReceipt(input);
+  }
+
+  private reviewedAuthoringRoundSource(
+    input: Parameters<Repository["applyAuthoringRoundDraft"]>[0],
+  ) {
+    const { workspaceId, jobId, now, proposalHash } = input;
+    const job = this.authoringJobs.get(jobId);
+    if (
+      !job ||
+      job.workspaceId !== workspaceId ||
+      job.expiresAt <= now ||
+      !this.canAuthorRound(workspaceId, job.createdBy)
+    )
+      throw new AuthoringJobUnavailableError();
+    if (
+      job.status !== "ready" ||
+      !job.output ||
+      job.output.sourceDigest !== job.sourceDigest ||
+      authoringDraftContentHash(job.output) !== proposalHash
+    ) {
+      return null;
+    }
+    return { job, output: job.output };
+  }
+
+  async applyAuthoringRoundDraft(input: Parameters<Repository["applyAuthoringRoundDraft"]>[0]) {
+    const prior = this.roundApplyReceipt(input);
+    if (prior) return { ...prior, created: false };
+    const { workspaceId, actorId, jobId, mutationId, applyHash, buildQuiz, auditRequestId } = input;
+    let source = this.reviewedAuthoringRoundSource(input);
+    if (!source) return null;
+    let appliedId = source.job.appliedRoundId ?? source.job.appliedQuizId;
+    const draft = appliedId ? null : structuredClone(buildQuiz(structuredClone(source.output)));
+    if (draft && (draft.workspaceId !== workspaceId || draft.lastEditedBy !== actorId)) return null;
+    const stagedAudit: AuditEventRecord[] = [];
+    if (draft && auditRequestId !== undefined) {
+      await this.recordAudit(authoringRoundApplyAudit(jobId, draft, auditRequestId), stagedAudit);
+      // Another apply or a permission change may finish while the audit is staged.
+      const replay = this.roundApplyReceipt(input);
+      if (replay) return { ...replay, created: false };
+      source = this.reviewedAuthoringRoundSource(input);
+      if (!source) return null;
+      appliedId = source.job.appliedRoundId ?? source.job.appliedQuizId;
+    }
+    let quiz = appliedId ? this.appliedAuthoringQuiz(workspaceId, appliedId) : null;
+    if (!appliedId && draft) quiz = this.insertAuthoringQuiz(source.job, draft);
+    const result = authoringRoundApplyResult(input, quiz);
+    this.authoringRoundApplies.set(`${workspaceId}:${actorId}:${mutationId}`, {
+      workspaceId,
+      actorId,
+      jobId,
+      mutationId,
+      applyHash,
+      quizId: result.quiz.id,
+    });
+    if (!appliedId) this.audits.push(...stagedAudit);
+    return { ...result, created: !appliedId };
   }
 
   async retryAuthoringJob(
@@ -6148,6 +6374,7 @@ export class MemoryRepository implements Repository {
       user.email = `deleted-${userId.slice(0, 8)}@invalid.local`;
       user.locale = "en-CA";
       user.localePreferenceSet = false;
+      this.eraseAuthoringIdentity(userId, new Set());
       for (const [token, session] of this.creatorSessions)
         if (session.userId === userId) this.creatorSessions.delete(token);
       for (const [token, value] of this.magicTokens)
@@ -6259,9 +6486,7 @@ export class MemoryRepository implements Repository {
     for (const [key, reference] of this.mediaReferences) {
       if (ownedWorkspaceIds.has(reference.workspaceId)) this.mediaReferences.delete(key);
     }
-    for (const [id, job] of this.authoringJobs) {
-      if (ownedWorkspaceIds.has(job.workspaceId)) this.authoringJobs.delete(id);
-    }
+    this.eraseAuthoringIdentity(userId, ownedWorkspaceIds);
     for (const [key, receipt] of this.authoringAdmissions)
       if (ownedWorkspaceIds.has(receipt.workspaceId)) this.authoringAdmissions.delete(key);
     for (let index = this.productEvents.length - 1; index >= 0; index -= 1) {
@@ -6313,6 +6538,15 @@ export class MemoryRepository implements Repository {
         audit.metadata = {};
       }
     }
+  }
+
+  private eraseAuthoringIdentity(userId: string, workspaceIds: ReadonlySet<string>) {
+    for (const [id, job] of this.authoringJobs)
+      if (job.createdBy === userId || workspaceIds.has(job.workspaceId))
+        this.authoringJobs.delete(id);
+    for (const [key, receipt] of this.authoringRoundApplies)
+      if (receipt.actorId === userId || workspaceIds.has(receipt.workspaceId))
+        this.authoringRoundApplies.delete(key);
   }
 
   async purgeExpired(now: Date) {

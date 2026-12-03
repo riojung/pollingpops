@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import type { QuizDraft, SessionSnapshot } from "@openround/contracts";
+import { AuthoringJobSchema, authoringDraftContentHash } from "../../packages/contracts/src/index";
 import { currentRoundClientCapabilities } from "../../packages/contracts/src/round-protocol";
 import { betaEmail, signInBeta } from "./sign-in";
 import { clickHostCommand } from "./host-controls";
@@ -1946,7 +1947,9 @@ test("every remaining response type requires explicit Submit before it is saved"
 });
 
 function sourceReviewJob(sourceName: string) {
-  return {
+  const timestamp = "2026-11-05T12:00:00.000Z";
+  const questionId = randomUUID();
+  return AuthoringJobSchema.parse({
     id: randomUUID(),
     sourceName,
     sourceType: "pasted_text",
@@ -1954,29 +1957,52 @@ function sourceReviewJob(sourceName: string) {
     attempts: 1,
     error: null,
     appliedQuizId: null,
+    createdAt: timestamp,
+    updatedAt: timestamp,
     output: {
+      schemaVersion: 1,
+      sourceName,
+      sourceDigest: "a".repeat(64),
       checkpointSet: {
         title: "Source review draft",
         questions: [
           {
-            id: randomUUID(),
+            id: questionId,
+            type: "numeric",
             delivery: "main",
-            prompt: "Which statement is supported by the fixture source?",
+            prompt: "How many locations does the fixture source describe?",
+            correctValue: "2",
+            tolerance: "0",
+            unit: null,
+            timeLimitSeconds: 30,
+            basePoints: 1000,
+            explanation: "The source describes one room and one courtyard.",
+            mediaId: null,
+            mediaAlt: null,
           },
         ],
       },
-      citations: [],
+      citations: [
+        { checkpointId: questionId, locator: "line 1", excerpt: "One room was open." },
+        { checkpointId: questionId, locator: "line 2", excerpt: "The courtyard was open." },
+      ],
+      generatedAt: timestamp,
       provider: "Playwright fixture",
       model: "deterministic",
     },
-  };
+  });
 }
+
+const authoringRequestId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 for (const suffix of ["desktop", "@mobile"]) {
   test(`Source assistance retries availability while saved proposals and entered sources stay available ${suffix}`, async ({
     page,
   }) => {
     await signIn(page, betaEmail);
+    const account = await page.request.get(`${apiUrl}/v1/auth/me`);
+    expect(account.ok()).toBe(true);
+    const { workspaceId } = (await account.json()).creator as { workspaceId: string };
 
     const statusError = "The fixture could not read authoring status.";
     const providerError =
@@ -1990,12 +2016,14 @@ for (const suffix of ["desktop", "@mobile"]) {
     const savedJob = sourceReviewJob("Saved source proposal");
     const requests: string[] = [];
     const sourcePayloads: Record<string, unknown>[] = [];
+    const sourceWorkspaces: (string | null)[] = [];
     type AvailabilityRead = "error" | "disabled" | "exhausted" | "ready";
     let availability: AvailabilityRead = "error";
-    let readyUsage = 1;
+    let readyUsage = 2;
     let refusal = { status: 503, code: "AUTHORING_DISABLED", message: providerError };
     let acceptedSubmission:
       { job: ReturnType<typeof sourceReviewJob>; historyReply: Promise<void> } | undefined;
+    let lostResponse = false;
 
     await page.route("**/v1/authoring/status", async (route) => {
       requests.push(`${route.request().method()} /v1/authoring/status`);
@@ -2017,27 +2045,36 @@ for (const suffix of ["desktop", "@mobile"]) {
         },
       });
     });
-    await page.route("**/v1/authoring/jobs", async (route) => {
-      const request = route.request();
-      requests.push(`${request.method()} /v1/authoring/jobs`);
-      const accepted = acceptedSubmission;
-      if (request.method() === "POST") {
-        sourcePayloads.push(request.postDataJSON() as Record<string, unknown>);
-        if (accepted) {
-          readyUsage += 1;
-          availability = "error";
-          await route.fulfill({ status: 202, json: { job: accepted.job } });
+    await page.route(
+      (url) => url.pathname === "/v1/authoring/jobs",
+      async (route) => {
+        const request = route.request();
+        requests.push(`${request.method()} /v1/authoring/jobs`);
+        const accepted = acceptedSubmission;
+        if (request.method() === "POST") {
+          sourceWorkspaces.push(new URL(request.url()).searchParams.get("expectedWorkspaceId"));
+          sourcePayloads.push(request.postDataJSON() as Record<string, unknown>);
+          if (accepted) {
+            if (!lostResponse) {
+              lostResponse = true;
+              readyUsage += 1;
+              await route.abort();
+              return;
+            }
+            availability = "error";
+            await route.fulfill({ status: 202, json: { job: accepted.job } });
+            return;
+          }
+          await route.fulfill({
+            status: refusal.status,
+            json: { error: { code: refusal.code, message: refusal.message } },
+          });
           return;
         }
-        await route.fulfill({
-          status: refusal.status,
-          json: { error: { code: refusal.code, message: refusal.message } },
-        });
-        return;
-      }
-      await accepted?.historyReply;
-      await route.fulfill({ json: { jobs: accepted ? [accepted.job, savedJob] : [savedJob] } });
-    });
+        await accepted?.historyReply;
+        await route.fulfill({ json: { jobs: accepted ? [accepted.job, savedJob] : [savedJob] } });
+      },
+    );
 
     await page.goto("/create#source");
     const panel = page.getByRole("tabpanel", { name: "Source assistance", exact: true });
@@ -2101,7 +2138,9 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(submit).toBeDisabled();
     await retryAvailability("ready");
     await expect(availabilityNotice).toBeHidden();
-    expect(sourcePayloads).toEqual([pastedSource]);
+    const firstRequest = { ...pastedSource, requestId: sourcePayloads[0]?.requestId };
+    expect(firstRequest.requestId).toMatch(authoringRequestId);
+    expect(sourcePayloads).toEqual([firstRequest]);
 
     refusal = { status: 402, code: "AUTHORING_LIMIT", message: allowanceError };
     await submit.click();
@@ -2115,7 +2154,7 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(submit).toBeDisabled();
     await retryAvailability("ready");
     await expect(allowanceNotice).toBeHidden();
-    expect(sourcePayloads).toEqual([pastedSource, pastedSource]);
+    expect(sourcePayloads).toEqual([firstRequest, firstRequest]);
 
     refusal = { status: 503, code: "AUTHORING_DISABLED", message: scannerError };
     await panel.getByRole("radio", { name: "Upload a private file", exact: true }).check();
@@ -2144,10 +2183,15 @@ for (const suffix of ["desktop", "@mobile"]) {
     await retryAvailability("ready");
     await expect(availabilityNotice).toBeHidden();
     expect(sourcePayloads).toEqual([
-      pastedSource,
-      pastedSource,
-      expect.objectContaining({ sourceType: "pdf", sourceName: "fixture.pdf" }),
+      firstRequest,
+      firstRequest,
+      expect.objectContaining({
+        sourceType: "pdf",
+        sourceName: "fixture.pdf",
+        requestId: expect.stringMatching(authoringRequestId),
+      }),
     ]);
+    expect(sourcePayloads[2]?.requestId).not.toBe(firstRequest.requestId);
     await panel.getByRole("radio", { name: "Paste text", exact: true }).check();
     await expect(trustedText).toHaveValue(pastedSource.text);
 
@@ -2162,22 +2206,258 @@ for (const suffix of ["desktop", "@mobile"]) {
     try {
       acceptedSubmission = { job: acceptedJob, historyReply };
       await submit.click();
+      await expect(alert).toBeVisible();
+      await expect(submit).toBeEnabled();
+      await retryAvailability("exhausted");
+      await expect(submit).toBeEnabled();
+      await submit.click();
       await expect(alert.filter({ hasText: statusError })).toBeVisible();
       await expect.poll(() => requests.slice(beforeSubmit)).toContain("GET /v1/authoring/jobs");
       await expect(acceptedProposal).toBeVisible();
 
-      await retryAvailability("ready");
+      await retryAvailability("exhausted");
       await expect(
-        panel.getByText("2 of 3 source-grounded jobs used this month", { exact: true }),
+        panel.getByText("3 of 3 source-grounded jobs used this month", { exact: true }),
       ).toBeVisible();
       await expect(alert.filter({ hasText: statusError })).toBeHidden();
       await expect(acceptedProposal).toBeVisible();
-      expect(sourcePayloads.slice(beforeAcceptedPayload)).toEqual([pastedSource]);
+      const acceptedRequest = sourcePayloads[beforeAcceptedPayload];
+      expect(acceptedRequest).toEqual({
+        ...pastedSource,
+        requestId: expect.stringMatching(authoringRequestId),
+      });
+      expect(acceptedRequest?.requestId).not.toBe(firstRequest.requestId);
+      expect(sourcePayloads.slice(beforeAcceptedPayload)).toEqual([
+        acceptedRequest,
+        acceptedRequest,
+      ]);
+      expect(sourceWorkspaces).toEqual(sourcePayloads.map(() => workspaceId));
     } finally {
       releaseHistory();
     }
   });
 }
+
+test("source receipts can be retried during a provider pause and edited text stays gated", async ({
+  page,
+}) => {
+  await signIn(page, betaEmail);
+  const sourceName = "Provider pause source";
+  const job = sourceReviewJob(sourceName);
+  const sourcePayloads: Record<string, unknown>[] = [];
+  const statusFailure = Promise.withResolvers<void>();
+  const statusError = "The fixture could not check authoring availability.";
+  let availability: "ready" | "paused" | "error" = "ready";
+  let acknowledged = false;
+  await page.route("**/v1/authoring/status", async (route) => {
+    if (availability === "error") {
+      await statusFailure.promise;
+      return route.fulfill({ status: 503, json: { error: { message: statusError } } });
+    }
+    const enabled = availability === "ready";
+    return route.fulfill({
+      json: {
+        status: { enabled, fileUploadAvailable: enabled, monthlyLimit: 3, used: 0, remaining: 3 },
+      },
+    });
+  });
+  await page.route(
+    (url) => url.pathname === "/v1/authoring/jobs",
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        return route.fulfill({ json: { jobs: acknowledged ? [job] : [] } });
+      }
+      const payload = route.request().postDataJSON() as Record<string, unknown>;
+      const replay = sourcePayloads.some(({ requestId }) => requestId === payload.requestId);
+      sourcePayloads.push(payload);
+      if (!replay) return route.abort();
+      acknowledged = true;
+      return route.fulfill({ status: 200, json: { job } });
+    },
+  );
+
+  await page.goto("/create#source");
+  const panel = page.getByRole("tabpanel", { name: "Source assistance", exact: true });
+  const submit = panel.getByRole("button", { name: "Create review proposal", exact: true });
+  const retry = panel.getByRole("button", { name: "Retry availability", exact: true });
+  const trustedText = panel.getByRole("textbox", { name: "Trusted source text", exact: true });
+  const paused = panel.getByRole("status").getByText("New source proposals are unavailable.");
+  const original = "This trusted source describes the dates used in the classroom review.";
+  await expect(submit).toBeEnabled();
+  await panel.getByLabel("Source name", { exact: true }).fill(sourceName);
+  await trustedText.fill(original);
+  await submit.click();
+  await expect(panel.getByRole("alert")).toBeVisible();
+
+  availability = "error";
+  await retry.click();
+  try {
+    await expect(panel.getByText("Loading authoring availability…", { exact: true })).toBeVisible();
+    await expect(submit).toBeEnabled();
+  } finally {
+    statusFailure.resolve();
+  }
+  await expect(panel.getByRole("alert").filter({ hasText: statusError })).toBeVisible();
+  await expect(submit).toBeEnabled();
+
+  availability = "paused";
+  await retry.click();
+  await expect(paused).toBeVisible();
+  await submit.click();
+  await expect(panel.getByText(sourceName, { exact: true })).toBeVisible();
+  await expect(submit).toBeDisabled();
+  expect(sourcePayloads).toEqual([
+    {
+      sourceType: "pasted_text",
+      sourceName,
+      text: original,
+      requestId: expect.stringMatching(authoringRequestId),
+    },
+    sourcePayloads[0],
+  ]);
+
+  availability = "ready";
+  await retry.click();
+  await expect(submit).toBeEnabled();
+  const secondSource =
+    "These supplemental notes describe the dates in a separate classroom review.";
+  await trustedText.fill(secondSource);
+  await submit.click();
+  await expect(panel.getByRole("alert")).toBeVisible();
+  availability = "paused";
+  await retry.click();
+  await expect(paused).toBeVisible();
+  await expect(submit).toBeEnabled();
+  await trustedText.fill(`${secondSource} Verify the dates in the appendix.`);
+  await expect(submit).toBeDisabled();
+  expect(sourcePayloads).toHaveLength(3);
+  expect(sourcePayloads[2]?.requestId).toMatch(authoringRequestId);
+  expect(sourcePayloads[2]?.requestId).not.toBe(sourcePayloads[0]?.requestId);
+});
+
+test("source file receipts can be retried with the retained file during a scanner outage", async ({
+  page,
+}) => {
+  await signIn(page, betaEmail);
+  const job = { ...sourceReviewJob("fixture.pdf"), sourceType: "pdf" };
+  const sourcePayloads: Record<string, unknown>[] = [];
+  let scannerReady = true;
+  await page.route("**/v1/authoring/status", (route) =>
+    route.fulfill({
+      json: {
+        status: {
+          enabled: true,
+          fileUploadAvailable: scannerReady,
+          monthlyLimit: 3,
+          used: 0,
+          remaining: 3,
+        },
+      },
+    }),
+  );
+  await page.route(
+    (url) => url.pathname === "/v1/authoring/jobs",
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        return route.fulfill({ json: { jobs: sourcePayloads.length > 1 ? [job] : [] } });
+      }
+      sourcePayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      if (sourcePayloads.length === 1) return route.abort();
+      return route.fulfill({ status: 200, json: { job } });
+    },
+  );
+
+  await page.goto("/create#source");
+  const panel = page.getByRole("tabpanel", { name: "Source assistance", exact: true });
+  const submit = panel.getByRole("button", { name: "Create review proposal", exact: true });
+  const upload = panel.getByRole("radio", { name: "Upload a private file", exact: true });
+  await upload.check();
+  const file = panel.getByLabel("Private source file");
+  const buffer = Buffer.from("%PDF-synthetic-source");
+  await file.setInputFiles({ name: job.sourceName, mimeType: "application/pdf", buffer });
+  await submit.click();
+  await expect(panel.getByRole("alert")).toBeVisible();
+
+  scannerReady = false;
+  await panel.getByRole("button", { name: "Retry availability", exact: true }).click();
+  await expect(panel.getByRole("status").getByText("File uploads are unavailable")).toBeVisible();
+  await expect(upload).toBeDisabled();
+  await expect(file).toBeDisabled();
+  expect(await file.evaluate((input: HTMLInputElement) => input.files?.[0]?.name)).toBe(
+    job.sourceName,
+  );
+  await submit.click();
+  await expect(panel.getByText(job.sourceName, { exact: true })).toBeVisible();
+  await expect(upload).toBeDisabled();
+  await expect(submit).toBeDisabled();
+  expect(sourcePayloads).toEqual([
+    {
+      sourceType: "pdf",
+      sourceName: job.sourceName,
+      mimeType: "application/pdf",
+      encoding: "base64",
+      data: buffer.toString("base64"),
+      requestId: expect.stringMatching(authoringRequestId),
+    },
+    sourcePayloads[0],
+  ]);
+});
+
+test("source Presentation apply retries bind the reviewed proposal and selected blocks", async ({
+  page,
+}) => {
+  await signIn(page, betaEmail);
+  const job = sourceReviewJob("Fixture Presentation source");
+  const slides = ["Room proposal", "Courtyard proposal"].map((title) => ({
+    id: randomUUID(),
+    kind: "content" as const,
+    layout: "section" as const,
+    title,
+    body: "",
+    citations: [{ locator: "line 1", excerpt: "One room was open." }],
+  }));
+  const output = { ...job.output!, contentSlideProposals: slides };
+  await page.route("**/v1/authoring/status", (route) =>
+    route.fulfill({ json: { status: { enabled: true, monthlyLimit: 3, used: 1, remaining: 2 } } }),
+  );
+  await page.route("**/v1/authoring/jobs", (route) =>
+    route.fulfill({ json: { jobs: [{ ...job, output }] } }),
+  );
+  const payloads: Record<string, unknown>[] = [];
+  await page.route(`**/v1/authoring/jobs/${job.id}/apply-presentation`, async (route) => {
+    payloads.push(route.request().postDataJSON());
+    await route.abort();
+  });
+
+  await page.goto("/create/presentation?start=source");
+  const proposal = page.getByRole("article").filter({ hasText: job.sourceName });
+  const room = proposal.getByRole("checkbox", { name: /Room proposal/ });
+  const apply = proposal.getByRole("button", { name: "Create unpublished Presentation" });
+  async function applyAndWait(requestCount: number) {
+    await apply.click();
+    await expect.poll(() => payloads.length).toBe(requestCount);
+    await expect(apply).toBeEnabled();
+  }
+
+  await applyAndWait(1);
+  expect(payloads[0]).toEqual({
+    proposalHash: authoringDraftContentHash(output),
+    selectedContentSlideIds: slides.map(({ id }) => id).sort(),
+    selectedQuestionIds: output.checkpointSet.questions.map(({ id }) => id),
+    mutationId: expect.stringMatching(authoringRequestId),
+  });
+  await room.uncheck();
+  await applyAndWait(2);
+  expect(payloads[1]).toEqual({
+    ...payloads[0],
+    selectedContentSlideIds: [slides[1]?.id],
+    mutationId: expect.stringMatching(authoringRequestId),
+  });
+  expect(payloads[1]?.mutationId).not.toBe(payloads[0]?.mutationId);
+  await room.check();
+  await applyAndWait(3);
+  expect(payloads[2]).toEqual(payloads[0]);
+});
 
 test("source and import starts reach real review drafts through mocked external gates", async ({
   page,
@@ -2222,25 +2502,34 @@ test("source and import starts reach real review drafts through mocked external 
   const readyJob = sourceReviewJob("Fixture source");
   const jobId = readyJob.id;
   const sourcePayloads: Record<string, unknown>[] = [];
+  const applyPayloads: unknown[] = [];
   let pendingHistory: Promise<void> | undefined;
-  await page.route("**/v1/authoring/jobs", async (route) => {
-    if (route.request().method() === "POST") {
-      sourcePayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+  await page.route(
+    (url) => url.pathname === "/v1/authoring/jobs",
+    async (route) => {
+      if (route.request().method() === "POST") {
+        sourcePayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+        await route.fulfill({
+          contentType: "application/json",
+          json: { job: readyJob },
+          status: 202,
+        });
+        return;
+      }
+      await pendingHistory;
       await route.fulfill({
         contentType: "application/json",
-        json: { job: readyJob },
-        status: 202,
+        json: { jobs: sourcePayloads.length ? [readyJob] : [] },
+        status: 200,
       });
+    },
+  );
+  await page.route(`**/v1/authoring/jobs/${jobId}/apply`, async (route) => {
+    applyPayloads.push(route.request().postDataJSON());
+    if (applyPayloads.length === 1) {
+      await route.abort();
       return;
     }
-    await pendingHistory;
-    await route.fulfill({
-      contentType: "application/json",
-      json: { jobs: sourcePayloads.length ? [readyJob] : [] },
-      status: 200,
-    });
-  });
-  await page.route(`**/v1/authoring/jobs/${jobId}/apply`, async (route) => {
     await route.fulfill({
       contentType: "application/json",
       json: { quiz: { id: sourceQuizId, title: "Source review draft" } },
@@ -2306,11 +2595,20 @@ test("source and import starts reach real review drafts through mocked external 
       sourceType: "pasted_text",
       sourceName: "Fixture source",
       text: "This deterministic source contains enough grounded material to propose one question and a review draft.",
+      requestId: expect.stringMatching(authoringRequestId),
     },
   ]);
   const sourceCompleted = waitForCreationEvent(page, "creation_completed", "source");
-  await proposal.getByRole("button", { name: "Create unpublished review draft" }).click();
+  const apply = proposal.getByRole("button", { name: "Create unpublished review draft" });
+  await apply.click();
+  await expect(apply).toBeEnabled();
+  await apply.click();
   expect((await sourceCompleted).status()).toBe(202);
+  expect(applyPayloads[0]).toEqual({
+    proposalHash: authoringDraftContentHash(readyJob.output),
+    mutationId: expect.stringMatching(authoringRequestId),
+  });
+  expect(applyPayloads).toEqual([applyPayloads[0], applyPayloads[0]]);
   await expect(page).toHaveURL(new RegExp(`/quiz/${sourceQuizId}$`));
   await expect(page.getByLabel("Title")).toHaveValue("Source review draft");
 

@@ -1886,6 +1886,7 @@ export async function registerRoutes(
   });
 
   app.get("/v1/authoring/jobs", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     return { jobs: await authoring.list(creator.workspaceId) };
@@ -1898,9 +1899,11 @@ export async function registerRoutes(
       config: { rateLimit: { max: 10, timeWindow: "5 minutes" } },
     },
     async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
       const creator = await auth.requireCreator(request, reply);
       if (!creator) return;
       if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
+      requireExpectedWorkspace(request.query, creator.workspaceId);
       const input = CreateAuthoringJobSchema.parse(request.body);
       const entitlements = await workspaceEntitlements(
         repository,
@@ -1908,26 +1911,19 @@ export async function registerRoutes(
         creator.workspaceId,
         creator.plan,
       );
-      const job = await authoring.create(
+      const { job, created } = await authoring.admit(
         creator,
         input,
         entitlements.authoringJobsPerMonth,
         entitlements.reportRetentionDays,
+        { auditRequestId: request.id },
       );
-      await repository.recordAudit({
-        workspaceId: creator.workspaceId,
-        actorId: creator.userId,
-        action: "authoring.job.create",
-        targetType: "authoring_job",
-        targetId: job.id,
-        requestId: request.id,
-        metadata: { sourceType: job.sourceType },
-      });
-      return reply.code(202).send({ job });
+      return reply.code(created ? 202 : 200).send({ job });
     },
   );
 
   app.get("/v1/authoring/jobs/:id", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     const { id } = AuthoringJobParamsSchema.parse(request.params);
@@ -1935,11 +1931,27 @@ export async function registerRoutes(
   });
 
   app.post("/v1/authoring/jobs/:id/apply", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
     const { id } = AuthoringJobParamsSchema.parse(request.params);
     const input = ApplyAuthoringJobSchema.parse(request.body ?? {});
+    if (input.mutationId && input.proposalHash) {
+      const applied = await authoring.applyReviewed(
+        creator,
+        id,
+        {
+          ...input,
+          mutationId: input.mutationId,
+          proposalHash: input.proposalHash,
+        },
+        { auditRequestId: request.id },
+      );
+      return reply
+        .code(applied.created ? 201 : 200)
+        .send({ quiz: applied.quiz, receipt: applied.receipt });
+    }
     const quiz = await authoring.apply(creator, id, input.title);
     await repository.recordAudit({
       workspaceId: creator.workspaceId,

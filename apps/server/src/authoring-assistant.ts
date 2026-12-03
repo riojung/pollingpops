@@ -66,6 +66,7 @@ const GeneratedOutputSchema = z.object({
 export interface AuthoringAssistant {
   readonly providerName: string;
   readonly modelName: string;
+  readonly modelVersion?: string;
   generate(source: ExtractedSource, usage?: AuthoringAiUsageContext): Promise<unknown>;
 }
 
@@ -88,6 +89,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
     private readonly apiKey: string | undefined,
     public readonly modelName: string,
     public readonly providerName: string,
+    public readonly modelVersion?: string,
   ) {}
 
   async generate(source: ExtractedSource, usage?: AuthoringAiUsageContext) {
@@ -248,6 +250,7 @@ export function validateAuthoringOutput(input: {
   sourceDigest: string;
   provider: string;
   model: string;
+  modelVersion?: string;
   generatedAt: Date;
 }): AuthoringDraft {
   const generated = GeneratedOutputSchema.parse(input.raw);
@@ -336,6 +339,7 @@ export function validateAuthoringOutput(input: {
     generatedAt: input.generatedAt.toISOString(),
     provider: input.provider,
     model: input.model,
+    ...(input.modelVersion ? { modelVersion: input.modelVersion } : {}),
     conversionNotes,
   });
 }

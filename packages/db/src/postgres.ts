@@ -31,6 +31,8 @@ import { roundAnswerExportAllowed, roundStateForExport } from "./response-export
 import { reportHistoryInitialAccuracyPercent } from "./report-history.js";
 import {
   authoringAiOperations,
+  authoringDraftContentHash,
+  AuthoringJobRequestV1Schema,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
   MAX_SESSION_DECISION_EVENTS,
@@ -63,6 +65,8 @@ import {
 import {
   AudienceStoreError,
   AuthoringJobAdmissionDisabledError,
+  AuthoringJobRequestConflictError,
+  AuthoringJobUnavailableError,
   FollowupAccessLimitError,
   FollowupVersionConflictError,
   MEDIA_DELETION_TOMBSTONE_HOLD_MS,
@@ -74,6 +78,13 @@ import {
   SessionVersionConflictError,
   WorkspaceDeletionInProgressError,
 } from "./types.js";
+import {
+  authoringJobAdmissionAudit,
+  authoringJobSourceAccessLost,
+  authoringRoundApplyAudit,
+  authoringRoundApplyResult,
+  matchAuthoringJobRequest,
+} from "./authoring-round.js";
 import { runMigrations } from "./migrations.js";
 import { roundResponseSchemaVersion, upcastRoundResponse } from "./response-schemas.js";
 import {
@@ -112,6 +123,8 @@ import type {
   AuditInput,
   AnswerLookup,
   AuthoringJobRecord,
+  AuthoringJobRequestIdentity,
+  AuthoringRoundApplyIdentity,
   BillingEventInput,
   CapacityTestWorkspaceProvisionResult,
   ChatMessageListOptions,
@@ -963,6 +976,17 @@ function mapFollowupAnswer(row: QueryResultRow): FollowupAnswerRecord {
   };
 }
 
+// Queue claims lock only jobs. Permission changes and completion can lock identity rows first.
+const authoringSourceEditorExists = `EXISTS (
+  SELECT 1 FROM users
+  JOIN workspace_members member ON member.user_id = users.id
+  WHERE users.id = job.created_by AND users.deleted_at IS NULL
+    AND member.workspace_id = job.workspace_id AND member.role IN ('owner', 'editor')
+)`;
+const authoringWorkspaceAccepting = `workspaces.deletion_started_at IS NULL AND NOT EXISTS (
+  SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = job.workspace_id
+)`;
+
 function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
   return {
     id: String(row.id),
@@ -974,9 +998,13 @@ function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
     sourceText: row.source_text === null ? null : String(row.source_text),
     sourceBlob: row.source_blob ? Buffer.from(row.source_blob) : null,
     sourceDigest: String(row.source_digest),
+    ...(row.request_contract
+      ? { requestContract: AuthoringJobRequestV1Schema.parse(row.request_contract) }
+      : {}),
     status: row.status,
     attempts: Number(row.attempts),
     appliedQuizId: row.applied_quiz_id ? String(row.applied_quiz_id) : null,
+    ...(row.applied_round_id ? { appliedRoundId: String(row.applied_round_id) } : {}),
     availableAt: date(row.available_at),
     output: (row.output as AuthoringJobRecord["output"] | null) ?? null,
     lastError: row.last_error ? String(row.last_error) : null,
@@ -7812,13 +7840,23 @@ export class PostgresRepository implements Repository {
   }
 
   async createAuthoringJob(input: AuthoringJobRecord) {
-    const result = await this.workspaceQuery(
-      input.workspaceId,
+    return this.transaction((client) => this.insertAuthoringJob(client, input), {
+      workspaceId: input.workspaceId,
+    });
+  }
+
+  private async insertAuthoringJob(client: PoolClient, input: AuthoringJobRecord) {
+    const contract = input.requestContract
+      ? AuthoringJobRequestV1Schema.parse(input.requestContract)
+      : null;
+    if (contract && contract.sourceDigest !== input.sourceDigest)
+      throw new AuthoringJobRequestConflictError();
+    const result = await client.query(
       `INSERT INTO authoring_jobs
          (id, workspace_id, created_by, source_type, source_name, source_mime_type,
           source_text, source_blob, source_digest, status, attempts, available_at, output,
-          last_error, expires_at, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+          last_error, expires_at, created_at, updated_at, request_contract)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
        RETURNING *`,
       [
         input.id,
@@ -7838,6 +7876,7 @@ export class PostgresRepository implements Repository {
         input.expiresAt,
         input.createdAt,
         input.updatedAt,
+        contract ? JSON.stringify(contract) : null,
       ],
     );
     return mapAuthoringJob(result.rows[0]!);
@@ -7848,15 +7887,111 @@ export class PostgresRepository implements Repository {
     since: Date,
     monthlyLimit: number | null,
   ) {
+    const result = await this.admitAuthoringJobWithinLimit(input, since, monthlyLimit);
+    return result?.job ?? null;
+  }
+
+  private async lockAuthoringActors(client: PoolClient, actorIds: string[], system = false) {
+    if (!system) await client.query("SELECT set_config('app.system_access','on',true)");
+    const actors = await client.query<{ id: string }>(
+      "SELECT id FROM users WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL ORDER BY id FOR SHARE",
+      [actorIds],
+    );
+    if (!system) await client.query("SELECT set_config('app.system_access','',true)");
+    return actors.rows.map(({ id }) => id);
+  }
+
+  private async lockAuthoringWorkspace(client: PoolClient, workspaceId: string, write: boolean) {
+    const workspace = await client.query<{ disabled: boolean }>(
+      `SELECT 'round_source' = ANY(authoring_ai_disabled_operations) AS disabled
+       FROM workspaces WHERE id = $1 AND deletion_started_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = workspaces.id
+         )
+       FOR ${write ? "NO KEY UPDATE" : "SHARE"}`,
+      [workspaceId],
+    );
+    return workspace.rows[0];
+  }
+
+  private async lockAuthoringEditors(client: PoolClient, workspaceId: string, actorIds: string[]) {
+    const members = await client.query<{ user_id: string }>(
+      `SELECT user_id FROM workspace_members
+       WHERE workspace_id = $1 AND user_id = ANY($2::uuid[]) AND role IN ('owner', 'editor')
+       ORDER BY user_id FOR SHARE`,
+      [workspaceId, actorIds],
+    );
+    return new Set(members.rows.map(({ user_id }) => user_id));
+  }
+
+  private async authoringJobRequestForTransaction(
+    client: PoolClient,
+    input: AuthoringJobRequestIdentity,
+    now: Date,
+  ) {
+    const receipt = await client.query(
+      `SELECT 1 FROM authoring_admission_receipts
+       WHERE workspace_id = $1 AND kind = 'legacy' AND job_id = $2`,
+      [input.workspaceId, input.id],
+    );
+    if (!receipt.rows[0]) return null;
+    const result = await client.query(
+      `WITH source AS MATERIALIZED (
+         SELECT * FROM authoring_jobs WHERE workspace_id = $1 AND id = $2 FOR SHARE
+       ) SELECT * FROM source WHERE expires_at > GREATEST($3::timestamptz, clock_timestamp())`,
+      [input.workspaceId, input.id, now],
+    );
+    return matchAuthoringJobRequest(
+      input,
+      result.rows[0] ? mapAuthoringJob(result.rows[0]) : null,
+      now,
+    );
+  }
+
+  async recoverAuthoringJobRequest(input: AuthoringJobRequestIdentity, now: Date) {
+    if (!input.requestContract) return null;
     return this.transaction(
       async (client) => {
-        // Check the preference under the same row lock that serializes authoring quota.
-        const workspace = await client.query<{ disabled: boolean }>(
-          `SELECT 'round_source' = ANY(authoring_ai_disabled_operations) AS disabled
-           FROM workspaces WHERE id = $1 FOR NO KEY UPDATE`,
-          [input.workspaceId],
+        const actorIds = await this.lockAuthoringActors(
+          client,
+          input.createdBy ? [input.createdBy] : [],
         );
-        if (workspace.rows[0]?.disabled) throw new AuthoringJobAdmissionDisabledError();
+        const workspace = await this.lockAuthoringWorkspace(client, input.workspaceId, false);
+        const editors = await this.lockAuthoringEditors(client, input.workspaceId, actorIds);
+        if (!workspace || !input.createdBy || !editors.has(input.createdBy))
+          throw new AuthoringJobUnavailableError();
+        return this.authoringJobRequestForTransaction(client, input, now);
+      },
+      { workspaceId: input.workspaceId },
+    );
+  }
+
+  async admitAuthoringJobWithinLimit(
+    input: AuthoringJobRecord,
+    since: Date,
+    monthlyLimit: number | null,
+    auditRequestId?: string,
+  ) {
+    return this.transaction(
+      async (client) => {
+        const actorIds =
+          input.createdBy && (input.requestContract || auditRequestId !== undefined)
+            ? await this.lockAuthoringActors(client, [input.createdBy])
+            : [];
+        const workspace = await this.lockAuthoringWorkspace(client, input.workspaceId, true);
+        if (input.requestContract) {
+          const editors = await this.lockAuthoringEditors(client, input.workspaceId, actorIds);
+          if (!workspace || !input.createdBy || !editors.has(input.createdBy))
+            throw new AuthoringJobUnavailableError();
+          const prior = await this.authoringJobRequestForTransaction(
+            client,
+            input,
+            input.createdAt,
+          );
+          if (prior) return { job: prior, created: false };
+        }
+        if (!workspace) throw new AuthoringJobUnavailableError();
+        if (workspace.disabled) throw new AuthoringJobAdmissionDisabledError();
         if (monthlyLimit !== null) {
           const usage = await client.query(
             `SELECT count(*)::integer AS count FROM authoring_admission_receipts
@@ -7865,36 +8000,16 @@ export class PostgresRepository implements Repository {
           );
           if (Number(usage.rows[0]?.count ?? 0) >= monthlyLimit) return null;
         }
-        const result = await client.query(
-          `INSERT INTO authoring_jobs
-             (id, workspace_id, created_by, source_type, source_name, source_mime_type,
-              source_text, source_blob, source_digest, status, attempts, available_at, output,
-              last_error, expires_at, created_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-           RETURNING *`,
-          [
-            input.id,
-            input.workspaceId,
-            input.createdBy,
-            input.sourceType,
-            input.sourceName,
-            input.sourceMimeType,
-            input.sourceText,
-            input.sourceBlob,
-            input.sourceDigest,
-            input.status,
-            input.attempts,
-            input.availableAt,
-            input.output ? JSON.stringify(input.output) : null,
-            input.lastError,
-            input.expiresAt,
-            input.createdAt,
-            input.updatedAt,
-          ],
-        );
-        return mapAuthoringJob(result.rows[0]!);
+        const job = await this.insertAuthoringJob(client, input);
+        if (auditRequestId !== undefined)
+          await this.insertAuditEvent(client, {
+            id: randomUUID(),
+            ...authoringJobAdmissionAudit(job, auditRequestId),
+            createdAt: new Date(),
+          });
+        return { job, created: true };
       },
-      { workspaceId: input.workspaceId },
+      { workspaceId: input.workspaceId, readCommitted: true },
     );
   }
 
@@ -7930,12 +8045,39 @@ export class PostgresRepository implements Repository {
   async claimAuthoringJob(now: Date, leaseUntil: Date) {
     return this.transaction(
       async (client) => {
+        // Inspect a bounded queue window and current leases without locking eligible jobs.
+        await client.query(
+          `WITH queue_window AS MATERIALIZED (
+             (SELECT job.id FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
+                WHERE job.status IN ('pending', 'processing') AND job.expires_at > $1
+                  AND ${authoringWorkspaceAccepting}
+                ORDER BY job.available_at, job.created_at LIMIT 32)
+             UNION
+             (SELECT job.id FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
+                WHERE job.status = 'processing' AND job.request_contract IS NOT NULL
+                  AND job.available_at > $1 AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
+                ORDER BY job.available_at, job.created_at LIMIT 32)
+           ), revoked AS (
+             SELECT job.id FROM queue_window JOIN authoring_jobs job USING (id)
+             WHERE job.status IN ('pending', 'processing') AND job.expires_at > $1
+               AND job.request_contract IS NOT NULL AND NOT ${authoringSourceEditorExists}
+             FOR UPDATE OF job SKIP LOCKED
+           )
+           UPDATE authoring_jobs job
+           SET status = 'failed', source_text = NULL, source_blob = NULL,
+               last_error = $2, updated_at = $1
+           FROM revoked WHERE job.id = revoked.id`,
+          [now, authoringJobSourceAccessLost],
+        );
         const result = await client.query(
           `WITH candidate AS (
-             SELECT id FROM authoring_jobs
-             WHERE status IN ('pending', 'processing') AND available_at <= $1
-             ORDER BY available_at, created_at
-             FOR UPDATE SKIP LOCKED
+             SELECT job.id FROM authoring_jobs job
+             JOIN workspaces ON workspaces.id = job.workspace_id
+             WHERE job.status IN ('pending', 'processing') AND job.available_at <= $1
+               AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
+               AND (job.request_contract IS NULL OR ${authoringSourceEditorExists})
+             ORDER BY job.available_at, job.created_at
+             FOR UPDATE OF job SKIP LOCKED
              LIMIT 1
            )
            UPDATE authoring_jobs AS job
@@ -7948,8 +8090,22 @@ export class PostgresRepository implements Repository {
         );
         return result.rows[0] ? mapAuthoringJob(result.rows[0]) : null;
       },
-      { system: true },
+      { system: true, readCommitted: true },
     );
+  }
+
+  async isAuthoringJobClaimCurrent(
+    { jobId, attempts, claimedAt }: Parameters<Repository["isAuthoringJobClaimCurrent"]>[0],
+    now: Date,
+  ) {
+    const result = await this.systemQuery(
+      `SELECT 1 FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
+       WHERE job.id = $1 AND job.status = 'processing' AND job.attempts = $2 AND job.updated_at = $3
+         AND job.available_at > $4 AND job.expires_at > $4 AND ${authoringWorkspaceAccepting}
+         AND (job.request_contract IS NULL OR ${authoringSourceEditorExists})`,
+      [jobId, attempts, claimedAt, now],
+    );
+    return result.rowCount === 1;
   }
 
   async completeAuthoringJob(
@@ -7957,58 +8113,225 @@ export class PostgresRepository implements Repository {
     output: NonNullable<AuthoringJobRecord["output"]>,
     completedAt: Date,
   ) {
-    const result = await this.systemQuery(
-      `UPDATE authoring_jobs SET status = 'ready', output = $4, source_text = NULL,
-         source_blob = NULL, last_error = NULL, updated_at = $5
-       WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3 RETURNING id`,
-      [jobId, attempts, claimedAt, JSON.stringify(output), completedAt],
+    return this.transaction(
+      async (client) => {
+        const candidate = await client.query<{
+          workspace_id: string;
+          created_by: string | null;
+          keyed: boolean;
+        }>(
+          `SELECT workspace_id, created_by, request_contract IS NOT NULL AS keyed
+           FROM authoring_jobs
+           WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3
+             AND expires_at > $4 AND source_digest = $5`,
+          [jobId, attempts, claimedAt, completedAt, output.sourceDigest],
+        );
+        const job = candidate.rows[0];
+        if (!job) return false;
+        const actorIds =
+          job.keyed && job.created_by
+            ? await this.lockAuthoringActors(client, [job.created_by], true)
+            : [];
+        if (!(await this.lockAuthoringWorkspace(client, job.workspace_id, false))) return false;
+        if (job.keyed) {
+          const editors = await this.lockAuthoringEditors(client, job.workspace_id, actorIds);
+          if (!job.created_by || !editors.has(job.created_by)) return false;
+        }
+        const result = await client.query(
+          `UPDATE authoring_jobs SET status = 'ready', output = $4, source_text = NULL,
+             source_blob = NULL, last_error = NULL, updated_at = $5
+           WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3
+             AND expires_at > $5 AND source_digest = $6
+             AND (request_contract IS NULL OR expires_at > clock_timestamp()) RETURNING id`,
+          [jobId, attempts, claimedAt, JSON.stringify(output), completedAt, output.sourceDigest],
+        );
+        return result.rowCount === 1;
+      },
+      { system: true },
     );
-    return result.rowCount === 1;
+  }
+
+  private async lockRoundSourceApplyEditors(
+    client: PoolClient,
+    workspaceId: string,
+    actorId: string,
+    jobId: string | null,
+    write: boolean,
+  ) {
+    const job = jobId
+      ? await client.query<{ created_by: string | null }>(
+          "SELECT created_by FROM authoring_jobs WHERE workspace_id = $1 AND id = $2",
+          [workspaceId, jobId],
+        )
+      : null;
+    const sourceActorId = job?.rows[0]?.created_by;
+    // Account erasure takes identity locks before changing memberships and deleting content.
+    const actorIds = await this.lockAuthoringActors(
+      client,
+      sourceActorId ? [actorId, sourceActorId] : [actorId],
+    );
+    if (!(await this.lockAuthoringWorkspace(client, workspaceId, write)))
+      throw new AuthoringJobUnavailableError();
+    const editors = await this.lockAuthoringEditors(client, workspaceId, actorIds);
+    if (!editors.has(actorId)) throw new AuthoringJobUnavailableError();
+    return editors;
+  }
+
+  private async lockUnexpiredAuthoringJob(
+    client: PoolClient,
+    workspaceId: string,
+    jobId: string,
+    now: Date,
+  ) {
+    const result = await client.query(
+      `WITH source AS MATERIALIZED (
+         SELECT * FROM authoring_jobs WHERE workspace_id = $1 AND id = $2 FOR UPDATE
+       ) SELECT * FROM source WHERE expires_at > GREATEST($3::timestamptz, clock_timestamp())`,
+      [workspaceId, jobId, now],
+    );
+    return result.rows[0] ? mapAuthoringJob(result.rows[0]) : null;
+  }
+
+  private async appliedAuthoringQuiz(client: PoolClient, workspaceId: string, quizId: string) {
+    const existing = await client.query(
+      "SELECT * FROM quizzes WHERE workspace_id = $1 AND id = $2",
+      [workspaceId, quizId],
+    );
+    return existing.rows[0] ? mapQuiz(existing.rows[0]) : null;
+  }
+
+  private async insertAuthoringQuiz(client: PoolClient, jobId: string, quiz: QuizRecord) {
+    const created = await this.insertQuiz(client, quiz);
+    await client.query(
+      `UPDATE authoring_jobs SET applied_quiz_id = $2, applied_round_id = $2, updated_at = $3
+       WHERE id = $1`,
+      [jobId, created.id, created.updatedAt],
+    );
+    return created;
   }
 
   async applyAuthoringJobDraft(workspaceId: string, jobId: string, quiz: QuizRecord) {
+    if (quiz.workspaceId !== workspaceId || !quiz.lastEditedBy) return null;
     return this.transaction(
       async (client) => {
-        const jobResult = await client.query(
-          `SELECT status, output, applied_quiz_id FROM authoring_jobs
-           WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-          [workspaceId, jobId],
+        const editors = await this.lockRoundSourceApplyEditors(
+          client,
+          workspaceId,
+          quiz.lastEditedBy!,
+          jobId,
+          true,
         );
-        const job = jobResult.rows[0];
+        const job = await this.lockUnexpiredAuthoringJob(
+          client,
+          workspaceId,
+          jobId,
+          quiz.updatedAt,
+        );
         if (!job || job.status !== "ready" || !job.output) return null;
-        if (job.applied_quiz_id) {
-          const existing = await client.query(
-            "SELECT * FROM quizzes WHERE workspace_id = $1 AND id = $2",
-            [workspaceId, job.applied_quiz_id],
-          );
-          return existing.rows[0] ? mapQuiz(existing.rows[0]) : null;
-        }
-        const created = await client.query(
-          `INSERT INTO quizzes
-             (id, workspace_id, title, description, status, draft, folder_id, tags,
-              created_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text[],$9,$10)
-           RETURNING *`,
-          [
-            quiz.id,
-            quiz.workspaceId,
-            quiz.title,
-            quiz.description,
-            quiz.status,
-            JSON.stringify(quiz.draft),
-            quiz.folderId,
-            quiz.tags,
-            quiz.createdAt,
-            quiz.updatedAt,
-          ],
-        );
-        await client.query(
-          "UPDATE authoring_jobs SET applied_quiz_id = $2, updated_at = $3 WHERE id = $1",
-          [jobId, quiz.id, quiz.updatedAt],
-        );
-        return mapQuiz(created.rows[0]!);
+        const appliedId = job.appliedRoundId ?? job.appliedQuizId;
+        if (appliedId) return this.appliedAuthoringQuiz(client, workspaceId, appliedId);
+        if (!job.createdBy || !editors.has(job.createdBy)) return null;
+        return this.insertAuthoringQuiz(client, jobId, quiz);
       },
       { workspaceId },
+    ).catch((error: unknown) => {
+      if (error instanceof AuthoringJobUnavailableError) return null;
+      throw error;
+    });
+  }
+
+  private async roundApplyReceiptForTransaction(
+    client: PoolClient,
+    input: AuthoringRoundApplyIdentity,
+  ) {
+    const prior = await client.query<{ job_id: string; apply_hash: string; quiz_id: string }>(
+      `SELECT job_id, apply_hash, quiz_id FROM authoring_round_apply_receipts
+       WHERE workspace_id = $1 AND actor_id = $2 AND mutation_id = $3`,
+      [input.workspaceId, input.actorId, input.mutationId],
+    );
+    const receipt = prior.rows[0];
+    if (!receipt) return null;
+    if (receipt.job_id !== input.jobId || receipt.apply_hash !== input.applyHash)
+      throw new AuthoringJobRequestConflictError();
+    const quiz = await this.appliedAuthoringQuiz(client, input.workspaceId, receipt.quiz_id);
+    return authoringRoundApplyResult(input, quiz);
+  }
+
+  async recoverAuthoringRoundApply(input: AuthoringRoundApplyIdentity) {
+    return this.transaction(
+      async (client) => {
+        await this.lockRoundSourceApplyEditors(
+          client,
+          input.workspaceId,
+          input.actorId,
+          null,
+          false,
+        );
+        return this.roundApplyReceiptForTransaction(client, input);
+      },
+      { workspaceId: input.workspaceId },
+    );
+  }
+
+  async applyAuthoringRoundDraft(input: Parameters<Repository["applyAuthoringRoundDraft"]>[0]) {
+    const {
+      workspaceId,
+      actorId,
+      jobId,
+      mutationId,
+      applyHash,
+      proposalHash,
+      buildQuiz,
+      now,
+      auditRequestId,
+    } = input;
+    return this.transaction(
+      async (client) => {
+        const editors = await this.lockRoundSourceApplyEditors(
+          client,
+          workspaceId,
+          actorId,
+          jobId,
+          true,
+        );
+        const prior = await this.roundApplyReceiptForTransaction(client, input);
+        if (prior) return { ...prior, created: false };
+        const job = await this.lockUnexpiredAuthoringJob(client, workspaceId, jobId, now);
+        if (!job || !job.createdBy || !editors.has(job.createdBy))
+          throw new AuthoringJobUnavailableError();
+        if (
+          job.status !== "ready" ||
+          !job.output ||
+          job.output.sourceDigest !== job.sourceDigest ||
+          authoringDraftContentHash(job.output) !== proposalHash
+        ) {
+          return null;
+        }
+        const appliedId = job.appliedRoundId ?? job.appliedQuizId;
+        let quiz = appliedId
+          ? await this.appliedAuthoringQuiz(client, workspaceId, appliedId)
+          : null;
+        if (!appliedId) {
+          const draft = buildQuiz(job.output);
+          if (draft.workspaceId !== workspaceId || draft.lastEditedBy !== actorId) return null;
+          quiz = await this.insertAuthoringQuiz(client, jobId, draft);
+        }
+        const result = authoringRoundApplyResult(input, quiz);
+        await client.query(
+          `INSERT INTO authoring_round_apply_receipts
+             (workspace_id, actor_id, mutation_id, job_id, apply_hash, quiz_id)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [workspaceId, actorId, mutationId, jobId, applyHash, result.quiz.id],
+        );
+        if (!appliedId && auditRequestId !== undefined)
+          await this.insertAuditEvent(client, {
+            id: randomUUID(),
+            ...authoringRoundApplyAudit(job.id, result.quiz, auditRequestId),
+            createdAt: new Date(),
+          });
+        return { ...result, created: !appliedId };
+      },
+      { workspaceId, readCommitted: true },
     );
   }
 
@@ -8270,7 +8593,7 @@ export class PostgresRepository implements Repository {
     );
   }
 
-  private async insertAuditEvent(client: PoolClient, input: AuditEventRecord) {
+  async insertAuditEvent(client: PoolClient, input: AuditEventRecord) {
     await client.query(
       `INSERT INTO audit_events
        (id, workspace_id, actor_id, action, target_type, target_id, request_id, metadata, created_at)
@@ -9149,6 +9472,11 @@ export class PostgresRepository implements Repository {
     await client.query("DELETE FROM collaboration_group_members WHERE user_id = $1", [userId]);
   }
 
+  private async eraseAuthoringIdentity(client: PoolClient, userId: string) {
+    await client.query("DELETE FROM authoring_jobs WHERE created_by = $1", [userId]);
+    await client.query("DELETE FROM authoring_round_apply_receipts WHERE actor_id = $1", [userId]);
+  }
+
   async deleteUserIdentity(userId: string) {
     await this.transaction(
       async (client) => {
@@ -9168,6 +9496,7 @@ export class PostgresRepository implements Repository {
         await client.query("DELETE FROM presentation_practice_assignments WHERE actor_id=$1", [
           userId,
         ]);
+        await this.eraseAuthoringIdentity(client, userId);
         await client.query("DELETE FROM consent_records WHERE user_id=$1", [userId]);
         await client.query(
           "UPDATE session_staff_credentials SET revoked_at=now() WHERE created_by=$1 AND revoked_at IS NULL",
@@ -9223,6 +9552,7 @@ export class PostgresRepository implements Repository {
         await client.query("DELETE FROM presentation_practice_assignments WHERE actor_id = $1", [
           userId,
         ]);
+        await this.eraseAuthoringIdentity(client, userId);
         await client.query("DELETE FROM external_identities WHERE user_id = $1", [userId]);
         await client.query("DELETE FROM workspace_members WHERE user_id = $1", [userId]);
         await client.query("DELETE FROM consent_records WHERE user_id = $1", [userId]);

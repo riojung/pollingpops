@@ -3,6 +3,10 @@ const rows = (value: unknown): Row[] => (Array.isArray(value) ? (value as Row[])
 const workers: Record<string, { name: string; description: string }> = {
   reports: { name: "Reports", description: "Process reports from retained room evidence." },
   authoring: { name: "Authoring", description: "Process queued content authoring requests." },
+  "authoring-ai": {
+    name: "Authoring AI provider calls",
+    description: "Control new provider calls for Round drafting and Presentation generation.",
+  },
   retention: { name: "Retention", description: "Run scheduled data retention work." },
   "billing-reconciliation": {
     name: "Billing reconciliation",
@@ -32,7 +36,7 @@ export function ServiceControls({
           <p>Manage background processing across the platform.</p>
         </div>
         <span className={`status-pill ${paused ? "warning" : controls.length ? "positive" : ""}`}>
-          {paused ? `${paused} paused` : controls.length ? "All running" : "No services"}
+          {paused ? `${paused} paused` : controls.length ? "All unpaused" : "No services"}
         </span>
       </div>
       {controls.map((control) => {
@@ -52,7 +56,7 @@ export function ServiceControls({
             </div>
             <span className={`service-state ${control.paused ? "paused" : ""}`}>
               <i />
-              {control.paused ? "Paused" : "Running"}
+              {control.paused ? "Paused" : id === "authoring-ai" ? "Allowed" : "Running"}
             </span>
             {writable && (
               <button

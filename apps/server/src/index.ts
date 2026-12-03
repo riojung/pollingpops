@@ -174,7 +174,8 @@ const jobs =
           if (
             controlId === "authoring" &&
             name !== "visual-imports" &&
-            config.AUTHORING_AI_PROVIDER_PROFILE?.status === "paused"
+            (config.AUTHORING_AI_PROVIDER_PROFILE?.status === "paused" ||
+              (await platform.getWorkerControl("authoring-ai"))?.paused)
           )
             return false;
           return !(await platform.getWorkerControl(controlId))?.paused;

@@ -299,6 +299,50 @@ describe("versioned provider routing", () => {
     expect(await choose(workspaceId)).toBe("paused");
   });
 
+  it.each([
+    ["authoring", primary],
+    ["authoring-ai", standby],
+  ])("honors a confirmed %s pause while dispatch approval is pending", async (controlId, route) => {
+    const repository = new MemoryRepository();
+    await approve(repository, route);
+    const fallbackProvider = { providerName: standby.provider };
+    const policy = createAuthoringAiPolicy(repository, config(), providers);
+    const choose = policy.workerDecision("round_source", fallbackProvider);
+    const allowed = route === primary ? "allowed" : { provider: fallbackProvider };
+    expect(await choose(workspaceId)).toEqual(allowed);
+
+    const platform = createPlatformRepository(repository) as MemoryPlatformRepository;
+    const { memoryStore } = platform;
+    const read = memoryStore.read.bind(memoryStore);
+    let markPending!: () => void;
+    let completeApprovalRead!: () => void;
+    const approvalPending = new Promise<void>((resolve) => {
+      markPending = resolve;
+    });
+    const approvalRead = new Promise<void>((resolve) => {
+      completeApprovalRead = resolve;
+    });
+    const snapshot = vi.spyOn(memoryStore, "read").mockImplementationOnce(async (work) => {
+      markPending();
+      await approvalRead;
+      return read(work);
+    });
+
+    try {
+      const decision = choose(workspaceId);
+      await approvalPending;
+      await platform.setWorkerControl(controlId, true);
+      completeApprovalRead();
+      expect(await decision).toBe("paused");
+      expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      completeApprovalRead();
+      snapshot.mockRestore();
+    }
+    await platform.setWorkerControl(controlId, false);
+    expect(await choose(workspaceId)).toEqual(allowed);
+  });
+
   it("binds a rotated credential to the approved revision without reusing a legacy or stale key", async () => {
     const repository = new MemoryRepository();
     await approve(repository, primary);
@@ -376,7 +420,7 @@ describe("versioned provider routing", () => {
     const revokeStandby = await approve(repository, standbyRoute);
     await revokePrimary();
     const platform = createPlatformRepository(repository) as MemoryPlatformRepository;
-    const get = vi.spyOn(platform.memoryStore, "get");
+    const get = vi.spyOn(platform.memoryStore, "getSync");
     const registryReads = () =>
       get.mock.calls
         .filter(([kind]) => kind === "authoring_ai_provider_registry")

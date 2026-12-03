@@ -1225,11 +1225,11 @@ export class PostgresRepository implements Repository {
 
   private async transaction<T>(
     work: (client: PoolClient) => Promise<T>,
-    access: { workspaceId?: string; system?: boolean } = {},
+    access: { workspaceId?: string; system?: boolean; readCommitted?: boolean } = {},
   ): Promise<T> {
     const client = await this.pool.connect();
     try {
-      await client.query("BEGIN");
+      await client.query(access.readCommitted ? "BEGIN ISOLATION LEVEL READ COMMITTED" : "BEGIN");
       if (access.system) {
         await client.query("SELECT set_config('app.system_access', 'on', true)");
       } else if (access.workspaceId) {
@@ -1250,8 +1250,15 @@ export class PostgresRepository implements Repository {
     return this.transaction((client) => client.query(sql, values), { workspaceId });
   }
 
+  systemTransaction<T>(
+    work: (client: PoolClient) => Promise<T>,
+    { readCommitted = false } = {},
+  ): Promise<T> {
+    return this.transaction(work, { system: true, readCommitted });
+  }
+
   private async systemQuery(sql: string, values: unknown[] = []) {
-    return this.transaction((client) => client.query(sql, values), { system: true });
+    return this.systemTransaction((client) => client.query(sql, values));
   }
 
   private async lockInteractionSettings(
@@ -9317,6 +9324,17 @@ export class PostgresRepository implements Repository {
         await client.query("DELETE FROM auth_email_pin_challenges WHERE expires_at <= $1", [now]);
         await client.query("DELETE FROM creator_sessions WHERE expires_at <= $1", [now]);
         await client.query("DELETE FROM authoring_jobs WHERE expires_at <= $1", [now]);
+        await client.query(
+          `DELETE FROM authoring_ai_attempts WHERE attempt_id IN (
+             SELECT attempt_id FROM authoring_ai_attempts
+             WHERE reserved_at < ((date_trunc('month', $1::timestamptz AT TIME ZONE 'UTC')
+                                    - interval '1 month') AT TIME ZONE 'UTC')
+               AND expires_at <= $1
+             ORDER BY reserved_at, attempt_id
+             LIMIT 500 FOR UPDATE SKIP LOCKED
+           )`,
+          [now],
+        );
         await client.query("SELECT erase_expired_presentation_assistance($1)", [now]);
         await client.query("SELECT erase_expired_presentation_text_assistance($1)", [now]);
         await client.query("SELECT erase_expired_presentation_question_suggestions($1)", [now]);

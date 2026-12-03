@@ -1,12 +1,16 @@
-import { MemoryRepository } from "@openround/db";
-import { describe, expect, it, vi } from "vitest";
-import { assistanceProposal } from "../../../packages/db/test/support/presentation-assistance-conformance.js";
+import { createAuthoringAiAttemptRepository, MemoryRepository } from "@openround/db";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  assistanceProposal,
+  presentationAssistanceFixture,
+} from "../../../packages/db/test/support/presentation-assistance-conformance.js";
 import { questionSuggestionsFixture } from "../../../packages/db/test/support/presentation-question-suggestions-conformance.js";
 import {
   AUTHORING_AI_PAUSE_RETRY_MS,
   type AuthoringAiGenerationDecision,
   type AuthoringAiWorkerDecision,
 } from "../src/authoring-ai-policy.js";
+import { OpenAiCompatiblePresentationAssistanceProvider } from "../src/presentation-assistance-provider.js";
 import { PresentationAssistanceService } from "../src/presentation-assistance-service.js";
 import { PresentationAssistanceWorker } from "../src/presentation-assistance-worker.js";
 import { questionSuggestionsProviderInput } from "../src/presentation-question-suggestions-provider.js";
@@ -17,6 +21,70 @@ import { PresentationTextAssistanceWorker } from "../src/presentation-text-assis
 
 const operations = ["outline", "rewrite", "translate", "question suggestions"] as const;
 type WorkerProvider = { providerName: string; modelName: string; generate: () => Promise<unknown> };
+
+describe("Presentation provider output", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each(["[]", "null"])("fails decoded %s after one provider attempt", async (content) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
+    const repository = new MemoryRepository();
+    const f = await presentationAssistanceFixture(repository);
+    const { job } = await f.jobs.create(f.create());
+    const fetcher = vi.fn(async () => Response.json({ choices: [{ message: { content } }] }));
+    vi.stubGlobal("fetch", fetcher);
+    const provider = new OpenAiCompatiblePresentationAssistanceProvider(
+      "https://approved.example",
+      undefined,
+      "test-model",
+      "test-provider",
+    );
+    const service = new PresentationAssistanceService(
+      repository,
+      f.presentations,
+      true,
+      async () => true,
+    );
+    const attempts = createAuthoringAiAttemptRepository(repository);
+    const worker = new PresentationAssistanceWorker(
+      repository,
+      provider,
+      service,
+      60_000,
+      undefined,
+      {
+        attempts,
+        monthlyLimit: 10,
+        concurrentLimit: 1,
+        primaryRoute: "legacy",
+      },
+    );
+
+    await expect(worker.runOnce(f.now)).resolves.toBe("failed");
+    await expect(f.jobs.get({ ...f.context, jobId: job.id })).resolves.toMatchObject({
+      status: "failed",
+      attempts: 1,
+      error: { code: "INVALID_OUTPUT" },
+      proposal: null,
+    });
+
+    const nextRun = new Date(f.now.getTime() + 60_000);
+    await expect(worker.runOnce(nextRun)).resolves.toBe("idle");
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(await attempts.summary(nextRun)).toContainEqual(
+      expect.objectContaining({
+        operation: "presentation_outline",
+        active: 0,
+        queued: 0,
+        attempts: 1,
+        outcomes: { invalid_response: 1 },
+      }),
+    );
+  });
+});
 
 async function queuedWorker(
   operation: (typeof operations)[number],

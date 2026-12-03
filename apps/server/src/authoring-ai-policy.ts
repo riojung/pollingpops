@@ -8,11 +8,7 @@ import {
   fingerprintAuthoringAiProvider,
   resolveAuthoringAiCredential,
 } from "@openround/control-plane";
-import {
-  createAuthoringAiRegistryRepository,
-  createPlatformRepository,
-  type Repository,
-} from "@openround/db";
+import { createAuthoringAiRegistryRepository, type Repository } from "@openround/db";
 import type { AppConfig } from "./config.js";
 import { workspaceFeatureEnabled } from "./feature-policy.js";
 
@@ -68,7 +64,6 @@ export function createAuthoringAiPolicy(
   providers: Record<AuthoringAiOperation, boolean>,
   fallbackProviders?: Record<AuthoringAiOperation, boolean>,
 ) {
-  const platform = createPlatformRepository(repository);
   const registry = createAuthoringAiRegistryRepository(repository);
   const primary = config.AUTHORING_AI_PROVIDER_PROFILE;
   const standby = config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE;
@@ -88,34 +83,55 @@ export function createAuthoringAiPolicy(
         ),
       ));
   const standbyAvailable = !!configuredAuthoringAiFallbackArgs(config);
-  const primaryFingerprint = primary && fingerprintAuthoringAiProvider(primary);
-  const standbyFingerprint = standby && fingerprintAuthoringAiProvider(standby);
-
-  async function approved(route: Route) {
-    const [profile, fingerprint] =
-      route === "primary" ? [primary, primaryFingerprint] : [standby, standbyFingerprint];
-    if (!profile || !fingerprint) return false;
-    const row = await registry.get(profile.id, profile.revision);
-    return row?.status === "approved" && row.fingerprint === fingerprint;
-  }
+  const approvalRequired = config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL;
+  const candidates = {
+    primary:
+      approvalRequired && primaryCredentialMatches && primary
+        ? {
+            id: primary.id,
+            revision: primary.revision,
+            fingerprint: fingerprintAuthoringAiProvider(primary),
+          }
+        : undefined,
+    fallback:
+      standbyAvailable && standby?.status === "active"
+        ? {
+            id: standby.id,
+            revision: standby.revision,
+            fingerprint: fingerprintAuthoringAiProvider(standby),
+          }
+        : undefined,
+  };
 
   async function snapshot(workspaceId: string, includePresentation: boolean) {
-    const [disabled, control, presentationsEnabled, deleting] = await Promise.all([
+    const [disabled, presentationsEnabled, deleting] = await Promise.all([
       repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId),
-      platform.getWorkerControl("authoring"),
       includePresentation
         ? workspaceFeatureEnabled(repository, config, workspaceId, "presentations")
         : true,
       repository.workspaceDeletionStarted(workspaceId),
     ]);
-    return { disabled, paused: Boolean(control?.paused), presentationsEnabled, deleting };
+    // Sample operator pause and registry approval together as the final database read.
+    const dispatch = await registry.getDispatchState(candidates);
+    return {
+      disabled,
+      presentationsEnabled,
+      deleting,
+      ...dispatch,
+    };
   }
 
-  async function select(
+  function select(
     operation: AuthoringAiOperation,
-    { disabled, paused, presentationsEnabled, deleting }: Awaited<ReturnType<typeof snapshot>>,
-    readApproval = approved,
-  ): Promise<Resolution> {
+    {
+      disabled,
+      paused,
+      presentationsEnabled,
+      deleting,
+      primaryApproved,
+      fallbackApproved,
+    }: Awaited<ReturnType<typeof snapshot>>,
+  ): Resolution {
     if (disabled.includes(operation))
       return { enabled: false, available: false, reason: "workspace_disabled" };
     if (paused || primary?.status === "paused")
@@ -129,11 +145,7 @@ export function createAuthoringAiPolicy(
     )
       return { enabled: true, available: false, reason: "operation_unavailable" };
 
-    // The selected revision's approval is the last database read before the send decision.
-    if (
-      primaryCredentialMatches &&
-      (!config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL || (await readApproval("primary")))
-    )
+    if (primaryCredentialMatches && (!approvalRequired || primaryApproved))
       return { enabled: true, available: true, route: "primary" };
 
     const standbySupportsOperation =
@@ -141,7 +153,7 @@ export function createAuthoringAiPolicy(
       (fallbackProviders?.[operation] ?? true) &&
       standby?.structuredOutput &&
       standby.operations.includes(operation);
-    if (standbySupportsOperation && standby.status === "active" && (await readApproval("fallback")))
+    if (standbySupportsOperation && fallbackApproved)
       return { enabled: true, available: true, route: "fallback" };
 
     return {
@@ -166,14 +178,10 @@ export function createAuthoringAiPolicy(
   return {
     async settings(workspaceId: string) {
       const state = await snapshot(workspaceId, true);
-      const approvals: Partial<Record<Route, Promise<boolean>>> = {};
-      const readApproval = (route: Route) => (approvals[route] ??= approved(route));
-      const operations = await Promise.all(
-        authoringAiOperations.map(async (operation) => {
-          const { enabled, available, reason } = await select(operation, state, readApproval);
-          return [operation, { enabled, available, ...(reason ? { reason } : {}) }] as const;
-        }),
-      );
+      const operations = authoringAiOperations.map((operation) => {
+        const { enabled, available, reason } = select(operation, state);
+        return [operation, { enabled, available, ...(reason ? { reason } : {}) }] as const;
+      });
       return WorkspaceAuthoringAiSettingsSchema.parse({
         operations: Object.fromEntries(operations),
       });

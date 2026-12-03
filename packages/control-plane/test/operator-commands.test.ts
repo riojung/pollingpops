@@ -87,6 +87,123 @@ async function failedIntegrationJob(
   return job;
 }
 describe("atomic operator commands", () => {
+  it.each(["founder", "operations"] as const)(
+    "lets %s operators pause and resume outbound authoring AI independently",
+    async (role) => {
+      const { context, service, platform } = await fixture(role);
+      const command = {
+        action: "worker.pause",
+        workerId: "authoring-ai",
+        paused: true,
+        reason: "Pause new outbound calls during provider incident",
+        idempotencyKey: randomUUID(),
+      };
+      const paused = await service.command(context, command, "pause-ai");
+      expect(await service.command(context, command, "retry-pause-ai")).toEqual(paused);
+      expect(await service.view(context, "operations")).toMatchObject({
+        workerControls: expect.arrayContaining([
+          { id: "authoring", paused: false },
+          { id: "authoring-ai", paused: true },
+        ]),
+      });
+      await platform.setWorkerControl("authoring", true);
+      const resumed = await service.command(
+        context,
+        {
+          ...command,
+          paused: false,
+          reason: "Resume provider calls after incident recovery",
+          idempotencyKey: randomUUID(),
+        },
+        "resume-ai",
+      );
+      expect(await service.view(context, "operations")).toMatchObject({
+        workerControls: expect.arrayContaining([
+          { id: "authoring", paused: true },
+          { id: "authoring-ai", paused: false },
+        ]),
+      });
+      const audit = await platform.listAuditEvents();
+      expect(audit).toHaveLength(2);
+      expect(audit).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            action: "worker.pause",
+            targetId: "authoring-ai",
+            before: null,
+            after: paused,
+            reason: command.reason,
+          }),
+          expect.objectContaining({
+            action: "worker.pause",
+            targetId: "authoring-ai",
+            before: paused,
+            after: resumed,
+          }),
+        ]),
+      );
+    },
+  );
+
+  it.each(["readonly", "support", "billing"] as const)(
+    "denies authoring AI pause changes to %s operators",
+    async (role) => {
+      const { context, service, platform } = await fixture(role);
+      await expect(
+        service.command(
+          context,
+          {
+            action: "worker.pause",
+            workerId: "authoring-ai",
+            paused: true,
+            reason: "Request to pause outbound provider calls",
+            idempotencyKey: randomUUID(),
+          },
+          "denied-pause-ai",
+        ),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(await platform.getWorkerControl("authoring-ai")).toBeNull();
+      expect(await platform.listAuditEvents()).toHaveLength(0);
+    },
+  );
+
+  it("allows operations readers to see only fixed authoring AI summary fields", async () => {
+    const { context, platform } = await fixture("readonly");
+    const summary = {
+      operation: "presentation_text" as const,
+      queued: 2,
+      oldestQueuedAgeSeconds: 100,
+      active: 1,
+      attempts: 4,
+      uncertain: 1,
+      outcomes: { succeeded: 1, timed_out: 1, providerMessageSentinel: 1 },
+      routes: { primary: 3, providerHostSentinel: 1 },
+      workspaceId: "workspace-sentinel",
+      sourceText: "text-sentinel",
+    };
+    const service = new OperatorService(platform, undefined, undefined, undefined, async () => [
+      summary,
+    ]);
+    expect(await service.view(context, "operations")).toHaveProperty("authoringAiAttempts", [
+      {
+        operation: "presentation_text",
+        queued: 2,
+        oldestQueuedAgeSeconds: 100,
+        active: 1,
+        attempts: 4,
+        uncertain: 1,
+        outcomes: { succeeded: 1, timed_out: 1 },
+        routes: { primary: 3 },
+      },
+    ]);
+    await expect(
+      service.view(
+        { ...context, operator: { ...context.operator, role: "support" } },
+        "operations",
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
   it("returns staff records only to operators with access-management capability", async () => {
     const authorized = await fixture("operations", ["operators.write"]);
     expect(await authorized.service.view(authorized.context, "operations")).toHaveProperty(

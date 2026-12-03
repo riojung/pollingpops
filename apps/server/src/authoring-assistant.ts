@@ -8,7 +8,7 @@ import {
   type QuestionDraft,
 } from "@openround/contracts";
 import type { ExtractedSource } from "./source-extraction.js";
-import { localOllamaRequestOptions } from "./local-ollama.js";
+import { requestAuthoringAiOutput } from "./authoring-ai-transport.js";
 
 const GeneratedChoiceSchema = z.object({
   label: z.string().trim().min(1).max(180),
@@ -66,28 +66,6 @@ export interface AuthoringAssistant {
   generate(source: ExtractedSource): Promise<unknown>;
 }
 
-async function limitedResponseText(response: Response, maximumBytes = 2_000_000) {
-  const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > maximumBytes) {
-    throw new Error("Authoring provider response exceeded the 2 MB limit");
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > maximumBytes) {
-      await reader.cancel();
-      throw new Error("Authoring provider response exceeded the 2 MB limit");
-    }
-    chunks.push(Buffer.from(value));
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 function promptSource(source: ExtractedSource) {
   let remaining = 60_000;
   const chunks: string[] = [];
@@ -111,53 +89,24 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
 
   async generate(source: ExtractedSource) {
     const exampleLocator = JSON.stringify(source.sections[0]?.locator ?? "");
-    const response = await fetch(this.endpoint, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        "content-type": "application/json",
-        ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        ...localOllamaRequestOptions(this.endpoint, this.modelName, this.providerName),
-        model: this.modelName,
-        temperature: 0.2,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              "You create assessment drafts only from supplied source text. Return JSON and nothing else. Create one main checkpoint and one conceptually equivalent but differently worded recheck. Use only single_select, true_false, multi_select, or numeric. Every distractor needs a concise rationale and misconception label. Citations must copy a short exact excerpt and use an exact locator from the source. Never invent facts, citations, or learner data.",
-          },
-          {
-            role: "user",
-            content: `Source: ${source.sourceName}\n\n${promptSource(source)}\n\nReturn this shape: {"title":"...","description":"...","conceptKey":"lowercase-slug","citations":[{"locator":${exampleLocator},"excerpt":"exact source text"}],"main":{"type":"single_select|true_false|multi_select|numeric","prompt":"...","purpose":"diagnostic|practice","confidence":"off|optional|required","explanation":"...","timeLimitSeconds":30,"citationIndexes":[0],"choices":[{"label":"...","isCorrect":true,"rationale":"...","misconceptionLabel":null}]},"recheck":{same checkpoint shape and citationIndexes}}. Use the locator of the section you quote. Numeric checkpoints use correctValue, tolerance, and unit instead of choices.`,
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(60_000),
+    return requestAuthoringAiOutput({
+      operation: "round_source",
+      endpoint: this.endpoint,
+      apiKey: this.apiKey,
+      modelName: this.modelName,
+      providerName: this.providerName,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You create assessment drafts only from supplied source text. Return JSON and nothing else. Create one main checkpoint and one conceptually equivalent but differently worded recheck. Use only single_select, true_false, multi_select, or numeric. Every distractor needs a concise rationale and misconception label. Citations must copy a short exact excerpt and use an exact locator from the source. Never invent facts, citations, or learner data.",
+        },
+        {
+          role: "user",
+          content: `Source: ${source.sourceName}\n\n${promptSource(source)}\n\nReturn this shape: {"title":"...","description":"...","conceptKey":"lowercase-slug","citations":[{"locator":${exampleLocator},"excerpt":"exact source text"}],"main":{"type":"single_select|true_false|multi_select|numeric","prompt":"...","purpose":"diagnostic|practice","confidence":"off|optional|required","explanation":"...","timeLimitSeconds":30,"citationIndexes":[0],"choices":[{"label":"...","isCorrect":true,"rationale":"...","misconceptionLabel":null}]},"recheck":{same checkpoint shape and citationIndexes}}. Use the locator of the section you quote. Numeric checkpoints use correctValue, tolerance, and unit instead of choices.`,
+        },
+      ],
     });
-    if (!response.ok) {
-      throw new Error(`Authoring provider returned ${response.status}`);
-    }
-    let body: {
-      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-    };
-    try {
-      body = JSON.parse(await limitedResponseText(response)) as typeof body;
-    } catch (error) {
-      if (error instanceof SyntaxError)
-        throw new Error("Authoring provider returned invalid JSON", { cause: error });
-      throw error;
-    }
-    const content = body.choices?.[0]?.message?.content;
-    const text = Array.isArray(content) ? content.map((item) => item.text ?? "").join("") : content;
-    if (!text) throw new Error("Authoring provider returned no structured output");
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      throw new Error("Authoring provider output was not valid JSON");
-    }
   }
 }
 

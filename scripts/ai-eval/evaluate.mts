@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { AuthoringAiProviderError } from "../../apps/server/src/authoring-ai-transport.js";
 import {
   OpenAiCompatibleAuthoringAssistant,
   validateAuthoringOutput,
@@ -28,7 +29,6 @@ const finishReasons = ["stop", "length", "content_filter", "tool_calls", "functi
 type Failure = "extraction" | "transport" | "schema" | "unsupported_claims" | "policy_availability";
 type Outcome = "valid" | "expected_rejection" | Failure;
 type Stage = "extraction" | "generation" | "validation";
-type BodyReadFailure = { error: unknown };
 
 interface RequestObservation {
   timeToHeadersMs: number | null;
@@ -53,16 +53,14 @@ function isTokenCount(value: unknown): value is number {
 async function readResponseMetadata(
   response: Response,
   request: RequestObservation,
-): Promise<BodyReadFailure | undefined> {
+): Promise<void> {
   if (!response.body) return;
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
   let bytes = 0;
   try {
     for (;;) {
-      const chunk = await reader.read().catch((error: unknown) => ({ error }));
-      if ("error" in chunk) return chunk;
-      const { value, done } = chunk;
+      const { value, done } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > 2_000_000) return;
@@ -86,15 +84,9 @@ async function readResponseMetadata(
   } finally {
     void reader.cancel().catch(() => {});
   }
-  return undefined;
 }
 
-function failureOutcome(
-  error: unknown,
-  stage: Stage,
-  status: number | null,
-  bodyReadFailure: BodyReadFailure | undefined,
-): Failure {
+function failureOutcome(error: unknown, stage: Stage, status: number | null): Failure {
   if (stage === "extraction") return "extraction";
   if (status === 401 || status === 403 || status === 404 || status === 429) {
     return "policy_availability";
@@ -120,16 +112,17 @@ function failureOutcome(
     }
     return "schema";
   }
-  if (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name))
-    return "transport";
-  // A cloned body shares stream errors with the adapter. Match the error in case the
-  // adapter rejected the response before reading the stream.
-  if (
-    bodyReadFailure &&
-    (Object.is(error, bodyReadFailure.error) ||
-      (error instanceof Error && "cause" in error && Object.is(error.cause, bodyReadFailure.error)))
-  )
-    return "transport";
+  if (error instanceof AuthoringAiProviderError) {
+    switch (error.failure) {
+      case "rate_limited":
+        return "policy_availability";
+      case "invalid_response":
+        return "schema";
+      case "timed_out":
+      case "provider_unavailable":
+        return "transport";
+    }
+  }
   if (status !== null && status >= 200 && status < 300) return "schema";
   return "transport";
 }
@@ -145,7 +138,7 @@ export async function evaluateFixture(
   const identity = { model, provider, generatedAt: new Date() };
   const savedFetch = globalThis.fetch;
   const requests: RequestObservation[] = [];
-  let metadataRead: Promise<BodyReadFailure | undefined> | undefined;
+  let metadataRead: Promise<void> | undefined;
   let stage: Stage = "generation";
   let raw: unknown;
   let artifact: unknown;
@@ -264,7 +257,7 @@ export async function evaluateFixture(
     globalThis.fetch = savedFetch;
   }
 
-  const bodyReadFailure = await metadataRead;
+  await metadataRead;
   let outcome: Outcome = "valid";
   let errorDetail: { name: string; message: string } | undefined;
   if (failure) {
@@ -280,7 +273,7 @@ export async function evaluateFixture(
       requests.length === 0 &&
       errorDetail.message === "No readable source text was found"
         ? "expected_rejection"
-        : failureOutcome(error, stage, requests.at(-1)?.status ?? null, bodyReadFailure);
+        : failureOutcome(error, stage, requests.at(-1)?.status ?? null);
   }
   return {
     summary: {

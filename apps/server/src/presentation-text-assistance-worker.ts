@@ -1,3 +1,8 @@
+import {
+  executeAuthoringAiAttempt,
+  type AuthoringAiExecutionBudget,
+} from "./authoring-ai-execution.js";
+import { AuthoringAiProviderError } from "./authoring-ai-transport.js";
 import { createPresentationTextAssistanceRepository, type Repository } from "@openround/db";
 import { PRESENTATION_TEXT_ASSISTANCE_MAX_ATTEMPTS } from "@openround/contracts";
 import {
@@ -23,6 +28,7 @@ export class PresentationTextAssistanceWorker {
     private readonly canGenerate?: (
       workspaceId: string,
     ) => Promise<AuthoringAiWorkerDecision<PresentationTextAssistanceProvider>>,
+    private readonly executionBudget?: AuthoringAiExecutionBudget,
   ) {
     this.jobs = createPresentationTextAssistanceRepository(repository);
   }
@@ -31,10 +37,14 @@ export class PresentationTextAssistanceWorker {
     const started = performance.now();
     const currentTime = () => new Date(now.getTime() + Math.max(0, performance.now() - started));
     await this.jobs.purgeExpired(now);
-    let provider = this.provider;
-    if (!provider) return "idle";
-    const job = await this.jobs.claim(now, new Date(now.getTime() + this.leaseMs));
+    const primary = this.provider;
+    if (!primary) return "idle";
+    let provider = primary;
+    const expiresAt = new Date(now.getTime() + this.leaseMs);
+    const job = await this.jobs.claim(now, expiresAt);
     if (!job) return "idle";
+    const primaryRoute = this.executionBudget?.primaryRoute ?? "legacy";
+    let standby = false;
     const fence = { jobId: job.id, attempt: job.attempt, leaseToken: job.leaseToken };
     const failProvider = async (
       terminal = job.attempt >= PRESENTATION_TEXT_ASSISTANCE_MAX_ATTEMPTS,
@@ -51,6 +61,15 @@ export class PresentationTextAssistanceWorker {
       });
       return !updated ? "superseded" : terminal ? "failed" : "retry_scheduled";
     };
+    const defer = async (availableAt: Date): Promise<PresentationTextAssistanceWorkerResult> => {
+      const updated = await this.jobs.defer({
+        ...fence,
+        now: currentTime(),
+        availableAt,
+        previousErrorCode: job.previousErrorCode,
+      });
+      return updated ? "retry_scheduled" : "superseded";
+    };
     const checkPolicy = async (): Promise<PresentationTextAssistanceWorkerResult | null> => {
       let decision: AuthoringAiWorkerDecision<PresentationTextAssistanceProvider> | undefined;
       try {
@@ -60,20 +79,14 @@ export class PresentationTextAssistanceWorker {
       }
       if (typeof decision === "object") {
         provider = decision.provider;
+        standby = true;
         return null;
       }
-      provider = this.provider;
+      provider = primary;
+      standby = false;
       if (decision === "denied") return failProvider(true);
-      if (decision === "paused") {
-        const deferredAt = currentTime();
-        const updated = await this.jobs.defer({
-          ...fence,
-          now: deferredAt,
-          availableAt: new Date(deferredAt.getTime() + AUTHORING_AI_PAUSE_RETRY_MS),
-          previousErrorCode: job.previousErrorCode,
-        });
-        return updated ? "retry_scheduled" : "superseded";
-      }
+      if (decision === "paused")
+        return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
       return null;
     };
     const claimDecision = await checkPolicy();
@@ -87,53 +100,69 @@ export class PresentationTextAssistanceWorker {
       }))
         ? ("failed" as const)
         : ("superseded" as const);
-    try {
-      await this.service.authorize(
-        { userId: job.createdBy, workspaceId: job.workspaceId },
-        job.presentationId,
-      );
-    } catch {
-      return unavailable();
-    }
-    const generationDecision = await checkPolicy();
-    if (generationDecision) return generationDecision;
-    let raw: unknown;
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    try {
-      raw = await Promise.race([
-        provider.generate({
-          text: job.originalText,
+    const execution = await executeAuthoringAiAttempt({
+      budget: this.executionBudget,
+      claim: {
+        workspaceId: job.workspaceId,
+        jobId: job.id,
+        operation: "presentation_text",
+        expiresAt,
+      },
+      currentTime,
+      beforeSend: async () => {
+        try {
+          await this.service.authorize(
+            { userId: job.createdBy, workspaceId: job.workspaceId },
+            job.presentationId,
+          );
+        } catch {
+          return unavailable();
+        }
+        return checkPolicy();
+      },
+      defer,
+      route: () => (standby ? "fallback" : primaryRoute),
+      send: async () => {
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            provider.generate({
+              text: job.originalText,
+              role: job.role,
+              ...(job.operation === "translate"
+                ? { operation: "translate" as const, targetLanguage: job.targetLanguage! }
+                : { operation: job.operation }),
+            }),
+            new Promise<never>((_, reject) => {
+              deadline = setTimeout(
+                () => reject(new AuthoringAiProviderError("timed_out")),
+                45_000,
+              );
+            }),
+          ]);
+        } finally {
+          if (deadline) clearTimeout(deadline);
+        }
+      },
+      validate: (raw) =>
+        validatePresentationTextAssistanceOutput({
+          raw,
+          originalText: job.originalText,
+          blockId: job.blockId,
+          nodeId: job.nodeId,
           role: job.role,
+          operation: job.operation,
+          provider: provider.providerName,
+          model: provider.modelName,
+          generatedAt: currentTime(),
           ...(job.operation === "translate"
-            ? { operation: "translate" as const, targetLanguage: job.targetLanguage! }
-            : { operation: job.operation }),
+            ? { targetLanguage: job.targetLanguage, sourceLanguage: job.sourceLanguage }
+            : {}),
         }),
-        new Promise<never>((_, reject) => {
-          deadline = setTimeout(() => reject(new Error("Provider deadline exceeded")), 45_000);
-        }),
-      ]);
-    } catch {
-      return failProvider();
-    } finally {
-      if (deadline) clearTimeout(deadline);
-    }
-    let proposal;
-    try {
-      proposal = validatePresentationTextAssistanceOutput({
-        raw,
-        originalText: job.originalText,
-        blockId: job.blockId,
-        nodeId: job.nodeId,
-        role: job.role,
-        operation: job.operation,
-        provider: provider.providerName,
-        model: provider.modelName,
-        generatedAt: currentTime(),
-        ...(job.operation === "translate"
-          ? { targetLanguage: job.targetLanguage, sourceLanguage: job.sourceLanguage }
-          : {}),
-      });
-    } catch {
+    });
+    if (execution.kind === "blocked") return execution.result;
+    if (execution.kind === "provider_error") return failProvider();
+    if (execution.kind === "invalid_response") {
       return (await this.jobs.fail({
         ...fence,
         now: currentTime(),
@@ -151,7 +180,11 @@ export class PresentationTextAssistanceWorker {
     } catch {
       return unavailable();
     }
-    return (await this.jobs.complete({ ...fence, now: currentTime(), proposal }))
+    return (await this.jobs.complete({
+      ...fence,
+      now: currentTime(),
+      proposal: execution.proposal,
+    }))
       ? "completed"
       : "superseded";
   }

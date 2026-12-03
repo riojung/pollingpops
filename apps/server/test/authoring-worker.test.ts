@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   createAuthoringAiRegistryRepository,
+  createPlatformRepository,
   MemoryRepository,
   type CreatorContext,
 } from "@openround/db";
@@ -12,7 +13,12 @@ import {
 import type { AuthoringAssistant } from "../src/authoring-assistant.js";
 import { AuthoringService, type AuthoringError } from "../src/authoring-service.js";
 import { AuthoringWorker } from "../src/authoring-worker.js";
-import type { AuthoringAiGenerationDecision } from "../src/authoring-ai-policy.js";
+import { createAuthoringAiExecutionBudget } from "../src/authoring-ai-execution.js";
+import {
+  createAuthoringAiPolicy,
+  type AuthoringAiGenerationDecision,
+} from "../src/authoring-ai-policy.js";
+import { AuthoringAiProviderError } from "../src/authoring-ai-transport.js";
 import { configureAuthoringAiProviders } from "../src/authoring-ai-providers.js";
 import { ConfigSchema } from "../src/config.js";
 import { extractSource } from "../src/source-extraction.js";
@@ -165,7 +171,194 @@ async function createConfiguredAuthoringFixture({ withPrimaryCredential = true }
   return { repository, registry, reviewer, primary, standby, config };
 }
 
+async function budgetFixture() {
+  const repository = new MemoryRepository();
+  const now = new Date("2026-12-03T12:00:00.000Z");
+  const tokenHash = randomUUID();
+  await repository.createMagicToken({
+    id: randomUUID(),
+    email: "budget-fixture@example.test",
+    segment: "workplace",
+    tokenHash,
+    policyVersion: "test",
+    expiresAt: new Date(now.getTime() + 60_000),
+    consumedAt: null,
+  });
+  const creator = (await repository.consumeMagicToken(tokenHash, now))!;
+  const config = ConfigSchema.parse({
+    NODE_ENV: "test",
+    AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: "1",
+  });
+  return {
+    repository,
+    creator,
+    config,
+    now,
+    budget: createAuthoringAiExecutionBudget(repository, config),
+  };
+}
+
 describe("authoring jobs", () => {
+  it("refunds an unsent reservation when the AI-only pause changes during reservation", async () => {
+    const { repository, creator, config, now, budget } = await budgetFixture();
+    const policy = createAuthoringAiPolicy(repository, config, {
+      round_source: true,
+      presentation_outline: false,
+      presentation_text: false,
+      presentation_questions: false,
+    });
+    const service = new AuthoringService(
+      repository,
+      true,
+      null,
+      policy.canGenerate("round_source"),
+    );
+    const platform = createPlatformRepository(repository);
+    const created = await service.create(
+      creator,
+      { sourceType: "pasted_text", sourceName: "Fixture", text: sourceText },
+      null,
+      30,
+      now,
+    );
+    const reserve = budget.attempts.reserve.bind(budget.attempts);
+    vi.spyOn(budget.attempts, "reserve").mockImplementationOnce(async (input) => {
+      const result = await reserve(input);
+      expect(result).toBe("reserved");
+      await platform.setWorkerControl("authoring-ai", true);
+      return result;
+    });
+    const generate = vi.fn().mockResolvedValue(rawOutput);
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      120_000,
+      20_000,
+      undefined,
+      (input) => extractSource(input),
+      policy.generationDecision("round_source"),
+      budget,
+    );
+
+    await expect(worker.runOnce(now)).resolves.toBe("retry_scheduled");
+    expect(generate).not.toHaveBeenCalled();
+    expect(await policy.canGenerate("round_source")(creator.workspaceId)).toBe(false);
+    const held = await repository.getAuthoringJob(creator.workspaceId, created.id);
+    expect(held).toMatchObject({ status: "pending", attempts: 0, sourceText });
+    const summary = (at: Date) =>
+      budget.attempts
+        .summary(at)
+        .then((rows) => rows.find((row) => row.operation === "round_source"));
+    expect(await summary(held!.availableAt)).toMatchObject({
+      attempts: 0,
+      active: 0,
+      outcomes: { canceled: 1 },
+    });
+
+    await platform.setWorkerControl("authoring-ai", false);
+    await expect(worker.runOnce(held!.availableAt)).resolves.toBe("completed");
+    expect(generate).toHaveBeenCalledOnce();
+    expect(await summary(new Date(held!.availableAt.getTime() + 1000))).toMatchObject({
+      attempts: 1,
+      active: 0,
+      outcomes: { canceled: 1, succeeded: 1 },
+      routes: { legacy: 1 },
+    });
+  });
+
+  it("holds a retry at the attempt budget ceiling without extracting the source again", async () => {
+    const { repository, creator, now, budget } = await budgetFixture();
+    const service = new AuthoringService(repository, true);
+    const created = await service.create(
+      creator,
+      { sourceType: "pasted_text", sourceName: "Fixture", text: sourceText },
+      null,
+      30,
+      now,
+    );
+    const generate = vi.fn().mockRejectedValue(new AuthoringAiProviderError("rate_limited"));
+    const extractor = vi.fn(extractSource);
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      120_000,
+      20_000,
+      undefined,
+      extractor,
+      undefined,
+      budget,
+    );
+
+    await expect(worker.runOnce(now)).resolves.toBe("retry_scheduled");
+    const retryAt = new Date(now.getTime() + 3_000);
+    await expect(worker.runOnce(retryAt)).resolves.toBe("retry_scheduled");
+    expect(generate).toHaveBeenCalledOnce();
+    expect(extractor).toHaveBeenCalledOnce();
+    await expect(
+      repository.getAuthoringJob(creator.workspaceId, created.id),
+    ).resolves.toMatchObject({
+      status: "pending",
+      attempts: 1,
+      sourceText,
+    });
+    expect(
+      (await budget.attempts.summary(new Date(retryAt.getTime() + 1000))).find(
+        (row) => row.operation === "round_source",
+      ),
+    ).toMatchObject({
+      active: 0,
+      attempts: 1,
+      outcomes: { rate_limited: 1 },
+      routes: { legacy: 1 },
+    });
+  });
+
+  it("still checks capacity at dispatch when the budget fills during extraction", async () => {
+    const { repository, creator, now, budget } = await budgetFixture();
+    const created = await new AuthoringService(repository, true).create(
+      creator,
+      { sourceType: "pasted_text", sourceName: "Fixture", text: sourceText },
+      null,
+      30,
+      now,
+    );
+    const generate = vi.fn().mockResolvedValue(rawOutput);
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      120_000,
+      20_000,
+      undefined,
+      async (input) => {
+        const attempt = { attemptId: randomUUID(), workspaceId: creator.workspaceId, now };
+        expect(
+          await budget.attempts.reserve({
+            ...attempt,
+            jobId: created.id,
+            operation: "round_source",
+            expiresAt: new Date(now.getTime() + 60_000),
+            monthlyLimit: budget.monthlyLimit,
+            concurrentLimit: budget.concurrentLimit,
+          }),
+        ).toBe("reserved");
+        await budget.attempts.finish({ ...attempt, outcome: "succeeded", route: "legacy" });
+        return extractSource(input);
+      },
+      undefined,
+      budget,
+    );
+
+    await expect(worker.runOnce(now)).resolves.toBe("retry_scheduled");
+    expect(generate).not.toHaveBeenCalled();
+    await expect(
+      repository.getAuthoringJob(creator.workspaceId, created.id),
+    ).resolves.toMatchObject({
+      status: "pending",
+      attempts: 0,
+      sourceText,
+    });
+  });
+
   it.each(["primary authorization revoked", "primary HTTP failure"] as const)(
     "routes one provider request per attempt after %s",
     async (scenario) => {

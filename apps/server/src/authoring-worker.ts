@@ -1,4 +1,9 @@
 import type { Repository } from "@openround/db";
+import {
+  AUTHORING_AI_BUDGET_RETRY_MS,
+  executeAuthoringAiAttempt,
+  type AuthoringAiExecutionBudget,
+} from "./authoring-ai-execution.js";
 import { validateAuthoringOutput, type AuthoringAssistant } from "./authoring-assistant.js";
 import {
   extractSourceIsolated,
@@ -28,17 +33,20 @@ export class AuthoringWorker {
     private readonly generationDecision?: (
       workspaceId: string,
     ) => Promise<AuthoringAiWorkerDecision<AuthoringAssistant>>,
+    private readonly executionBudget?: AuthoringAiExecutionBudget,
   ) {}
 
   async runOnce(now = new Date()): Promise<AuthoringWorkerResult> {
-    let assistant = this.assistant;
-    if (!assistant) return "idle";
-    const job = await this.repository.claimAuthoringJob(
-      now,
-      new Date(now.getTime() + this.leaseMs),
-    );
-    if (!job) return "idle";
+    const primary = this.assistant;
+    if (!primary) return "idle";
+    let assistant = primary;
     const startedAt = performance.now();
+    const currentTime = () => new Date(now.getTime() + (performance.now() - startedAt));
+    const expiresAt = new Date(now.getTime() + this.leaseMs);
+    const job = await this.repository.claimAuthoringJob(now, expiresAt);
+    if (!job) return "idle";
+    const primaryRoute = this.executionBudget?.primaryRoute ?? "legacy";
+    let standby = false;
     const claim = { jobId: job.id, attempts: job.attempts, claimedAt: job.updatedAt };
     const failGeneration = async (
       message: string,
@@ -59,6 +67,10 @@ export class AuthoringWorker {
       );
       return failed ? "failed" : "retry_scheduled";
     };
+    const defer = async (availableAt: Date): Promise<AuthoringWorkerResult> =>
+      (await this.repository.deferAuthoringJob(claim, availableAt))
+        ? "retry_scheduled"
+        : "superseded";
     const checkGenerationPolicy = async () => {
       let decision: AuthoringAiWorkerDecision<AuthoringAssistant> | undefined;
       try {
@@ -68,17 +80,13 @@ export class AuthoringWorker {
       }
       if (typeof decision === "object") {
         assistant = decision.provider;
+        standby = true;
         return;
       }
-      assistant = this.assistant;
-      if (decision === "paused") {
-        const availableAt = new Date(
-          now.getTime() + performance.now() - startedAt + AUTHORING_AI_PAUSE_RETRY_MS,
-        );
-        return (await this.repository.deferAuthoringJob(claim, availableAt))
-          ? ("retry_scheduled" as const)
-          : ("superseded" as const);
-      }
+      assistant = primary;
+      standby = false;
+      if (decision === "paused")
+        return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
       if (decision !== "allowed")
         return failGeneration("AI generation is unavailable for this workspace", true);
     };
@@ -86,6 +94,19 @@ export class AuthoringWorker {
     if (this.generationDecision) {
       const blocked = await checkGenerationPolicy();
       if (blocked) return blocked;
+    }
+
+    if (this.executionBudget) {
+      const { attempts, monthlyLimit } = this.executionBudget;
+      const usage = await attempts
+        .getMonthlyAttemptUsage(job.workspaceId, currentTime())
+        .catch(() => null);
+      if (usage === null)
+        return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
+      // Avoid repeated extraction while the workspace is at its budget ceiling.
+      // The atomic reservation still checks capacity at dispatch.
+      if (usage >= monthlyLimit)
+        return defer(new Date(currentTime().getTime() + AUTHORING_AI_BUDGET_RETRY_MS));
     }
 
     let source: ExtractedSource;
@@ -115,32 +136,44 @@ export class AuthoringWorker {
       return "failed";
     }
 
-    if (this.generationDecision) {
-      let creator;
-      try {
-        creator = job.createdBy
-          ? await this.repository.getCreatorByUserId(job.createdBy, job.workspaceId)
-          : null;
-      } catch {
-        return failGeneration("AI generation is temporarily unavailable");
-      }
-      if (creator?.role !== "owner" && creator?.role !== "editor") {
-        return failGeneration("The source author is no longer available", true);
-      }
-      const blocked = await checkGenerationPolicy();
-      if (blocked) return blocked;
-    }
+    const execution = await executeAuthoringAiAttempt({
+      budget: this.executionBudget,
+      claim: { workspaceId: job.workspaceId, jobId: job.id, operation: "round_source", expiresAt },
+      currentTime,
+      beforeSend: async () => {
+        if (!this.generationDecision) return;
+        let creator;
+        try {
+          creator = job.createdBy
+            ? await this.repository.getCreatorByUserId(job.createdBy, job.workspaceId)
+            : null;
+        } catch {
+          return failGeneration("AI generation is temporarily unavailable");
+        }
+        if (creator?.role !== "owner" && creator?.role !== "editor")
+          return failGeneration("The source author is no longer available", true);
+        return checkGenerationPolicy();
+      },
+      defer,
+      route: () => (standby ? "fallback" : primaryRoute),
+      send: () => assistant.generate(source),
+      validate: (raw) =>
+        validateAuthoringOutput({
+          raw,
+          source,
+          sourceDigest: job.sourceDigest,
+          provider: assistant.providerName,
+          model: assistant.modelName,
+          generatedAt: now,
+        }),
+    });
+    if (execution.kind === "blocked") return execution.result;
+    if (execution.kind !== "proposal")
+      return failGeneration(
+        execution.error instanceof Error ? execution.error.message : "Authoring generation failed",
+      );
     try {
-      const raw = await assistant.generate(source);
-      const output = validateAuthoringOutput({
-        raw,
-        source,
-        sourceDigest: job.sourceDigest,
-        provider: assistant.providerName,
-        model: assistant.modelName,
-        generatedAt: now,
-      });
-      const completed = await this.repository.completeAuthoringJob(claim, output, now);
+      const completed = await this.repository.completeAuthoringJob(claim, execution.proposal, now);
       if (!completed) return "superseded";
       this.metrics?.recordAuthoringJob(
         job.sourceType,

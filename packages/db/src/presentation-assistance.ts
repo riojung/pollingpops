@@ -20,6 +20,7 @@ import {
   type MemoryRepositoryLifecycleExtension,
 } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
+import { summarizeAuthoringAiQueue } from "./authoring-ai-queue.js";
 import { lockPresentationAssistanceActors } from "./presentation-assistance-identity.js";
 import {
   createPresentationRepository,
@@ -314,6 +315,14 @@ export class MemoryPresentationAssistanceRepository
         actorId: row.createdBy,
       })
     );
+  }
+  readonly authoringAiOperation = "presentation_outline" as const;
+  hasAuthoringAiExecutionJob(workspaceId: string, jobId: string, now: Date) {
+    const row = this.rows.get(jobId);
+    return !!row && row.workspaceId === workspaceId && active(row, now);
+  }
+  authoringAiQueueSummary(now: Date) {
+    return summarizeAuthoringAiQueue(this.rows.values(), now, (row) => row.job);
   }
   activePresentationAssistanceJobs(workspaceId: string, now: Date): number {
     return [...this.rows.values()].filter(

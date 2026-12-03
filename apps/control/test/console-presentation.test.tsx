@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { productFeatureCatalog } from "@openround/contracts";
 import { allowedViews, apiView, initialView } from "../app/console-views";
+import AuthoringAiAttempts from "../app/authoring-ai-attempts";
 import FeaturesPanel from "../app/features-panel";
-import OverviewPanel from "../app/overview-panel";
+import OverviewPanel, { ServiceControls } from "../app/overview-panel";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -168,5 +169,47 @@ describe("operational overview", () => {
     expect(markup).toContain("1 paused");
     expect(markup).not.toContain('aria-label="Resume Reports"');
     expect(markup).toContain("Operational guidance");
+  });
+
+  it("renders separate authoring controls and restricts the outbound AI toggle to writers", () => {
+    const controls = [
+      { id: "authoring", paused: false },
+      { id: "authoring-ai", paused: true },
+    ];
+    const writable = renderToStaticMarkup(
+      <ServiceControls controls={controls} writable onReview={vi.fn()} />,
+    );
+    expect(writable).toContain('aria-label="Pause Authoring"');
+    expect(writable).toContain('aria-label="Resume Authoring AI provider calls"');
+    const readonly = renderToStaticMarkup(
+      <ServiceControls controls={controls} writable={false} onReview={vi.fn()} />,
+    );
+    expect(readonly).toContain("Authoring AI provider calls");
+    expect(readonly).not.toContain("<button");
+  });
+
+  it("renders queue age and aggregate route and outcome counts by authoring operation", () => {
+    const markup = renderToStaticMarkup(
+      <AuthoringAiAttempts
+        attempts={[
+          {
+            operation: "round_source",
+            queued: 2,
+            oldestQueuedAgeSeconds: 35,
+            active: 1,
+            attempts: 4,
+            uncertain: 1,
+            routes: { primary: 2, fallback: 1 },
+            outcomes: { rate_limited: 1, succeeded: 1 },
+          },
+        ]}
+      />,
+    );
+    expect(markup).toContain("Round source drafting");
+    expect(markup).toContain("current UTC month");
+    expect(markup).toContain("Expired with unknown outcome");
+    expect(markup).toContain("<td>35</td>");
+    expect(markup).toContain("Primary 2 · Fallback 1");
+    expect(markup).toContain("Succeeded 1 · Rate limited 1");
   });
 });

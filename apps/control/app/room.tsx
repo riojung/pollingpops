@@ -1,5 +1,5 @@
 "use client";
-import type { AuthoringAiRegistryView } from "@openround/control-plane";
+import type { AuthoringAiAttemptSummary, AuthoringAiRegistryView } from "@openround/control-plane";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   allowedViews,
@@ -10,6 +10,7 @@ import {
   type ConsoleView,
 } from "./console-views";
 import AiProvidersPanel from "./ai-providers-panel";
+import AuthoringAiAttempts from "./authoring-ai-attempts";
 import FeaturesPanel, { type FeaturePolicyData } from "./features-panel";
 import OverviewPanel, { ServiceControls } from "./overview-panel";
 import PasswordSignInForm from "./password-sign-in-form";
@@ -558,6 +559,10 @@ export default function ControlRoom({
     void refresh(selected);
   }
   const pendingAiProviderReview = pending && aiProviderReviews.get(text(pending.action));
+  const pendingAuthoringAiReview =
+    pending?.action === "worker.pause" && pending.workerId === "authoring-ai"
+      ? `${pending.paused ? "Pause" : "Resume"} authoring AI provider calls`
+      : null;
   if (!identity)
     return (
       <main className="signin">
@@ -1086,6 +1091,9 @@ export default function ControlRoom({
                     </div>
                   ))}
                 </section>
+                <AuthoringAiAttempts
+                  attempts={data.authoringAiAttempts as AuthoringAiAttemptSummary[] | undefined}
+                />
                 <section>
                   <h2>Worker heartbeats</h2>
                   <Table
@@ -1580,7 +1588,9 @@ export default function ControlRoom({
             }}
           >
             <h2 id="command-title">
-              {pendingAiProviderReview ?? `Review ${text(pending.action)}`}
+              {pendingAiProviderReview ??
+                pendingAuthoringAiReview ??
+                `Review ${text(pending.action)}`}
             </h2>
             <p>This operational change will be recorded with your operator identity.</p>
             {pendingAiProviderReview && message && (

@@ -5,6 +5,7 @@ import { questionSuggestionsFixture } from "../../../packages/db/test/support/pr
 import {
   AUTHORING_AI_PAUSE_RETRY_MS,
   type AuthoringAiGenerationDecision,
+  type AuthoringAiWorkerDecision,
 } from "../src/authoring-ai-policy.js";
 import { PresentationAssistanceService } from "../src/presentation-assistance-service.js";
 import { PresentationAssistanceWorker } from "../src/presentation-assistance-worker.js";
@@ -15,10 +16,11 @@ import { PresentationTextAssistanceService } from "../src/presentation-text-assi
 import { PresentationTextAssistanceWorker } from "../src/presentation-text-assistance-worker.js";
 
 const operations = ["outline", "rewrite", "translate", "question suggestions"] as const;
+type WorkerProvider = { providerName: string; modelName: string; generate: () => Promise<unknown> };
 
 async function queuedWorker(
   operation: (typeof operations)[number],
-  canGenerate: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>,
+  canGenerate: (workspaceId: string) => Promise<AuthoringAiWorkerDecision<WorkerProvider>>,
   generate: () => Promise<unknown>,
 ) {
   const repository = new MemoryRepository();
@@ -140,6 +142,27 @@ async function queuedWorker(
 }
 
 describe.each(operations)("Presentation %s worker policy", (operation) => {
+  it("uses and records the provider selected immediately before sending", async () => {
+    const generate = vi.fn<WorkerProvider["generate"]>();
+    const standby = { providerName: "standby-provider", modelName: "standby-model", generate };
+    const canGenerate = vi
+      .fn<() => Promise<AuthoringAiWorkerDecision<WorkerProvider>>>()
+      .mockResolvedValueOnce("allowed")
+      .mockResolvedValue({ provider: standby });
+    const primary = vi.fn<WorkerProvider["generate"]>();
+    const f = await queuedWorker(operation, canGenerate, primary);
+    generate.mockResolvedValue(f.validOutput);
+
+    await expect(f.worker.runOnce(f.now)).resolves.toBe("completed");
+    expect(canGenerate).toHaveBeenCalledTimes(2);
+    expect(primary).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledOnce();
+    await expect(f.getJob()).resolves.toMatchObject({
+      status: "ready",
+      proposal: { provider: standby.providerName, model: standby.modelName },
+    });
+  });
+
   it.each(["claim denial", "revocation after source access", "policy read failure"] as const)(
     "blocks model invocation on %s",
     async (scenario) => {

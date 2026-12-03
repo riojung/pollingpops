@@ -2,6 +2,7 @@ import type { AuthoringAiRegistryView } from "@openround/control-plane";
 import type { AuthoringAiProbeResult, AuthoringAiRegistryProfile } from "@openround/db";
 
 type RegisteredProfile = AuthoringAiRegistryView["profiles"][number];
+type ConfiguredProfile = NonNullable<AuthoringAiRegistryView["current"]>;
 type ProfileReference = Pick<AuthoringAiRegistryProfile, "id" | "revision">;
 type AiProviderCommand = ProfileReference &
   (
@@ -39,6 +40,10 @@ function ProfileDetails({ profile }: { profile: AuthoringAiRegistryProfile }) {
     ["Structured output", profile.structuredOutput ? "Enabled" : "Disabled"],
     ["Operations", profile.operations.join(", ")],
   ];
+  if (profile.credentialRef && profile.credentialVersion) {
+    fields.push(["Credential reference", profile.credentialRef]);
+    fields.push(["Credential version", profile.credentialVersion]);
+  }
   return (
     <dl className="ai-profile-details">
       {fields.map(([label, value]) => (
@@ -51,6 +56,70 @@ function ProfileDetails({ profile }: { profile: AuthoringAiRegistryProfile }) {
   );
 }
 
+function ConfiguredProfilePanel({
+  role,
+  configured,
+  hasApproval,
+  requireApproval,
+  canTest,
+  busy,
+  onReview,
+}: {
+  role: "Primary" | "Fallback";
+  configured: ConfiguredProfile;
+  hasApproval: boolean;
+  requireApproval: boolean;
+  canTest: boolean;
+  busy: boolean;
+  onReview: (command: AiProviderCommand) => void;
+}) {
+  const { profile, state, registration, probeAvailable } = configured;
+  const { id, revision } = profile;
+  const revisionLabel = `${id}, revision ${revision}`;
+  return (
+    <article className="ai-provider-revision">
+      <div className="ai-provider-revision-heading">
+        <h3>{role} profile</h3>
+        <span className={`status-pill ${state === "paused" ? "warning" : "positive"}`}>
+          {state === "paused" ? "Deployment paused" : "Deployment active"}
+        </span>
+      </div>
+      {state === "paused" && (
+        <p className="notice">This profile is paused for creator-source requests.</p>
+      )}
+      {requireApproval && !hasApproval && (
+        <p className="notice">
+          This exact profile revision needs approval before it can handle creator-source requests.
+        </p>
+      )}
+      {registration === "conflict" && (
+        <p className="notice">
+          This ID and revision are already registered with different settings. Configure a new
+          revision to register this profile.
+        </p>
+      )}
+      <ProfileDetails profile={profile} />
+      {registration === "unregistered" && (
+        <div className="ai-provider-actions">
+          <span className="status-pill warning">Unregistered</span>
+          {canTest && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onReview({ action: "ai-providers.register", id, revision })}
+            >
+              Register configured revision<span className="sr-only"> for {revisionLabel}</span>
+            </button>
+          )}
+        </div>
+      )}
+      {registration !== "conflict" && !probeAvailable && (
+        <p className="note">A synthetic probe is unavailable for the configured profile.</p>
+      )}
+    </article>
+  );
+}
+
 function ActorDetails({ record }: { record: NonNullable<RegisteredProfile["approved"]> }) {
   return (
     <>
@@ -60,7 +129,7 @@ function ActorDetails({ record }: { record: NonNullable<RegisteredProfile["appro
 }
 
 export default function AiProvidersPanel({
-  data: { current, profiles, requireApproval },
+  data: { current, fallback, profiles, requireApproval },
   operatorId,
   canTest,
   canApprove,
@@ -74,29 +143,27 @@ export default function AiProvidersPanel({
   busy: boolean;
   onReview: (command: AiProviderCommand) => void;
 }) {
-  const configured = current?.registration === "registered" ? current.profile : null;
-  const matchesConfigured = ({ id, revision }: ProfileReference) =>
-    id === configured?.id && revision === configured.revision;
-  const hasApproval = profiles.some(
-    ({ profile, status }) => status === "approved" && matchesConfigured(profile),
-  );
+  const configuredProfiles = [
+    { role: "Primary", configured: current },
+    { role: "Fallback", configured: fallback },
+  ] as const;
+  const matchesConfigured = (
+    configured: ConfiguredProfile | null,
+    { id, revision }: ProfileReference,
+  ) =>
+    configured?.registration === "registered" &&
+    configured.profile.id === id &&
+    configured.profile.revision === revision;
 
   return (
     <>
       <section aria-labelledby="ai-provider-configured">
         <div className="section-heading">
-          <h2 id="ai-provider-configured">Configured profile</h2>
+          <h2 id="ai-provider-configured">Configured profiles</h2>
           <div className="ai-provider-badges">
             <span className={`status-pill${requireApproval ? " warning" : ""}`}>
               {requireApproval ? "Approval required" : "Approval optional"}
             </span>
-            {current && (
-              <span
-                className={`status-pill ${current.state === "paused" ? "warning" : "positive"}`}
-              >
-                {current.state === "paused" ? "Deployment paused" : "Deployment active"}
-              </span>
-            )}
           </div>
         </div>
         {requireApproval && (
@@ -105,51 +172,33 @@ export default function AiProvidersPanel({
             approval requirement enabled.
           </p>
         )}
-        {current ? (
-          <>
-            {current.state === "paused" && (
-              <p className="notice">The deployment is paused for creator-source requests.</p>
-            )}
-            {requireApproval && !hasApproval && (
-              <p className="notice">
-                This exact profile revision needs approval before it can handle creator-source
-                requests.
-              </p>
-            )}
-            {current.registration === "conflict" && (
-              <p className="notice">
-                This ID and revision are already registered with different settings. Configure a new
-                revision to register this profile.
-              </p>
-            )}
-            <ProfileDetails profile={current.profile} />
-            {current.registration === "unregistered" && (
-              <div className="ai-provider-actions">
-                <span className="status-pill warning">Unregistered</span>
-                {canTest && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      onReview({
-                        action: "ai-providers.register",
-                        id: current.profile.id,
-                        revision: current.profile.revision,
-                      })
-                    }
-                  >
-                    Register configured revision
-                  </button>
-                )}
-              </div>
-            )}
-            {current.registration !== "conflict" && !current.probeAvailable && (
-              <p className="note">A synthetic probe is unavailable for the configured profile.</p>
-            )}
-          </>
-        ) : (
+        {fallback && (
+          <p className="note">
+            The product can select the fallback only while the primary is active and before sending
+            creator-source data.
+          </p>
+        )}
+        {configuredProfiles.map(({ role, configured }) =>
+          configured ? (
+            <ConfiguredProfilePanel
+              key={role}
+              role={role}
+              configured={configured}
+              hasApproval={profiles.some(
+                ({ profile, status }) =>
+                  status === "approved" && matchesConfigured(configured, profile),
+              )}
+              requireApproval={requireApproval}
+              canTest={canTest}
+              busy={busy}
+              onReview={onReview}
+            />
+          ) : null,
+        )}
+        {!current && !fallback && (
           <p className="empty">No AI provider profile is configured in this deployment.</p>
         )}
+        {current && !fallback && <p className="note">No fallback profile is configured.</p>}
       </section>
       <section aria-labelledby="ai-provider-revisions">
         <div className="section-heading">
@@ -162,8 +211,10 @@ export default function AiProvidersPanel({
         {profiles.map(({ profile, version, status, test, approved }) => {
           const { id, revision } = profile;
           const revisionLabel = `${id}, revision ${revision}`;
-          const isConfigured = matchesConfigured(profile);
-          const canProbeRevision = isConfigured && current?.probeAvailable === true;
+          const selected = configuredProfiles.find(({ configured }) =>
+            matchesConfigured(configured, profile),
+          );
+          const canProbeRevision = selected?.configured?.probeAvailable === true;
           const readyForApproval =
             canApprove && canProbeRevision && status === "tested" && test?.result === "passed";
           const testedByOperator = test?.actorId === operatorId;
@@ -174,7 +225,7 @@ export default function AiProvidersPanel({
                   {id} <span>Revision {revision}</span>
                 </h3>
                 <div className="ai-provider-badges">
-                  {isConfigured && <span className="status-pill">Configured revision</span>}
+                  {selected && <span className="status-pill">{selected.role} revision</span>}
                   <span
                     className={`status-pill${status === "approved" ? " positive" : status === "revoked" ? " warning" : ""}`}
                   >
@@ -195,7 +246,7 @@ export default function AiProvidersPanel({
                   Last approval · <ActorDetails record={approved} />
                 </p>
               )}
-              {!isConfigured && (
+              {!selected && (
                 <details>
                   <summary>
                     Profile details<span className="sr-only"> for {revisionLabel}</span>

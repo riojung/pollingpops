@@ -21,6 +21,8 @@ export interface AuthoringAiRegistryProfile {
   storageRegion: string;
   structuredOutput: boolean;
   operations: AuthoringAiOperation[];
+  credentialRef?: string;
+  credentialVersion?: string;
 }
 
 export type AuthoringAiProbeResult =
@@ -87,6 +89,16 @@ interface RegistryRows {
 }
 
 function publicProfile(profile: AuthoringAiRegistryProfile): AuthoringAiRegistryProfile {
+  const { credentialRef, credentialVersion } = profile;
+  if (
+    (credentialRef !== undefined || credentialVersion !== undefined) &&
+    (typeof credentialRef !== "string" ||
+      !/^[a-z][a-z0-9_-]{0,63}$/u.test(credentialRef) ||
+      typeof credentialVersion !== "string" ||
+      !/^[!-~]{1,120}$/u.test(credentialVersion))
+  )
+    throw new PlatformError("VALIDATION_ERROR", "Invalid provider credential reference or version");
+
   return {
     id: profile.id,
     revision: profile.revision,
@@ -97,6 +109,7 @@ function publicProfile(profile: AuthoringAiRegistryProfile): AuthoringAiRegistry
     storageRegion: profile.storageRegion,
     structuredOutput: profile.structuredOutput,
     operations: [...profile.operations],
+    ...(credentialRef && credentialVersion ? { credentialRef, credentialVersion } : {}),
   };
 }
 
@@ -273,6 +286,8 @@ interface PostgresRegistryRow {
   storage_region: string;
   structured_output: boolean;
   operations: AuthoringAiOperation[];
+  credential_ref: string | null;
+  credential_version: string | null;
   fingerprint: string;
   version: number;
   status: AuthoringAiRegistryRow["status"];
@@ -295,6 +310,9 @@ function mapPostgresRow(row: PostgresRegistryRow): AuthoringAiRegistryRow {
       storageRegion: row.storage_region,
       structuredOutput: row.structured_output,
       operations: row.operations,
+      ...(row.credential_ref && row.credential_version
+        ? { credentialRef: row.credential_ref, credentialVersion: row.credential_version }
+        : {}),
     },
     fingerprint: row.fingerprint,
     version: row.version,
@@ -333,8 +351,8 @@ function postgresRegistryRows(store: PlatformStore): RegistryRows {
       const { rowCount } = await client.query(
         `INSERT INTO authoring_ai_provider_registry
            (id, revision, provider, model, model_version, processing_region, storage_region,
-            structured_output, operations, fingerprint)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            structured_output, operations, fingerprint, credential_ref, credential_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (id, revision) DO NOTHING`,
         [
           profile.id,
@@ -347,6 +365,8 @@ function postgresRegistryRows(store: PlatformStore): RegistryRows {
           profile.structuredOutput,
           profile.operations,
           fingerprint,
+          profile.credentialRef ?? null,
+          profile.credentialVersion ?? null,
         ],
       );
       return rowCount === 1;

@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { OptionalAuthoringAiProviderProfileSchema } from "./authoring-ai-provider-profile.js";
+import {
+  AuthoringAiCredentialMapEnvSchema,
+  OptionalAuthoringAiProviderProfileSchema,
+  validateAuthoringAiRoutes,
+} from "./authoring-ai-provider-profile.js";
 
 const configuredList = z
   .string()
@@ -130,13 +134,16 @@ const configSchema = z
     OPERATOR_CREDENTIAL_KEY: optionalValue,
     INTEGRATION_SECRET_KEY: optionalValue,
     AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: z
       .enum(["true", "false"])
       .default("false")
       .transform((value) => value === "true"),
     AUTHORING_AI_PROBE_API_KEY: optionalValue,
+    AUTHORING_AI_PROBE_CREDENTIALS: AuthoringAiCredentialMapEnvSchema,
   })
   .superRefine((config, context) => {
+    validateAuthoringAiRoutes(config, context);
     if (config.CONTROL_AUTH_MODE === "password") {
       if (!config.CONTROL_ENABLED) return;
       for (const field of [

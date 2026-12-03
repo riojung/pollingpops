@@ -1,5 +1,15 @@
-import { fingerprintAuthoringAiProvider } from "@openround/control-plane";
-import { createAuthoringAiRegistryRepository, MemoryRepository } from "@openround/db";
+import { authoringAiOperations } from "@openround/contracts";
+import {
+  AuthoringAiProviderProfileSchema,
+  fingerprintAuthoringAiProvider,
+  type AuthoringAiProviderProfile,
+} from "@openround/control-plane";
+import {
+  createAuthoringAiRegistryRepository,
+  createPlatformRepository,
+  type MemoryPlatformRepository,
+  MemoryRepository,
+} from "@openround/db";
 import { describe, expect, it, vi } from "vitest";
 import {
   createAuthoringAiPolicy,
@@ -123,7 +133,7 @@ describe("deployment-managed authoring AI", () => {
     expect(await generate(workspaceId)).toBe("paused");
     await registry.register({
       ...action,
-      profile: runtimeProfile,
+      profile: { ...runtimeProfile, credentialRef: undefined },
       fingerprint: fingerprintAuthoringAiProvider(runtimeProfile),
     });
     await registry.recordTest({ ...action, result: "passed", expectedVersion: 1 });
@@ -196,5 +206,203 @@ describe("deployment-managed authoring AI", () => {
         }),
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("versioned provider routing", () => {
+  const primary = AuthoringAiProviderProfileSchema.parse({
+    ...profile,
+    credentialRef: "primary-slot",
+    credentialVersion: "v1",
+    operations: ["round_source", "presentation_outline"],
+  });
+  const standby = AuthoringAiProviderProfileSchema.parse({
+    ...profile,
+    id: "standby-provider",
+    endpoint: "https://standby.example/v1/chat/completions",
+    credentialRef: "standby-slot",
+    credentialVersion: "v2",
+  });
+  const credentials = {
+    "primary-slot": { version: "v1", apiKey: "synthetic-primary" },
+    "standby-slot": { version: "v2", apiKey: "synthetic-standby" },
+  };
+  function config(
+    overrides: Record<string, string> = {},
+    routes: { primary?: AuthoringAiProviderProfile; standby?: AuthoringAiProviderProfile } = {},
+  ) {
+    return ConfigSchema.parse({
+      ...configInput,
+      AUTHORING_AI_API_KEY: "",
+      AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true",
+      AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(routes.primary ?? primary),
+      AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(routes.standby ?? standby),
+      AUTHORING_AI_CREDENTIALS: JSON.stringify(credentials),
+      ...overrides,
+    });
+  }
+  async function approve(repository: MemoryRepository, route: AuthoringAiProviderProfile) {
+    const registry = createAuthoringAiRegistryRepository(repository);
+    const action = {
+      id: route.id,
+      revision: route.revision,
+      actorId: "synthetic-tester",
+      reason: "Qualify the synthetic standby provider",
+      requestId: "synthetic-request",
+    };
+    await registry.register({
+      ...action,
+      profile: route,
+      fingerprint: fingerprintAuthoringAiProvider(route),
+    });
+    await registry.recordTest({ ...action, expectedVersion: 1, result: "passed" });
+    const reviewer = { ...action, actorId: "synthetic-reviewer", expectedVersion: 3 };
+    expect(await registry.approve({ ...reviewer, expectedVersion: 2 })).toMatchObject({
+      status: "approved",
+    });
+    return () => registry.revoke(reviewer);
+  }
+
+  it("selects only the independently approved standby and preserves global and workspace blocks", async () => {
+    const repository = new MemoryRepository();
+    const revokePrimary = await approve(repository, primary);
+    const fallbackProvider = { providerName: standby.provider };
+    const policy = createAuthoringAiPolicy(repository, config(), providers);
+    const choose = policy.workerDecision("round_source", fallbackProvider);
+    expect(await choose(workspaceId)).toBe("allowed");
+    expect(await revokePrimary()).toMatchObject({ status: "revoked" });
+    expect(await policy.canGenerate("round_source")(workspaceId)).toBe(false);
+    expect(await choose(workspaceId)).toBe("paused");
+    const revokeStandby = await approve(repository, standby);
+    expect(await policy.canGenerate("round_source")(workspaceId)).toBe(true);
+    expect(await choose(workspaceId)).toEqual({ provider: fallbackProvider });
+    expect(await policy.canGenerate("presentation_outline")(workspaceId)).toBe(false);
+
+    const platform = createPlatformRepository(repository);
+    await platform.setWorkerControl("authoring", true);
+    expect(await choose(workspaceId)).toBe("paused");
+    await platform.setWorkerControl("authoring", false);
+    const paused = createAuthoringAiPolicy(
+      repository,
+      config({}, { primary: { ...primary, status: "paused" } }),
+      providers,
+    );
+    expect(await paused.workerDecision("round_source", fallbackProvider)(workspaceId)).toBe(
+      "paused",
+    );
+    vi.spyOn(repository, "getWorkspaceAuthoringAiDisabledOperations").mockResolvedValue([
+      "round_source",
+    ]);
+    expect(await choose(workspaceId)).toBe("denied");
+    vi.restoreAllMocks();
+    await revokeStandby();
+    expect(await choose(workspaceId)).toBe("paused");
+  });
+
+  it("binds a rotated credential to the approved revision without reusing a legacy or stale key", async () => {
+    const repository = new MemoryRepository();
+    await approve(repository, primary);
+    await approve(repository, standby);
+    const fallbackProvider = { providerName: standby.provider };
+    const wrongVersion = config({
+      AUTHORING_AI_API_KEY: "synthetic-legacy-key",
+      AUTHORING_AI_CREDENTIALS: JSON.stringify({
+        ...credentials,
+        "primary-slot": { version: "v2", apiKey: "synthetic-rotated" },
+      }),
+    });
+    expect(configuredAuthoringAiProviderArgs(wrongVersion)?.[1]).toBeUndefined();
+    expect(
+      await createAuthoringAiPolicy(repository, wrongVersion, providers).workerDecision(
+        "round_source",
+        fallbackProvider,
+      )(workspaceId),
+    ).toEqual({ provider: fallbackProvider });
+
+    const changed = { ...primary, credentialVersion: "v2" };
+    const rotatedConfig = config(
+      {
+        AUTHORING_AI_CREDENTIALS: JSON.stringify({
+          ...credentials,
+          "primary-slot": { version: "v2", apiKey: "synthetic-rotated" },
+        }),
+      },
+      { primary: changed },
+    );
+    expect(configuredAuthoringAiProviderArgs(rotatedConfig)?.[1]).toBe("synthetic-rotated");
+    expect(
+      await createAuthoringAiPolicy(repository, rotatedConfig, providers).workerDecision(
+        "round_source",
+        fallbackProvider,
+      )(workspaceId),
+    ).toEqual({ provider: fallbackProvider });
+
+    const revision = { ...changed, revision: primary.revision + 1 };
+    await approve(repository, revision);
+    const updated = { ...rotatedConfig, AUTHORING_AI_PROVIDER_PROFILE: revision };
+    expect(
+      await createAuthoringAiPolicy(repository, updated, providers).workerDecision(
+        "round_source",
+        fallbackProvider,
+      )(workspaceId),
+    ).toBe("allowed");
+  });
+
+  it("avoids standby egress when its credential is stale, its profile is paused, or its identity changed", async () => {
+    const repository = new MemoryRepository();
+    await approve(repository, standby);
+    const fallbackProvider = { providerName: standby.provider };
+    for (const configured of [
+      config({
+        AUTHORING_AI_CREDENTIALS: JSON.stringify({ "primary-slot": credentials["primary-slot"] }),
+      }),
+      config({}, { standby: { ...standby, status: "paused" } }),
+      config({}, { standby: { ...standby, modelVersion: "unqualified" } }),
+    ]) {
+      const policy = createAuthoringAiPolicy(repository, configured, providers);
+      expect(await policy.canGenerate("round_source")(workspaceId)).toBe(false);
+      expect(await policy.workerDecision("round_source", fallbackProvider)(workspaceId)).toBe(
+        "paused",
+      );
+    }
+  });
+
+  it("reuses each revision approval within settings and checks again for a worker send", async () => {
+    const repository = new MemoryRepository();
+    const operations = [...authoringAiOperations];
+    const primaryRoute = { ...primary, operations };
+    const standbyRoute = { ...standby, operations };
+    const revokePrimary = await approve(repository, primaryRoute);
+    const revokeStandby = await approve(repository, standbyRoute);
+    await revokePrimary();
+    const platform = createPlatformRepository(repository) as MemoryPlatformRepository;
+    const get = vi.spyOn(platform.memoryStore, "get");
+    const registryReads = () =>
+      get.mock.calls
+        .filter(([kind]) => kind === "authoring_ai_provider_registry")
+        .map(([, id]) => id);
+    const primaryKey = JSON.stringify([primary.id, primary.revision]);
+    const standbyKey = JSON.stringify([standby.id, standby.revision]);
+
+    try {
+      const policy = createAuthoringAiPolicy(
+        repository,
+        config({}, { primary: primaryRoute, standby: standbyRoute }),
+        providers,
+      );
+      const settings = await policy.settings(workspaceId);
+      for (const operation of operations) {
+        expect(settings.operations[operation]).toEqual({ enabled: true, available: true });
+      }
+      expect(registryReads()).toEqual([primaryKey, standbyKey]);
+
+      await revokeStandby();
+      get.mockClear();
+      const choose = policy.workerDecision("round_source", { providerName: standby.provider });
+      expect(await choose(workspaceId)).toBe("paused");
+      expect(registryReads()).toEqual([primaryKey, standbyKey]);
+    } finally {
+      get.mockRestore();
+    }
   });
 });

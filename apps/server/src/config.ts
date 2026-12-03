@@ -3,9 +3,11 @@ import { isIP } from "node:net";
 import { z } from "zod";
 import { LOCALE_COOKIE_NAME, PRODUCT_BRAND } from "@openround/contracts";
 import {
+  AuthoringAiCredentialMapEnvSchema,
   isLoopbackHttpOrigin,
   OptionalAuthoringAiProviderProfileSchema,
   parseCatalog,
+  validateAuthoringAiRoutes,
 } from "@openround/control-plane";
 import { isLocalOllamaBridgeUrl, localOllamaPreset } from "./local-ollama.js";
 
@@ -176,13 +178,17 @@ function resolveLocalAuthoringDefault(input: unknown) {
     AUTHORING_AI_MODEL = defaultAuthoringModel,
     AUTHORING_AI_PROVIDER_NAME = defaultAuthoringProvider,
     AUTHORING_AI_PROVIDER_PROFILE = "",
+    AUTHORING_AI_FALLBACK_PROVIDER_PROFILE = "",
+    AUTHORING_AI_CREDENTIALS = "",
   } = config;
   const hasProviderSettings =
     AUTHORING_AI_ENDPOINT !== "" ||
     AUTHORING_AI_API_KEY !== "" ||
     AUTHORING_AI_MODEL !== defaultAuthoringModel ||
     AUTHORING_AI_PROVIDER_NAME !== defaultAuthoringProvider ||
-    AUTHORING_AI_PROVIDER_PROFILE !== "";
+    AUTHORING_AI_PROVIDER_PROFILE !== "" ||
+    AUTHORING_AI_FALLBACK_PROVIDER_PROFILE !== "" ||
+    AUTHORING_AI_CREDENTIALS !== "";
   // The Compose preset only activates a complete, credential-free local configuration.
   return hasProviderSettings
     ? { ...config, AUTHORING_AI_MODE: "disabled" }
@@ -222,6 +228,8 @@ const configSchema = z
     AUTHORING_AI_MODEL: z.string().trim().min(1).max(200).default(defaultAuthoringModel),
     AUTHORING_AI_PROVIDER_NAME: z.string().trim().min(1).max(80).default(defaultAuthoringProvider),
     AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_CREDENTIALS: AuthoringAiCredentialMapEnvSchema,
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: booleanString,
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
@@ -527,6 +535,7 @@ const configSchema = z
         message: "A database connection is required to run migrations",
       });
     }
+    validateAuthoringAiRoutes(config, ctx);
     if (config.AUTHORING_AI_MODE === "openai_compatible" && !config.AUTHORING_AI_ENDPOINT) {
       ctx.addIssue({
         code: "custom",

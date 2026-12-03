@@ -2,7 +2,7 @@ import { createPresentationQuestionSuggestionsRepository, type Repository } from
 import { PRESENTATION_QUESTION_SUGGESTIONS_MAX_ATTEMPTS } from "@openround/contracts";
 import {
   AUTHORING_AI_PAUSE_RETRY_MS,
-  type AuthoringAiGenerationDecision,
+  type AuthoringAiWorkerDecision,
 } from "./authoring-ai-policy.js";
 import type { PresentationQuestionSuggestionsService } from "./presentation-question-suggestions-service.js";
 import {
@@ -21,7 +21,9 @@ export class PresentationQuestionSuggestionsWorker {
     private readonly provider: PresentationQuestionSuggestionsProvider | null,
     private readonly service: PresentationQuestionSuggestionsService,
     private readonly leaseMs: number,
-    private readonly canGenerate?: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>,
+    private readonly canGenerate?: (
+      workspaceId: string,
+    ) => Promise<AuthoringAiWorkerDecision<PresentationQuestionSuggestionsProvider>>,
   ) {
     this.jobs = createPresentationQuestionSuggestionsRepository(repository);
   }
@@ -30,7 +32,8 @@ export class PresentationQuestionSuggestionsWorker {
     const started = performance.now();
     const currentTime = () => new Date(now.getTime() + Math.max(0, performance.now() - started));
     await this.jobs.purgeExpired(now);
-    if (!this.provider) return "idle";
+    let provider = this.provider;
+    if (!provider) return "idle";
     const job = await this.jobs.claim(now, new Date(now.getTime() + this.leaseMs));
     if (!job) return "idle";
     const fence = { jobId: job.id, attempt: job.attempt, leaseToken: job.leaseToken };
@@ -50,12 +53,17 @@ export class PresentationQuestionSuggestionsWorker {
       return !updated ? "superseded" : terminal ? "failed" : "retry_scheduled";
     };
     const checkPolicy = async (): Promise<PresentationQuestionSuggestionsWorkerResult | null> => {
-      let decision: AuthoringAiGenerationDecision | undefined;
+      let decision: AuthoringAiWorkerDecision<PresentationQuestionSuggestionsProvider> | undefined;
       try {
         decision = await this.canGenerate?.(job.workspaceId);
       } catch {
         return failProvider();
       }
+      if (typeof decision === "object") {
+        provider = decision.provider;
+        return null;
+      }
+      provider = this.provider;
       if (decision === "denied") return failProvider(true);
       if (decision === "paused") {
         const deferredAt = currentTime();
@@ -96,7 +104,7 @@ export class PresentationQuestionSuggestionsWorker {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       raw = await Promise.race([
-        this.provider.generate(questionSuggestionsProviderInput(job.source)),
+        provider.generate(questionSuggestionsProviderInput(job.source)),
         new Promise<never>((_, reject) => {
           deadline = setTimeout(() => reject(new Error("Provider deadline exceeded")), 45_000);
         }),
@@ -111,8 +119,8 @@ export class PresentationQuestionSuggestionsWorker {
       proposal = validatePresentationQuestionSuggestionsOutput({
         raw,
         source: job.source,
-        provider: this.provider.providerName,
-        model: this.provider.modelName,
+        provider: provider.providerName,
+        model: provider.modelName,
         generatedAt: currentTime(),
       });
     } catch {

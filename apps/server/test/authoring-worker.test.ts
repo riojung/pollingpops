@@ -1,10 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { MemoryRepository, type CreatorContext } from "@openround/db";
+import {
+  createAuthoringAiRegistryRepository,
+  MemoryRepository,
+  type CreatorContext,
+} from "@openround/db";
+import {
+  AuthoringAiProviderProfileSchema,
+  fingerprintAuthoringAiProvider,
+} from "@openround/control-plane";
 import type { AuthoringAssistant } from "../src/authoring-assistant.js";
 import { AuthoringService, type AuthoringError } from "../src/authoring-service.js";
 import { AuthoringWorker } from "../src/authoring-worker.js";
 import type { AuthoringAiGenerationDecision } from "../src/authoring-ai-policy.js";
+import { configureAuthoringAiProviders } from "../src/authoring-ai-providers.js";
+import { ConfigSchema } from "../src/config.js";
 import { extractSource } from "../src/source-extraction.js";
 
 const creator: CreatorContext = {
@@ -84,7 +94,230 @@ const sourceText =
   "Isolation separates people from a hazardous energy source before maintenance begins. " +
   "A reminder alone does not provide physical separation.";
 
+async function createConfiguredAuthoringFixture({ withPrimaryCredential = true } = {}) {
+  const repository = new MemoryRepository();
+  vi.spyOn(repository, "getCreatorByUserId").mockResolvedValue(creator);
+  const primary = AuthoringAiProviderProfileSchema.parse({
+    schemaVersion: 1,
+    id: "primary-fixture",
+    revision: 1,
+    adapter: "openai_compatible",
+    endpoint: "https://primary.example.test/v1/chat/completions",
+    provider: "fixture-primary",
+    model: "primary-model",
+    modelVersion: "model-1",
+    processingRegion: "fixture-region",
+    storageRegion: "fixture-region",
+    credentialRef: "main-slot",
+    credentialVersion: "v1",
+    dataClass: "creator_source",
+    structuredOutput: true,
+    operations: ["round_source"],
+    status: "active",
+  });
+  const standby = {
+    ...primary,
+    id: "standby-fixture",
+    endpoint: "https://standby.example.test/v1/chat/completions",
+    provider: "fixture-standby",
+    model: "standby-model",
+    credentialRef: "standby-slot",
+  };
+  const config = ConfigSchema.parse({
+    NODE_ENV: "test",
+    AUTHORING_AI_MODE: "openai_compatible",
+    AUTHORING_AI_ENDPOINT: primary.endpoint,
+    AUTHORING_AI_MODEL: primary.model,
+    AUTHORING_AI_PROVIDER_NAME: primary.provider,
+    AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(primary),
+    AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(standby),
+    AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true",
+    AUTHORING_AI_CREDENTIALS: JSON.stringify({
+      ...(withPrimaryCredential
+        ? { "main-slot": { version: "v1", apiKey: "fixture-main-token" } }
+        : {}),
+      "standby-slot": { version: "v1", apiKey: "fixture-standby-token" },
+    }),
+  });
+  const registry = createAuthoringAiRegistryRepository(repository);
+  const operator = {
+    actorId: "fixture-operator",
+    reason: "Qualify synthetic fixture",
+    requestId: "fixture-request",
+  };
+  const reviewer = { ...operator, actorId: "fixture-reviewer" };
+  for (const profile of [primary, standby]) {
+    const { id, revision } = profile;
+    await registry.register({
+      ...operator,
+      profile,
+      fingerprint: fingerprintAuthoringAiProvider(profile),
+    });
+    await registry.recordTest({
+      ...operator,
+      id,
+      revision,
+      expectedVersion: 1,
+      result: "passed",
+    });
+    await registry.approve({ ...reviewer, id, revision, expectedVersion: 2 });
+  }
+  return { repository, registry, reviewer, primary, standby, config };
+}
+
 describe("authoring jobs", () => {
+  it.each(["primary authorization revoked", "primary HTTP failure"] as const)(
+    "routes one provider request per attempt after %s",
+    async (scenario) => {
+      const { repository, registry, reviewer, primary, standby, config } =
+        await createConfiguredAuthoringFixture();
+      const { round, policy } = configureAuthoringAiProviders(repository, config);
+      const service = new AuthoringService(
+        repository,
+        true,
+        null,
+        policy.canGenerate("round_source"),
+      );
+      const now = new Date("2026-09-17T12:00:00.000Z");
+      const job = await service.create(
+        creator,
+        {
+          sourceType: "pasted_text",
+          sourceName: "Synthetic source",
+          text: sourceText,
+        },
+        null,
+        30,
+        now,
+      );
+      const useStandby = scenario === "primary authorization revoked";
+      const worker = new AuthoringWorker(
+        repository,
+        round.primary,
+        60_000,
+        20_000,
+        undefined,
+        async (input) => {
+          if (useStandby) {
+            const revoked = await registry.revoke({
+              ...reviewer,
+              id: primary.id,
+              revision: primary.revision,
+              expectedVersion: 3,
+            });
+            expect(revoked?.status).toBe("revoked");
+          }
+          return extractSource(input);
+        },
+        policy.workerDecision("round_source", round.fallback),
+      );
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () =>
+          useStandby
+            ? Response.json({ choices: [{ message: { content: JSON.stringify(rawOutput) } }] })
+            : new Response(null, { status: 503 }),
+        );
+      try {
+        await expect(worker.runOnce(now)).resolves.toBe(
+          useStandby ? "completed" : "retry_scheduled",
+        );
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(fetch).toHaveBeenCalledWith(
+          useStandby ? standby.endpoint : primary.endpoint,
+          expect.objectContaining({
+            headers: expect.objectContaining({
+              authorization: useStandby
+                ? "Bearer fixture-standby-token"
+                : "Bearer fixture-main-token",
+            }),
+          }),
+        );
+        if (useStandby) {
+          expect(
+            (await repository.getAuthoringJob(creator.workspaceId, job.id))?.output,
+          ).toMatchObject({
+            provider: standby.provider,
+            model: standby.model,
+          });
+        }
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
+
+  it("preserves a queued Round while its only credentialed provider is paused", async () => {
+    const { repository, standby, config } = await createConfiguredAuthoringFixture({
+      withPrimaryCredential: false,
+    });
+    const active = configureAuthoringAiProviders(repository, config);
+    const service = new AuthoringService(
+      repository,
+      true,
+      null,
+      active.policy.canGenerate("round_source"),
+    );
+    const now = new Date("2026-09-17T12:00:00.000Z");
+    const job = await service.create(
+      creator,
+      { sourceType: "pasted_text", sourceName: "Queued source", text: sourceText },
+      null,
+      30,
+      now,
+    );
+
+    const paused = configureAuthoringAiProviders(repository, {
+      ...config,
+      AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: { ...standby, status: "paused" },
+    });
+    function worker({ round, policy }: typeof active) {
+      return new AuthoringWorker(
+        repository,
+        round.primary,
+        60_000,
+        20_000,
+        undefined,
+        extractSource,
+        policy.workerDecision("round_source", round.fallback),
+      );
+    }
+
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        Response.json({ choices: [{ message: { content: JSON.stringify(rawOutput) } }] }),
+      );
+    try {
+      await expect(worker(paused).runOnce(now)).resolves.toBe("retry_scheduled");
+      expect(fetch).not.toHaveBeenCalled();
+      const deferred = await repository.getAuthoringJob(creator.workspaceId, job.id);
+      expect(deferred).toMatchObject({
+        status: "pending",
+        attempts: 0,
+        sourceText,
+        lastError: null,
+      });
+
+      await expect(worker(active).runOnce(deferred!.availableAt)).resolves.toBe("completed");
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledWith(
+        standby.endpoint,
+        expect.objectContaining({
+          headers: expect.objectContaining({ authorization: "Bearer fixture-standby-token" }),
+        }),
+      );
+      await expect(repository.getAuthoringJob(creator.workspaceId, job.id)).resolves.toMatchObject({
+        status: "ready",
+        attempts: 1,
+        sourceText: null,
+        output: { provider: standby.provider, model: standby.model },
+      });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it("extracts a private source, creates a validated proposal, clears source data, and applies a draft", async () => {
     const repository = new MemoryRepository();
     const service = new AuthoringService(repository, true);

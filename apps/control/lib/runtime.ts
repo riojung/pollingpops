@@ -24,8 +24,10 @@ function buildRuntime() {
   const auth = new OperatorAuthService(platform, config, new ManagedOperatorOidcProvider(config));
   const registry = new AuthoringAiRegistryService(createAuthoringAiRegistryRepository(repository), {
     profile: config.AUTHORING_AI_PROVIDER_PROFILE,
+    fallbackProfile: config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE,
     requireApproval: config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL,
     probeApiKey: config.AUTHORING_AI_PROBE_API_KEY,
+    probeCredentials: config.AUTHORING_AI_PROBE_CREDENTIALS,
     allowLocalHttp:
       config.CONTROL_LOCAL_DEVELOPMENT && config.OPENROUND_DEPLOYMENT_ENVIRONMENT === "development",
   });

@@ -14,6 +14,15 @@ import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
+const invalidCredentialMetadata = [
+  { credentialRef: "primary" },
+  { credentialVersion: "v2" },
+  { credentialRef: "AUTHORING_AI_API_KEY", credentialVersion: "v2" },
+  { credentialRef: "a".repeat(65), credentialVersion: "v2" },
+  { credentialRef: "primary", credentialVersion: "" },
+  { credentialRef: "primary", credentialVersion: "v 2" },
+  { credentialRef: "primary", credentialVersion: "v".repeat(121) },
+];
 
 function registration(): AuthoringAiRegistryRegistration {
   return {
@@ -95,7 +104,7 @@ for (const backend of ["memory", "postgres"] as const) {
         ]);
         const registered = first ?? second;
         expect([first, second].filter(Boolean)).toHaveLength(1);
-        expect(registered).toEqual({
+        expect(registered).toStrictEqual({
           profile: input.profile,
           fingerprint: input.fingerprint,
           version: 1,
@@ -103,7 +112,7 @@ for (const backend of ["memory", "postgres"] as const) {
           test: null,
           approved: null,
         });
-        expect(await reader.get(id, revision)).toEqual(registered);
+        expect(await reader.get(id, revision)).toStrictEqual(registered);
         expect(await reader.list()).toContainEqual(registered);
         expect(await registry.register({ ...input, fingerprint: "0".repeat(64) })).toBeNull();
         const action = (expectedVersion: number, actorId = "registry-reviewer") => ({
@@ -172,6 +181,74 @@ for (const backend of ["memory", "postgres"] as const) {
         const auditJson = JSON.stringify(audit);
         expect(auditJson).not.toContain(input.fingerprint);
         expect(auditJson).not.toContain(endpoint);
+      });
+
+      it("keeps versioned credential metadata on each revision and in audit evidence", async () => {
+        const registry = createAuthoringAiRegistryRepository(repository);
+        const input = registration();
+        const { id, revision } = input.profile;
+        const apiKey = "synthetic-provider-secret-value";
+        const profile = {
+          ...input.profile,
+          credentialRef: "primary-ca",
+          credentialVersion: "release-2026-12-02.1",
+        };
+        const submitted = { ...input, profile: { ...profile, apiKey } };
+        const registered = await registry.register(submitted);
+        expect(registered?.profile).toStrictEqual(profile);
+
+        const rotated = { ...profile, credentialVersion: "release-2026-12-02.2" };
+        expect(await registry.register({ ...input, profile: rotated })).toBeNull();
+        const nextProfile = { ...rotated, revision: revision + 1 };
+        const next = await registry.register({ ...input, profile: nextProfile });
+        expect(next?.profile).toStrictEqual(nextProfile);
+        expect(await registry.get(id, revision)).toStrictEqual(registered);
+        expect((await registry.list()).filter((row) => row.profile.id === id)).toStrictEqual([
+          next,
+          registered,
+        ]);
+
+        await registry.recordTest({
+          id,
+          revision,
+          expectedVersion: 1,
+          actorId: "registry-tester",
+          requestId: randomUUID(),
+          reason: "Verify named deployment",
+          result: "passed",
+        });
+        const audit = (await createPlatformRepository(repository).listAuditEvents()).filter(
+          (event) => event.targetId === `${id}:${revision}`,
+        );
+        expect(audit).toHaveLength(2);
+        expect(audit).toContainEqual(
+          expect.objectContaining({
+            action: "authoring_ai.provider_registered",
+            before: null,
+            after: expect.objectContaining({ profile }),
+          }),
+        );
+        expect(audit).toContainEqual(
+          expect.objectContaining({
+            action: "authoring_ai.provider_tested",
+            before: expect.objectContaining({ profile }),
+            after: expect.objectContaining({ profile }),
+          }),
+        );
+        const projected = JSON.stringify({ audit, registered, next });
+        expect(projected).not.toContain(apiKey);
+        expect(JSON.stringify(audit)).not.toContain(input.fingerprint);
+      });
+
+      it("validates the named credential reference and version together", async () => {
+        const registry = createAuthoringAiRegistryRepository(repository);
+        const input = registration();
+        for (const metadata of invalidCredentialMetadata) {
+          await expect(
+            registry.register({ ...input, profile: { ...input.profile, ...metadata } }),
+          ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+        }
+        expect(await registry.get(input.profile.id, input.profile.revision)).toBeNull();
       });
 
       it("rolls back registration, audit and command receipt together", async () => {
@@ -285,6 +362,50 @@ for (const backend of ["memory", "postgres"] as const) {
           client.release();
         }
       });
+
+      it.skipIf(backend !== "postgres")(
+        "enforces credential column constraints and keeps metadata immutable at the runtime principal",
+        async () => {
+          const input = registration();
+          const postgres = repository as PostgresRepository;
+          await createAuthoringAiRegistryRepository(postgres).register(input);
+          const client = await postgres.pool.connect();
+          try {
+            await client.query("BEGIN");
+            await client.query("SELECT set_config('app.system_access', 'on', true)");
+            await client.query("SAVEPOINT invalid_credential_metadata");
+            for (const { credentialRef, credentialVersion } of invalidCredentialMetadata) {
+              await expect(
+                client.query(
+                  `INSERT INTO authoring_ai_provider_registry
+                     (id, revision, provider, model, model_version, processing_region, storage_region,
+                      structured_output, operations, fingerprint, credential_ref, credential_version)
+                   SELECT id, revision + 1, provider, model, model_version, processing_region,
+                          storage_region, structured_output, operations, fingerprint, $3, $4
+                   FROM authoring_ai_provider_registry WHERE id=$1 AND revision=$2`,
+                  [
+                    input.profile.id,
+                    input.profile.revision,
+                    credentialRef ?? null,
+                    credentialVersion ?? null,
+                  ],
+                ),
+              ).rejects.toMatchObject({ code: "23514" });
+              await client.query("ROLLBACK TO SAVEPOINT invalid_credential_metadata");
+            }
+            await expect(
+              client.query(
+                `UPDATE authoring_ai_provider_registry
+                 SET credential_ref='primary', credential_version='v2' WHERE id=$1 AND revision=$2`,
+                [input.profile.id, input.profile.revision],
+              ),
+            ).rejects.toMatchObject({ code: "42501" });
+          } finally {
+            await client.query("ROLLBACK");
+            client.release();
+          }
+        },
+      );
     },
   );
 }

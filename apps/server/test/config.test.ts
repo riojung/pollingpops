@@ -439,6 +439,63 @@ describe("production configuration", () => {
     ).toThrow(/Must exceed AUTHORING_EXTRACTION_TIMEOUT_MS/);
   });
 
+  it("loads versioned provider routes with generation credentials and redacts the config summary", () => {
+    const primary = {
+      schemaVersion: 1,
+      id: "approved-provider",
+      revision: 1,
+      adapter: "openai_compatible",
+      endpoint: "https://approved-provider.example.ca/v1/chat/completions",
+      provider: "approved-provider",
+      model: "approved-model",
+      modelVersion: "v1",
+      processingRegion: "ca-central-1",
+      storageRegion: "ca-central-1",
+      credentialRef: "primary",
+      credentialVersion: "generation-1",
+      dataClass: "creator_source",
+      structuredOutput: true,
+      operations: ["round_source"],
+      status: "active",
+    };
+    const fallback = {
+      ...primary,
+      revision: 2,
+      credentialRef: "standby",
+      credentialVersion: "generation-2",
+    };
+    const credentials = {
+      primary: { version: "generation-1", apiKey: "synthetic-primary-key" },
+      standby: { version: "generation-2", apiKey: "synthetic-standby-key" },
+    };
+    const environment = {
+      ...productionConfig,
+      AUTHORING_AI_MODE: "openai_compatible",
+      AUTHORING_AI_ENDPOINT: primary.endpoint,
+      AUTHORING_AI_PROVIDER_NAME: primary.provider,
+      AUTHORING_AI_MODEL: primary.model,
+      AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(primary),
+      AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(fallback),
+      AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true",
+      AUTHORING_AI_CREDENTIALS: JSON.stringify(credentials),
+      AUTHORING_AI_PROBE_CREDENTIALS: "invalid probe credential input",
+      AUTHORING_AI_PROBE_API_KEY: "synthetic-probe-key",
+    };
+    const config = ConfigSchema.parse(environment);
+
+    expect(config).toMatchObject({
+      AUTHORING_AI_PROVIDER_PROFILE: primary,
+      AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: fallback,
+      AUTHORING_AI_CREDENTIALS: credentials,
+    });
+    expect(config).not.toHaveProperty("AUTHORING_AI_PROBE_CREDENTIALS");
+    expect(config).not.toHaveProperty("AUTHORING_AI_PROBE_API_KEY");
+    expect(JSON.stringify(createConfigCheckSummary(config))).not.toMatch(/synthetic-.*-key/);
+    expect(() =>
+      ConfigSchema.parse({ ...environment, AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "false" }),
+    ).toThrow(/Registry approval is required/);
+  });
+
   it("resolves the development mode fallback to the complete unauthenticated local preset", () => {
     expect(
       ConfigSchema.parse({
@@ -452,6 +509,8 @@ describe("production configuration", () => {
         AUTHORING_AI_MODE: "local_ollama_default",
         AUTHORING_AI_ENDPOINT: "",
         AUTHORING_AI_API_KEY: "",
+        AUTHORING_AI_CREDENTIALS: "",
+        AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: "",
         AUTHORING_AI_MODEL: "operator-configured",
         AUTHORING_AI_PROVIDER_NAME: "operator",
       }),
@@ -459,9 +518,23 @@ describe("production configuration", () => {
       AUTHORING_AI_MODE: "openai_compatible",
       AUTHORING_AI_ENDPOINT: "http://host.docker.internal:11434/v1/chat/completions",
       AUTHORING_AI_API_KEY: undefined,
+      AUTHORING_AI_CREDENTIALS: {},
+      AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: undefined,
       AUTHORING_AI_MODEL: "qwen3:8b",
       AUTHORING_AI_PROVIDER_NAME: "ollama",
     });
+  });
+
+  it("keeps the local preset disabled when generation credentials are configured", () => {
+    const config = ConfigSchema.parse({
+      ...productionConfig,
+      OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+      AUTHORING_AI_MODE: "local_ollama_default",
+      AUTHORING_AI_CREDENTIALS: '{"primary":{"version":"v1","apiKey":"synthetic-key"}}',
+    });
+
+    expect(config.AUTHORING_AI_MODE).toBe("disabled");
+    expect(config.AUTHORING_AI_ENDPOINT).toBeUndefined();
   });
 
   it.each([

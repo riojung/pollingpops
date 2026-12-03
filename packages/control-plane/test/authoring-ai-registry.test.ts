@@ -29,7 +29,9 @@ const profile = AuthoringAiProviderProfileSchema.parse({
   status: "paused",
 });
 
-async function fixture() {
+async function fixture(
+  overrides: Partial<ConstructorParameters<typeof AuthoringAiRegistryService>[1]> = {},
+) {
   const repository = new MemoryRepository();
   const platform = createPlatformRepository(repository);
   const registry = createAuthoringAiRegistryRepository(repository);
@@ -40,6 +42,7 @@ async function fixture() {
     requireApproval: true,
     probeApiKey: "synthetic-probe-key",
     allowLocalHttp: false,
+    ...overrides,
   };
   const operators = new OperatorService(
     platform,
@@ -77,11 +80,15 @@ async function fixture() {
   return { platform, registry, operators, actor, config, probe };
 }
 
-function command(action: string, expectedVersion?: number) {
+function command(
+  action: string,
+  expectedVersion?: number,
+  target: Pick<typeof profile, "id" | "revision"> = profile,
+) {
   return {
     action,
-    id: profile.id,
-    revision: profile.revision,
+    id: target.id,
+    revision: target.revision,
     reason: "Review the synthetic development provider qualification",
     idempotencyKey: randomUUID(),
     ...(expectedVersion === undefined ? {} : { expectedVersion }),
@@ -181,6 +188,178 @@ describe("operator authoring AI provider registry", () => {
     ).rejects.toMatchObject({
       status: 409,
       message: expect.stringContaining("different operator"),
+    });
+  });
+
+  it("independently qualifies the configured fallback and preserves historical revocation", async () => {
+    const primary = { ...profile, credentialRef: "primary", credentialVersion: "v1" };
+    const fallback = {
+      ...profile,
+      revision: 2,
+      endpoint: "https://private-standby.example/v1/chat/completions",
+      model: "fixture-standby",
+      credentialRef: "standby",
+      credentialVersion: "v2",
+      status: "active" as const,
+    };
+    const probeCredentials = {
+      primary: { version: "v1", apiKey: "primary-synthetic-secret" },
+      standby: { version: "v2", apiKey: "standby-synthetic-secret" },
+    };
+    const { actor, config, operators, platform, probe, registry } = await fixture({
+      profile: primary,
+      fallbackProfile: fallback,
+      probeCredentials,
+    });
+    const tester = await actor("operations");
+    const reviewer = await actor("founder");
+    const requestId = randomUUID();
+    const run = (
+      context: OperatorContext,
+      action: string,
+      version?: number,
+      target: Pick<typeof fallback, "id" | "revision"> = fallback,
+    ) => operators.command(context, command(`ai-providers.${action}`, version, target), requestId);
+
+    const initial = await operators.view(reviewer, "ai-providers");
+    expect(initial).toMatchObject({
+      current: { registration: "unregistered", state: "paused" },
+      fallback: { registration: "unregistered", state: "active", probeAvailable: true },
+    });
+    await expect(
+      run(tester, "register", undefined, { id: fallback.id, revision: 3 }),
+    ).rejects.toMatchObject({ status: 409 });
+    await run(tester, "register", undefined, primary);
+    await expect(run(tester, "register")).resolves.toMatchObject({
+      profile: { credentialRef: "standby", credentialVersion: "v2" },
+      status: "registered",
+    });
+    await run(tester, "test", 1, primary);
+    await run(tester, "test", 1);
+    expect(probe).toHaveBeenNthCalledWith(1, {
+      endpoint: primary.endpoint,
+      model: primary.model,
+      apiKey: probeCredentials.primary.apiKey,
+      allowLocalHttp: false,
+    });
+    expect(probe).toHaveBeenNthCalledWith(2, {
+      endpoint: fallback.endpoint,
+      model: fallback.model,
+      apiKey: probeCredentials.standby.apiKey,
+      allowLocalHttp: false,
+    });
+    const receipt = await run(reviewer, "approve", 2);
+    expect(receipt).toMatchObject({ status: "approved", version: 3 });
+    const view = await operators.view(reviewer, "ai-providers");
+    expect(view).toMatchObject({
+      current: { registration: "registered" },
+      fallback: {
+        profile: { credentialRef: "standby", credentialVersion: "v2" },
+        registration: "registered",
+      },
+      profiles: expect.arrayContaining([
+        expect.objectContaining({
+          profile: expect.objectContaining({
+            id: fallback.id,
+            revision: fallback.revision,
+            credentialRef: "standby",
+            credentialVersion: "v2",
+          }),
+        }),
+      ]),
+    });
+    const audit = await platform.listAuditEvents();
+    for (const privateValue of [
+      primary.endpoint,
+      fallback.endpoint,
+      "synthetic-probe-key",
+      probeCredentials.primary.apiKey,
+      probeCredentials.standby.apiKey,
+      "fingerprint",
+    ]) {
+      expect(JSON.stringify(view)).not.toContain(privateValue);
+      expect(JSON.stringify(receipt)).not.toContain(privateValue);
+      expect(JSON.stringify(audit)).not.toContain(privateValue);
+    }
+
+    const primaryOnly = new OperatorService(
+      platform,
+      undefined,
+      undefined,
+      new AuthoringAiRegistryService(registry, { ...config, fallbackProfile: undefined }, probe),
+    );
+    await expect(
+      primaryOnly.command(reviewer, command("ai-providers.revoke", 3, fallback), requestId),
+    ).resolves.toMatchObject({ status: "revoked", version: 4 });
+    await expect(
+      primaryOnly.command(tester, command("ai-providers.test", 4, fallback), requestId),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires the configured credential version for a fallback probe and a new revision for rotation", async () => {
+    const fallback = {
+      ...profile,
+      id: "authoring-standby",
+      credentialRef: "standby",
+      credentialVersion: "v2",
+    };
+    const { actor, config, operators, platform, probe, registry } = await fixture({
+      fallbackProfile: fallback,
+      probeCredentials: { standby: { version: "v1", apiKey: "prior-synthetic-secret" } },
+    });
+    const tester = await actor("operations");
+    const requestId = randomUUID();
+    await operators.command(
+      tester,
+      command("ai-providers.register", undefined, fallback),
+      requestId,
+    );
+    expect(await operators.view(tester, "ai-providers")).toMatchObject({
+      current: { probeAvailable: true },
+      fallback: { registration: "registered", probeAvailable: false },
+    });
+    await expect(
+      operators.command(tester, command("ai-providers.test", 1, fallback), requestId),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining("unavailable") });
+
+    const rotated = new OperatorService(
+      platform,
+      undefined,
+      undefined,
+      new AuthoringAiRegistryService(
+        registry,
+        { ...config, fallbackProfile: { ...fallback, credentialVersion: "v1" } },
+        probe,
+      ),
+    );
+    expect(await rotated.view(tester, "ai-providers")).toMatchObject({
+      fallback: { registration: "conflict" },
+    });
+    await expect(
+      rotated.command(tester, command("ai-providers.test", 1, fallback), requestId),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining("new revision") });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("leaves an unauthenticated fallback probe independent of the legacy primary probe key", async () => {
+    const fallback = { ...profile, id: "unauthenticated-fallback", credentialRef: undefined };
+    const { actor, operators, probe } = await fixture({ fallbackProfile: fallback });
+    const tester = await actor("operations");
+    const requestId = randomUUID();
+    await operators.command(
+      tester,
+      command("ai-providers.register", undefined, fallback),
+      requestId,
+    );
+    await expect(
+      operators.command(tester, command("ai-providers.test", 1, fallback), requestId),
+    ).resolves.toMatchObject({ status: "tested" });
+    expect(probe).toHaveBeenCalledExactlyOnceWith({
+      endpoint: fallback.endpoint,
+      model: fallback.model,
+      apiKey: undefined,
+      allowLocalHttp: false,
     });
   });
 

@@ -145,6 +145,40 @@ describe("default local management console", () => {
     }
   });
 
+  it.each([
+    ["compose.yaml", "compose.business.yaml"],
+    ["compose.single-vm.yaml", "compose.single-vm.business.yaml"],
+  ])(
+    "scopes authoring AI route credentials in %s and its business overlay",
+    async (base, overlay) => {
+      const [product, business] = await Promise.all([composeFile(base), composeFile(overlay)]);
+      expect(business.services.jobs.extends).toEqual({ file: base, service: "server" });
+      const api = {
+        ...product.services.server.environment,
+        ...business.services.server.environment,
+      };
+      const jobs = {
+        ...product.services.server.environment,
+        ...business.services.jobs.environment,
+      };
+      const control = business.services.control.environment;
+      for (const environment of [api, jobs, control]) {
+        expect(environment).toMatchObject({
+          AUTHORING_AI_PROVIDER_PROFILE: "${AUTHORING_AI_PROVIDER_PROFILE:-}",
+          AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: "${AUTHORING_AI_FALLBACK_PROVIDER_PROFILE:-}",
+          AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL:
+            "${AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL:-false}",
+        });
+      }
+      for (const generation of [api, jobs]) {
+        expect(generation.AUTHORING_AI_CREDENTIALS).toBe("${AUTHORING_AI_CREDENTIALS:-}");
+        expect(generation).not.toHaveProperty("AUTHORING_AI_PROBE_CREDENTIALS");
+      }
+      expect(control.AUTHORING_AI_PROBE_CREDENTIALS).toBe("${AUTHORING_AI_PROBE_CREDENTIALS:-}");
+      expect(control).not.toHaveProperty("AUTHORING_AI_CREDENTIALS");
+    },
+  );
+
   it("preserves Community limits and disabled business billing defaults", async () => {
     const [base, business, local] = await Promise.all([
       composeFile("compose.yaml"),

@@ -36,6 +36,8 @@ export * from "./authoring-ai";
 import {
   AuthoringDocumentSourceSchema,
   requireAuthoringDocumentMime,
+  roundBriefExcerptLimits,
+  RoundBriefExcerptSectionSchema,
 } from "./round-brief-document";
 export * from "./round-brief-document";
 import { PresentationTextLanguageSchema } from "./presentation-languages";
@@ -316,6 +318,59 @@ export const RoundBriefSchema = z.strictObject({
     .max(roundBriefLimits.assumptions),
 });
 export type RoundBrief = z.infer<typeof RoundBriefSchema>;
+
+/** Only the prompt, locale, and excerpts approved for this turn may reach the provider. */
+export const RoundBriefGenerationRequestSchema = z.strictObject({
+  prompt: RoundBriefPromptSchema,
+  language: SupportedLocaleSchema,
+  excerpts: z
+    .array(RoundBriefExcerptSectionSchema.omit({ truncated: true }))
+    .max(roundBriefExcerptLimits.selectedSections)
+    .refine((excerpts) => new Set(excerpts.map(({ id }) => id)).size === excerpts.length, {
+      message: "Duplicate excerpt identifier",
+    }),
+});
+export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
+
+export const roundBriefSummaryLimits = {
+  points: 5,
+  citationsPerPoint: 3,
+  pointCharacters: 400,
+} as const;
+
+export const RoundBriefGenerationSchema = z.strictObject({
+  brief: RoundBriefSchema,
+  summary: z
+    .array(
+      z.strictObject({
+        text: z.string().trim().min(1).max(roundBriefSummaryLimits.pointCharacters),
+        citations: z
+          .array(
+            z.strictObject({
+              sourceId: RoundBriefExcerptSectionSchema.shape.id,
+              quote: RoundBriefExcerptSectionSchema.shape.text,
+            }),
+          )
+          .min(1)
+          .max(roundBriefSummaryLimits.citationsPerPoint),
+      }),
+    )
+    .max(roundBriefSummaryLimits.points),
+});
+export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
+
+/** Verify citation membership and spelling against this turn's approved text. */
+export function roundBriefGenerationMatchesInput(
+  result: RoundBriefGeneration,
+  input: RoundBriefGenerationRequest,
+): boolean {
+  if (result.brief.language !== input.language) return false;
+  if ((input.excerpts.length === 0) !== (result.summary.length === 0)) return false;
+  const excerptText = new Map(input.excerpts.map(({ id, text }) => [id, text]));
+  return result.summary.every(({ citations }) =>
+    citations.every(({ sourceId, quote }) => excerptText.get(sourceId)?.includes(quote) === true),
+  );
+}
 
 export const UpdateLocalePreferenceSchema = z.object({
   locale: SupportedLocaleSchema,
@@ -3548,7 +3603,7 @@ const RoundBriefStarterRefSchema = RoundBriefStarterSelectionSchema.extend({
   digest: AuthoringContentHashSchema,
 });
 
-/** A review lookup carries references only. The prompt and approved brief remain in the browser. */
+/** Catalog review uses references only. Catalog metadata is previewed in the browser. */
 export const RoundBriefInputRequestSchema = z
   .discriminatedUnion("mode", [
     StarterCopyCreationContextSchema.extend({

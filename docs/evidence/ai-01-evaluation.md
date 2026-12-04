@@ -174,3 +174,20 @@ as an assumption and repeated an explicit decimal restriction under assumptions.
 transport checks passed. Independent review and repeated quality measurements are pending. The
 browser-only beta preview uses local planning defaults, and this command evaluates the model
 separately. [AI-05 backlog](../ai-product-backlog-2026-12.md#ai-05-source-brief-and-cited-summary)
+
+### AI-05 local generation smoke
+
+On December 4, 2026, the development adapter sent two synthetic turns to Qwen3 8B Q4_K_M
+through local Ollama 0.40.21. A Canadian English prompt-only brief returned in 4.9 seconds
+with an empty summary. A French brief from six 1,200-character excerpts returned in 23.1
+seconds with five summary points. All five citations matched the submitted excerpts exactly,
+and the model did not adopt a title directive embedded in one excerpt. An earlier prompt
+version returned a sourced response without assumptions, which the validator rejected.
+
+The signed-in development API also returned HTTP 200 for a synthetic Canadian English
+prompt-only turn in 5.9 seconds and a French turn with two selected excerpts in 11.8 seconds.
+The French result contained two exact citations. Neither turn created a saved job or Round.
+
+These runs check basic compatibility. Independent entailment review, repeated latency and
+quality measurements, and hosted qualification remain open.
+[Local generation setup](../quick-start.md#try-local-round-brief-generation)

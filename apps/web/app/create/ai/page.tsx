@@ -3,9 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  RoundBriefGenerationSchema,
   RoundBriefInputsSchema,
+  roundBriefGenerationMatchesInput,
   roundBriefLimits,
   type RoundBrief,
+  type RoundBriefGeneration,
+  type RoundBriefGenerationRequest,
   type RoundBriefInputRequest,
   type RoundBriefInputs,
   type SupportedLocale,
@@ -18,16 +22,30 @@ import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-s
 import { localeOptions } from "../../../lib/i18n/config";
 import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
+import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefInputReview } from "./round-brief-input-review";
+import { RoundBriefSourceSummary } from "./round-brief-source-summary";
 import {
   RoundBriefSourcePicker,
   type RoundBriefSourceSelection,
 } from "./round-brief-source-picker";
 import styles from "./round-brief.module.css";
+
+type TurnReview = {
+  prompt: string;
+  locale: SupportedLocale;
+  inputs?: RoundBriefInputs;
+  excerpts: RoundBriefExcerptSelection | null;
+  generate: boolean;
+};
+
+function generationIdentityChanged(error: unknown) {
+  return error instanceof ApiClientError && [401, 409].includes(error.status);
+}
 
 function BriefFields({
   brief,
@@ -124,34 +142,42 @@ function RoundBriefPreview({
   locale,
   actorId,
   workspaceId,
+  onIdentityChanged,
 }: {
   locale: SupportedLocale;
   actorId: string;
   workspaceId: string;
+  onIdentityChanged: () => void;
 }) {
   const copy = roundBriefCopy(locale);
+  const generationCopy = roundBriefGenerationCopy(locale);
   const inputCopy = roundBriefInputCopy(locale);
   const [prompt, setPrompt] = useState("");
-  const [brief, setBrief] = useState<RoundBrief | null>(null);
+  const [result, setResult] = useState<RoundBriefGeneration | null>(null);
   const [selection, setSelection] = useState<RoundBriefSourceSelection>({
     roundId: "",
     starterId: "",
   });
-  const [review, setReview] = useState<{
-    prompt: string;
-    locale: SupportedLocale;
-    inputs?: RoundBriefInputs;
-    excerpts: RoundBriefExcerptSelection | null;
-  } | null>(null);
+  const [review, setReview] = useState<TurnReview | null>(null);
   const [excerpts, setExcerpts] = useState<RoundBriefExcerptSelection | null>(null);
   const [needsExcerptSelection, setNeedsExcerptSelection] = useState(false);
   const [pending, setPending] = useState(false);
-  const [inputError, setInputError] = useState<"changed" | "inputsError" | null>(null);
+  const [error, setError] = useState<"changed" | "inputsError" | "generation" | null>(null);
+  const [generationEnabled, setGenerationEnabled] = useState<boolean | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
   const restorePromptFocus = useRef(false);
+  const brief = result?.brief;
   const composerVisible = !review && !brief;
+  const hasCatalogSelection = Boolean(selection.roundId || selection.starterId);
+  const checkingAvailability = generationEnabled === null && !hasCatalogSelection;
+  const generationParams = new URLSearchParams({
+    expectedActorId: actorId,
+    expectedWorkspaceId: workspaceId,
+  });
+  const generationPath = `/v1/authoring/round-brief/generation?${generationParams}`;
+
   const focusReviewHeading = useCallback((heading: HTMLHeadingElement | null) => {
     heading?.focus();
   }, []);
@@ -159,7 +185,7 @@ function RoundBriefPreview({
     (selected: RoundBriefExcerptSelection | null, needsSelection: boolean) => {
       setExcerpts(selected);
       setNeedsExcerptSelection(needsSelection);
-      setInputError(null);
+      setError(null);
     },
     [],
   );
@@ -169,10 +195,40 @@ function RoundBriefPreview({
     promptField.current?.focus();
   }, [composerVisible, pending]);
   useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(() => {
+    const request = new AbortController();
+    const { signal } = request;
+    const timeout = window.setTimeout(() => {
+      request.abort();
+      setGenerationEnabled(false);
+    }, 8_000);
+    void apiFetch<{ enabled: boolean }>(generationPath, {
+      cache: "no-store",
+      signal,
+    })
+      .then(
+        (availability) => {
+          if (!signal.aborted) setGenerationEnabled(availability?.enabled === true);
+        },
+        (error: unknown) => {
+          if (signal.aborted) return;
+          if (generationIdentityChanged(error)) onIdentityChanged();
+          else setGenerationEnabled(false);
+        },
+      )
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      request.abort();
+    };
+  }, [generationPath, onIdentityChanged]);
 
-  const hasCatalogSelection = Boolean(selection.roundId || selection.starterId);
+  function showResult(nextResult: RoundBriefGeneration) {
+    setResult(nextResult);
+    previewHeading.current?.focus();
+  }
 
-  function showBrief(
+  function showLocalBrief(
     turnPrompt: string,
     turnLocale: SupportedLocale,
     starter?: RoundBriefInputs["starter"],
@@ -186,18 +242,25 @@ function RoundBriefPreview({
       assumptions: [defaults.reviewDefaults, defaults.checkFacts],
     });
     if (!nextBrief) return;
-    setBrief(nextBrief);
-    previewHeading.current?.focus();
+    showResult({ brief: nextBrief, summary: [] });
   }
 
   function buildPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const turnPrompt = prompt.trim();
-    if (!turnPrompt || needsExcerptSelection || !composerVisible || activeRequest.current) return;
-    const turn = { prompt: turnPrompt, locale, excerpts };
+    if (
+      !turnPrompt ||
+      needsExcerptSelection ||
+      !composerVisible ||
+      checkingAvailability ||
+      activeRequest.current
+    )
+      return;
+    const generate = !hasCatalogSelection && generationEnabled === true;
+    const turn = { prompt: turnPrompt, locale, excerpts, generate };
     if (!hasCatalogSelection) {
-      if (excerpts) setReview(turn);
-      else showBrief(turnPrompt, locale);
+      if (excerpts || generate) setReview(turn);
+      else showLocalBrief(turnPrompt, locale);
       return;
     }
     const { roundId, starterId } = selection;
@@ -223,28 +286,19 @@ function RoundBriefPreview({
     );
   }
 
-  async function fetchInputs(
-    body: RoundBriefInputRequest,
-    accept: (inputs: RoundBriefInputs) => void,
+  async function runRequest(
+    send: (signal: AbortSignal) => Promise<void>,
+    onError: (error: unknown) => void,
   ) {
     if (activeRequest.current) return;
     const request = new AbortController();
     activeRequest.current = request;
     setPending(true);
-    setInputError(null);
+    setError(null);
     try {
-      const result = await apiFetch("/v1/authoring/round-brief/inputs", {
-        method: "POST",
-        body: JSON.stringify(body),
-        cache: "no-store",
-        signal: request.signal,
-      });
-      if (!request.signal.aborted) accept(RoundBriefInputsSchema.parse(result));
+      await send(request.signal);
     } catch (error) {
-      if (request.signal.aborted) return;
-      if (error instanceof ApiClientError && [401, 403, 404, 409].includes(error.status))
-        inputsChanged();
-      else setInputError("inputsError");
+      if (!request.signal.aborted) onError(error);
     } finally {
       if (activeRequest.current === request && !request.signal.aborted) {
         activeRequest.current = null;
@@ -253,11 +307,64 @@ function RoundBriefPreview({
     }
   }
 
+  function fetchInputs(body: RoundBriefInputRequest, accept: (inputs: RoundBriefInputs) => void) {
+    return runRequest(
+      async (signal) => {
+        const result = await apiFetch("/v1/authoring/round-brief/inputs", {
+          method: "POST",
+          body: JSON.stringify(body),
+          cache: "no-store",
+          signal,
+        });
+        if (!signal.aborted) accept(RoundBriefInputsSchema.parse(result));
+      },
+      (error) => {
+        if (error instanceof ApiClientError && [401, 403, 404, 409].includes(error.status))
+          inputsChanged();
+        else setError("inputsError");
+      },
+    );
+  }
+
+  function generateBrief(turn: TurnReview) {
+    const input: RoundBriefGenerationRequest = {
+      prompt: turn.prompt,
+      language: turn.locale,
+      excerpts:
+        turn.excerpts?.sections.map(({ id, locator, text }) => ({ id, locator, text })) ?? [],
+    };
+    return runRequest(
+      async (signal) => {
+        const response = await apiFetch(generationPath, {
+          method: "POST",
+          body: JSON.stringify(input),
+          cache: "no-store",
+          signal,
+        });
+        if (signal.aborted) return;
+        const generated = RoundBriefGenerationSchema.safeParse(response);
+        if (generated.success && roundBriefGenerationMatchesInput(generated.data, input)) {
+          showResult(generated.data);
+        } else {
+          setError("generation");
+        }
+      },
+      (error) => {
+        if (generationIdentityChanged(error)) onIdentityChanged();
+        else setError("generation");
+      },
+    );
+  }
+
   function approveInputs() {
     if (!review) return;
+    if (review.generate) {
+      void generateBrief(review);
+      return;
+    }
     const reviewedInputs = review.inputs;
     if (!reviewedInputs) {
-      showBrief(review.prompt, review.locale);
+      showLocalBrief(review.prompt, review.locale);
       return;
     }
     void fetchInputs(
@@ -274,15 +381,22 @@ function RoundBriefPreview({
           inputsChanged();
           return;
         }
-        showBrief(review.prompt, review.locale, inputs.starter);
+        showLocalBrief(review.prompt, review.locale, inputs.starter);
       },
     );
+  }
+
+  function continueWithPreview() {
+    if (!review) return;
+    setReview({ ...review, generate: false });
+    setError(null);
+    showLocalBrief(review.prompt, review.locale);
   }
 
   function inputsChanged() {
     restorePromptFocus.current = true;
     setReview(null);
-    setInputError("changed");
+    setError("changed");
   }
 
   function discardBrief() {
@@ -290,9 +404,9 @@ function RoundBriefPreview({
     activeRequest.current = null;
     restorePromptFocus.current = true;
     setPending(false);
-    setInputError(null);
+    setError(null);
     setReview(null);
-    setBrief(null);
+    setResult(null);
   }
 
   return (
@@ -301,9 +415,9 @@ function RoundBriefPreview({
         <header className={styles.panelHeader}>
           <h2 id="round-brief-chat">{copy.chat}</h2>
         </header>
-        {inputError ? (
+        {error ? (
           <p className="error" role="alert">
-            {inputCopy[inputError]}
+            {error === "generation" ? generationCopy.failed : inputCopy[error]}
           </p>
         ) : null}
         {review ? (
@@ -311,6 +425,7 @@ function RoundBriefPreview({
             approved={Boolean(brief)}
             briefLocale={review.locale}
             excerpts={review.excerpts}
+            generate={review.generate}
             headingRef={focusReviewHeading}
             inputs={review.inputs}
             locale={locale}
@@ -319,13 +434,29 @@ function RoundBriefPreview({
             {brief ? null : (
               <div className={styles.actions}>
                 <button className="button" disabled={pending} onClick={approveInputs} type="button">
-                  {pending ? inputCopy.checking : inputCopy.approve}
+                  {review.generate
+                    ? error === "generation"
+                      ? generationCopy.retry
+                      : generationCopy.approve
+                    : pending
+                      ? inputCopy.checking
+                      : inputCopy.approve}
                 </button>
+                {error === "generation" ? (
+                  <button className="button-quiet" onClick={continueWithPreview} type="button">
+                    {generationCopy.browserPreview}
+                  </button>
+                ) : null}
                 <button className="button-quiet" onClick={discardBrief} type="button">
                   {inputCopy.back}
                 </button>
               </div>
             )}
+            {review.generate && pending ? (
+              <p className={styles.status} role="status">
+                {generationCopy.generating}
+              </p>
+            ) : null}
           </RoundBriefInputReview>
         ) : brief ? (
           <>
@@ -360,7 +491,7 @@ function RoundBriefPreview({
                 locale={locale}
                 onChange={(value) => {
                   setSelection(value);
-                  setInputError(null);
+                  setError(null);
                 }}
                 selection={selection}
               />
@@ -377,12 +508,12 @@ function RoundBriefPreview({
           <div className={styles.actions}>
             <button
               className="button"
-              disabled={pending || needsExcerptSelection || !prompt.trim()}
+              disabled={pending || checkingAvailability || needsExcerptSelection || !prompt.trim()}
               type="submit"
             >
-              {pending
+              {pending || checkingAvailability
                 ? inputCopy.checking
-                : hasCatalogSelection || excerpts
+                : hasCatalogSelection || excerpts || generationEnabled
                   ? inputCopy.review
                   : copy.previewAction}
             </button>
@@ -400,8 +531,18 @@ function RoundBriefPreview({
             <BriefFields
               brief={brief}
               copy={copy}
-              objectiveIsExcerpt={brief.objective !== (review?.prompt ?? prompt.trim())}
+              objectiveIsExcerpt={
+                !review?.generate && brief.objective !== (review?.prompt ?? prompt.trim())
+              }
             />
+            {result.summary.length && review?.excerpts ? (
+              <RoundBriefSourceSummary
+                briefLanguage={brief.language}
+                excerpts={review.excerpts.sections}
+                locale={locale}
+                summary={result.summary}
+              />
+            ) : null}
             <div className={styles.actions}>
               <button className="button-quiet" onClick={discardBrief} type="button">
                 {copy.discard}
@@ -423,12 +564,12 @@ function CreateAiContent() {
   const { creator, canEdit, productFeatures } = useWorkspace();
   const identity = creator ? `${creator.userId}:${creator.workspaceId}` : null;
   const [invalidatedIdentity, setInvalidatedIdentity] = useState<string | null>(null);
+  const invalidate = useCallback(() => setInvalidatedIdentity(identity), [identity]);
   useEffect(() => {
-    const invalidate = () => setInvalidatedIdentity(identity);
     const events = [AUTH_CHANGE_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT];
     events.forEach((event) => window.addEventListener(event, invalidate));
     return () => events.forEach((event) => window.removeEventListener(event, invalidate));
-  }, [identity]);
+  }, [invalidate]);
   if (
     !creator ||
     identity === invalidatedIdentity ||
@@ -442,6 +583,7 @@ function CreateAiContent() {
       actorId={creator.userId}
       workspaceId={creator.workspaceId}
       locale={locale}
+      onIdentityChanged={invalidate}
     />
   );
 }

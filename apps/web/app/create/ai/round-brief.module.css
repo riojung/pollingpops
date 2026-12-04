@@ -168,7 +168,8 @@
   gap: 0.875rem;
 }
 
-.assumptions {
+.assumptions,
+.sourceSummary {
   display: grid;
   gap: 0.375rem;
   padding: 0.75rem 0.875rem;
@@ -180,17 +181,30 @@
   line-height: 1.5;
 }
 
-.assumptions h3 {
+.assumptions h3,
+.sourceSummary h3 {
   margin: 0;
   color: var(--ui-text-strong);
   font-size: inherit;
 }
 
-.assumptions ul {
+.assumptions ul,
+.sourceSummary ul {
   display: grid;
   gap: 0.25rem;
   margin: 0;
   padding-inline-start: 1.125rem;
+}
+
+.sourceSummary p,
+.sourceSummary blockquote {
+  margin: 0;
+}
+
+.sourceSummary blockquote {
+  padding-inline-start: 0.5rem;
+  border-inline-start: 2px solid var(--ui-border-strong);
+  white-space: pre-wrap;
 }
 
 .status {

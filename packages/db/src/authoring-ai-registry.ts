@@ -9,11 +9,13 @@ import {
 } from "./platform-service.js";
 import {
   PlatformError,
+  type OrganizationRecord,
+  type OrganizationWorkspaceRecord,
   type PlatformRepository,
   type PlatformWorkerControl,
 } from "./platform-types.js";
 import { PostgresRepository } from "./postgres.js";
-import type { Repository } from "./types.js";
+import type { CreatorContext, Repository } from "./types.js";
 
 export interface AuthoringAiRegistryProfile {
   id: string;
@@ -278,6 +280,78 @@ class AuthoringAiRegistry implements AuthoringAiRegistryRepository {
 
 const registryKind = "authoring_ai_provider_registry";
 const profileKey = (id: string, revision: number) => JSON.stringify([id, revision]);
+const authoringPausedSql = `EXISTS (
+  SELECT 1 FROM platform_records
+  WHERE kind='worker_control' AND id IN ('authoring', 'authoring-ai')
+    AND data @> '{"paused": true}'::jsonb
+)`;
+
+function memoryAuthoringPaused(store: MemoryPlatformStore) {
+  return (
+    store.getSync<PlatformWorkerControl>("worker_control", "authoring")?.paused === true ||
+    store.getSync<PlatformWorkerControl>("worker_control", "authoring-ai")?.paused === true
+  );
+}
+
+export type RoundBriefDispatchState = "allowed" | "unavailable" | "identity_changed";
+
+/** Sample the live session and local-provider restrictions in one storage read. */
+export async function readRoundBriefDispatchState(
+  repository: Repository,
+  input: { tokenHash: string; actorId: string; workspaceId: string; now: Date },
+): Promise<RoundBriefDispatchState> {
+  const { tokenHash, actorId, workspaceId, now } = input;
+  if (repository instanceof MemoryRepository) {
+    const { memoryStore } = getMemoryPlatformRepository(repository);
+    return memoryStore.read(async () => {
+      const creator = repository.getCreatorBySession(tokenHash, now);
+      const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
+      const organization = workspace
+        ? memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId)
+        : null;
+      const paused = memoryAuthoringPaused(memoryStore);
+      const [current, disabled, deleting] = await Promise.all([
+        creator,
+        repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId),
+        repository.workspaceDeletionStarted(workspaceId),
+      ]);
+      if (current?.userId !== actorId || current.workspaceId !== workspaceId)
+        return "identity_changed";
+      return (current.role === "owner" || current.role === "editor") &&
+        workspace?.status === "active" &&
+        organization?.status === "active" &&
+        !paused &&
+        !disabled.includes("round_source") &&
+        !deleting
+        ? "allowed"
+        : "unavailable";
+    });
+  }
+  if (!(repository instanceof PostgresRepository)) return "unavailable";
+  const row = await repository.systemTransaction(async (client) => {
+    const { rows } = await client.query<{ role: CreatorContext["role"]; available: boolean }>(
+      `SELECT membership.role,
+         workspace.platform_status = 'active' AND organization.status = 'active'
+           AND workspace.deletion_started_at IS NULL
+           AND NOT ('round_source' = ANY(workspace.authoring_ai_disabled_operations))
+           AND NOT ${authoringPausedSql} AS available
+       FROM creator_sessions session
+       JOIN users actor ON actor.id = session.user_id AND actor.deleted_at IS NULL
+       JOIN workspace_members membership ON membership.user_id = actor.id
+         AND membership.workspace_id = session.active_workspace_id
+       JOIN workspaces workspace ON workspace.id = membership.workspace_id
+       LEFT JOIN organizations organization ON organization.id = workspace.organization_id
+       WHERE session.token_hash = $1 AND actor.id = $2 AND workspace.id = $3
+         AND session.revoked_at IS NULL AND session.expires_at > $4 AND session.idle_expires_at > $4`,
+      [tokenHash, actorId, workspaceId, now],
+    );
+    return rows[0];
+  });
+  if (!row) return "identity_changed";
+  return row.available && (row.role === "owner" || row.role === "editor")
+    ? "allowed"
+    : "unavailable";
+}
 
 function memoryRegistryRows(store: PlatformStore): RegistryRows {
   if (!(store instanceof MemoryPlatformStore))
@@ -298,9 +372,7 @@ function memoryRegistryRows(store: PlatformStore): RegistryRows {
     get,
     getDispatchState({ primary, fallback }) {
       return store.read(() => ({
-        paused:
-          store.getSync<PlatformWorkerControl>("worker_control", "authoring")?.paused === true ||
-          store.getSync<PlatformWorkerControl>("worker_control", "authoring-ai")?.paused === true,
+        paused: memoryAuthoringPaused(store),
         primaryApproved: approved(primary),
         fallbackApproved: approved(fallback),
       }));
@@ -394,11 +466,7 @@ function postgresRegistryRows(store: PlatformStore): RegistryRows {
     async getDispatchState({ primary, fallback }) {
       const { rows } = await client.query<AuthoringAiDispatchState>(
         `SELECT
-           EXISTS (
-             SELECT 1 FROM platform_records
-             WHERE kind='worker_control' AND id IN ('authoring', 'authoring-ai')
-               AND data @> '{"paused": true}'::jsonb
-           ) AS paused,
+           ${authoringPausedSql} AS paused,
            EXISTS (
              SELECT 1 FROM authoring_ai_provider_registry
              WHERE id=$1 AND revision=$2 AND fingerprint=$3 AND status='approved'

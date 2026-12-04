@@ -4,8 +4,10 @@ import type * as ApiModule from "../../lib/api";
 import { ApiClientError, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
 import {
   PRESENTATION_TEXT_ASSISTANCE_REVIEW_WARNING,
+  PRESENTATION_TEXT_ASSISTANCE_ERROR_MESSAGES,
   presentationTextAssistanceSourceDigest,
   type PresentationTextAssistanceProposal,
   PRESENTATION_TEXT_LANGUAGES,
@@ -422,6 +424,44 @@ describe("translation language selection and explicit review", () => {
     fixture.hooks = null;
     vi.unstubAllGlobals();
   });
+  it("cancels a generated text proposal and removes the apply action", async () => {
+    const h = translationModal();
+    h.props.locale = "en-CA";
+    await generateTranslation(h);
+    const ordinary = fixture.request.getMockImplementation()!;
+    fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.includes("/cancel?")) {
+        const { job } = await ordinary(path, { ...init, method: "GET" });
+        return {
+          job: {
+            ...job,
+            status: "failed",
+            proposal: null,
+            proposalHash: null,
+            canceledAt: job.updatedAt,
+            error: {
+              code: "SOURCE_UNAVAILABLE",
+              message: PRESENTATION_TEXT_ASSISTANCE_ERROR_MESSAGES.SOURCE_UNAVAILABLE,
+            },
+          },
+        };
+      }
+      return ordinary(path, init);
+    });
+    (h.button("Cancel proposal").props.onClick as () => void)();
+    await h.settle();
+    const saved = JSON.parse([...storage.values()][0]!);
+    expect(fixture.request).toHaveBeenCalledWith(
+      `/v1/presentation-text-assistance/jobs/${saved.jobId}/cancel?presentationId=${h.props.presentationId}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(h.nodes.some((node) => node.props.children === "Proposal canceled.")).toBe(true);
+    expect(h.nodes.some((node) => node.props.children === "Apply reviewed translation")).toBe(
+      false,
+    );
+    expect(h.props.onApplied).not.toHaveBeenCalled();
+  });
+
   it.each(["status", "preflight", "admission"])(
     "shows localized availability guidance after a disabled %s and refreshes availability",
     async (stage) => {
@@ -655,7 +695,15 @@ describe("translation language selection and explicit review", () => {
     fixture.request.mockImplementation((path: string, init?: RequestInit) => {
       if (path.endsWith("/text-assistance/apply")) {
         applyBodies.push(String(init?.body));
-        return Promise.reject(new Error("Apply acknowledgement lost"));
+        return Promise.reject(
+          applyBodies.length === 1
+            ? new Error("Apply acknowledgement lost")
+            : new ApiClientError(
+                "Proposal canceled",
+                applyBodies.length === 2 ? "CONFLICT" : "AUTHORING_JOB_CANCELED",
+                409,
+              ),
+        );
       }
       return request(path, init);
     });
@@ -703,6 +751,10 @@ describe("translation language selection and explicit review", () => {
     await h.settle();
     expect(applyBodies).toHaveLength(2);
     expect(applyBodies[1]).toBe(applyBodies[0]);
+    expect([...storage.values()][0]).toBe(saved);
+    expect(
+      h.nodes.some((node) => node.props.children === authoringJobCancellationCopy("ja-JP").cancel),
+    ).toBe(false);
     expect(JSON.parse(applyBodies[0]!)).toMatchObject({
       expectedRevision: 5,
       targetLanguage: "fr",
@@ -712,6 +764,22 @@ describe("translation language selection and explicit review", () => {
     });
     expect(applyBodies.join("")).not.toMatch(/ko-KR|de-DE|ja-JP|locale/);
     expect(h.props.onApplied).not.toHaveBeenCalled();
+    (
+      h.button(textAssistanceCopy("ja-JP")("Retry exact text application")).props
+        .onClick as () => void
+    )();
+    await h.settle();
+    expect(applyBodies).toEqual(Array<string>(3).fill(JSON.parse(saved).applyBody));
+    expect(storage.size).toBe(0);
+    expect(h.props.onPendingChange).toHaveBeenLastCalledWith(false);
+    expect(h.props.onRecoveryChange).toHaveBeenLastCalledWith(false);
+    expect(h.props.onApplied).not.toHaveBeenCalled();
+    expect(
+      h.nodes.some(
+        (node) => node.props.children === authoringJobCancellationCopy("ja-JP").canceled,
+      ),
+    ).toBe(true);
+    expect(h.nodes.some((node) => node.type === TextAssistanceProposalReview)).toBe(false);
   });
   it("keeps the invalid-record acknowledgement and active reload across mounted locale changes", async () => {
     const key = `presentation-text-assistance:v1:${props.actorKey}:${props.presentationId}`;

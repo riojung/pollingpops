@@ -114,7 +114,12 @@ export class PresentationAssistanceWorker {
             ? "failed"
             : "superseded";
         }
-        return checkPolicy();
+        const policy = await checkPolicy();
+        if (policy) return policy;
+        // A creator may cancel while source access or provider policy is being checked.
+        return (await this.jobs.hasActiveClaim({ ...fence, now: currentTime() }))
+          ? null
+          : ("superseded" as const);
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),

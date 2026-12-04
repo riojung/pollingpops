@@ -274,6 +274,83 @@ describe("authoring assistant API", () => {
     expect(repository.authoringJobs.size).toBe(1);
   });
 
+  it("cancels a queued source while generation is disabled and recovers the same cancellation", async () => {
+    const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
+    const assistant = testAssistant();
+    const built = await buildApp(config(), {
+      repository,
+      cache: new MemorySessionCache(),
+      authoringAssistant: assistant,
+      scanner: { scan: vi.fn().mockResolvedValue({ clean: true, signature: null }) },
+    });
+    app = built.app;
+    const headers = { cookie: await signIn(app, "source-cancel@example.com") };
+    const payload = {
+      requestId: randomUUID(),
+      sourceType: "pdf",
+      sourceName: "Private handout.pdf",
+      mimeType: "application/pdf",
+      encoding: "base64",
+      data: Buffer.from("%PDF-private-source").toString("base64"),
+    };
+    const submit = () =>
+      built.app.inject({ method: "POST", url: "/v1/authoring/jobs", headers, payload });
+    const admitted = await submit();
+    expect(admitted.statusCode).toBe(202);
+    const { id } = admitted.json<{ job: AuthoringJob }>().job;
+    const jobUrl = `/v1/authoring/jobs/${id}`;
+    const cancel = (expectedWorkspaceId = BETA_WORKSPACE_ID) =>
+      built.app.inject({
+        method: "POST",
+        url: `${jobUrl}/cancel?expectedWorkspaceId=${expectedWorkspaceId}`,
+        headers,
+      });
+    expect((await cancel(randomUUID())).statusCode).toBe(409);
+    expect(repository.authoringJobs.get(id)?.status).toBe("pending");
+    await createPlatformRepository(repository).setWorkerControl("authoring-ai", true);
+    const disabled = await app.inject({
+      method: "PATCH",
+      url: `/v1/account/workspace/ai?expectedWorkspaceId=${BETA_WORKSPACE_ID}`,
+      headers,
+      payload: { operation: "round_source", enabled: false },
+    });
+    expect(disabled.statusCode).toBe(200);
+    const canceled = await cancel();
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    expect(canceled.headers["cache-control"]).toBe("private, no-store");
+    expect(canceled.json()).toMatchObject({
+      job: { id, status: "failed", canceledAt: expect.any(String), output: null, error: null },
+    });
+    expect((await cancel()).json()).toEqual(canceled.json());
+    expect((await submit()).json()).toEqual(canceled.json());
+    expect((await app.inject({ method: "GET", url: jobUrl, headers })).json()).toEqual(
+      canceled.json(),
+    );
+    const list = await app.inject({ method: "GET", url: "/v1/authoring/jobs", headers });
+    expect(list.json()).toEqual({ jobs: [canceled.json().job] });
+    expect(repository.authoringJobs.get(id)).toMatchObject({
+      sourceText: null,
+      sourceBlob: null,
+      output: null,
+    });
+    expect(await built.authoringWorker.runOnce()).toBe("idle");
+    expect(assistant.generate).not.toHaveBeenCalled();
+    expect(await repository.countAuthoringJobsSince(BETA_WORKSPACE_ID, new Date(0))).toBe(1);
+    repository.authoringJobs.get(id)!.expiresAt = new Date(0);
+    const expired = await cancel();
+    const missing = await app.inject({
+      method: "POST",
+      url: `/v1/authoring/jobs/${randomUUID()}/cancel`,
+      headers,
+    });
+    expect(expired.statusCode).toBe(404);
+    expect(missing.statusCode).toBe(expired.statusCode);
+    expect(expired.json().error).toMatchObject({
+      code: "NOT_FOUND",
+      message: missing.json().error.message,
+    });
+  });
+
   it("replays keyed source admission and Round apply without another charge or draft", async () => {
     const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
     const assistant = testAssistant();
@@ -355,6 +432,20 @@ describe("authoring assistant API", () => {
     });
     expect(applications[1]!.json().receipt).toEqual(accepted.receipt);
     expect((await apply({ ...applyInput, title: "Different draft" })).statusCode).toBe(409);
+
+    const canceled = await app.inject({
+      method: "POST",
+      url: `/v1/authoring/jobs/${job!.id}/cancel`,
+      headers: { cookie },
+    });
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    expect(canceled.json()).toMatchObject({
+      job: { status: "failed", output: null, canceledAt: expect.any(String) },
+    });
+    const rejected = await apply({ ...applyInput, mutationId: randomUUID() });
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+    expect((await apply()).json().receipt).toEqual(accepted.receipt);
 
     repository.authoringJobs.get(job!.id)!.expiresAt = new Date(0);
     expect((await submit()).statusCode).toBe(404);
@@ -583,6 +674,34 @@ describe("authoring assistant API", () => {
       sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
 
+    const canceled = await app.inject({
+      method: "POST",
+      url: `/v1/authoring/jobs/${jobId}/cancel`,
+      headers: { cookie },
+    });
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    const legacyRoundReplay = await app.inject({
+      method: "POST",
+      url: `/v1/authoring/jobs/${jobId}/apply`,
+      headers: { cookie },
+      payload: {},
+    });
+    expect(legacyRoundReplay.statusCode, legacyRoundReplay.body).toBe(201);
+    expect(legacyRoundReplay.json().quiz.id).toBe(applied.json().quiz.id);
+    expect(repository.quizzes.size).toBe(1);
+
+    const newPresentation = await app.inject({
+      method: "POST",
+      url: `/v1/authoring/jobs/${jobId}/apply-presentation`,
+      headers: { cookie },
+      payload: {
+        mutationId: randomUUID(),
+        proposalHash: authoringDraftContentHash(reviewed.json<{ job: AuthoringJob }>().job.output!),
+      },
+    });
+    expect(newPresentation.statusCode).toBe(409);
+    expect(newPresentation.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+
     const retriedInsertion = await app.inject({
       method: "POST",
       url: `/v1/presentations/${target.id}/blocks/source-proposals`,
@@ -599,6 +718,14 @@ describe("authoring assistant API", () => {
         presentation: { draft: { blocks: unknown[] } };
       }>().presentation.draft.blocks,
     ).toHaveLength(4);
+    const newInsertion = await app.inject({
+      method: "POST",
+      url: `/v1/presentations/${target.id}/blocks/source-proposals`,
+      headers: { cookie },
+      payload: { ...insertionPayload, mutationId: randomUUID(), expectedRevision: 1 },
+    });
+    expect(newInsertion.statusCode).toBe(409);
+    expect(newInsertion.json().error.code).toBe("AUTHORING_JOB_CANCELED");
   });
 
   it("accepts a private file request above the global JSON body limit", async () => {

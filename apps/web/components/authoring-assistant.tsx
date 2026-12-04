@@ -5,12 +5,20 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AuthoringApplyReceiptV1Schema,
+  AuthoringJobSchema,
   authoringDraftContentHash,
   type AuthoringJob,
   type AuthoringSourceType,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "../lib/api";
 import { isAiAuthoringUnavailable } from "../lib/authoring-ai-availability";
+import {
+  authoringApplyCanceled,
+  canCancelAuthoringJob,
+  requestAuthoringApply,
+  verifyAuthoringJobCancellation,
+} from "../lib/authoring-job-cancellation";
+import { authoringJobCancellationCopy } from "../lib/i18n/authoring-job-cancellation-copy";
 import { clientUuid } from "../lib/uuid";
 import {
   authoringProposalSelectionCount,
@@ -26,7 +34,6 @@ import {
   RecoveryPackSourceProposalPanel,
   type RecoveryPackSourceTarget,
 } from "./recovery-pack-source";
-import { recoveryPackSourceGeneration } from "../lib/recovery-pack-source";
 import { packSourceCopy } from "../lib/i18n/pack-source-copy";
 
 interface AuthoringStatus {
@@ -94,6 +101,16 @@ function fileType(file: File) {
 
 class LocalizedAuthoringError extends Error {}
 
+interface PendingApply {
+  jobId: string;
+  mutationId: string;
+  path: string;
+  body: string;
+  insertion: { presentationId: string; expectedRevision: number } | null;
+  hasSelectedBlocks: boolean;
+  unconfirmed: boolean;
+}
+
 function readBase64(file: File, readError: string, encodeError: string) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -134,10 +151,12 @@ function WorkspaceAuthoringAssistant({
   const router = useRouter();
   const { locale, t } = useLocale();
   const packSourceUi = packSourceCopy(locale);
+  const cancellation = authoringJobCancellationCopy(locale);
   const [availability, setAvailability] = useState<AuthoringAvailability>({ kind: "checking" });
   const status = availability.kind === "ready" ? availability.status : null;
   const latestStatus = useRef<AuthoringStatus | null>(null);
   const [jobs, setJobs] = useState<AuthoringJob[]>([]);
+  const [canceledApplyJobs, setCanceledApplyJobs] = useState<ReadonlySet<string>>(new Set());
   const [historyError, setHistoryError] = useState("");
   const [sourceMode, setSourceMode] = useState<SourceMode>("pasted_text");
   const [sourceName, setSourceName] = useState(() => t("delivery.assistant.pastedSource"));
@@ -145,6 +164,7 @@ function WorkspaceAuthoringAssistant({
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [applyingId, setApplyingId] = useState("");
+  const [cancelingId, setCancelingId] = useState("");
   const [proposalSelections, setProposalSelections] = useState<
     Record<string, AuthoringProposalSelection>
   >({});
@@ -157,7 +177,8 @@ function WorkspaceAuthoringAssistant({
   const submitting = useRef(false);
   const sourceRequestId = useRef<string | null>(null);
   const applying = useRef(false);
-  const pendingApplies = useRef(new Map<string, { mutationId: string; body: string }>());
+  const canceling = useRef(false);
+  const pendingApplies = useRef(new Map<string, PendingApply>());
   const submissionGeneration = useRef(0);
   const availabilityGeneration = useRef(0);
   const historyGeneration = useRef(0);
@@ -212,6 +233,12 @@ function WorkspaceAuthoringAssistant({
       if (current()) setHistoryError(humanError(caught));
     }
   }, []);
+
+  function confirmApplyCancellation(jobId: string) {
+    setCanceledApplyJobs((current) => new Set(current).add(jobId));
+    void refreshHistory();
+    void checkAvailability();
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -337,67 +364,106 @@ function WorkspaceAuthoringAssistant({
     }
   }
 
-  async function apply(job: AuthoringJob) {
-    if (artifactType === "recovery_pack" || !canEdit || !job.output || applying.current) return;
+  function prepareApply(job: AuthoringJob): [string, PendingApply] | undefined {
+    if (!job.output || job.canceledAt || canceledApplyJobs.has(job.id)) return;
+    const selection = selectionFor(job);
+    const presentationSelection = {
+      ...(job.output.contentSlideProposals
+        ? { selectedContentSlideIds: selection.selectedContentSlideIds }
+        : {}),
+      selectedQuestionIds: selection.selectedQuestionIds,
+    };
+    const sortedPresentationSelection = {
+      selectedContentSlideIds: presentationSelection.selectedContentSlideIds?.slice().sort(),
+      selectedQuestionIds: [...presentationSelection.selectedQuestionIds].sort(),
+    };
+    const path = insertionTarget
+      ? `/v1/presentations/${insertionTarget.presentationId}/blocks/source-proposals`
+      : artifactType === "presentation"
+        ? `/v1/authoring/jobs/${job.id}/apply-presentation`
+        : `/v1/authoring/jobs/${job.id}/apply`;
+    const proposalHash = authoringDraftContentHash(job.output);
+    const body = insertionTarget
+      ? {
+          authoringJobId: job.id,
+          proposalHash,
+          ...presentationSelection,
+          afterBlockId: insertionTarget.afterBlockId,
+          expectedRevision: insertionTarget.expectedRevision,
+        }
+      : { proposalHash, ...(artifactType === "presentation" ? sortedPresentationSelection : {}) };
+    // The identity treats the same selections as one intent. Replay the original ordering and bytes.
+    const intent = JSON.stringify({
+      workspaceId,
+      path,
+      ...body,
+      ...(insertionTarget ? sortedPresentationSelection : {}),
+    });
+    const existing = pendingApplies.current.get(intent);
+    if (existing) return [intent, existing];
+    const mutationId = clientUuid();
+    const pending = {
+      jobId: job.id,
+      mutationId,
+      path,
+      body: JSON.stringify({ ...body, mutationId }),
+      insertion: insertionTarget
+        ? {
+            presentationId: insertionTarget.presentationId,
+            expectedRevision: insertionTarget.expectedRevision,
+          }
+        : null,
+      hasSelectedBlocks: authoringProposalSelectionCount(selection) > 0,
+      unconfirmed: false,
+    };
+    pendingApplies.current.set(intent, pending);
+    return [intent, pending];
+  }
+
+  async function apply(job: AuthoringJob, retry?: [string, PendingApply]) {
+    if (
+      artifactType === "recovery_pack" ||
+      !sourcePermission.current ||
+      applying.current ||
+      canceling.current ||
+      (retry && pendingApplies.current.get(retry[0]) !== retry[1])
+    )
+      return;
     applying.current = true;
     setApplyingId(job.id);
     setError("");
     setErrorIsLocalized(false);
     let navigating = false;
+    let pending: PendingApply | undefined;
     try {
-      const selection = selectionFor(job);
-      const presentationSelection = {
-        ...(job.output.contentSlideProposals
-          ? { selectedContentSlideIds: selection.selectedContentSlideIds }
-          : {}),
-        selectedQuestionIds: selection.selectedQuestionIds,
-      };
-      const sortedPresentationSelection = {
-        selectedContentSlideIds: presentationSelection.selectedContentSlideIds?.slice().sort(),
-        selectedQuestionIds: [...presentationSelection.selectedQuestionIds].sort(),
-      };
-      const path = insertionTarget
-        ? `/v1/presentations/${insertionTarget.presentationId}/blocks/source-proposals`
-        : artifactType === "presentation"
-          ? `/v1/authoring/jobs/${job.id}/apply-presentation`
-          : `/v1/authoring/jobs/${job.id}/apply`;
-      const proposalHash = authoringDraftContentHash(job.output);
-      const body = insertionTarget
-        ? {
-            authoringJobId: job.id,
-            proposalHash,
-            ...presentationSelection,
-            afterBlockId: insertionTarget.afterBlockId,
-            expectedRevision: insertionTarget.expectedRevision,
-          }
-        : { proposalHash, ...(artifactType === "presentation" ? sortedPresentationSelection : {}) };
-      // Reselecting a slide can change its position in the array. Replay the original request.
-      const intent = JSON.stringify({
-        workspaceId,
-        path,
-        ...body,
-        ...(insertionTarget ? sortedPresentationSelection : {}),
-      });
-      let pending = pendingApplies.current.get(intent);
-      if (!pending) {
-        const mutationId = clientUuid();
-        pending = { mutationId, body: JSON.stringify({ ...body, mutationId }) };
-        pendingApplies.current.set(intent, pending);
+      const request = retry ?? prepareApply(job);
+      if (!request) return;
+      const [intent, application] = request;
+      pending = application;
+      const result = await requestAuthoringApply(() =>
+        apiFetch<{
+          quiz?: { id: string };
+          presentation?: { id: string };
+          insertedBlockIds?: string[];
+          receipt?: unknown;
+        }>(application.path, { method: "POST", body: application.body }),
+      );
+      if (result === authoringApplyCanceled) {
+        pendingApplies.current.delete(intent);
+        if (mounted.current && sourcePermission.current) confirmApplyCancellation(job.id);
+        return;
       }
-      const result = await apiFetch<{
-        quiz?: { id: string };
-        presentation?: { id: string };
-        insertedBlockIds?: string[];
-        receipt?: unknown;
-      }>(path, { method: "POST", body: pending.body });
-      if (!mounted.current || !sourcePermission.current) return;
+      if (!mounted.current || !sourcePermission.current) {
+        pending.unconfirmed = true;
+        return;
+      }
       if (trackCreation) {
         recordCreationEvent("creation_completed", "source", artifactType);
-        if (authoringProposalSelectionCount(selection) > 0) {
+        if (pending.hasSelectedBlocks) {
           recordAuthoringEvent("first_block_created", artifactType);
         }
       }
-      if (insertionTarget) {
+      if (pending.insertion) {
         const ids = result?.insertedBlockIds;
         if (
           !Array.isArray(ids) ||
@@ -413,16 +479,16 @@ function WorkspaceAuthoringAssistant({
             !receipt.success ||
             receipt.data.destination !== "presentation" ||
             receipt.data.artifactId.toLowerCase() !==
-              insertionTarget.presentationId.toLowerCase() ||
+              pending.insertion.presentationId.toLowerCase() ||
             receipt.data.jobId.toLowerCase() !== job.id.toLowerCase() ||
             receipt.data.mutationId !== pending.mutationId ||
-            receipt.data.draftRevision !== insertionTarget.expectedRevision + 1
+            receipt.data.draftRevision !== pending.insertion.expectedRevision + 1
           ) {
             throw new LocalizedAuthoringError(t("delivery.assistant.error.openDraft"));
           }
         }
+        insertionTarget?.onInserted(ids);
         pendingApplies.current.delete(intent);
-        insertionTarget.onInserted(ids);
       } else {
         const id = artifactType === "presentation" ? result.presentation?.id : result.quiz?.id;
         if (!id) {
@@ -433,6 +499,8 @@ function WorkspaceAuthoringAssistant({
         navigating = true;
       }
     } catch (caught) {
+      if (pending && (!(caught instanceof ApiClientError) || caught.status >= 500))
+        pending.unconfirmed = true;
       if (mounted.current && sourcePermission.current) {
         setError(humanError(caught));
         setErrorIsLocalized(caught instanceof LocalizedAuthoringError);
@@ -442,6 +510,52 @@ function WorkspaceAuthoringAssistant({
         applying.current = false;
         if (mounted.current) setApplyingId("");
       }
+    }
+  }
+
+  const unconfirmedApplyFor = (jobId: string) =>
+    [...pendingApplies.current].find(
+      ([, pending]) =>
+        pending.jobId === jobId &&
+        pending.unconfirmed &&
+        pending.insertion?.presentationId === insertionTarget?.presentationId,
+    );
+
+  async function cancelJob(job: AuthoringJob) {
+    if (
+      !sourcePermission.current ||
+      recoveryPackTarget?.disabled ||
+      !canCancelAuthoringJob(job) ||
+      canceledApplyJobs.has(job.id) ||
+      applying.current ||
+      canceling.current ||
+      unconfirmedApplyFor(job.id)
+    )
+      return;
+    canceling.current = true;
+    setCancelingId(job.id);
+    setError("");
+    setErrorIsLocalized(false);
+    try {
+      const result = await apiFetch<{ job: unknown }>(
+        `/v1/authoring/jobs/${encodeURIComponent(job.id)}/cancel?expectedWorkspaceId=${encodeURIComponent(workspaceId)}`,
+        { method: "POST" },
+      );
+      if (!mounted.current) return;
+      verifyAuthoringJobCancellation(result.job, job.id);
+      const canceled = AuthoringJobSchema.parse(result.job);
+      // Invalidate a history read that may have captured the proposal before cancellation.
+      historyGeneration.current += 1;
+      setJobs((current) => current.map((entry) => (entry.id === job.id ? canceled : entry)));
+      void checkAvailability();
+    } catch (caught) {
+      if (mounted.current && sourcePermission.current) {
+        setError(humanError(caught));
+        void refreshHistory();
+      }
+    } finally {
+      canceling.current = false;
+      if (mounted.current) setCancelingId("");
     }
   }
 
@@ -484,10 +598,11 @@ function WorkspaceAuthoringAssistant({
   }
   const retryDisabled = busy || availability.kind === "checking";
 
-  function localizedStatusLabel(jobStatus: AuthoringJob["status"]) {
-    if (jobStatus === "pending") return t("delivery.assistant.status.waiting");
-    if (jobStatus === "processing") return t("delivery.assistant.status.creating");
-    if (jobStatus === "ready") return t("delivery.assistant.status.ready");
+  function localizedStatusLabel(job: AuthoringJob, canceled: boolean) {
+    if (canceled) return cancellation.canceled;
+    if (job.status === "pending") return t("delivery.assistant.status.waiting");
+    if (job.status === "processing") return t("delivery.assistant.status.creating");
+    if (job.status === "ready") return t("delivery.assistant.status.ready");
     return t("delivery.assistant.status.attention");
   }
 
@@ -686,35 +801,74 @@ function WorkspaceAuthoringAssistant({
           <h3>{t("delivery.assistant.recentProposals")}</h3>
           {jobs.map((job) => {
             const selection = selectionFor(job);
+            const unconfirmedApply = unconfirmedApplyFor(job.id);
+            const applyCanceled = canceledApplyJobs.has(job.id);
+            const jobCanceled = Boolean(job.canceledAt) || applyCanceled;
+            const canCancel =
+              canEdit && !jobCanceled && canCancelAuthoringJob(job) && !unconfirmedApply;
+            const isPackProposal =
+              artifactType === "recovery_pack" &&
+              recoveryPackTarget &&
+              !applyCanceled &&
+              (job.canceledAt || (job.status === "ready" && job.output));
             return (
               <article className="card" key={job.id}>
                 <div className="button-row authoring-job-heading">
                   <div>
                     <strong lang="">{job.sourceName}</strong>
                     <p className="muted">
-                      {localizedStatusLabel(job.status)} ·{" "}
+                      {localizedStatusLabel(job, jobCanceled)} ·{" "}
                       {t("delivery.assistant.attempt", { count: job.attempts })}
                     </p>
                   </div>
-                  <span className="status-pill">{localizedStatusLabel(job.status)}</span>
+                  <span className="status-pill" role="status">
+                    {localizedStatusLabel(job, jobCanceled)}
+                  </span>
                 </div>
-                {job.error ? (
+                {canCancel && !isPackProposal ? (
+                  <button
+                    className="button-quiet"
+                    type="button"
+                    disabled={Boolean(applyingId || cancelingId || recoveryPackTarget?.disabled)}
+                    onClick={() => cancelJob(job)}
+                  >
+                    {cancelingId === job.id ? cancellation.canceling : cancellation.cancel}
+                  </button>
+                ) : null}
+                {jobCanceled && canEdit && unconfirmedApply ? (
+                  <button
+                    className="button-quiet"
+                    type="button"
+                    disabled={Boolean(applyingId || cancelingId)}
+                    onClick={() => apply(job, unconfirmedApply)}
+                  >
+                    {cancellation.retryApply}
+                  </button>
+                ) : null}
+                {jobCanceled && artifactType === "round" && job.appliedQuizId ? (
+                  <Link className="button-quiet" href={`/quiz/${job.appliedQuizId}`}>
+                    {t("delivery.assistant.openDraft")}
+                  </Link>
+                ) : null}
+                {job.error && !jobCanceled ? (
                   <p className="error" role="status">
                     {t("delivery.assistant.proposalFailed")} <span lang="en-CA">{job.error}</span>
                   </p>
                 ) : null}
-                {artifactType === "recovery_pack" &&
-                job.status === "ready" &&
-                job.output &&
-                recoveryPackTarget ? (
+                {isPackProposal ? (
                   <RecoveryPackSourceProposalPanel
                     locale={locale}
-                    key={`${recoveryPackSourceGeneration(job)}:${sourceGeneration}`}
+                    key={`${job.id}:${sourceGeneration}`}
                     job={job}
                     canEdit={canEdit}
-                    target={recoveryPackTarget}
+                    target={
+                      cancelingId ? { ...recoveryPackTarget, disabled: true } : recoveryPackTarget
+                    }
+                    onCancelProposal={canCancel ? () => cancelJob(job) : undefined}
+                    onProposalCanceled={() => confirmApplyCancellation(job.id)}
+                    canceling={cancelingId === job.id}
                   />
-                ) : artifactType !== "recovery_pack" && job.output ? (
+                ) : artifactType !== "recovery_pack" && job.output && !jobCanceled ? (
                   <div className="authoring-proposal">
                     <h4 lang="">{job.output.checkpointSet.title}</h4>
                     {artifactType === "presentation" && job.output.contentSlideProposals?.length ? (
@@ -804,7 +958,7 @@ function WorkspaceAuthoringAssistant({
                       <button
                         className="button"
                         disabled={
-                          applyingId !== "" ||
+                          Boolean(applyingId || cancelingId) ||
                           (artifactType === "presentation" &&
                             authoringProposalSelectionCount(selection) === 0)
                         }

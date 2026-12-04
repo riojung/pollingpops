@@ -186,6 +186,45 @@ async function publish(fixture: Fixture, pack: RecoveryPackRecord) {
 }
 
 describe("source-assisted Recovery Packs", () => {
+  it("blocks new Pack creation if cancellation wins after reading the proposal and replays accepted receipts", async () => {
+    const fixture = await setup();
+    const { pack, input: accepted } = await create(fixture);
+    const apply = (input: ReturnType<typeof creation>) =>
+      fixture.app.inject({
+        method: "POST",
+        url: `/v1/authoring/jobs/${fixture.jobId}/apply-recovery-pack`,
+        headers: { cookie: fixture.cookie, accept: AUTHORING_APPLY_RECEIPT_ACCEPT },
+        payload: input,
+      });
+    const packs = createRecoveryPackRepository(fixture.repository);
+    const createSourcePack = packs.createSourceRecoveryPack.bind(packs);
+    const onCreate = vi
+      .spyOn(packs, "createSourceRecoveryPack")
+      .mockImplementationOnce(async (...args) => {
+        const canceled = await fixture.app.inject({
+          method: "POST",
+          url: `/v1/authoring/jobs/${fixture.jobId}/cancel`,
+          headers: { cookie: fixture.cookie },
+        });
+        expect(canceled.statusCode, canceled.body).toBe(200);
+        return createSourcePack(...args);
+      });
+    const rejected = await apply(creation(fixture.proposal));
+    expect(onCreate).toHaveBeenCalled();
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(rejected.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+    const noReceipt = await apply(creation(fixture.proposal));
+    expect(noReceipt.statusCode, noReceipt.body).toBe(409);
+    expect(noReceipt.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+    const replay = await apply(accepted);
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toMatchObject({
+      pack: { id: pack.id },
+      receipt: { mutationId: accepted.mutationId, artifactId: pack.id, draftRevision: 0 },
+    });
+    expect(await packs.listRecoveryPacks(fixture.workspaceId)).toHaveLength(1);
+  });
+
   it("reuses a real grounded source job without another provider call or automatic publication", async () => {
     const fixture = await setup();
     expect(fixture.generate).toHaveBeenCalledTimes(1);

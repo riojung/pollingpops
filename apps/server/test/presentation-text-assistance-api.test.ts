@@ -13,6 +13,7 @@ import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import {
+  cancelPresentationAiJob,
   expectPresentationAiJobResponses,
   testPresentationAiModelVersion,
 } from "./support/presentation-ai-job-responses.js";
@@ -199,6 +200,26 @@ async function ready(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("Reviewed native text assistance API", () => {
+  it("cancels a ready text proposal and rejects a new apply", async () => {
+    const f = await fixture(),
+      job = await ready(f);
+    const response = await cancelPresentationAiJob(
+      f.app,
+      "/v1/presentation-text-assistance/jobs",
+      f.cookie,
+      f.request,
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    expect(PresentationTextAssistanceJobSchema.parse(response.json().job)).toMatchObject({
+      status: "failed",
+      canceledAt: expect.any(String),
+      proposal: null,
+    });
+    const rejected = await f.apply(job);
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+  });
+
   it("preserves v1 job responses and exposes versioned metadata by opt-in", async () => {
     const f = await fixture();
     const job = await expectPresentationAiJobResponses({

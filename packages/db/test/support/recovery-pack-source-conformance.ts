@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import {
+  authoringDraftContentHash,
+  AuthoringDraftSchema,
   RecoveryPackContentSchema,
   recoveryPackContentHash,
   type RecoveryPackDraft,
@@ -12,7 +14,7 @@ import {
   RecoveryPackSourceCitationValidationError,
   RecoveryPackSourceReviewConflictError,
   RecoveryPackSourceReviewRequiredError,
-  type RecoveryPackRepository,
+  createRecoveryPackRepository,
   type RecoveryPackSourceProvenance,
   type Repository,
 } from "../../src/index.js";
@@ -38,14 +40,33 @@ export function sourcePackFixture(workspaceId: string, editorId: string) {
     linkedRecheckQuestionId: null,
   };
   const record = recoveryPackRecord(workspaceId, editorId, draft);
+  const content = RecoveryPackContentSchema.parse(record.draft);
+  const output = AuthoringDraftSchema.parse({
+    schemaVersion: 1,
+    sourceName: citation.sourceName,
+    sourceDigest: citation.sourceDigest,
+    checkpointSet: {
+      title: content.title,
+      description: content.description,
+      questions: [content.diagnostic, content.recheck],
+    },
+    citations: [content.diagnostic, content.recheck].map((question) => ({
+      checkpointId: question.id,
+      locator: citation.locator,
+      excerpt: citation.excerpt,
+    })),
+    generatedAt: record.createdAt.toISOString(),
+    provider: "test-provider",
+    model: "test-model",
+  });
   const provenance: RecoveryPackSourceProvenance = {
     authoringJobId: randomUUID(),
     sourceName: citation.sourceName,
     sourceDigest: citation.sourceDigest,
-    sourceOutputHash: "b".repeat(64),
+    sourceOutputHash: authoringDraftContentHash(output),
     citationCatalog: [citation],
   };
-  return { record, provenance, content: RecoveryPackContentSchema.parse(record.draft) };
+  return { record, provenance, content, output };
 }
 
 export async function createExpiringSourceJob(
@@ -67,7 +88,7 @@ export async function createExpiringSourceJob(
     attempts: 1,
     appliedQuizId: null,
     availableAt: now,
-    output: null,
+    output: fixture.output,
     lastError: null,
     expiresAt: new Date(now.getTime() + 86_400_000),
     createdAt: now,
@@ -76,13 +97,15 @@ export async function createExpiringSourceJob(
 }
 
 export async function expectRecoveryPackSourceConformance(input: {
-  repository: RecoveryPackRepository;
+  repository: Repository;
   workspaceId: string;
   otherWorkspaceId: string;
   editorId: string;
 }) {
-  const { repository, workspaceId, otherWorkspaceId, editorId } = input;
+  const { workspaceId, otherWorkspaceId, editorId } = input;
+  const repository = createRecoveryPackRepository(input.repository);
   const fixture = sourcePackFixture(workspaceId, editorId);
+  await createExpiringSourceJob(input.repository, fixture);
   const mutationId = randomUUID();
   const requestHash = "c".repeat(64);
   const results = await Promise.all([

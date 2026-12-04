@@ -20,6 +20,7 @@ import {
   type Repository,
 } from "@openround/db";
 import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
+import { recoverCanceledAuthoringApply } from "./authoring-apply-recovery.js";
 
 export class PresentationAssistanceServiceError extends Error {
   constructor(
@@ -167,6 +168,27 @@ export class PresentationAssistanceService {
     return job;
   }
 
+  async cancel(actor: CreatorContext, presentationId: string, jobId: string) {
+    await this.authorize(actor, presentationId);
+    const job = await this.jobs.cancel({
+      ...this.context(actor, presentationId),
+      jobId: jobId.toLowerCase(),
+    });
+    if (!job || job.status === "expired")
+      throw new PresentationAssistanceServiceError(
+        "NOT_FOUND",
+        404,
+        "Presentation assistance job not found or expired",
+      );
+    if (!job.canceledAt)
+      throw new PresentationAssistanceServiceError(
+        "CONFLICT",
+        409,
+        "This job can no longer be canceled",
+      );
+    return job;
+  }
+
   async list(actor: CreatorContext, presentationId: string) {
     await this.authorize(actor, presentationId);
     return this.jobs.list(this.context(actor, presentationId));
@@ -248,13 +270,19 @@ export class PresentationAssistanceService {
         }),
       )
       .digest("hex");
-    const recovered = await this.presentations.recoverPresentationDraftMutation({
-      workspaceId: actor.workspaceId,
-      presentationId,
-      expectedRevision: input.expectedRevision,
-      mutationId: input.mutationId,
-      draftHash,
-    });
+    const recover = () =>
+      this.presentations.recoverPresentationDraftMutation({
+        workspaceId: actor.workspaceId,
+        presentationId,
+        expectedRevision: input.expectedRevision,
+        mutationId: input.mutationId,
+        draftHash,
+      });
+    let recovered = await recover();
+    const job = recovered
+      ? null
+      : await this.jobs.get({ ...this.context(actor, presentationId), jobId: input.jobId });
+    if (job?.canceledAt) recovered = await recoverCanceledAuthoringApply(recover);
     const insertedBlockIds = input.selectedSlideIds.map((id) =>
       uuid(`${input.mutationId}:assistance:${id}`),
     );
@@ -265,7 +293,6 @@ export class PresentationAssistanceService {
           .filter((block) => insertedBlockIds.includes(block.id))
           .map((block) => block.id),
       };
-    const job = await this.jobs.get({ ...this.context(actor, presentationId), jobId: input.jobId });
     if (!job || job.status !== "ready" || !job.proposal || !job.proposalHash)
       throw new PresentationAssistanceServiceError(
         "CONFLICT",

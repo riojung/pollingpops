@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING,
+  PRESENTATION_QUESTION_SUGGESTIONS_ERROR_MESSAGES,
   buildPresentationQuestionSuggestionBlock,
   presentationQuestionSuggestionInsertedBlockHash,
   presentationQuestionSuggestionsProposalHash,
@@ -14,6 +15,7 @@ import {
 } from "@openround/contracts";
 import type * as ApiModule from "../../lib/api";
 import { AUTH_CHANGE_EVENT, ApiClientError } from "../../lib/api";
+import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
 import type { QuestionSuggestionsRecovery } from "../../lib/presentation-question-suggestions-client";
 import { createNativeContentBlock } from "../../lib/presentation-native-scene";
 interface Slot {
@@ -450,6 +452,51 @@ afterEach(() => {
 });
 
 describe("optional discussion suggestion review", () => {
+  it("leaves a closed review recoverable and cancels only through its explicit action", async () => {
+    const h = harness();
+    await h.settle();
+    await h.click("Generate discussion suggestions");
+    await h.click("Close review");
+    expect(fixture.request.mock.calls.some(([path]) => String(path).includes("/cancel?"))).toBe(
+      false,
+    );
+    h.props.open = true;
+    h.render();
+    await h.settle();
+    const job = readyJob();
+    const ordinary = fixture.request.getMockImplementation()!;
+    fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.includes("/cancel?"))
+        return {
+          job: {
+            ...job,
+            status: "failed",
+            proposal: null,
+            proposalHash: null,
+            canceledAt: job.updatedAt,
+            error: {
+              code: "SOURCE_UNAVAILABLE",
+              message: PRESENTATION_QUESTION_SUGGESTIONS_ERROR_MESSAGES.SOURCE_UNAVAILABLE,
+            },
+          },
+        };
+      return ordinary(path, init);
+    });
+    await h.click("Cancel proposal");
+    expect(fixture.request).toHaveBeenCalledWith(
+      `/v1/presentation-question-suggestions/jobs/${job.id}/cancel?presentationId=${h.props.presentationId}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    const statuses = h.nodes
+      .filter((node) => node.type === "p" && node.props.role === "status")
+      .map((status) => renderToStaticMarkup(status))
+      .join("");
+    expect(statuses).toContain("Proposal canceled.");
+    expect(statuses).not.toContain("Suggestions failed.");
+    expect(h.review).toBeUndefined();
+    h.unmount();
+  });
+
   it.each(supportedLocales)(
     "renders selected %s UI without changing the English generation or review intent",
     async (locale) => {
@@ -568,6 +615,46 @@ describe("optional discussion suggestion review", () => {
     ]);
     expect(h.props.onInserted).toHaveBeenCalledTimes(2);
     expect(storage.has(storageKey)).toBe(false);
+    h.unmount();
+  });
+
+  it("unlocks editing when an exact insertion replay confirms external cancellation", async () => {
+    const ordinary = fixture.request.getMockImplementation()!;
+    const attempts: string[] = [];
+    fixture.request.mockImplementation((path: string, init?: RequestInit) => {
+      if (!path.endsWith("/question-suggestions/insert")) return ordinary(path, init);
+      attempts.push(String(init?.body));
+      return Promise.reject(
+        attempts.length === 1
+          ? new Error("Insertion acknowledgement lost")
+          : new ApiClientError(
+              "Proposal canceled",
+              attempts.length === 2 ? "CONFLICT" : "AUTHORING_JOB_CANCELED",
+              409,
+            ),
+      );
+    });
+    const h = harness(true, "de-DE");
+    const copy = questionSuggestionsCopy("de-DE");
+    await h.settle();
+    await h.click(copy("Generate discussion suggestions"));
+    await h.reviewAndChoose(id(32));
+    await h.click(copy("Insert reviewed question"));
+    const retained = storage.get(storageKey)!;
+    await h.click(copy("Retry exact insertion"));
+    expect(storage.get(storageKey)).toBe(retained);
+    expect(h.props.onPendingChange).toHaveBeenLastCalledWith(true);
+
+    await h.click(copy("Retry exact insertion"));
+    expect(attempts).toEqual(Array<string>(3).fill(JSON.parse(retained).insertBody));
+    expect(storage.has(storageKey)).toBe(false);
+    expect(h.props.onPendingChange).toHaveBeenLastCalledWith(false);
+    expect(h.props.onRecoveryChange).toHaveBeenLastCalledWith(false);
+    expect(h.props.onInserted).not.toHaveBeenCalled();
+    expect(h.review).toBeUndefined();
+    expect(
+      h.nodes.filter((node) => node.props.role === "status").flatMap((node) => node.props.children),
+    ).toContain(authoringJobCancellationCopy("de-DE").canceled);
     h.unmount();
   });
 

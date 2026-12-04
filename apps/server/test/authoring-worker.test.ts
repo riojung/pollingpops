@@ -227,6 +227,53 @@ const meteredEnv = {
 };
 
 describe("authoring jobs", () => {
+  it.each(["extraction", "provider request"] as const)(
+    "supersedes a legacy claim canceled during %s",
+    async (stage) => {
+      const { repository, creator, now, budget } = await budgetFixture();
+      const service = new AuthoringService(repository, true);
+      const { id } = await service.create(
+        creator,
+        { sourceType: "pasted_text", sourceName: "Private source", text: sourceText },
+        null,
+        30,
+        now,
+      );
+      const cancel = () => service.cancel(creator, id, new Date(now.getTime() + 1));
+      const generate = vi.fn(async () => {
+        if (stage === "provider request") await cancel();
+        return rawOutput;
+      });
+      const worker = new AuthoringWorker(
+        repository,
+        assistant(generate),
+        120_000,
+        20_000,
+        undefined,
+        async (input) => {
+          if (stage === "extraction") await cancel();
+          return extractSource(input);
+        },
+        undefined,
+        budget,
+      );
+      await expect(worker.runOnce(now)).resolves.toBe("superseded");
+      const sent = stage === "provider request";
+      expect(generate).toHaveBeenCalledTimes(sent ? 1 : 0);
+      expect(await budget.attempts.getMonthlyAttemptUsage(creator.workspaceId, now)).toBe(
+        sent ? 1 : 0,
+      );
+      await expect(repository.getAuthoringJob(creator.workspaceId, id)).resolves.toMatchObject({
+        status: "failed",
+        sourceText: null,
+        sourceBlob: null,
+        output: null,
+        lastError: null,
+        canceledAt: new Date(now.getTime() + 1),
+      });
+    },
+  );
+
   it("settles tokens on invalid content and defers budget-blocked retries before extraction", async () => {
     const { repository, creator, now, budget } = await budgetFixture(meteredEnv);
     const job = await new AuthoringService(repository, true).create(

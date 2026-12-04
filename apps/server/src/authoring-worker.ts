@@ -166,29 +166,27 @@ export class AuthoringWorker {
       currentTime,
       beforeSend: async () => {
         if (job.expiresAt <= currentTime()) return "superseded" as const;
-        if (job.requestContract) {
-          const blocked = this.generationDecision ? await checkGenerationPolicy() : undefined;
-          if (blocked) return blocked;
+        if (!job.requestContract && this.generationDecision) {
+          let creator;
           try {
-            if (!(await this.repository.isAuthoringJobClaimCurrent(claim, currentTime())))
-              return "superseded" as const;
+            creator = job.createdBy
+              ? await this.repository.getCreatorByUserId(job.createdBy, job.workspaceId)
+              : null;
           } catch {
             return failGeneration("AI generation is temporarily unavailable");
           }
-          return;
+          if (creator?.role !== "owner" && creator?.role !== "editor")
+            return failGeneration("The source author is no longer available", true);
         }
-        if (!this.generationDecision) return;
-        let creator;
+        const blocked = this.generationDecision ? await checkGenerationPolicy() : undefined;
+        if (blocked) return blocked;
+        // Cancellation during extraction or policy checks must fence dispatch on both job formats.
         try {
-          creator = job.createdBy
-            ? await this.repository.getCreatorByUserId(job.createdBy, job.workspaceId)
-            : null;
+          if (!(await this.repository.isAuthoringJobClaimCurrent(claim, currentTime())))
+            return "superseded" as const;
         } catch {
           return failGeneration("AI generation is temporarily unavailable");
         }
-        if (creator?.role !== "owner" && creator?.role !== "editor")
-          return failGeneration("The source author is no longer available", true);
-        return checkGenerationPolicy();
       },
       defer,
       route,

@@ -5,6 +5,12 @@ import type { PresentationAssistanceProposal, SupportedLocale } from "@openround
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
 import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
+  AUTHORING_APPLY_CANCELED_MESSAGE,
+  canCancelAuthoringJob,
+  canCancelPresentationAuthoringJob,
+} from "../../lib/authoring-job-cancellation";
+import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
+import {
   createPresentationAssistance,
   fetchPresentationAssistanceStatus,
   type AssistanceState,
@@ -129,6 +135,7 @@ export function PresentationAssistance(props: Props) {
   } = props;
   const copy = assistanceCopy(locale);
   const storageKey = `presentation-assistance:${actorKey}:${presentationId}`;
+  const cancellation = authoringJobCancellationCopy(locale);
   const [state, setState] = useState<AssistanceState>({
     job: null,
     selectedSlideIds: [],
@@ -165,6 +172,10 @@ export function PresentationAssistance(props: Props) {
       onState: (next) => {
         setState(next);
         current.current.onPendingChange(next.pendingInsert);
+        if (next.message === AUTHORING_APPLY_CANCELED_MESSAGE) {
+          setRecovered(false);
+          setAvailabilityAttempt((attempt) => attempt + 1);
+        }
       },
       onInserted: async (ids) => {
         await current.current.onInserted(ids);
@@ -300,6 +311,8 @@ export function PresentationAssistance(props: Props) {
   }
   if (!open) return null;
   const disabled = Boolean(state.busy) || !canEdit || authInvalid;
+  const showCancel =
+    canEdit && !authInvalid && !state.pendingInsert && canCancelAuthoringJob(state.job);
   const unavailable =
     !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
   const availabilityFeedback = localizeAssistanceFeedback(locale, availabilityError);
@@ -307,7 +320,10 @@ export function PresentationAssistance(props: Props) {
   const showError =
     error && (status?.enabled !== false || error !== AI_AUTHORING_UNAVAILABLE_MESSAGE);
   const errorFeedback = localizeAssistanceFeedback(locale, error);
-  const messageFeedback = localizeAssistanceFeedback(locale, state.message);
+  const messageFeedback =
+    state.message === AUTHORING_APPLY_CANCELED_MESSAGE
+      ? { lang: locale, text: cancellation.canceled }
+      : localizeAssistanceFeedback(locale, state.message);
   const jobError = state.job?.error
     ? localizeAssistanceFeedback(locale, state.job.error.message)
     : null;
@@ -470,7 +486,9 @@ export function PresentationAssistance(props: Props) {
         ) : null}
         {state.job ? (
           <p role="status">
-            {state.job.status === "pending" ? (
+            {state.job.canceledAt ? (
+              cancellation.canceled
+            ) : state.job.status === "pending" ? (
               copy("Proposal queued.")
             ) : state.job.status === "processing" ? (
               copy("Creating slides for review…")
@@ -531,13 +549,32 @@ export function PresentationAssistance(props: Props) {
         ) : null}
         {state.job || recovered || state.error ? (
           <div className={styles.actions}>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => void controller.current?.refresh()}
-            >
-              {copy("Recover proposal")}
-            </button>
+            {showCancel ? (
+              <button
+                type="button"
+                className={styles.secondary}
+                disabled={
+                  !canCancelPresentationAuthoringJob(state.job, state.busy, state.pendingInsert)
+                }
+                onClick={() => {
+                  setFormError("");
+                  void controller.current?.cancelJob().then((canceled) => {
+                    if (canceled) setAvailabilityAttempt((attempt) => attempt + 1);
+                  });
+                }}
+              >
+                {state.busy === "cancel" ? cancellation.canceling : cancellation.cancel}
+              </button>
+            ) : null}
+            {!state.job?.canceledAt ? (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => void controller.current?.refresh()}
+              >
+                {copy("Recover proposal")}
+              </button>
+            ) : null}
             {state.error && state.job?.proposal && !state.pendingInsert ? (
               <button type="button" disabled={disabled} onClick={() => void reloadDraft()}>
                 {copy("Reload saved deck")}

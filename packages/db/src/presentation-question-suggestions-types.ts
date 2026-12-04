@@ -5,6 +5,7 @@ import type {
   PresentationQuestionSuggestionsErrorCode,
   PresentationQuestionSuggestionSource,
 } from "@openround/contracts";
+import type { PresentationAiActiveClaim } from "./presentation-ai-job-state.js";
 export interface PresentationQuestionSuggestionsContext {
   workspaceId: string;
   presentationId: string;
@@ -41,6 +42,12 @@ export interface PresentationQuestionSuggestionsRepository {
   get(
     input: PresentationQuestionSuggestionsContext & { jobId: string },
   ): Promise<PresentationQuestionSuggestionsJob | null>;
+  /** Discard a pending, processing or ready job and return its persisted state.
+   * Returns null if the job is outside the actor's current access scope.
+   */
+  cancel(
+    input: PresentationQuestionSuggestionsContext & { jobId: string },
+  ): Promise<PresentationQuestionSuggestionsJob | null>;
   list(
     input: PresentationQuestionSuggestionsContext & { limit?: number },
   ): Promise<PresentationQuestionSuggestionsJob[]>;
@@ -48,6 +55,7 @@ export interface PresentationQuestionSuggestionsRepository {
     input: PresentationQuestionSuggestionsContext & { since: Date },
   ): Promise<{ used: number; active: number }>;
   claim(now: Date, leaseUntil: Date): Promise<PresentationQuestionSuggestionsClaim | null>;
+  hasActiveClaim(input: PresentationAiActiveClaim): Promise<boolean>;
   complete(
     input: PresentationQuestionSuggestionsFence & {
       proposal: PresentationQuestionSuggestionsProposal;

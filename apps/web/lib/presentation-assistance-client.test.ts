@@ -201,11 +201,13 @@ describe("Outline assistance retained requests", () => {
     await reloaded.refresh();
     expect(reloaded.state().job?.id).toBe(retainedId);
     expect(f.calls.filter(({ init }) => init.method === "POST")).toHaveLength(1);
-    expect(
-      f.calls
-        .filter(({ path }) => path.includes("/jobs"))
-        .map(({ init }) => new Headers(init.headers).get("Accept")),
-    ).toEqual([PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT]);
+    const accept = `application/vnd.pollingpops.presentation-ai-job-v2+json, ${PRESENTATION_AI_JOB_ACCEPT}`;
+    const jobAccepts = f.calls
+      .filter(({ path }) => path.includes("/jobs"))
+      .map(({ init }) => new Headers(init.headers).get("Accept"));
+    expect(jobAccepts).toEqual([accept, accept, accept]);
+    // Cross-origin API deployments rely on the browser's CORS-safelisted Accept header.
+    expect(new TextEncoder().encode(jobAccepts[0]!).length).toBeLessThanOrEqual(128);
     expect(f.inserted).not.toHaveBeenCalled();
   });
 

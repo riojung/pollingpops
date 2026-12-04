@@ -14,6 +14,7 @@ import {
   type PackSourceAuthoringState,
   type RecoveryPackRecord,
 } from "../lib/recovery-pack-source";
+import { authoringJobCancellationCopy } from "../lib/i18n/authoring-job-cancellation-copy";
 
 import {
   packSourceCopy,
@@ -188,29 +189,51 @@ export function RecoveryPackSourceProposalPanel({
   canEdit,
   target,
   locale = "en-CA",
+  onCancelProposal,
+  onProposalCanceled,
+  canceling = false,
 }: {
   job: AuthoringJob;
   canEdit: boolean;
   target: RecoveryPackSourceTarget;
   locale?: SupportedLocale;
+  onCancelProposal?: () => Promise<void>;
+  onProposalCanceled?: () => void;
+  canceling?: boolean;
 }) {
   const t = packSourceCopy(locale);
+  const cancellation = authoringJobCancellationCopy(locale);
   const [state, setState] = useState<PackSourceAuthoringState>({
     proposal: null,
     busy: null,
     error: "",
     status: "",
+    creationUnconfirmed: false,
+    creationCanceled: false,
   });
-  const current = useRef({ canEdit, target });
-  current.current = { canEdit, target };
+  const current = useRef({
+    canEdit,
+    target,
+    canceled: Boolean(job.canceledAt),
+    onProposalCanceled,
+  });
+  current.current = { canEdit, target, canceled: Boolean(job.canceledAt), onProposalCanceled };
   const manager = useRef<ReturnType<typeof createRecoveryPackSourceAuthoring> | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const error = useRef<HTMLParagraphElement>(null);
-  const generation = recoveryPackSourceGeneration(job);
+  const source = useRef<AuthoringJob | null>(null);
+  const recoverableCreation =
+    source.current?.id === job.id && (state.creationUnconfirmed || state.busy === "create");
+  // Keep the exact Pack request available if history observes a cancellation during creation.
+  // Release the source and hide its review as soon as there is no pending receipt to recover.
+  if (job.status === "ready" && job.output) source.current = job;
+  else if (!job.canceledAt || !recoverableCreation) source.current = null;
+  const generation = source.current ? recoveryPackSourceGeneration(source.current) : null;
   useEffect(() => {
+    if (!source.current) return;
     let creating = false;
     const instance = createRecoveryPackSourceAuthoring({
-      job,
+      job: source.current,
       canCreate: () => current.current.canEdit,
       beforeCreate: () => !current.current.target.disabled && current.current.target.beforeCreate(),
       onCreated: (pack) => current.current.target.onCreated(pack),
@@ -219,10 +242,13 @@ export function RecoveryPackSourceProposalPanel({
         if (creating || next.busy === "create")
           current.current.target.onBusyChange(next.busy === "create");
         creating = next.busy === "create";
+        if (next.creationCanceled) current.current.onProposalCanceled?.();
       },
     });
     manager.current = instance;
+    setState(instance.state());
     return () => {
+      if (manager.current === instance) manager.current = null;
       instance.cancel();
       if (creating) current.current.target.onBusyChange(false);
     };
@@ -232,6 +258,31 @@ export function RecoveryPackSourceProposalPanel({
     if (state.error) error.current?.focus();
     else if (state.proposal) heading.current?.focus();
   }, [state.error, state.proposal]);
+  if (state.creationCanceled)
+    return job.canceledAt || onProposalCanceled ? null : (
+      <p role="status" lang={locale}>
+        {cancellation.canceled}
+      </p>
+    );
+  if (job.canceledAt) {
+    return canEdit && recoverableCreation ? (
+      <>
+        {state.error ? (
+          <p className="error" role="alert" lang={packSourceFeedback(locale, state.error).lang}>
+            {packSourceFeedback(locale, state.error).text}
+          </p>
+        ) : null}
+        <button
+          className="button-quiet"
+          type="button"
+          disabled={Boolean(state.busy) || target.disabled}
+          onClick={() => void manager.current?.create()}
+        >
+          {state.busy === "create" ? t("Creating source Pack draft…") : cancellation.retryApply}
+        </button>
+      </>
+    ) : null;
+  }
   return (
     <section
       lang={locale}
@@ -248,12 +299,27 @@ export function RecoveryPackSourceProposalPanel({
         style={{ minWidth: 0, maxWidth: "100%", whiteSpace: "normal" }}
         type="button"
         disabled={Boolean(state.busy) || target.disabled}
-        onClick={() => void manager.current?.preview()}
+        onClick={() => {
+          if (!current.current.canceled) void manager.current?.preview();
+        }}
       >
         {state.error && !state.proposal
           ? t("Retry Pack source proposal")
           : t("Review Pack source proposal")}
       </button>
+      {onCancelProposal && !state.creationUnconfirmed ? (
+        <button
+          className="button-quiet"
+          type="button"
+          disabled={state.busy === "create" || target.disabled}
+          onClick={() => {
+            const latest = manager.current?.state();
+            if (latest?.busy !== "create" && !latest?.creationUnconfirmed) void onCancelProposal();
+          }}
+        >
+          {canceling ? cancellation.canceling : cancellation.cancel}
+        </button>
+      ) : null}
       <p role="status" aria-live="polite" lang={packSourceFeedback(locale, state.status).lang}>
         {packSourceFeedback(locale, state.status).text}
       </p>
@@ -300,7 +366,9 @@ export function RecoveryPackSourceProposalPanel({
             style={{ minWidth: 0, maxWidth: "100%", whiteSpace: "normal" }}
             type="button"
             disabled={!canEdit || target.disabled || Boolean(state.busy)}
-            onClick={() => void manager.current?.create()}
+            onClick={() => {
+              if (!current.current.canceled) void manager.current?.create();
+            }}
           >
             {state.busy === "create"
               ? t("Creating source Pack draft…")

@@ -1,8 +1,9 @@
 import { authoringDraftContentHash, type AuthoringJob } from "@openround/contracts";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type * as ReactModule from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ApiModule from "../lib/api";
+import { ApiClientError } from "../lib/api";
 import { sourcePackFixtures } from "../test-utils/recovery-pack-source";
 
 const mocked = vi.hoisted(() => ({
@@ -35,7 +36,15 @@ vi.mock("react", async (original) => ({
     hooks.slots[index] ??= { current: initial };
     return hooks.slots[index];
   },
-  useCallback: <T,>(callback: T) => callback,
+  useCallback: <T,>(callback: T, deps: ReactModule.DependencyList) => {
+    const hooks = mocked.hooks!;
+    const index = hooks.cursor++;
+    const previous = hooks.slots[index] as
+      { callback: T; deps: ReactModule.DependencyList } | undefined;
+    if (previous && deps.every((value, i) => value === previous.deps[i])) return previous.callback;
+    hooks.slots[index] = { callback, deps };
+    return callback;
+  },
   useEffect: (effect: () => void, deps: ReactModule.DependencyList) => {
     const hooks = mocked.hooks!;
     const index = hooks.cursor++;
@@ -78,12 +87,12 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   return [node, ...elements(node.props.children as ReactNode)];
 }
 
-async function editor(job: AuthoringJob) {
+async function editor(job: AuthoringJob, otherJobs: AuthoringJob[] = []) {
   mocked.request.mockImplementation((path, init) => {
     if (path === endpoints.status) {
       return Promise.resolve({ status: { enabled: true, monthlyLimit: null, used: 0 } });
     }
-    if (path === endpoints.jobs) return Promise.resolve({ jobs: [job] });
+    if (path === endpoints.jobs) return Promise.resolve({ jobs: [job, ...otherJobs] });
     return mocked.insert(path, init);
   });
   const onInserted = vi.fn();
@@ -110,6 +119,7 @@ async function editor(job: AuthoringJob) {
   await Promise.resolve();
   return {
     onInserted,
+    render,
     target: props.insertionTarget!,
     async insert() {
       const button = render().find(
@@ -133,13 +143,149 @@ async function editor(job: AuthoringJob) {
 beforeEach(() => {
   vi.resetAllMocks();
 });
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("trusted source insertion in the Presentation editor", () => {
+  it("cancels a ready proposal only when explicitly requested and removes its review", async () => {
+    const { job } = sourcePackFixtures();
+    const view = await editor(job);
+    const cancel = view
+      .render()
+      .find(({ type, props }) => type === "button" && props.children === "Cancel proposal")!;
+    expect(cancel.props.disabled).toBe(false);
+    expect(mocked.insert).not.toHaveBeenCalled();
+    mocked.insert.mockResolvedValueOnce({
+      job: { ...job, status: "failed", output: null, canceledAt: job.updatedAt },
+    });
+    await (cancel.props.onClick as () => Promise<void>)();
+    await Promise.resolve();
+    expect(mocked.insert).toHaveBeenCalledExactlyOnceWith(
+      `/v1/authoring/jobs/${job.id}/cancel?expectedWorkspaceId=workspace`,
+      { method: "POST" },
+    );
+    const nodes = view.render();
+    expect(nodes.find(({ props }) => props.className === "status-pill")?.props.children).toBe(
+      "Proposal canceled.",
+    );
+    expect(nodes.some(({ props }) => props.children === "delivery.assistant.insertSelected")).toBe(
+      false,
+    );
+  });
+
+  it.each(["pending", "processing"] as const)(
+    "cancels a %s job while ignoring an older history read",
+    async (status) => {
+      const { job } = sourcePackFixtures();
+      const queued = { ...job, status, output: null };
+      const ready = { ...job };
+      let poll: () => void = () => undefined;
+      vi.stubGlobal("window", {
+        setTimeout: (callback: () => void) => {
+          poll = callback;
+          return 1;
+        },
+        clearTimeout: vi.fn(),
+      });
+      const view = await editor(queued);
+      const cancel = view
+        .render()
+        .find(({ type, props }) => type === "button" && props.children === "Cancel proposal")!;
+      const ordinary = mocked.request.getMockImplementation()!;
+      let finishHistory: (value: { jobs: AuthoringJob[] }) => void = () => undefined;
+      mocked.request.mockImplementation((path, init) => {
+        if (path === endpoints.jobs) {
+          return new Promise<{ jobs: AuthoringJob[] }>((resolve) => {
+            finishHistory = resolve;
+          });
+        }
+        return ordinary(path, init);
+      });
+      poll();
+      mocked.insert.mockResolvedValueOnce({
+        job: { ...queued, status: "failed", canceledAt: job.updatedAt },
+      });
+      await (cancel.props.onClick as () => Promise<void>)();
+      finishHistory({ jobs: [ready] });
+      await Promise.resolve();
+      const nodes = view.render();
+      expect(nodes.find(({ props }) => props.className === "status-pill")?.props.children).toBe(
+        "Proposal canceled.",
+      );
+      expect(
+        nodes.some(({ props }) => props.children === "delivery.assistant.insertSelected"),
+      ).toBe(false);
+    },
+  );
+
+  it.each([false, true])(
+    "replays the exact saved insertion after external cancellation (receipt absent: %s)",
+    async (canceled) => {
+      const { job } = sourcePackFixtures();
+      const queued: AuthoringJob = {
+        ...job,
+        id: "10000000-0000-4000-8000-000000000079",
+        status: "pending",
+        output: null,
+      };
+      let poll: () => void = () => undefined;
+      vi.stubGlobal("window", {
+        setTimeout: (callback: () => void) => {
+          poll = callback;
+          return 1;
+        },
+        clearTimeout: vi.fn(),
+      });
+      const view = await editor(job, [queued]);
+      mocked.insert.mockRejectedValueOnce(new TypeError("Connection lost"));
+      await view.insert();
+      const first = mocked.insert.mock.calls[0]!;
+      mocked.request.mockResolvedValueOnce({
+        jobs: [{ ...job, status: "failed", output: null, canceledAt: job.updatedAt }, queued],
+      });
+      poll();
+      await Promise.resolve();
+      const nodes = view.render();
+      expect(
+        nodes.some(({ props }) => props.children === "delivery.assistant.insertSelected"),
+      ).toBe(false);
+      const retry = nodes.find(
+        ({ type, props }) => type === "button" && props.children === "Retry exact application",
+      )!;
+      expect(retry.props.disabled).toBe(false);
+      if (canceled) {
+        mocked.insert.mockRejectedValueOnce(new ApiClientError("Conflict", "CONFLICT", 409));
+        await (retry.props.onClick as () => Promise<void>)();
+        expect(
+          view.render().some(({ props }) => props.children === "Retry exact application"),
+        ).toBe(true);
+        mocked.insert.mockRejectedValueOnce(
+          new ApiClientError("Canceled", "AUTHORING_JOB_CANCELED", 409),
+        );
+      } else {
+        mocked.insert.mockResolvedValueOnce({ insertedBlockIds });
+      }
+      await (retry.props.onClick as () => Promise<void>)();
+      expect(mocked.insert.mock.calls).toEqual(Array<unknown>(canceled ? 3 : 2).fill(first));
+      if (canceled) expect(view.onInserted).not.toHaveBeenCalled();
+      else expect(view.onInserted).toHaveBeenCalledExactlyOnceWith(insertedBlockIds);
+      expect(view.render().some(({ props }) => props.children === "Retry exact application")).toBe(
+        false,
+      );
+    },
+  );
+
   it("retries the same reviewed intent after lost or malformed acknowledgements", async () => {
     const { job } = sourcePackFixtures();
     const view = await editor(job);
     mocked.insert.mockRejectedValueOnce(new TypeError("Connection lost"));
     await view.insert();
+    expect(
+      view
+        .render()
+        .some(({ type, props }) => type === "button" && props.children === "Cancel proposal"),
+    ).toBe(false);
     const first = mocked.insert.mock.calls[0]!;
     const firstBody = JSON.parse(first[1].body);
     const receipt = {

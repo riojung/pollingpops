@@ -1,5 +1,5 @@
 import {
-  PRESENTATION_AI_JOB_ACCEPT,
+  PRESENTATION_AI_JOB_CANCELLATION_ACCEPT,
   CreatePresentationQuestionSuggestionsJobSchema,
   InsertPresentationQuestionSuggestionSchema,
   PresentationDraftSchema,
@@ -14,6 +14,13 @@ import {
   type PresentationQuestionSuggestionsProposal,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
+import {
+  AUTHORING_APPLY_CANCELED_MESSAGE,
+  authoringApplyCanceled,
+  canCancelPresentationAuthoringJob,
+  cancelPresentationAuthoringJob,
+  requestAuthoringApply,
+} from "./authoring-job-cancellation";
 import {
   AI_AUTHORING_UNAVAILABLE_MESSAGE,
   isAiAuthoringUnavailable,
@@ -64,7 +71,7 @@ export interface QuestionSuggestionsState {
   job: PresentationQuestionSuggestionsJob | null;
   recovery: QuestionSuggestionsRecovery | null;
   reviewed: boolean;
-  busy: "generate" | "refresh" | "insert" | null;
+  busy: "generate" | "refresh" | "insert" | "cancel" | null;
   pending: boolean;
   error: string;
   message: string;
@@ -266,6 +273,7 @@ export function createPresentationQuestionSuggestions({
     )
       throw new Error("The saved choice does not match the recovered proposal.");
     if (
+      job.proposal &&
       saved.insertBody &&
       InsertPresentationQuestionSuggestionSchema.parse(JSON.parse(saved.insertBody))
         .proposalHash !== job.proposalHash
@@ -302,7 +310,7 @@ export function createPresentationQuestionSuggestions({
       let result: { job: unknown };
       try {
         result = await request<{ job: unknown }>(jobPath(saved.jobId), {
-          headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
+          headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
           signal,
           cache: "no-store",
         });
@@ -327,7 +335,7 @@ export function createPresentationQuestionSuggestions({
         posted = true;
         result = await request<{ job: unknown }>(`${base}/jobs`, {
           method: "POST",
-          headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
+          headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
           body: saved.createBody,
           signal,
         });
@@ -373,6 +381,33 @@ export function createPresentationQuestionSuggestions({
       cancelled = true;
       generation++;
       abort?.abort();
+    },
+    async cancelJob() {
+      const job = state.job;
+      if (
+        cancelled ||
+        !canEdit() ||
+        !job ||
+        !canCancelPresentationAuthoringJob(job, state.busy, state.pending)
+      )
+        return false;
+      const { captured, signal } = begin();
+      publish({ ...state, busy: "cancel", error: "", message: "" });
+      try {
+        const result = await cancelPresentationAuthoringJob(
+          request,
+          base,
+          job.id,
+          presentationId,
+          signal,
+        );
+        if (!current(captured)) return false;
+        acceptJob(result);
+        return true;
+      } catch (error) {
+        if (current(captured)) publish({ ...state, busy: null, error: humanError(error) });
+        return false;
+      }
     },
     reset() {
       if (cancelled || !canEdit() || state.busy || state.pending) return false;
@@ -499,21 +534,31 @@ export function createPresentationQuestionSuggestions({
         message: "Inserting the one reviewed discussion question…",
       });
       try {
-        const result = await request<{
-          presentation: { id: string; draft: unknown; draftRevision: number };
-          insertedBlockId: string;
-          insertedQuestionId: string;
-          jobId: string;
-          proposalHash: string;
-          suggestionId: string;
-          sourceDigest: string;
-          sourceBlockId: string;
-        }>(`/v1/presentations/${presentationId}/question-suggestions/insert`, {
-          method: "POST",
-          body: state.recovery!.insertBody!,
-          signal,
-        });
+        const result = await requestAuthoringApply(() =>
+          request<{
+            presentation: { id: string; draft: unknown; draftRevision: number };
+            insertedBlockId: string;
+            insertedQuestionId: string;
+            jobId: string;
+            proposalHash: string;
+            suggestionId: string;
+            sourceDigest: string;
+            sourceBlockId: string;
+          }>(`/v1/presentations/${presentationId}/question-suggestions/insert`, {
+            method: "POST",
+            body: state.recovery!.insertBody!,
+            signal,
+          }),
+        );
         if (!current(captured)) return;
+        if (result === authoringApplyCanceled) {
+          write(null);
+          publish({
+            ...initialQuestionSuggestionsState(),
+            message: AUTHORING_APPLY_CANCELED_MESSAGE,
+          });
+          return;
+        }
         const draft = PresentationDraftSchema.parse(result.presentation?.draft);
         const block = draft.blocks.find((block) => sameId(block.id, result.insertedBlockId));
         const sourceIndex = draft.blocks.findIndex((block) => sameId(block.id, saved.blockId));

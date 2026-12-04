@@ -205,6 +205,37 @@ async function recovery(page: Page) {
   return values;
 }
 
+test("canceling a reviewed AI question proposal clears it without changing the deck", async ({
+  page,
+}) => {
+  await signInBeta(page);
+  const original = await fixture(page);
+  await enterE01Editor(page, original.id, false);
+  const dialog = await openSuggestions(page);
+  await dialog
+    .getByRole("button", { name: "Generate discussion suggestions", exact: true })
+    .click();
+  await review(page);
+  const acknowledgment = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/cancel"),
+  );
+  await dialog.getByRole("button", { name: "Cancel proposal", exact: true }).click();
+  const canceled = await acknowledgment;
+  expect(canceled.status()).toBe(200);
+  expect((await canceled.json()).job).toMatchObject({
+    canceledAt: expect.any(String),
+    proposal: null,
+  });
+  await expect(dialog.getByText("Proposal canceled.", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: "Discussion question", exact: true })).toHaveCount(
+    0,
+  );
+  expect(calls).toHaveLength(1);
+  expect((await readE01Record(page, original.id)).draftRevision).toBe(original.draftRevision);
+});
+
 test("French discussion generation keeps the source and action reachable at 320×256 @mobile", async ({
   page,
 }) => {

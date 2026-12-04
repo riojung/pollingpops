@@ -17,6 +17,10 @@ export const AuthoringModelVersionSchema = z.string().trim().min(1).max(120);
 export const PRESENTATION_AI_JOB_CONTRACT_MEDIA_TYPE =
   "application/vnd.pollingpops.presentation-ai-job+json";
 export const PRESENTATION_AI_JOB_ACCEPT = `${PRESENTATION_AI_JOB_CONTRACT_MEDIA_TYPE}, application/json`;
+export const PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE =
+  "application/vnd.pollingpops.presentation-ai-job-v2+json";
+// Keep the complete Accept value within the browser's 128-byte CORS safelist limit.
+export const PRESENTATION_AI_JOB_CANCELLATION_ACCEPT = `${PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE}, ${PRESENTATION_AI_JOB_ACCEPT}`;
 export const AUTHORING_APPLY_RECEIPT_MEDIA_TYPE =
   "application/vnd.pollingpops.authoring-apply-receipt+json";
 export const AUTHORING_APPLY_RECEIPT_ACCEPT = `${AUTHORING_APPLY_RECEIPT_MEDIA_TYPE}, application/json`;

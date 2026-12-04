@@ -6,7 +6,11 @@ import {
   type MemoryRepositoryLifecycleExtension,
 } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
-import { WorkspaceDeletionInProgressError, type Repository } from "./types.js";
+import {
+  AuthoringJobCanceledError,
+  WorkspaceDeletionInProgressError,
+  type Repository,
+} from "./types.js";
 import {
   RECOVERY_PACK_CONTENT_SCHEMA_VERSION,
   RECOVERY_PACK_DRAFT_SCHEMA_VERSION,
@@ -14,7 +18,7 @@ import {
   upcastRecoveryPackDraft,
 } from "./artifact-schemas.js";
 import { recoveryPackMediaIds } from "./media-references.js";
-import { RecoveryPackContentSchema } from "@openround/contracts";
+import { authoringDraftContentHash, RecoveryPackContentSchema } from "@openround/contracts";
 import {
   recoveryPackTextOnlyLiveEligible,
   RECOVERY_PACK_TEXT_ONLY_LIVE_SQL,
@@ -34,6 +38,7 @@ import {
   RecoveryPackMutationConflictError,
   RecoveryPackNotFoundError,
   RecoveryPackMediaValidationError,
+  RecoveryPackSourceReviewConflictError,
   type RecoveryPackDraftUpdate,
   type RecoveryPackHistoryRecord,
   type RecoveryPackMutationReplay,
@@ -56,6 +61,25 @@ interface MutationReceipt {
   lastEditedBy: string | null;
   resultingAt: Date;
   createdAt: Date;
+}
+
+interface RetainedSource {
+  status: string;
+  output: unknown;
+  canceledAt?: Date | null;
+}
+
+function assertRetainedSource(
+  source: RetainedSource | undefined,
+  provenance: RecoveryPackSourceProvenance,
+) {
+  if (source?.canceledAt) throw new AuthoringJobCanceledError();
+  if (
+    source?.status !== "ready" ||
+    !source.output ||
+    authoringDraftContentHash(source.output) !== provenance.sourceOutputHash
+  )
+    throw new RecoveryPackSourceReviewConflictError();
 }
 
 function normalizeRecord(input: RecoveryPackRecord): RecoveryPackRecord {
@@ -336,7 +360,7 @@ export class MemoryRecoveryPackRepository
     return this.locked(input.workspaceId, async () => this.createPackContents(input));
   }
 
-  private async createPackContents(input: RecoveryPackRecord) {
+  private createPackContents(input: RecoveryPackRecord) {
     this.assertWritable(input.workspaceId);
     if (this.packs.has(input.id)) throw new Error("Recovery Pack already exists");
     const created = structuredClone(withRecoveryPackSourceReview(normalizeRecord(input)));
@@ -352,14 +376,14 @@ export class MemoryRecoveryPackRepository
       mutationId: null,
       createdAt: created.createdAt,
     };
-    await this.repository.replaceMediaReferences(
+    this.repository.replaceMediaReferencesState(
       created.workspaceId,
       "recovery_pack_draft",
       created.id,
       recoveryPackMediaIds(created.draft),
       created.createdAt,
     );
-    await this.repository.replaceMediaReferences(
+    this.repository.replaceMediaReferencesState(
       created.workspaceId,
       "recovery_pack_history",
       snapshot.id,
@@ -396,7 +420,13 @@ export class MemoryRecoveryPackRepository
       if (previous) return previous;
       assertSourceProvenance(provenance);
       assertSourceCitations(RecoveryPackContentSchema.parse(input.draft), provenance);
-      const created = await this.createPackContents(input);
+      const job = this.repository.authoringJobs.get(provenance.authoringJobId);
+      assertRetainedSource(
+        job?.workspaceId === input.workspaceId && job.expiresAt > new Date() ? job : undefined,
+        provenance,
+      );
+      // Commit synchronously after checking the live source so cancellation cannot interleave.
+      const created = this.createPackContents(input);
       this.sources.set(created.id, {
         ...structuredClone(provenance),
         workspaceId: created.workspaceId,
@@ -785,7 +815,19 @@ export class PostgresRecoveryPackRepository implements RecoveryPackRepository {
       return result;
     } catch (error) {
       await client.query("ROLLBACK");
-      const databaseError = error as Error & { code?: string };
+      const databaseError = error as Error & { code?: string; constraint?: string };
+      if (
+        databaseError.code === "23514" &&
+        databaseError.constraint === "recovery_pack_source_job_not_canceled"
+      ) {
+        throw new AuthoringJobCanceledError();
+      }
+      if (
+        databaseError.code === "23514" &&
+        databaseError.constraint === "recovery_pack_source_job_ready"
+      ) {
+        throw new RecoveryPackSourceReviewConflictError();
+      }
       if (
         (databaseError.code === "23503" || databaseError.code === "23514") &&
         (databaseError.message.includes("media asset") ||
@@ -910,7 +952,17 @@ export class PostgresRecoveryPackRepository implements RecoveryPackRepository {
       if (!workspaceWritable) throw new WorkspaceDeletionInProgressError(input.workspaceId);
       assertSourceProvenance(provenance);
       assertSourceCitations(RecoveryPackContentSchema.parse(input.draft), provenance);
+      // Acquire the Pack's editor foreign-key locks before locking the job, as identity erasure does.
       const created = await this.createPackContents(client, normalizeRecord(input));
+      const sourceJob = await client.query<RetainedSource>(
+        `WITH source AS MATERIALIZED (
+           SELECT status, output, canceled_at, expires_at
+           FROM authoring_jobs WHERE workspace_id = $1 AND id = $2 FOR SHARE
+         ) SELECT status, output, canceled_at AS "canceledAt"
+           FROM source WHERE expires_at > clock_timestamp()`,
+        [input.workspaceId, provenance.authoringJobId],
+      );
+      assertRetainedSource(sourceJob.rows[0], provenance);
       const source = await client.query(
         `INSERT INTO recovery_pack_sources (workspace_id, pack_id, authoring_job_id, source_name, source_digest, source_output_hash,
           citation_catalog, creation_mutation_id, creation_request_hash, created_at)

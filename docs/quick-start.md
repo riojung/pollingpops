@@ -625,6 +625,17 @@ DOCX, or PPTX file no larger than 6 MB in a profile with file scanning. The resu
 proposal. Select **Create unpublished review draft**, verify it in the editor, and publish
 manually. The worker only uses source content provided for the draft.
 
+### Cancel an AI authoring job
+
+Use **Cancel proposal** while a trusted-source or in-deck Presentation job is queued, running,
+or ready for review. This clears the job's retained source content and proposal and prevents new
+applications of that proposal. Draft changes already accepted stay in place. Closing a review
+leaves the job available until its normal expiry.
+
+If the provider already received the request, Polling Pops discards any late result. The original
+admission still counts toward the monthly allowance, and a sent provider attempt can still incur
+usage. Apply migration 133 before updating the API and jobs processes.
+
 ### Qualify an AI provider revision
 
 1. Apply migrations 126 and 127. For hosted single-VM deployments, use the business overlay

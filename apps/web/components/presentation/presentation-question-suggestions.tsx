@@ -8,6 +8,12 @@ import type {
 } from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
 import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
+import {
+  AUTHORING_APPLY_CANCELED_MESSAGE,
+  canCancelAuthoringJob,
+  canCancelPresentationAuthoringJob,
+} from "../../lib/authoring-job-cancellation";
+import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
 import { formatDateTime } from "../../lib/i18n/format";
 import {
   createPresentationQuestionSuggestions,
@@ -261,6 +267,7 @@ export function PresentationQuestionSuggestions(props: Props) {
         setState(next);
         latest.current.onPendingChange(next.pending || reloadFlight.current !== null);
         latest.current.onRecoveryChange(Boolean(next.recovery));
+        if (next.message === AUTHORING_APPLY_CANCELED_MESSAGE) setAttempt((value) => value + 1);
       },
       captureAvailability: () => {
         const readAtStart = availabilityRead.current;
@@ -515,6 +522,8 @@ export function PresentationQuestionSuggestions(props: Props) {
   const saved = state.recovery;
   const proposal = canEdit && !authInvalid ? state.job?.proposal : null;
   const disabled = Boolean(state.busy) || resetBusy || reloadBusy || !canEdit || authInvalid;
+  const showCancel = canEdit && !authInvalid && !state.pending && canCancelAuthoringJob(state.job);
+  const cancellation = authoringJobCancellationCopy(locale);
   const unavailable =
     !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
   const generationUnavailable =
@@ -524,7 +533,10 @@ export function PresentationQuestionSuggestions(props: Props) {
   const sourceMatches = sameSource && target?.expectedRevision === saved?.expectedRevision;
   const availabilityFeedback = questionSuggestionsFeedback(locale, availabilityError);
   const errorFeedback = questionSuggestionsFeedback(locale, formError || state.error);
-  const messageFeedback = questionSuggestionsFeedback(locale, state.message);
+  const messageFeedback =
+    state.message === AUTHORING_APPLY_CANCELED_MESSAGE
+      ? { lang: locale, text: cancellation.canceled }
+      : questionSuggestionsFeedback(locale, state.message);
   const jobFeedback = questionSuggestionsFeedback(locale, state.job?.error?.message ?? "");
   const generationTarget = !invalidRecovery && !saved && canEdit && !authInvalid ? target : null;
   if (!open) return null;
@@ -678,16 +690,18 @@ export function PresentationQuestionSuggestions(props: Props) {
           ) : null}
           {state.job && !proposal ? (
             <p role="status" className={styles.status}>
-              {state.job.status === "pending"
-                ? t("Suggestions queued.")
-                : state.job.status === "processing"
-                  ? t("Preparing questions for review…")
-                  : state.job.status === "ready"
-                    ? t("Ready for review.")
-                    : state.job.status === "failed"
-                      ? t("Suggestions failed.")
-                      : t("Suggestions expired.")}
-              {state.job.error ? (
+              {state.job.canceledAt
+                ? cancellation.canceled
+                : state.job.status === "pending"
+                  ? t("Suggestions queued.")
+                  : state.job.status === "processing"
+                    ? t("Preparing questions for review…")
+                    : state.job.status === "ready"
+                      ? t("Ready for review.")
+                      : state.job.status === "failed"
+                        ? t("Suggestions failed.")
+                        : t("Suggestions expired.")}
+              {state.job.error && !state.job.canceledAt ? (
                 <>
                   {" "}
                   <span lang={jobFeedback.lang}>{jobFeedback.text}</span>
@@ -719,8 +733,32 @@ export function PresentationQuestionSuggestions(props: Props) {
                   : t("Reload exact source before inserting this proposal.")}
             </p>
           ) : null}
+          {showCancel ? (
+            <p id="question-suggestions-cancellation-help" className={styles.help}>
+              {cancellation.discardHelp}
+            </p>
+          ) : null}
           {saved ? (
             <div className={styles.secondaryActions}>
+              {showCancel ? (
+                <button
+                  type="button"
+                  aria-describedby="question-suggestions-cancellation-help"
+                  disabled={
+                    resetBusy ||
+                    reloadBusy ||
+                    !canCancelPresentationAuthoringJob(state.job, state.busy, state.pending)
+                  }
+                  onClick={() =>
+                    void run(async () => {
+                      if (await controller.current?.cancelJob())
+                        setAttempt((attempt) => attempt + 1);
+                    })
+                  }
+                >
+                  {state.busy === "cancel" ? cancellation.canceling : cancellation.cancel}
+                </button>
+              ) : null}
               {saved.insertBody ? (
                 <button
                   type="button"
@@ -731,22 +769,29 @@ export function PresentationQuestionSuggestions(props: Props) {
                 </button>
               ) : (
                 <>
+                  {!state.job?.canceledAt ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => void run(() => controller.current?.retry())}
+                      >
+                        {t("Recover saved request")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled || state.pending}
+                        onClick={() => void run(reloadSource)}
+                      >
+                        {t("Reload exact source")}
+                      </button>
+                    </>
+                  ) : null}
                   <button
                     type="button"
-                    disabled={disabled}
-                    onClick={() => void run(() => controller.current?.retry())}
-                  >
-                    {t("Recover saved request")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled || state.pending}
-                    onClick={() => void run(reloadSource)}
-                  >
-                    {t("Reload exact source")}
-                  </button>
-                  <button
-                    type="button"
+                    aria-describedby={
+                      showCancel ? "question-suggestions-cancellation-help" : undefined
+                    }
                     disabled={disabled || state.pending}
                     onClick={() =>
                       void run(() => {

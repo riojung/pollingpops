@@ -66,6 +66,7 @@ import {
   AudienceStoreError,
   AuthoringJobAdmissionDisabledError,
   AuthoringJobRequestConflictError,
+  AuthoringJobCanceledError,
   AuthoringJobUnavailableError,
   FollowupAccessLimitError,
   FollowupVersionConflictError,
@@ -1002,6 +1003,7 @@ function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
       ? { requestContract: SourceAuthoringJobRequestV1Schema.parse(row.request_contract) }
       : {}),
     status: row.status,
+    ...(row.canceled_at ? { canceledAt: date(row.canceled_at) } : {}),
     attempts: Number(row.attempts),
     appliedQuizId: row.applied_quiz_id ? String(row.applied_quiz_id) : null,
     ...(row.applied_round_id ? { appliedRoundId: String(row.applied_round_id) } : {}),
@@ -8042,6 +8044,33 @@ export class PostgresRepository implements Repository {
     return result.rows.map(mapAuthoringJob);
   }
 
+  async cancelAuthoringJob(workspaceId: string, jobId: string, actorId: string, now: Date) {
+    return this.transaction(
+      async (client) => {
+        await this.lockRoundSourceApplyEditors(client, workspaceId, actorId, null, false);
+        const job = await this.lockUnexpiredAuthoringJob(client, workspaceId, jobId, now);
+        if (!job || job.canceledAt) return job;
+        if (job.status === "failed") return "not_cancelable" as const;
+        // The terminal status invalidates the worker claim and excludes new artifact applies.
+        const canceled = await client.query(
+          `UPDATE authoring_jobs SET status = 'failed',
+             canceled_at = GREATEST($3::timestamptz, statement_timestamp(), updated_at),
+             updated_at = GREATEST($3::timestamptz, statement_timestamp(), updated_at),
+             source_text = NULL, source_blob = NULL, output = NULL, last_error = NULL
+           WHERE workspace_id = $1 AND id = $2
+             AND expires_at > GREATEST($3::timestamptz, statement_timestamp())
+           RETURNING *`,
+          [workspaceId, jobId, now],
+        );
+        return canceled.rows[0] ? mapAuthoringJob(canceled.rows[0]) : null;
+      },
+      { workspaceId, readCommitted: true },
+    ).catch((error: unknown) => {
+      if (error instanceof AuthoringJobUnavailableError) return null;
+      throw error;
+    });
+  }
+
   async claimAuthoringJob(now: Date, leaseUntil: Date) {
     return this.transaction(
       async (client) => {
@@ -8210,27 +8239,31 @@ export class PostgresRepository implements Repository {
     return created;
   }
 
-  async applyAuthoringJobDraft(workspaceId: string, jobId: string, quiz: QuizRecord) {
-    if (quiz.workspaceId !== workspaceId || !quiz.lastEditedBy) return null;
+  async applyAuthoringJobDraft({
+    workspaceId,
+    jobId,
+    actorId,
+    now,
+    buildQuiz,
+  }: Parameters<Repository["applyAuthoringJobDraft"]>[0]) {
     return this.transaction(
       async (client) => {
         const editors = await this.lockRoundSourceApplyEditors(
           client,
           workspaceId,
-          quiz.lastEditedBy!,
+          actorId,
           jobId,
           true,
         );
-        const job = await this.lockUnexpiredAuthoringJob(
-          client,
-          workspaceId,
-          jobId,
-          quiz.updatedAt,
-        );
-        if (!job || job.status !== "ready" || !job.output) return null;
+        const job = await this.lockUnexpiredAuthoringJob(client, workspaceId, jobId, now);
+        if (!job || (!job.canceledAt && (job.status !== "ready" || !job.output))) return null;
+        // Older clients replay the recorded draft ID without a separate mutation receipt.
         const appliedId = job.appliedRoundId ?? job.appliedQuizId;
         if (appliedId) return this.appliedAuthoringQuiz(client, workspaceId, appliedId);
-        if (!job.createdBy || !editors.has(job.createdBy)) return null;
+        if (job.canceledAt || !job.output || !job.createdBy || !editors.has(job.createdBy))
+          return null;
+        const quiz = buildQuiz(job.output);
+        if (quiz.workspaceId !== workspaceId || quiz.lastEditedBy !== actorId) return null;
         return this.insertAuthoringQuiz(client, jobId, quiz);
       },
       { workspaceId },
@@ -8299,6 +8332,7 @@ export class PostgresRepository implements Repository {
         const job = await this.lockUnexpiredAuthoringJob(client, workspaceId, jobId, now);
         if (!job || !job.createdBy || !editors.has(job.createdBy))
           throw new AuthoringJobUnavailableError();
+        if (job.canceledAt) throw new AuthoringJobCanceledError();
         if (
           job.status !== "ready" ||
           !job.output ||

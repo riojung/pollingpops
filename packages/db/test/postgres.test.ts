@@ -1547,6 +1547,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 130, name: "round_authoring_requests" },
       { version: 131, name: "presentation_authoring_request_contracts" },
       { version: 132, name: "presentation_source_apply_receipt_blocks" },
+      { version: 133, name: "authoring_job_cancellation" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.
@@ -2478,11 +2479,119 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
     const owner = await creator("source-recovery-pack-owner");
     const other = await creator("source-recovery-pack-other");
     await expectRecoveryPackSourceConformance({
-      repository: createRecoveryPackRepository(repository),
+      repository,
       workspaceId: owner.workspaceId,
       otherWorkspaceId: other.workspaceId,
       editorId: owner.userId,
     });
+  });
+
+  it("fences legacy source Recovery Pack creation against an in-flight job cancellation", async () => {
+    const { workspaceId, userId } = await creator("source-recovery-pack-cancellation");
+    const packs = createRecoveryPackRepository(repository);
+    const fixture = sourcePackFixture(workspaceId, userId);
+    const { record, provenance } = fixture;
+    await createExpiringSourceJob(repository, fixture);
+    const priorMutationId = randomUUID();
+    const requestHash = "c".repeat(64);
+    const accepted = await packs.createSourceRecoveryPack(
+      record,
+      provenance,
+      priorMutationId,
+      requestHash,
+    );
+    const lateRecord = { ...record, id: randomUUID() };
+    const lateMutationId = randomUUID();
+    // Use the historical write sequence without the current repository's live-source check.
+    const legacyCreate = () =>
+      packPracticeScoped(workspaceId, async (client) => {
+        const draft = JSON.stringify(lateRecord.draft);
+        await client.query(
+          `INSERT INTO recovery_packs (id, workspace_id, title, description, draft, last_edited_by)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [lateRecord.id, workspaceId, lateRecord.title, lateRecord.description, draft, userId],
+        );
+        await client.query(
+          `INSERT INTO recovery_pack_draft_history (id, workspace_id, pack_id, revision, draft, saved_by)
+           VALUES ($1,$2,$3,0,$4,$5)`,
+          [randomUUID(), workspaceId, lateRecord.id, draft, userId],
+        );
+        await client.query(
+          `INSERT INTO recovery_pack_sources (workspace_id, pack_id, authoring_job_id, source_name, source_digest,
+             source_output_hash, citation_catalog, creation_mutation_id, creation_request_hash)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [
+            workspaceId,
+            lateRecord.id,
+            provenance.authoringJobId,
+            provenance.sourceName,
+            provenance.sourceDigest,
+            provenance.sourceOutputHash,
+            JSON.stringify(provenance.citationCatalog),
+            lateMutationId,
+            requestHash,
+          ],
+        );
+      });
+
+    const { creation, sawLock } = await packPracticeScoped(workspaceId, async (client) => {
+      // Hold the cancellation open while a legacy API reads the still-visible ready job.
+      const canceled = await client.query<{ pid: number }>(
+        `UPDATE authoring_jobs SET status = 'failed', canceled_at = now(), updated_at = now(),
+           source_text = NULL, source_blob = NULL, output = NULL, last_error = NULL
+         WHERE workspace_id = $1 AND id = $2 RETURNING pg_backend_pid() AS pid`,
+        [workspaceId, provenance.authoringJobId],
+      );
+      expect(
+        await repository.getAuthoringJob(workspaceId, provenance.authoringJobId),
+      ).toMatchObject({
+        status: "ready",
+        output: fixture.output,
+      });
+
+      let settled = false;
+      const creation = legacyCreate()
+        .catch((error: unknown) => error)
+        .finally(() => {
+          settled = true;
+        });
+      let sawLock = false;
+      await vi.waitFor(async () => {
+        const activity = await runtimePool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock' AND $1::integer = ANY(pg_blocking_pids(pid))
+           ) AS waiting`,
+          [canceled.rows[0]!.pid],
+        );
+        sawLock = activity.rows[0]?.waiting === true;
+        expect(sawLock || settled).toBe(true);
+      });
+      return { creation, sawLock };
+    });
+
+    expect(await creation).toMatchObject({
+      code: "23514",
+      constraint: "recovery_pack_source_job_not_canceled",
+    });
+    expect(sawLock).toBe(true);
+    await expect(packs.getRecoveryPack(workspaceId, lateRecord.id)).resolves.toBeNull();
+    await expect(
+      packs.replaySourceRecoveryPack(workspaceId, lateMutationId, requestHash),
+    ).resolves.toBeNull();
+
+    await repository.purgeExpired(new Date(Date.now() + 2 * 86_400_000));
+    await expect(
+      repository.getAuthoringJob(workspaceId, provenance.authoringJobId),
+    ).resolves.toBeNull();
+    await expect(legacyCreate()).rejects.toMatchObject({
+      code: "23514",
+      constraint: "recovery_pack_source_job_ready",
+    });
+    await expect(packs.getRecoveryPack(workspaceId, lateRecord.id)).resolves.toBeNull();
+    await expect(
+      packs.createSourceRecoveryPack(lateRecord, provenance, priorMutationId, requestHash),
+    ).resolves.toEqual(accepted);
   });
 
   it("retains source review evidence across job expiry with forced tenant isolation and account cascades", async () => {

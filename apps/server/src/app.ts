@@ -104,6 +104,7 @@ import { registerSessionSummaryRoutes } from "./session-summary-routes.js";
 import { createSessionSummaryExportService } from "./session-summary-export.js";
 import { registerFeedbackRoutes } from "./feedback-routes.js";
 import { registerQuestionHealthRoutes } from "./question-health-routes.js";
+import { registerRoundBriefDocumentRoutes } from "./round-brief-document-routes.js";
 import { registerRecoveryPackRoutes } from "./recovery-pack-routes.js";
 import { registerRecoveryPackPortabilityRoutes } from "./recovery-pack-portability-routes.js";
 import { registerRecoveryPackSourceRoutes } from "./recovery-pack-source-routes.js";
@@ -591,6 +592,13 @@ export async function buildApp(
     consumeAuthIpBudget: cache.consumeRateLimitBudget.bind(cache),
     consumeEmailAuthBudget: cache.consumeEmailAuthBudget.bind(cache),
     stripeClient: overrides.stripe,
+  });
+  registerRoundBriefDocumentRoutes(app, {
+    config,
+    repository,
+    auth,
+    scanner,
+    consumeRateLimitBudget: cache.consumeRateLimitBudget.bind(cache),
   });
   await registerQuestionHealthRoutes(app, { config, repository, auth });
   const { platformBillingWorker } = await registerPlatformRoutes(app, {

@@ -20,8 +20,8 @@ import {
   type Repository,
 } from "@openround/db";
 import type { MalwareScanner } from "./malware-scanner.js";
+import { decodeDocumentUpload, scanDocumentUpload, SourceUploadError } from "./source-upload.js";
 
-const MAX_SOURCE_BYTES = 6_000_000;
 const WORKSPACE_AUTHORING_UNAVAILABLE =
   "Source-grounded authoring is unavailable for this workspace";
 
@@ -83,12 +83,13 @@ function authoringRequestError(error: unknown): never {
   throw error;
 }
 
-function validBase64(value: string) {
-  return /^[A-Za-z0-9+/]*={0,2}$/.test(value) && value.length % 4 === 0;
-}
-
-function expectedSignature(sourceType: Exclude<CreateAuthoringJob["sourceType"], "pasted_text">) {
-  return sourceType === "pdf" ? "%PDF-" : "PK";
+function authoringUploadError(error: unknown): never {
+  if (error instanceof SourceUploadError)
+    throw new AuthoringError(
+      error.code === "scan_unavailable" ? "AUTHORING_DISABLED" : "ANSWER_INVALID",
+      error.message,
+    );
+  throw error;
 }
 
 function freshDraft(draft: QuizDraft, title?: string) {
@@ -161,20 +162,10 @@ export class AuthoringService {
     let sourceMimeType: string | null = null;
     if (input.sourceType === "pasted_text") sourceText = input.text;
     else {
-      if (!validBase64(input.data)) {
-        throw new AuthoringError("ANSWER_INVALID", "Uploaded source is not valid base64 data");
-      }
-      sourceBlob = Buffer.from(input.data, "base64");
-      if (!sourceBlob.length || sourceBlob.length > MAX_SOURCE_BYTES) {
-        throw new AuthoringError("ANSWER_INVALID", "Uploaded source must be 6 MB or smaller");
-      }
-      const signature = expectedSignature(input.sourceType);
-      const actual = sourceBlob.subarray(0, signature.length).toString("binary");
-      if (actual !== signature) {
-        throw new AuthoringError(
-          "ANSWER_INVALID",
-          `Uploaded content does not match the ${input.sourceType.toUpperCase()} file type`,
-        );
+      try {
+        sourceBlob = decodeDocumentUpload(input).bytes;
+      } catch (error) {
+        authoringUploadError(error);
       }
       sourceMimeType = input.mimeType;
     }
@@ -226,12 +217,12 @@ export class AuthoringService {
     if (prior) return prior;
     try {
       if (requestContract) await this.requireGeneration(creator);
-      if (sourceBlob) await this.scanSource(sourceBlob);
+      if (sourceBlob) await scanDocumentUpload(this.scanner, sourceBlob);
     } catch (error) {
       // A peer may have committed this request while the provider or scanner was checked.
       const accepted = await recover();
       if (accepted) return accepted;
-      throw error;
+      authoringUploadError(error);
     }
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const created = await this.repository
@@ -244,29 +235,6 @@ export class AuthoringService {
       );
     }
     return { job: jobView(created.job), created: created.created };
-  }
-
-  private async scanSource(source: Buffer) {
-    if (!this.scanner) {
-      throw new AuthoringError(
-        "AUTHORING_DISABLED",
-        "File-based authoring requires malware scanning on this deployment",
-      );
-    }
-    let scan: Awaited<ReturnType<MalwareScanner["scan"]>>;
-    try {
-      scan = await this.scanner.scan(source);
-    } catch {
-      throw new AuthoringError(
-        "AUTHORING_DISABLED",
-        "The source security scan is temporarily unavailable",
-      );
-    }
-    if (!scan.clean)
-      throw new AuthoringError(
-        "ANSWER_INVALID",
-        "The uploaded source did not pass the security scan",
-      );
   }
 
   private async unexpiredJob(workspaceId: string, jobId: string, now: Date) {

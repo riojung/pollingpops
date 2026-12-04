@@ -257,6 +257,69 @@ describe("source Pack review components", () => {
 });
 
 describe("mounted source proposal and explicit review across locale changes", () => {
+  it.each([false, true])(
+    "retries the exact Pack creation after external cancellation (receipt absent: %s)",
+    async (canceled) => {
+      const { job, proposal, pack } = sourcePackFixtures();
+      const firstCreate = deferred<Response>();
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ proposal })))
+        .mockReturnValueOnce(firstCreate.promise);
+      if (canceled) {
+        fetch
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify({ error: { code: "CONFLICT", message: "Conflict" } }), {
+              status: 409,
+            }),
+          )
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({ error: { code: "AUTHORING_JOB_CANCELED", message: "Canceled" } }),
+              { status: 409 },
+            ),
+          );
+      } else {
+        fetch.mockResolvedValueOnce(new Response(JSON.stringify({ pack })));
+      }
+      vi.stubGlobal("fetch", fetch);
+      const target = {
+        disabled: false,
+        beforeCreate: vi.fn(() => true),
+        onCreated: vi.fn(),
+        onBusyChange: vi.fn(),
+      };
+      const props = { job, canEdit: true, target };
+      const view = mount<Parameters<typeof RecoveryPackSourceProposalPanel>[0]>(
+        RecoveryPackSourceProposalPanel,
+        props,
+      );
+      view.click("Review Pack source proposal");
+      await vi.waitFor(() => expect(view.text()).toContain("Create source Pack draft"));
+      view.click("Create source Pack draft");
+      view.render({
+        ...props,
+        job: { ...job, status: "failed", output: null, canceledAt: job.updatedAt },
+      });
+      expect(view.text()).not.toContain("Review Pack source proposal");
+      expect((fetch.mock.calls[1]![1].signal as AbortSignal).aborted).toBe(false);
+      firstCreate.reject(new Error("Connection lost"));
+      await vi.waitFor(() => expect(view.text()).toContain("Retry exact application"));
+      view.click("Retry exact application");
+      if (canceled) {
+        await vi.waitFor(() => expect(view.text()).toContain("Conflict"));
+        view.click("Retry exact application");
+        await vi.waitFor(() => expect(target.onBusyChange).toHaveBeenCalledTimes(6));
+        expect(target.onCreated).not.toHaveBeenCalled();
+        expect(fetch.mock.calls[3]![1].body).toBe(fetch.mock.calls[1]![1].body);
+      } else {
+        await vi.waitFor(() => expect(target.onCreated).toHaveBeenCalledWith(pack));
+      }
+      expect(fetch.mock.calls[2]![1].body).toBe(fetch.mock.calls[1]![1].body);
+      expect(view.text()).not.toContain("Retry exact application");
+    },
+  );
+
   it("retains a pending source, checks current permission in captured controls, and retries exact bytes using current callbacks", async () => {
     const { job, proposal, pack } = sourcePackFixtures();
     const preview = deferred<Response>();

@@ -1,6 +1,11 @@
 import { describe, it } from "vitest";
 import { MemoryRepository } from "../src/index.js";
 import {
+  expectCanceledQuestionsPreserveApplyReceipts,
+  expectPresentationAiCancellation,
+  presentationAiQueues,
+} from "./support/presentation-ai-cancellation-conformance.js";
+import {
   expectQuestionSuggestionsLifecycle,
   expectQuestionSuggestionsRevocation,
   expectQuestionSuggestionsConformance,
@@ -10,6 +15,12 @@ import {
   expectQuestionSuggestionsMotionConformance,
 } from "./support/presentation-question-suggestions-conformance.js";
 describe("Presentation question suggestions memory", () => {
+  it.each(presentationAiQueues)("cancels queued, leased and ready %s jobs", async (queue) => {
+    await expectPresentationAiCancellation(new MemoryRepository(), queue);
+  });
+  it("replays the accepted apply receipt after canceling the historical proposal", async () => {
+    await expectCanceledQuestionsPreserveApplyReceipts(new MemoryRepository());
+  });
   it.each([false, true])(
     "admits, completes and applies suggestions on scene8 without changing text digests (motion cleared: %s)",
     async (cleared) => {

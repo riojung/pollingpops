@@ -43,6 +43,7 @@ function jobView(job: AuthoringJobRecord): AuthoringJob {
     sourceType: job.sourceType,
     sourceName: job.sourceName,
     status: job.status,
+    canceledAt: job.canceledAt?.toISOString(),
     attempts: job.attempts,
     appliedQuizId: job.appliedQuizId,
     output: job.output,
@@ -274,17 +275,22 @@ export class AuthoringService {
     return jobView(await this.unexpiredJob(workspaceId, jobId, now));
   }
 
+  async cancel(creator: CreatorContext, jobId: string, now = new Date()) {
+    const job = await this.repository.cancelAuthoringJob(
+      creator.workspaceId,
+      jobId.toLowerCase(),
+      creator.userId,
+      now,
+    );
+    if (!job) throw new AuthoringError("NOT_FOUND", "Authoring job not found");
+    if (job === "not_cancelable")
+      throw new AuthoringError("CONFLICT", "The authoring job cannot be canceled");
+    return jobView(job);
+  }
+
   async list(workspaceId: string, limit = 10, now = new Date()) {
     const jobs = await this.repository.listAuthoringJobs(workspaceId, limit);
     return jobs.filter((job) => job.expiresAt > now).map(jobView);
-  }
-
-  private async readyOutput(workspaceId: string, jobId: string, now: Date) {
-    const job = await this.unexpiredJob(workspaceId, jobId, now);
-    if (job.status !== "ready" || !job.output) {
-      throw new AuthoringError("CONFLICT", "The authoring draft is not ready to review");
-    }
-    return job.output;
   }
 
   private roundDraft(
@@ -312,9 +318,17 @@ export class AuthoringService {
   }
 
   async apply(creator: CreatorContext, jobId: string, title: string | undefined, now = new Date()) {
-    const output = await this.readyOutput(creator.workspaceId, jobId, now);
-    const quiz = this.roundDraft(creator, output.checkpointSet, title, now);
-    const applied = await this.repository.applyAuthoringJobDraft(creator.workspaceId, jobId, quiz);
+    const job = await this.unexpiredJob(creator.workspaceId, jobId, now);
+    const canReplay = job.canceledAt && (job.appliedRoundId ?? job.appliedQuizId);
+    if (!canReplay && (job.status !== "ready" || !job.output))
+      throw new AuthoringError("CONFLICT", "The authoring draft is not ready to review");
+    const applied = await this.repository.applyAuthoringJobDraft({
+      workspaceId: creator.workspaceId,
+      jobId,
+      actorId: creator.userId,
+      now,
+      buildQuiz: (output) => this.roundDraft(creator, output.checkpointSet, title, now),
+    });
     if (!applied) throw new AuthoringError("CONFLICT", "The authoring draft could not be applied");
     return applied;
   }

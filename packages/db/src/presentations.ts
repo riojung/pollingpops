@@ -32,6 +32,7 @@ import {
 import { PresentationQuestionSuggestionsError } from "./presentation-question-suggestions-types.js";
 import { lockPresentationAssistanceActors } from "./presentation-assistance-identity.js";
 import {
+  AuthoringJobCanceledError,
   FolderError,
   type AuditEventRecord,
   type AuthoringJobRecord,
@@ -276,11 +277,12 @@ function sourceProposalReplay(
 }
 
 function assertReviewedSourceProposal(
-  job: { status: AuthoringJobRecord["status"]; output: unknown },
+  job: { status: AuthoringJobRecord["status"]; output: unknown; canceledAt?: Date | null },
   proposalHash: string,
   ownerCanEdit: boolean,
   requestedHash?: string,
 ) {
+  if (ownerCanEdit && job.canceledAt) throw new AuthoringJobCanceledError();
   const output = AuthoringDraftSchema.safeParse(job.output);
   if (
     !ownerCanEdit ||
@@ -730,12 +732,10 @@ export class MemoryPresentationRepository
       const job = this.repository?.authoringJobs.get(input.jobId);
       if (!job || job.workspaceId !== input.workspaceId || job.expiresAt.getTime() <= Date.now())
         throw new PresentationCreationError("SOURCE_NOT_FOUND");
-      if (
-        !job.createdBy ||
-        !this.canCreatePresentation(input.workspaceId, job.createdBy) ||
-        job.status !== "ready" ||
-        !job.output
-      )
+      if (!job.createdBy || !this.canCreatePresentation(input.workspaceId, job.createdBy))
+        throw new PresentationCreationError("SOURCE_CONFLICT");
+      if (job.canceledAt) throw new AuthoringJobCanceledError();
+      if (job.status !== "ready" || !job.output)
         throw new PresentationCreationError("SOURCE_CONFLICT");
       const record = sourcePresentationRecord(input, job.output, buildDraft);
       if (job.expiresAt.getTime() <= Date.now())
@@ -1425,11 +1425,12 @@ export class PostgresPresentationRepository implements PresentationRepository {
       source_type: AuthoringJobRecord["sourceType"];
       source_digest: string;
       status: AuthoringJobRecord["status"];
+      canceled_at: Date | null;
       output: unknown;
       unexpired: boolean;
     }>(
       `WITH source AS MATERIALIZED (
-         SELECT created_by, source_type, source_digest, status, output, expires_at
+         SELECT created_by, source_type, source_digest, status, canceled_at, output, expires_at
          FROM authoring_jobs WHERE workspace_id=$1 AND id=$2 FOR SHARE
        ) SELECT *, expires_at > clock_timestamp() AS unexpired FROM source`,
       [workspaceId, jobId],
@@ -1558,7 +1559,10 @@ export class PostgresPresentationRepository implements PresentationRepository {
       );
       const job = await this.lockAuthoringSource(client, input.workspaceId, input.jobId);
       if (!job?.unexpired) throw new PresentationCreationError("SOURCE_NOT_FOUND");
-      if (!sourceOwnerReady || job.created_by !== owner || job.status !== "ready" || !job.output)
+      if (!sourceOwnerReady || job.created_by !== owner)
+        throw new PresentationCreationError("SOURCE_CONFLICT");
+      if (job.canceled_at) throw new AuthoringJobCanceledError();
+      if (job.status !== "ready" || !job.output)
         throw new PresentationCreationError("SOURCE_CONFLICT");
       const record = sourcePresentationRecord(input, job.output, buildDraft);
       if (!(await this.sourceUnexpired(client, input.workspaceId, input.jobId)))
@@ -1820,7 +1824,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (sourceProposal) {
         if (!source?.unexpired) throw new PresentationSourceProposalError("SOURCE_NOT_FOUND");
         assertReviewedSourceProposal(
-          source,
+          { ...source, canceledAt: source.canceled_at },
           sourceProposal.proposalHash,
           sourceOwnerReady && source.created_by === sourceOwner,
           input.requestedSourceProposalHash,

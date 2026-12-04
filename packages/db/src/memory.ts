@@ -39,6 +39,7 @@ import {
   AudienceStoreError,
   AuthoringJobAdmissionDisabledError,
   AuthoringJobRequestConflictError,
+  AuthoringJobCanceledError,
   AuthoringJobUnavailableError,
   FollowupAccessLimitError,
   FolderError,
@@ -4237,7 +4238,8 @@ export class MemoryRepository implements Repository {
     }
   }
 
-  private replaceMediaReferencesState(
+  /** An in-memory artifact writer can update its media ownership in the same synchronous write. */
+  replaceMediaReferencesState(
     workspaceId: string,
     ownerType: MediaReferenceOwnerType,
     ownerId: string,
@@ -5742,6 +5744,28 @@ export class MemoryRepository implements Repository {
       .map((job) => structuredClone(job));
   }
 
+  async cancelAuthoringJob(workspaceId: string, jobId: string, actorId: string, now: Date) {
+    getMemoryPlatformRepository(this).memoryStore.assertMutationAllowed();
+    const job = this.authoringJobs.get(jobId);
+    if (
+      !job ||
+      job.workspaceId !== workspaceId ||
+      job.expiresAt <= now ||
+      !this.canAuthorRound(workspaceId, actorId)
+    )
+      return null;
+    if (job.canceledAt) return structuredClone(job);
+    if (job.status === "failed") return "not_cancelable" as const;
+    job.status = "failed";
+    job.canceledAt = new Date(Math.max(now.getTime(), job.updatedAt.getTime()));
+    job.sourceText = null;
+    job.sourceBlob = null;
+    job.output = null;
+    job.lastError = null;
+    job.updatedAt = job.canceledAt;
+    return structuredClone(job);
+  }
+
   async claimAuthoringJob(now: Date, leaseUntil: Date) {
     getMemoryPlatformRepository(this).memoryStore.assertMutationAllowed();
     let job: AuthoringJobRecord | undefined;
@@ -5819,22 +5843,29 @@ export class MemoryRepository implements Repository {
     return true;
   }
 
-  async applyAuthoringJobDraft(workspaceId: string, jobId: string, quiz: QuizRecord) {
+  async applyAuthoringJobDraft({
+    workspaceId,
+    jobId,
+    actorId,
+    now,
+    buildQuiz,
+  }: Parameters<Repository["applyAuthoringJobDraft"]>[0]) {
     const job = this.authoringJobs.get(jobId);
     if (
       !job ||
       job.workspaceId !== workspaceId ||
-      quiz.workspaceId !== workspaceId ||
-      !this.canAuthorRound(workspaceId, quiz.lastEditedBy ?? null) ||
-      job.expiresAt <= quiz.updatedAt ||
-      job.status !== "ready" ||
-      !job.output
+      !this.canAuthorRound(workspaceId, actorId) ||
+      job.expiresAt <= now ||
+      (!job.canceledAt && (job.status !== "ready" || !job.output))
     ) {
       return null;
     }
     const appliedId = job.appliedRoundId ?? job.appliedQuizId;
     if (appliedId) return this.appliedAuthoringQuiz(workspaceId, appliedId);
-    if (!this.canAuthorRound(workspaceId, job.createdBy)) return null;
+    if (job.canceledAt || !job.output || !this.canAuthorRound(workspaceId, job.createdBy))
+      return null;
+    const quiz = buildQuiz(structuredClone(job.output));
+    if (quiz.workspaceId !== workspaceId || quiz.lastEditedBy !== actorId) return null;
     return this.insertAuthoringQuiz(job, quiz);
   }
 
@@ -5883,6 +5914,7 @@ export class MemoryRepository implements Repository {
       !this.canAuthorRound(workspaceId, job.createdBy)
     )
       throw new AuthoringJobUnavailableError();
+    if (job.canceledAt) throw new AuthoringJobCanceledError();
     if (
       job.status !== "ready" ||
       !job.output ||

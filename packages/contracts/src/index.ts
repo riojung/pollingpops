@@ -4710,6 +4710,7 @@ export const AuthoringJobSchema = z.object({
   sourceType: AuthoringSourceTypeSchema,
   sourceName: z.string(),
   status: z.enum(["pending", "processing", "ready", "failed"]),
+  canceledAt: z.string().datetime().optional(),
   attempts: z.number().int().nonnegative(),
   appliedQuizId: z.string().uuid().nullable(),
   output: AuthoringDraftSchema.nullable(),

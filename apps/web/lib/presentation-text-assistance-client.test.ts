@@ -257,11 +257,12 @@ describe("selected text assistance controller", () => {
         call.path.includes("/status?") ? "status" : (call.init.method ?? "GET"),
       ),
     ).toEqual(["GET", "status", "POST"]);
+    const accept = `application/vnd.pollingpops.presentation-ai-job-v2+json, ${PRESENTATION_AI_JOB_ACCEPT}`;
     expect(
       f.calls
         .filter(({ path }) => path.includes("/jobs"))
         .map(({ init }) => new Headers(init.headers).get("Accept")),
-    ).toEqual([PRESENTATION_AI_JOB_ACCEPT, PRESENTATION_AI_JOB_ACCEPT]);
+    ).toEqual([accept, accept]);
     expect(f.applied).not.toHaveBeenCalled();
   });
   it("recovers an accepted lost create response with a stable read and prevents reset while uncertain", async () => {

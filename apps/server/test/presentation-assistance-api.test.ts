@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { MemoryRepository } from "@openround/db";
+import { createAuthoringAiAttemptRepository, MemoryRepository } from "@openround/db";
 import {
   PresentationAssistanceJobSchema,
   PresentationDraftSchema,
@@ -13,6 +13,7 @@ import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import {
+  cancelPresentationAiJob,
   expectPresentationAiJobResponses,
   testPresentationAiModelVersion,
 } from "./support/presentation-ai-job-responses.js";
@@ -123,6 +124,123 @@ async function fixture(
 }
 
 describe("Presentation outline assistance API", () => {
+  it("cancels an in-flight outline without retaining the late proposal or charging admission twice", async () => {
+    let started!: () => void, release!: (value: unknown) => void;
+    const began = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const generated = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    const f = await fixture(async () => {
+      started();
+      return generated;
+    });
+    expect((await f.post()).statusCode).toBe(202);
+    const running = f.presentationAssistanceWorker.runOnce();
+    await began;
+    const cancel = () =>
+      cancelPresentationAiJob(f.app, "/v1/presentation-assistance/jobs", f.cookie, f.request);
+    const canceled = await cancel().finally(() => release(rawOutput));
+    expect(await running).toBe("superseded");
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    expect(canceled.headers["cache-control"]).toBe("private, no-store");
+    const job = PresentationAssistanceJobSchema.parse(canceled.json().job);
+    expect(job).toMatchObject({ status: "failed", proposal: null, proposalHash: null });
+    expect(job).toHaveProperty("canceledAt", expect.any(String));
+    expect((await cancel()).json().job).toEqual(job);
+    const legacy = (await f.get()).json().job;
+    expect(legacy).not.toHaveProperty("canceledAt");
+    expect(legacy).toMatchObject({ status: "failed", proposal: null });
+    expect((await f.post()).statusCode).toBe(200);
+    expect(await f.presentationAssistanceWorker.runOnce()).toBe("idle");
+    const status = await f.app.inject({
+      method: "GET",
+      url: `/v1/presentation-assistance/status?presentationId=${f.presentation.id}`,
+      headers: { cookie: f.cookie },
+    });
+    expect(status.json()).toMatchObject({ status: { used: 1, active: 0 } });
+  });
+
+  it("skips provider dispatch when the claim is canceled during final authorization", async () => {
+    const generate = vi.fn().mockResolvedValue(rawOutput);
+    const f = await fixture(generate);
+    expect((await f.post()).statusCode).toBe(202);
+    let started!: () => void, release!: () => void;
+    const began = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const authorize = f.presentationAssistance.authorize.bind(f.presentationAssistance);
+    vi.spyOn(f.presentationAssistance, "authorize").mockImplementationOnce(async (actor, id) => {
+      const presentation = await authorize(actor, id);
+      started();
+      await wait;
+      return presentation;
+    });
+    const running = f.presentationAssistanceWorker.runOnce();
+    await began;
+    const response = await cancelPresentationAiJob(
+      f.app,
+      "/v1/presentation-assistance/jobs",
+      f.cookie,
+      f.request,
+    ).finally(release);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(await running).toBe("superseded");
+    expect(generate).not.toHaveBeenCalled();
+    const attempts = createAuthoringAiAttemptRepository(f.repository);
+    expect(await attempts.getMonthlyAttemptUsage(workspaceId, new Date())).toBe(0);
+  });
+
+  it("recovers an outline apply that commits between the first receipt lookup and cancellation", async () => {
+    const f = await fixture();
+    expect((await f.post()).statusCode).toBe(202);
+    expect(await f.presentationAssistanceWorker.runOnce()).toBe("completed");
+    const job = PresentationAssistanceJobSchema.parse((await f.get()).json().job);
+    const payload = {
+      schemaVersion: 1,
+      jobId: job.id,
+      proposalHash: job.proposalHash,
+      selectedSlideIds: [job.proposal!.slides[0]!.id],
+      reviewed: true,
+      expectedRevision: f.presentation.draftRevision,
+      mutationId: randomUUID(),
+      afterBlockId: f.presentation.draft.blocks[0]!.id,
+    };
+    const apply = (body = payload) =>
+      f.app.inject({
+        method: "POST",
+        url: `/v1/presentations/${f.presentation.id}/blocks/assistance-proposals`,
+        headers: { cookie: f.cookie },
+        payload: body,
+      });
+    let accepted: unknown;
+    vi.spyOn(f.presentations, "recoverPresentationDraftMutation").mockImplementationOnce(
+      async () => {
+        const winner = await apply();
+        expect(winner.statusCode, winner.body).toBe(200);
+        accepted = winner.json();
+        const canceled = await cancelPresentationAiJob(
+          f.app,
+          "/v1/presentation-assistance/jobs",
+          f.cookie,
+          f.request,
+        );
+        expect(canceled.statusCode, canceled.body).toBe(200);
+        return null;
+      },
+    );
+    const replay = await apply();
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(accepted);
+    const rejected = await apply({ ...payload, mutationId: randomUUID() });
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+  });
+
   it("preserves v1 job responses and exposes versioned metadata by opt-in", async () => {
     const f = await fixture();
     const job = await expectPresentationAiJobResponses({

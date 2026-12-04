@@ -1,5 +1,5 @@
 import {
-  PRESENTATION_AI_JOB_ACCEPT,
+  PRESENTATION_AI_JOB_CANCELLATION_ACCEPT,
   CreatePresentationAssistanceJobSchema,
   InsertPresentationAssistanceProposalsSchema,
   PresentationAssistanceJobSchema,
@@ -10,6 +10,13 @@ import {
   type PresentationAssistanceJob,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
+import {
+  AUTHORING_APPLY_CANCELED_MESSAGE,
+  authoringApplyCanceled,
+  canCancelPresentationAuthoringJob,
+  cancelPresentationAuthoringJob,
+  requestAuthoringApply,
+} from "./authoring-job-cancellation";
 import {
   AI_AUTHORING_UNAVAILABLE_MESSAGE,
   isAiAuthoringUnavailable,
@@ -43,7 +50,7 @@ export interface AssistanceState {
   job: PresentationAssistanceJob | null;
   selectedSlideIds: string[];
   reviewed: boolean;
-  busy: "generate" | "refresh" | "insert" | null;
+  busy: "generate" | "refresh" | "insert" | "cancel" | null;
   pendingInsert: boolean;
   error: string;
   message: string;
@@ -220,6 +227,7 @@ export function createPresentationAssistance({
       ...state,
       job,
       selectedSlideIds: ids,
+      reviewed: job.canceledAt ? false : state.reviewed,
       busy: null,
       error: "",
       message:
@@ -234,7 +242,7 @@ export function createPresentationAssistance({
     publish({ ...state, busy: "refresh", error: "" });
     try {
       const result = await request<{ job: unknown }>(jobPath(recovery.jobId), {
-        headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
+        headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
         signal,
         cache: "no-store",
       });
@@ -265,6 +273,33 @@ export function createPresentationAssistance({
       cancelled = true;
       generation++;
       abort?.abort();
+    },
+    async cancelJob() {
+      const job = state.job;
+      if (
+        cancelled ||
+        !canEdit() ||
+        !job ||
+        !canCancelPresentationAuthoringJob(job, state.busy, state.pendingInsert)
+      )
+        return false;
+      const { captured, signal } = begin();
+      publish({ ...state, busy: "cancel", error: "", message: "" });
+      try {
+        const result = await cancelPresentationAuthoringJob(
+          request,
+          base,
+          job.id,
+          presentationId,
+          signal,
+        );
+        if (!current(captured)) return false;
+        acceptJob(result);
+        return true;
+      } catch (error) {
+        if (current(captured)) publish({ ...state, busy: null, error: humanError(error) });
+        return false;
+      }
     },
     reset() {
       if (state.pendingInsert || state.busy || cancelled) return false;
@@ -331,7 +366,7 @@ export function createPresentationAssistance({
         let result: { job: unknown };
         try {
           result = await request<{ job: unknown }>(jobPath(candidate.requestId), {
-            headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
+            headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
             signal,
             cache: "no-store",
           });
@@ -341,7 +376,7 @@ export function createPresentationAssistance({
           attemptedPost = true;
           result = await request<{ job: unknown }>(`${base}/jobs`, {
             method: "POST",
-            headers: { Accept: PRESENTATION_AI_JOB_ACCEPT },
+            headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
             body: createBody,
             signal,
           });
@@ -372,6 +407,7 @@ export function createPresentationAssistance({
       )
         return;
       const job = state.job;
+      const replaying = Boolean(recovery.insertBody);
       const input = recovery.insertBody
         ? InsertPresentationAssistanceProposalsSchema.parse(JSON.parse(recovery.insertBody))
         : InsertPresentationAssistanceProposalsSchema.parse({
@@ -405,15 +441,23 @@ export function createPresentationAssistance({
         message: "Inserting only the reviewed slides…",
       });
       try {
-        const result = await request<{
-          presentation: { id: string; draft: unknown; draftRevision: number };
-          insertedBlockIds: string[];
-        }>(`/v1/presentations/${presentationId}/blocks/assistance-proposals`, {
-          method: "POST",
-          body: recovery!.insertBody!,
-          signal,
-        });
+        const result = await requestAuthoringApply(() =>
+          request<{
+            presentation: { id: string; draft: unknown; draftRevision: number };
+            insertedBlockIds: string[];
+          }>(`/v1/presentations/${presentationId}/blocks/assistance-proposals`, {
+            method: "POST",
+            body: recovery!.insertBody!,
+            signal,
+          }),
+        );
         if (!current(captured)) return;
+        if (result === authoringApplyCanceled) {
+          write(null);
+          createBody = null;
+          publish({ ...initialState(), message: AUTHORING_APPLY_CANCELED_MESSAGE });
+          return;
+        }
         const draft = PresentationDraftSchema.parse(result.presentation?.draft);
         const ids = result.insertedBlockIds;
         if (
@@ -468,7 +512,7 @@ export function createPresentationAssistance({
       } catch (error) {
         if (!current(captured)) return;
         const definitive =
-          error instanceof ApiClientError && [400, 409, 422].includes(error.status);
+          !replaying && error instanceof ApiClientError && [400, 409, 422].includes(error.status);
         if (definitive) write({ ...recovery!, insertBody: null, insertProjectionHash: null });
         publish({
           ...state,

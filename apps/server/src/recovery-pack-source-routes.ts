@@ -26,6 +26,7 @@ import {
 import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import { RECOVERY_PACK_BODY_LIMIT } from "./draft-limits.js";
+import { recoverCanceledAuthoringApply } from "./authoring-apply-recovery.js";
 import {
   RecoveryPackSourceProposalError,
   sourceRecoveryPackProposal,
@@ -110,7 +111,7 @@ export async function registerRecoveryPackSourceRoutes(
       return apiError(reply, 409, "CONFLICT", error.message, request.id);
     throw error;
   };
-  const source = async (
+  const retainedSource = async (
     creator: CreatorContext,
     id: string,
     request: FastifyRequest,
@@ -121,7 +122,7 @@ export async function registerRecoveryPackSourceRoutes(
       apiError(reply, 404, "NOT_FOUND", "Authoring source not found or expired", request.id);
       return null;
     }
-    return { job, ...sourceRecoveryPackProposal(job) };
+    return job;
   };
 
   app.get("/v1/authoring/jobs/:id/recovery-pack-proposal", async (request, reply) => {
@@ -129,8 +130,8 @@ export async function registerRecoveryPackSourceRoutes(
     if (!creator) return;
     const { id } = Params.parse(request.params);
     try {
-      const result = await source(creator, id, request, reply);
-      return result ? { proposal: result.proposal } : undefined;
+      const job = await retainedSource(creator, id, request, reply);
+      return job ? { proposal: sourceRecoveryPackProposal(job).proposal } : undefined;
     } catch (error) {
       return failure(error, request, reply);
     }
@@ -163,17 +164,17 @@ export async function registerRecoveryPackSourceRoutes(
         } satisfies AuthoringApplyReceiptV1;
         return reply.code(201).send({ pack, receipt });
       };
+      const recover = () =>
+        packs.replaySourceRecoveryPack(creator.workspaceId, input.mutationId, requestHash);
       try {
         // Recover an accepted creation before source retention or rollout checks.
-        const existing = await packs.replaySourceRecoveryPack(
-          creator.workspaceId,
-          input.mutationId,
-          requestHash,
-        );
+        const existing = await recover();
         if (existing) return sendAppliedPack(existing);
         if (!(await enabled(creator, request, reply))) return;
-        const result = await source(creator, id, request, reply);
-        if (!result) return;
+        const job = await retainedSource(creator, id, request, reply);
+        if (!job) return;
+        if (job.canceledAt) return sendAppliedPack(await recoverCanceledAuthoringApply(recover));
+        const result = sourceRecoveryPackProposal(job);
         if (
           input.sourceOutputHash !== result.proposal.sourceOutputHash ||
           input.expectedContentHash !== result.proposal.contentHash ||

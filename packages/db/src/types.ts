@@ -608,6 +608,7 @@ export interface AuthoringJobRecord {
   sourceDigest: string;
   requestContract?: SourceAuthoringJobRequestV1;
   status: "pending" | "processing" | "ready" | "failed";
+  canceledAt?: Date;
   attempts: number;
   appliedQuizId: string | null;
   appliedRoundId?: string;
@@ -668,6 +669,15 @@ export class AuthoringJobUnavailableError extends Error {
   constructor() {
     super("The authoring job or applied draft is no longer available");
     this.name = "AuthoringJobUnavailableError";
+  }
+}
+
+export class AuthoringJobCanceledError extends Error {
+  readonly code = "AUTHORING_JOB_CANCELED";
+
+  constructor() {
+    super("The authoring job was canceled before this change was applied");
+    this.name = "AuthoringJobCanceledError";
   }
 }
 
@@ -1860,6 +1870,12 @@ export interface Repository {
   countAuthoringJobsSince(workspaceId: string, since: Date): Promise<number>;
   getAuthoringJob(workspaceId: string, jobId: string): Promise<AuthoringJobRecord | null>;
   listAuthoringJobs(workspaceId: string, limit: number): Promise<AuthoringJobRecord[]>;
+  cancelAuthoringJob(
+    workspaceId: string,
+    jobId: string,
+    actorId: string,
+    now: Date,
+  ): Promise<AuthoringJobRecord | "not_cancelable" | null>;
   claimAuthoringJob(now: Date, leaseUntil: Date): Promise<AuthoringJobRecord | null>;
   isAuthoringJobClaimCurrent(claim: AuthoringJobClaim, now: Date): Promise<boolean>;
   completeAuthoringJob(
@@ -1867,11 +1883,13 @@ export interface Repository {
     output: AuthoringDraft,
     completedAt: Date,
   ): Promise<boolean>;
-  applyAuthoringJobDraft(
-    workspaceId: string,
-    jobId: string,
-    quiz: QuizRecord,
-  ): Promise<QuizRecord | null>;
+  applyAuthoringJobDraft(input: {
+    workspaceId: string;
+    jobId: string;
+    actorId: string;
+    now: Date;
+    buildQuiz: (output: AuthoringDraft) => QuizRecord;
+  }): Promise<QuizRecord | null>;
   recoverAuthoringRoundApply(
     input: AuthoringRoundApplyIdentity,
   ): Promise<AuthoringRoundApplyResult | null>;

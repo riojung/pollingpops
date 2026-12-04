@@ -360,6 +360,7 @@ export const PresentationQuestionSuggestionsJobSchema = z
     sourceDigest: digest,
     outputLanguage: z.literal("en"),
     status: z.enum(["pending", "processing", "ready", "failed", "expired"]),
+    canceledAt: z.string().datetime().optional(),
     attempts: z.number().int().min(0).max(PRESENTATION_QUESTION_SUGGESTIONS_MAX_ATTEMPTS),
     proposal: PresentationQuestionSuggestionsProposalSchema.nullable(),
     proposalHash: digest.nullable(),

@@ -15,6 +15,7 @@ import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import {
+  cancelPresentationAiJob,
   expectPresentationAiJobResponses,
   testPresentationAiModelVersion,
 } from "./support/presentation-ai-job-responses.js";
@@ -223,6 +224,32 @@ async function ready(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("Reviewed native question suggestions API", () => {
+  it("preserves an accepted insertion receipt after canceling the retained question proposal", async () => {
+    const f = await fixture(),
+      job = await ready(f);
+    const mutationId = randomUUID();
+    const inserted = await f.apply(job, { mutationId });
+    expect(inserted.statusCode, inserted.body).toBe(200);
+    const response = await cancelPresentationAiJob(
+      f.app,
+      "/v1/presentation-question-suggestions/jobs",
+      f.cookie,
+      f.request,
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    expect(PresentationQuestionSuggestionsJobSchema.parse(response.json().job)).toMatchObject({
+      status: "failed",
+      canceledAt: expect.any(String),
+      proposal: null,
+    });
+    const replayed = await f.apply(job, { mutationId });
+    expect(replayed.statusCode, replayed.body).toBe(200);
+    expect(replayed.json()).toEqual(inserted.json());
+    const rejected = await f.apply(job, { expectedRevision: 2 });
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json().error.code).toBe("AUTHORING_JOB_CANCELED");
+  });
+
   it("preserves v1 job responses and exposes versioned metadata by opt-in", async () => {
     const f = await fixture();
     const job = await expectPresentationAiJobResponses({

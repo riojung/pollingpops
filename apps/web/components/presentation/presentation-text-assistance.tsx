@@ -12,6 +12,12 @@ import {
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
 import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
+  AUTHORING_APPLY_CANCELED_MESSAGE,
+  canCancelAuthoringJob,
+  canCancelPresentationAuthoringJob,
+} from "../../lib/authoring-job-cancellation";
+import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
+import {
   createPresentationTextAssistance,
   fetchTextAssistanceStatus,
   initialTextAssistanceState,
@@ -259,6 +265,7 @@ export function PresentationTextAssistance(props: Props) {
         setState(next);
         latest.current.onPendingChange(next.pending);
         latest.current.onRecoveryChange(Boolean(next.recovery));
+        if (next.message === AUTHORING_APPLY_CANCELED_MESSAGE) setAttempt((value) => value + 1);
       },
       captureAvailability: () => {
         const readAtStart = availabilityRead.current;
@@ -467,11 +474,16 @@ export function PresentationTextAssistance(props: Props) {
   const translating = operation === "translate";
   const proposal = canEdit && !authInvalid ? state.job?.proposal : null;
   const disabled = Boolean(state.busy) || invalidResetBusy || !canEdit || authInvalid;
+  const showCancel = canEdit && !authInvalid && !state.pending && canCancelAuthoringJob(state.job);
+  const cancellation = authoringJobCancellationCopy(locale);
   const unavailable =
     !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
   const availabilityFeedback = textAssistanceFeedback(locale, availabilityError);
   const errorFeedback = textAssistanceFeedback(locale, formError || state.error);
-  const messageFeedback = textAssistanceFeedback(locale, state.message);
+  const messageFeedback =
+    state.message === AUTHORING_APPLY_CANCELED_MESSAGE
+      ? { lang: locale, text: cancellation.canceled }
+      : textAssistanceFeedback(locale, state.message);
   const jobFeedback = textAssistanceFeedback(locale, state.job?.error?.message ?? "");
   if (!open) return null;
   return (
@@ -684,7 +696,9 @@ export function PresentationTextAssistance(props: Props) {
         ) : null}
         {state.job ? (
           <p role="status">
-            {state.job.status === "pending" ? (
+            {state.job.canceledAt ? (
+              cancellation.canceled
+            ) : state.job.status === "pending" ? (
               copy("Proposal queued.")
             ) : state.job.status === "processing" ? (
               copy("Preparing text for review…")
@@ -717,8 +731,31 @@ export function PresentationTextAssistance(props: Props) {
             </button>
           </>
         ) : null}
+        {showCancel ? (
+          <p id="text-assistance-cancellation-help" className={styles.help}>
+            {cancellation.discardHelp}
+          </p>
+        ) : null}
         {recovery ? (
           <div className={styles.actions}>
+            {showCancel ? (
+              <button
+                type="button"
+                className={styles.secondary}
+                aria-describedby="text-assistance-cancellation-help"
+                disabled={
+                  invalidResetBusy ||
+                  !canCancelPresentationAuthoringJob(state.job, state.busy, state.pending)
+                }
+                onClick={() =>
+                  void run(async () => {
+                    if (await controller.current?.cancelJob()) setAttempt((attempt) => attempt + 1);
+                  })
+                }
+              >
+                {state.busy === "cancel" ? cancellation.canceling : cancellation.cancel}
+              </button>
+            ) : null}
             {recovery.applyBody ? (
               <button
                 type="button"
@@ -729,33 +766,38 @@ export function PresentationTextAssistance(props: Props) {
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => void run(() => controller.current?.retry())}
-                >
-                  {recovery.createUncertain
-                    ? copy("Recover or retry saved request")
-                    : copy("Refresh proposal")}
-                </button>
-                <button
-                  type="button"
-                  disabled={disabled || state.pending}
-                  onClick={() =>
-                    void run(async () => {
-                      setTargetInvalid(true);
-                      const reloaded = await props.onReloadTarget(recovery);
-                      if (controller.current?.rebase(reloaded)) {
-                        setReloadedTarget(reloaded);
-                        setTargetInvalid(false);
+                {!state.job?.canceledAt ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => void run(() => controller.current?.retry())}
+                    >
+                      {recovery.createUncertain
+                        ? copy("Recover or retry saved request")
+                        : copy("Refresh proposal")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled || state.pending}
+                      onClick={() =>
+                        void run(async () => {
+                          setTargetInvalid(true);
+                          const reloaded = await props.onReloadTarget(recovery);
+                          if (controller.current?.rebase(reloaded)) {
+                            setReloadedTarget(reloaded);
+                            setTargetInvalid(false);
+                          }
+                        })
                       }
-                    })
-                  }
-                >
-                  {copy("Reload exact target and review")}
-                </button>
+                    >
+                      {copy("Reload exact target and review")}
+                    </button>
+                  </>
+                ) : null}
                 <button
                   type="button"
+                  aria-describedby={showCancel ? "text-assistance-cancellation-help" : undefined}
                   disabled={disabled || state.pending}
                   onClick={() =>
                     void run(() => {

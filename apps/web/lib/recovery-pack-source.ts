@@ -13,6 +13,7 @@ import {
   type RecoveryPackDraft,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
+import { authoringApplyCanceled, requestAuthoringApply } from "./authoring-job-cancellation";
 import { clientUuid } from "./uuid";
 
 export interface RecoveryPackRecord {
@@ -175,6 +176,8 @@ export interface PackSourceAuthoringState {
   busy: "preview" | "create" | null;
   error: string;
   status: string;
+  creationUnconfirmed: boolean;
+  creationCanceled: boolean;
 }
 
 export function createRecoveryPackSourceAuthoring({
@@ -197,7 +200,14 @@ export function createRecoveryPackSourceAuthoring({
   let cancelled = false;
   let controller: AbortController | null = null;
   let retry: { body: string; mutationId: string; proposalKey: string } | null = null;
-  let state: PackSourceAuthoringState = { proposal: null, busy: null, error: "", status: "" };
+  let state: PackSourceAuthoringState = {
+    proposal: null,
+    busy: null,
+    error: "",
+    status: "",
+    creationUnconfirmed: false,
+    creationCanceled: false,
+  };
   const publish = (next: PackSourceAuthoringState) => {
     state = next;
     onState(next);
@@ -217,10 +227,12 @@ export function createRecoveryPackSourceAuthoring({
       controller?.abort();
     },
     async preview() {
-      if (cancelled || state.busy) return;
+      if (cancelled || state.busy || state.creationCanceled) return;
+      const retained = state.creationUnconfirmed ? state.proposal : null;
       const { captured, signal } = begin();
       publish({
-        proposal: null,
+        ...state,
+        proposal: retained,
         busy: "preview",
         error: "",
         status: "Loading the source Pack proposal…",
@@ -233,18 +245,24 @@ export function createRecoveryPackSourceAuthoring({
         if (!current(captured, signal)) return;
         rejectUnknownFields(result, { proposal: result.proposal });
         const proposal = validateRecoveryPackSourceProposal(result.proposal, source);
-        if (retry && retry.proposalKey !== `${proposal.sourceOutputHash}:${proposal.contentHash}`)
+        if (
+          !retained &&
+          retry &&
+          retry.proposalKey !== `${proposal.sourceOutputHash}:${proposal.contentHash}`
+        )
           retry = null;
         publish({
-          proposal,
+          ...state,
+          proposal: retained ?? proposal,
           busy: null,
           error: "",
+          creationUnconfirmed: Boolean(retry) && state.creationUnconfirmed,
           status:
             "Source Pack proposal ready. Create a draft to edit and review its content and citations.",
         });
       } catch (error) {
         if (current(captured, signal))
-          publish({ proposal: null, busy: null, error: humanError(error), status: "" });
+          publish({ ...state, busy: null, error: humanError(error), status: "" });
       }
     },
     async create() {
@@ -272,11 +290,25 @@ export function createRecoveryPackSourceAuthoring({
         status: "Creating an unpublished Pack draft…",
       });
       try {
-        const result = await request<{ pack: RecoveryPackRecord; receipt?: unknown }>(
-          `/v1/authoring/jobs/${encodeURIComponent(source.id)}/apply-recovery-pack`,
-          { method: "POST", body, signal, headers: { Accept: AUTHORING_APPLY_RECEIPT_ACCEPT } },
+        const result = await requestAuthoringApply(() =>
+          request<{ pack: RecoveryPackRecord; receipt?: unknown }>(
+            `/v1/authoring/jobs/${encodeURIComponent(source.id)}/apply-recovery-pack`,
+            { method: "POST", body, signal, headers: { Accept: AUTHORING_APPLY_RECEIPT_ACCEPT } },
+          ),
         );
         if (!current(captured, signal) || !canCreate()) return;
+        if (result === authoringApplyCanceled) {
+          retry = null;
+          publish({
+            proposal: null,
+            busy: null,
+            error: "",
+            status: "",
+            creationUnconfirmed: false,
+            creationCanceled: true,
+          });
+          return;
+        }
         const { pack, receipt } = result;
         rejectUnknownFields(result, { pack, receipt });
         // A later saved revision may differ from the draft that the receipt proves was created.
@@ -325,6 +357,7 @@ export function createRecoveryPackSourceAuthoring({
           ...state,
           busy: null,
           error: "",
+          creationUnconfirmed: false,
           status: isInitialSourcePackDraft(pack)
             ? "Unpublished Pack draft created. Review and approve saved content and citations before publishing."
             : "Latest saved draft loaded.",
@@ -332,11 +365,16 @@ export function createRecoveryPackSourceAuthoring({
         onCreated(pack);
       } catch (error) {
         if (current(captured, signal)) {
-          if (error instanceof ApiClientError && error.status === 409) retry = null;
+          if (!state.creationUnconfirmed && error instanceof ApiClientError && error.status === 409)
+            retry = null;
           publish({
             ...state,
             busy: null,
             error: humanError(error),
+            creationUnconfirmed:
+              state.creationUnconfirmed ||
+              !(error instanceof ApiClientError) ||
+              error.status >= 500,
             status:
               "Creation was not confirmed. Retry with the same reviewed proposal or reload your Packs.",
           });

@@ -117,6 +117,7 @@ import {
   type QuizDraft,
 } from "@openround/contracts";
 import {
+  AuthoringJobCanceledError,
   PublishedQuizLimitError,
   StarterCopyError,
   assertStarterCopyFresh,
@@ -794,6 +795,9 @@ export async function registerRoutes(
     }
     if (error instanceof AuthoringError) {
       return apiError(reply, authoringStatus(error.code), error.code, error.message, request.id);
+    }
+    if (error instanceof AuthoringJobCanceledError) {
+      return apiError(reply, 409, error.code, error.message, request.id);
     }
     if (error instanceof OidcError) {
       return apiError(reply, oidcStatus(error.code), error.code, error.message, request.id);
@@ -1928,6 +1932,16 @@ export async function registerRoutes(
     if (!creator) return;
     const { id } = AuthoringJobParamsSchema.parse(request.params);
     return { job: await authoring.get(creator.workspaceId, id) };
+  });
+
+  app.post("/v1/authoring/jobs/:id/cancel", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const creator = await auth.requireCreator(request, reply);
+    if (!creator) return;
+    if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
+    requireExpectedWorkspace(request.query, creator.workspaceId);
+    const { id } = AuthoringJobParamsSchema.parse(request.params);
+    return { job: await authoring.cancel(creator, id) };
   });
 
   app.post("/v1/authoring/jobs/:id/apply", async (request, reply) => {

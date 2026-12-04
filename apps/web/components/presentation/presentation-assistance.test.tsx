@@ -14,6 +14,7 @@ import {
   type PresentationAssistanceProposal,
 } from "@openround/contracts";
 import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
+import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
 import { assistanceCopy } from "./assistance-copy";
 
 interface Slot {
@@ -417,6 +418,54 @@ describe("outline locale changes with the real assistance controller", () => {
     return modal;
   }
 
+  it("lets an explicit cancellation supersede an in-flight refresh without restoring the proposal", async () => {
+    const modal = await generateProposal();
+    modal.props.locale = "en-CA";
+    modal.render();
+    const oldJob = job!;
+    const ordinary = fixture.request.getMockImplementation()!;
+    let resolveStale: (value: { job: PresentationAssistanceJob }) => void = () => undefined;
+    const stale = new Promise<{ job: PresentationAssistanceJob }>((resolve) => {
+      resolveStale = resolve;
+    });
+    fixture.request.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.includes("/cancel?"))
+        return Promise.resolve({
+          job: {
+            ...oldJob,
+            status: "failed",
+            proposal: null,
+            proposalHash: null,
+            canceledAt: oldJob.updatedAt,
+          },
+        });
+      if (path.includes("/jobs/")) return stale;
+      return ordinary(path, init);
+    });
+    (modal.button("Recover proposal").props.onClick as () => void)();
+    await modal.settle();
+    const cancel = modal.button("Cancel proposal");
+    expect(cancel.props.disabled).toBe(false);
+    (cancel.props.onClick as () => void)();
+    await modal.settle();
+    resolveStale({ job: oldJob });
+    await modal.settle();
+    expect(fixture.request).toHaveBeenCalledWith(
+      `/v1/presentation-assistance/jobs/${oldJob.id}/cancel?presentationId=${modal.props.presentationId}`,
+      expect.objectContaining({
+        method: "POST",
+        headers: {
+          Accept: expect.stringContaining(
+            "application/vnd.pollingpops.presentation-ai-job-v2+json",
+          ),
+        },
+      }),
+    );
+    expect(modal.markup()).toContain("Proposal canceled.");
+    expect(modal.nodes().some((node) => node.type === AssistanceProposalReview)).toBe(false);
+    modal.unmount();
+  });
+
   it("preserves staged input and generates the same authored request after changing the mounted locale", async () => {
     const modal = outlineModal({ locale: "ko-KR" });
     modal.render();
@@ -495,8 +544,16 @@ describe("outline locale changes with the real assistance controller", () => {
       ),
     );
     expect(modal.markup()).toContain('role="alert" lang="en-CA"');
+    const ordinary = fixture.request.getMockImplementation()!;
+    fixture.request.mockImplementation((path: string, init?: RequestInit) =>
+      path.endsWith("/blocks/assistance-proposals")
+        ? Promise.reject(new ApiClientError("Proposal canceled", "CONFLICT", 409))
+        : ordinary(path, init),
+    );
     (modal.button(assistanceCopy("de-DE")("Retry exact insertion")).props.onClick as () => void)();
     await modal.settle();
+    expect([...storage.values()][0]).toBe(pendingBytes);
+    expect(modal.markup()).not.toContain(authoringJobCancellationCopy("de-DE").cancel);
     const insertCalls = fixture.request.mock.calls.filter(([path]) =>
       String(path).endsWith("/blocks/assistance-proposals"),
     );
@@ -516,6 +573,23 @@ describe("outline locale changes with the real assistance controller", () => {
         ([path, init]) => String(path).endsWith("/jobs") && init?.method === "POST",
       ),
     ).toHaveLength(1);
+    fixture.request.mockImplementation((path: string, init?: RequestInit) =>
+      path.endsWith("/blocks/assistance-proposals")
+        ? Promise.reject(new ApiClientError("Canceled", "AUTHORING_JOB_CANCELED", 409))
+        : ordinary(path, init),
+    );
+    (modal.button(assistanceCopy("de-DE")("Retry exact insertion")).props.onClick as () => void)();
+    await modal.settle();
+    expect(
+      fixture.request.mock.calls
+        .filter(([path]) => String(path).endsWith("/blocks/assistance-proposals"))
+        .at(-1)?.[1].body,
+    ).toBe(retained.insertBody);
+    expect(storage.size).toBe(0);
+    expect(modal.props.onPendingChange).toHaveBeenLastCalledWith(false);
+    expect(modal.props.onInserted).not.toHaveBeenCalled();
+    expect(modal.markup()).toContain(authoringJobCancellationCopy("de-DE").canceled);
+    expect(modal.markup()).not.toContain(assistanceCopy("de-DE")("Retry exact insertion"));
     modal.unmount();
   });
 

@@ -49,7 +49,7 @@ describe("Recovery Pack repositories", () => {
   });
   it("preserves source provenance, exact approval retries, citation validation and publish fencing", async () => {
     await expectRecoveryPackSourceConformance({
-      repository: createRecoveryPackRepository(new MemoryRepository()),
+      repository: new MemoryRepository(),
       workspaceId: randomUUID(),
       otherWorkspaceId: randomUUID(),
       editorId: randomUUID(),

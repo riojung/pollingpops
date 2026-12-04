@@ -92,6 +92,7 @@ export const PresentationAssistanceJobSchema = z
     sourceName: name,
     slideCount: z.number().int().min(3).max(8),
     status: z.enum(["pending", "processing", "ready", "failed", "expired"]),
+    canceledAt: z.string().datetime().optional(),
     attempts: z.number().int().min(0).max(PRESENTATION_ASSISTANCE_MAX_ATTEMPTS),
     proposal: PresentationAssistanceProposalSchema.nullable(),
     proposalHash: digest.nullable(),

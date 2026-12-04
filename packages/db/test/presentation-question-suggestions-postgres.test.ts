@@ -8,6 +8,11 @@ import {
 import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
+  expectCanceledQuestionsPreserveApplyReceipts,
+  expectPresentationAiCancellation,
+  presentationAiQueues,
+} from "./support/presentation-ai-cancellation-conformance.js";
+import {
   expectQuestionSuggestionsConformance,
   expectQuestionSuggestionsCapacity,
   expectQuestionSuggestionsSourceFence,
@@ -76,6 +81,37 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
         await cluster.close();
       }
     }
+  });
+  it.each(presentationAiQueues)(
+    "cancels and scrubs queued, leased and ready %s jobs",
+    async (queue) => {
+      await expectPresentationAiCancellation(repository, queue, async (kind, ids) => {
+        const sourceColumn = {
+          assistance: "outline",
+          text_assistance: "original_text",
+          question_suggestions: "source_snapshot",
+        }[kind];
+        const { rows } = await administrator.pool.query(
+          `SELECT canceled_at, ${sourceColumn} AS source, proposal, proposal_hash, proposal_model_version,
+                lease_token, lease_until FROM presentation_${kind}_jobs WHERE id=ANY($1::uuid[])`,
+          [ids],
+        );
+        expect(rows).toHaveLength(ids.length);
+        for (const row of rows)
+          expect(row).toEqual({
+            canceled_at: expect.any(Date),
+            source: null,
+            proposal: null,
+            proposal_hash: null,
+            proposal_model_version: null,
+            lease_token: null,
+            lease_until: null,
+          });
+      });
+    },
+  );
+  it("replays the accepted apply receipt after canceling the historical proposal", async () => {
+    await expectCanceledQuestionsPreserveApplyReceipts(repository);
   });
   it.each(["assistance", "text_assistance", "question_suggestions"] as const)(
     "persists an immutable version marker for %s requests under the runtime role",

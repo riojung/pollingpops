@@ -41,6 +41,7 @@ import {
 } from "@openround/db";
 import type { AuthService } from "./auth.js";
 import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
+import { recoverCanceledAuthoringApply } from "./authoring-apply-recovery.js";
 import type { ProductEventDispatcher } from "./product-events.js";
 import { professionalFeatureUnavailable } from "./workspace-rollout.js";
 
@@ -934,6 +935,7 @@ export async function registerPresentationRoutes(
         const accepted = await recover();
         return accepted ? sendApplied(accepted) : notFound();
       }
+      if (job.canceledAt) return sendApplied(await recoverCanceledAuthoringApply(recover));
       const output = AuthoringDraftSchema.safeParse(job.output);
       if (job.status !== "ready" || !output.success)
         throw new PresentationSourceProposalError("SOURCE_CONFLICT");

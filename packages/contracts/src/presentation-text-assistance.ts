@@ -194,6 +194,7 @@ export const PresentationTextAssistanceJobSchema = z
     role,
     sourceDigest: digest,
     status: z.enum(["pending", "processing", "ready", "failed", "expired"]),
+    canceledAt: z.string().datetime().optional(),
     attempts: z.number().int().min(0).max(PRESENTATION_TEXT_ASSISTANCE_MAX_ATTEMPTS),
     proposal: PresentationTextAssistanceProposalSchema.nullable(),
     proposalHash: digest.nullable(),

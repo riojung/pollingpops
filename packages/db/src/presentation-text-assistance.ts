@@ -27,6 +27,11 @@ import { PostgresRepository } from "./postgres.js";
 import { summarizeAuthoringAiQueue } from "./authoring-ai-queue.js";
 import { lockPresentationAssistanceActors } from "./presentation-assistance-identity.js";
 import {
+  canCancelPresentationAiJob,
+  hasActivePostgresPresentationAiClaim,
+  type PresentationAiActiveClaim,
+} from "./presentation-ai-job-state.js";
+import {
   createPresentationRepository,
   type MemoryPresentationRepository,
 } from "./presentations.js";
@@ -201,9 +206,16 @@ function error(row: Row, code: PresentationTextAssistanceErrorCode, now: Date, s
     row.createdBy = null;
   }
 }
+function cancelRow(row: Row, now: Date): boolean {
+  if (!canCancelPresentationAiJob(row.job.status)) return false;
+  error(row, "SOURCE_UNAVAILABLE", now);
+  row.job.canceledAt = row.job.updatedAt;
+  return true;
+}
 function expire(row: Row, now: Date) {
   if (Date.parse(row.job.expiresAt) <= now.getTime() && row.job.status !== "expired") {
     error(row, "EXPIRED", now, true);
+    delete row.job.canceledAt;
     return true;
   }
   return false;
@@ -475,7 +487,7 @@ export class MemoryPresentationTextAssistanceRepository
     this.parent.recordAuthoringAdmission("presentation", input.workspaceId, row.job.id, now);
     return { status: "created" as const, job: clone(row.job) };
   }
-  async get(input: PresentationTextAssistanceContext & { jobId: string }) {
+  private scopedRow(input: PresentationTextAssistanceContext & { jobId: string }, now: Date) {
     input = contextIds(input);
     if (!this.eligible(input)) return null;
     const row = this.rows.get(input.jobId.toLowerCase());
@@ -485,9 +497,20 @@ export class MemoryPresentationTextAssistanceRepository
       row.job.presentationId !== input.presentationId
     )
       return null;
-    expire(row, input.now ?? new Date());
+    expire(row, now);
     if (row.job.status !== "expired" && !this.creatorEligible(row))
-      error(row, "SOURCE_UNAVAILABLE", input.now ?? new Date(), true);
+      error(row, "SOURCE_UNAVAILABLE", now, true);
+    return row;
+  }
+  async get(input: PresentationTextAssistanceContext & { jobId: string }) {
+    const row = this.scopedRow(input, input.now ?? new Date());
+    return row ? clone(row.job) : null;
+  }
+  async cancel(input: PresentationTextAssistanceContext & { jobId: string }) {
+    const now = input.now ?? new Date();
+    const row = this.scopedRow(input, now);
+    if (!row) return null;
+    cancelRow(row, now);
     return clone(row.job);
   }
   async list(input: PresentationTextAssistanceContext & { limit?: number }) {
@@ -541,6 +564,10 @@ export class MemoryPresentationTextAssistanceRepository
       return claimRow(row, now, leaseUntil);
     }
     return null;
+  }
+  async hasActiveClaim(input: PresentationAiActiveClaim) {
+    const normalized = fenceIds(input);
+    return fence(this.rows.get(normalized.jobId), normalized);
   }
   private finish(input: PresentationTextAssistanceFence, mutate: (row: Row) => void) {
     input = fenceIds(input);
@@ -615,6 +642,7 @@ function mapped(row: QueryResultRow): Row {
       id: row.id,
       role: row.role,
       status: row.status,
+      ...(row.status === "failed" && row.canceled_at ? { canceledAt: stamp(row.canceled_at) } : {}),
       attempts: row.attempts,
       proposal:
         row.proposal_model_version === null
@@ -708,7 +736,7 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
   private async save(client: PoolClient, row: Row) {
     const { proposal } = row.job;
     await client.query(
-      `UPDATE presentation_text_assistance_jobs SET created_by=$2,original_text=$3,status=$4,attempts=$5,available_at=$6,lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,proposal_model_version=$13 WHERE id=$1`,
+      `UPDATE presentation_text_assistance_jobs SET created_by=$2,original_text=$3,status=$4,attempts=$5,available_at=$6,lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,proposal_model_version=$13,canceled_at=COALESCE(canceled_at,$14) WHERE id=$1`,
       [
         row.job.id,
         row.createdBy,
@@ -723,6 +751,7 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
         row.job.error?.code ?? null,
         row.job.updatedAt,
         proposal?.modelVersion ?? null,
+        row.job.canceledAt ?? null,
       ],
     );
   }
@@ -837,11 +866,12 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
       return { status: "created" as const, job: mapped(result.rows[0]!).job };
     });
   }
-  private async scrubRead(
+  private async accessRow(
     client: PoolClient,
     found: QueryResultRow,
     permitted: ReadonlySet<string>,
     now: Date,
+    operation: "get" | "cancel" = "get",
   ) {
     const row = mapped(found);
     let changed = expire(row, now);
@@ -850,10 +880,20 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
       error(row, "SOURCE_UNAVAILABLE", now, true);
       changed = true;
     }
+    if (operation === "cancel" && cancelRow(row, now)) changed = true;
     if (changed) await this.save(client, row);
     return row.job;
   }
-  async get(input: PresentationTextAssistanceContext & { jobId: string }) {
+  get(input: PresentationTextAssistanceContext & { jobId: string }) {
+    return this.accessJob(input);
+  }
+  cancel(input: PresentationTextAssistanceContext & { jobId: string }) {
+    return this.accessJob(input, "cancel");
+  }
+  private async accessJob(
+    input: PresentationTextAssistanceContext & { jobId: string },
+    operation: "get" | "cancel" = "get",
+  ) {
     input = contextIds(input);
     return this.tx(input.workspaceId, async (client) => {
       // No private source/proposal bodies are read until relevant identities and authority are locked.
@@ -876,7 +916,9 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
           [input.workspaceId, input.presentationId, input.jobId],
         )
       ).rows[0];
-      return found ? this.scrubRead(client, found, permitted, input.now ?? new Date()) : null;
+      return found
+        ? this.accessRow(client, found, permitted, input.now ?? new Date(), operation)
+        : null;
     });
   }
   async list(input: PresentationTextAssistanceContext & { limit?: number }) {
@@ -901,7 +943,7 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
       const jobs: PresentationTextAssistanceJob[] = [],
         now = input.now ?? new Date();
       for (const found of result.rows)
-        jobs.push(await this.scrubRead(client, found, permitted, now));
+        jobs.push(await this.accessRow(client, found, permitted, now));
       return jobs;
     });
   }
@@ -964,6 +1006,11 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
       }
       return null;
     });
+  }
+  hasActiveClaim(input: PresentationAiActiveClaim) {
+    return this.tx(null, (client) =>
+      hasActivePostgresPresentationAiClaim(client, "presentation_text_assistance_jobs", input),
+    );
   }
   private async finish(input: PresentationTextAssistanceFence, mutate: (row: Row) => void) {
     input = fenceIds(input);

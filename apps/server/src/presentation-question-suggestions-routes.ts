@@ -5,6 +5,7 @@ import {
   CreatePresentationQuestionSuggestionsJobSchema,
 } from "@openround/contracts";
 import {
+  AuthoringJobCanceledError,
   PresentationQuestionSuggestionsError,
   PresentationDraftConflictError,
   PresentationMutationConflictError,
@@ -86,7 +87,7 @@ export async function registerPresentationQuestionSuggestionsRoutes(
           "This mutation ID belongs to a different presentation change",
           requestId,
         );
-      if (error instanceof z.ZodError) throw error;
+      if (error instanceof z.ZodError || error instanceof AuthoringJobCanceledError) throw error;
       app.log.error({ requestId }, "presentation question suggestions operation deferred");
       return failure(
         reply,
@@ -160,6 +161,18 @@ export async function registerPresentationQuestionSuggestionsRoutes(
     return safe(reply, request.id, async () => ({
       job: presentationAiJobResponse(
         await service.get(actor, presentationId, id),
+        request.headers.accept,
+      ),
+    }));
+  });
+  app.post("/v1/presentation-question-suggestions/jobs/:id/cancel", async (request, reply) => {
+    const actor = await auth.requireCreator(request, reply);
+    if (!actor) return;
+    const { presentationId } = Query.parse(request.query),
+      { id } = Params.parse(request.params);
+    return safe(reply, request.id, async () => ({
+      job: presentationAiJobResponse(
+        await service.cancel(actor, presentationId, id),
         request.headers.accept,
       ),
     }));

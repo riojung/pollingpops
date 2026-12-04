@@ -9,18 +9,21 @@ import {
 } from "@openround/contracts";
 import {
   AuthoringJobAdmissionDisabledError,
+  AuthoringJobCanceledError,
   AuthoringJobRequestConflictError,
   AuthoringJobUnavailableError,
   MemoryRepository,
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
   createPlatformRepository,
+  createRecoveryPackRepository,
   type AuthoringJobRecord,
   type CreatorContext,
   type QuizRecord,
   type Repository,
 } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import { sourcePackFixture } from "./support/recovery-pack-source-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -330,6 +333,118 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(await repository.countAuthoringJobsSince(workspaceId, now)).toBe(1);
       });
 
+      it("cancels a leased source once across authorized writers and preserves other terminal outcomes", async () => {
+        const owner = await createCreator(repository);
+        const editor = await inviteSourceEditor(repository, owner);
+        const outsider = await createCreator(repository);
+        const { workspaceId, userId } = owner;
+        const now = new Date();
+        const job = {
+          ...keyedSourceJob(owner, now),
+          status: "processing" as const,
+          attempts: 1,
+          availableAt: new Date(now.getTime() + 60_000),
+          updatedAt: new Date(now.getTime() + 10_000),
+        };
+        const failed = {
+          ...sourceJob(owner, now),
+          status: "failed" as const,
+          sourceText: null,
+          lastError: "Terminal extraction failure",
+        };
+        const expired = { ...sourceJob(owner, now), expiresAt: now };
+        await repository.createAuthoringJob(job);
+        await repository.createAuthoringJob(failed);
+        await repository.createAuthoringJob(expired);
+        expect(
+          await repository.cancelAuthoringJob(workspaceId, job.id, outsider.userId, now),
+        ).toBeNull();
+        expect(
+          await repository.cancelAuthoringJob(outsider.workspaceId, job.id, outsider.userId, now),
+        ).toBeNull();
+        await repository.updateWorkspaceMemberRole(workspaceId, editor.userId, "viewer");
+        expect(
+          await repository.cancelAuthoringJob(workspaceId, job.id, editor.userId, now),
+        ).toBeNull();
+        await repository.updateWorkspaceMemberRole(workspaceId, editor.userId, "editor");
+        expect(await repository.cancelAuthoringJob(workspaceId, failed.id, userId, now)).toBe(
+          "not_cancelable",
+        );
+        expect(await repository.getAuthoringJob(workspaceId, failed.id)).toMatchObject({
+          status: "failed",
+          lastError: failed.lastError,
+        });
+        expect(
+          await repository.cancelAuthoringJob(workspaceId, expired.id, userId, now),
+        ).toBeNull();
+
+        const canceled = await Promise.all([
+          repository.cancelAuthoringJob(workspaceId, job.id, editor.userId, new Date()),
+          repository.cancelAuthoringJob(workspaceId, job.id, userId, new Date(Date.now() + 1)),
+        ]);
+        expect(canceled[0]).toMatchObject({
+          status: "failed",
+          canceledAt: expect.any(Date),
+          attempts: 1,
+          sourceText: null,
+          sourceBlob: null,
+          output: null,
+          lastError: null,
+        });
+        expect(canceled[1]).toEqual(canceled[0]);
+        const stored = await repository.getAuthoringJob(workspaceId, job.id);
+        expect(stored).toEqual(canceled[0]);
+        expect(stored?.canceledAt?.getTime()).toBeGreaterThanOrEqual(job.updatedAt.getTime());
+        expect(await repository.recoverAuthoringJobRequest(job, now)).toEqual(stored);
+        expect(await repository.countAuthoringJobsSince(workspaceId, now)).toBe(3);
+
+        const staleClaim = { jobId: job.id, attempts: job.attempts, claimedAt: job.updatedAt };
+        expect(await repository.isAuthoringJobClaimCurrent(staleClaim, now)).toBe(false);
+        expect(await repository.completeAuthoringJob(staleClaim, sourceProposal(job), now)).toBe(
+          false,
+        );
+        expect(await repository.retryAuthoringJob(staleClaim, "Late error", now, false)).toBe(
+          false,
+        );
+        expect(await repository.deferAuthoringJob(staleClaim, job.availableAt)).toBe(false);
+      });
+
+      it("requires a retained source to commit a new reviewed Pack and preserves accepted creation", async () => {
+        const owner = await createCreator(repository);
+        const { workspaceId, userId } = owner;
+        const now = new Date();
+        const { record, provenance } = sourcePackFixture(workspaceId, userId);
+        const job = {
+          ...sourceJob(owner, now),
+          id: provenance.authoringJobId,
+          status: "ready" as const,
+          sourceName: provenance.sourceName,
+          sourceDigest: provenance.sourceDigest,
+          sourceText: null,
+        };
+        const output = sourceProposal(job);
+        const reviewed = { ...provenance, sourceOutputHash: authoringDraftContentHash(output) };
+        await repository.createAuthoringJob({ ...job, output });
+        const packs = createRecoveryPackRepository(repository);
+        const mutationId = randomUUID();
+        const requestHash = "b".repeat(64);
+        const accepted = await packs.createSourceRecoveryPack(
+          record,
+          reviewed,
+          mutationId,
+          requestHash,
+        );
+        await repository.cancelAuthoringJob(workspaceId, job.id, userId, now);
+        const otherPack = { ...record, id: randomUUID() };
+        await expect(
+          packs.createSourceRecoveryPack(otherPack, reviewed, randomUUID(), requestHash),
+        ).rejects.toBeInstanceOf(AuthoringJobCanceledError);
+        await expect(
+          packs.createSourceRecoveryPack(otherPack, reviewed, mutationId, requestHash),
+        ).resolves.toEqual(accepted);
+        expect(await packs.listRecoveryPacks(workspaceId)).toHaveLength(1);
+      });
+
       it("rejects an in-deck request contract in the source queue", async () => {
         const owner = await createCreator(repository);
         const now = new Date();
@@ -581,6 +696,24 @@ for (const backend of ["memory", "postgres"] as const) {
         await expect(
           repository.recoverAuthoringRoundApply({ ...intent, applyHash: "2".repeat(64) }),
         ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        await expect(
+          repository.cancelAuthoringJob(workspaceId, job.id, actorId, now),
+        ).resolves.toMatchObject({ status: "failed", appliedQuizId: first!.quiz.id, output: null });
+        const buildQuiz = vi.fn(() => quiz);
+        await expect(
+          repository.applyAuthoringJobDraft({
+            workspaceId,
+            jobId: job.id,
+            actorId,
+            now,
+            buildQuiz,
+          }),
+        ).resolves.toMatchObject({ id: first!.quiz.id });
+        expect(buildQuiz).not.toHaveBeenCalled();
+        await expect(repository.applyAuthoringRoundDraft(intent)).resolves.toMatchObject({
+          created: false,
+          receipt: first!.receipt,
+        });
         await expect(
           repository.applyAuthoringRoundDraft({
             ...intent,

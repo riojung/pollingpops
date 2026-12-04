@@ -1,6 +1,7 @@
 import type {
   PresentationQuestionSuggestionSource,
   PresentationTextLanguage,
+  SupportedLocale,
 } from "../../packages/contracts/src/index.js";
 
 type PastedRoundSource = { sourceType: "pasted_text"; sourceName: string; text: string };
@@ -15,10 +16,22 @@ export type EvaluationFixture = {
   reviewFocus: string;
 } & (
   | { operation: "round"; source: PastedRoundSource | ScannedRoundSource }
+  | { operation: "round_brief"; prompt: string; language: SupportedLocale }
   | { operation: "presentation_outline"; sourceName: string; outline: string; slideCount: number }
   | ({ operation: "presentation_text"; text: string; role: "title" | "body" } & TextEdit)
   | { operation: "presentation_questions"; source: PresentationQuestionSuggestionSource }
 );
+
+export const roundBriefPromptFixture = {
+  id: "round-brief-prompt",
+  operation: "round_brief",
+  tags: ["synthetic", "prompt-only"],
+  reviewFocus:
+    "Check that the brief keeps Grade 5, an encouraging tone, decimal-free visual reasoning, and a duration under eight minutes. Check that Canadian English is labelled as an assumption and that the brief contains no questions, answers, factual claims, or citations.",
+  prompt:
+    "Plan a short, encouraging Round on equivalent fractions for Grade 5 students. Use decimal-free visual reasoning and keep it under eight minutes.",
+  language: "en-CA",
+} as const satisfies EvaluationFixture;
 
 const longSourceStations = [
   "Alder",

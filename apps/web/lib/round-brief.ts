@@ -1,0 +1,35 @@
+import {
+  RoundBriefPromptSchema,
+  RoundBriefSchema,
+  roundBriefLimits,
+  type RoundBrief,
+  type WorkspaceProductFeatures,
+} from "@openround/contracts";
+
+export function canPreviewRoundBrief(canEdit: boolean, features: WorkspaceProductFeatures | null) {
+  return canEdit && features?.uxBeta === true && features.builderV2;
+}
+
+function excerpt(text: string, limit: number) {
+  // Drop any unmatched high surrogate at the end of a UTF-16 slice.
+  return text
+    .slice(0, limit)
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trimEnd();
+}
+
+type BriefDefaults = Pick<RoundBrief, "audience" | "language" | "style"> & {
+  assumptions: readonly string[];
+};
+
+/** Build the beta preview in the browser from the prompt and visible defaults. */
+export function previewRoundBrief(prompt: string, defaults: BriefDefaults): RoundBrief | null {
+  const parsed = RoundBriefPromptSchema.safeParse(prompt);
+  if (!parsed.success) return null;
+  return RoundBriefSchema.parse({
+    ...defaults,
+    title: excerpt(parsed.data.split(/\r?\n/u, 1)[0]!.trim(), roundBriefLimits.title),
+    durationMinutes: 15,
+    objective: excerpt(parsed.data, roundBriefLimits.objective),
+  });
+}

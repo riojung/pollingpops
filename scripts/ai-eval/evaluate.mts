@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { AuthoringAiProviderError } from "../../apps/server/src/authoring-ai-transport.js";
+import {
+  AuthoringAiProviderError,
+  requestAuthoringAiOutput,
+} from "../../apps/server/src/authoring-ai-transport.js";
 import {
   OpenAiCompatibleAuthoringAssistant,
   validateAuthoringOutput,
@@ -18,6 +21,11 @@ import {
   validatePresentationTextAssistanceOutput,
 } from "../../apps/server/src/presentation-text-assistance-provider.js";
 import { extractSource } from "../../apps/server/src/source-extraction.js";
+import {
+  RoundBriefPromptSchema,
+  RoundBriefSchema,
+  type SupportedLocale,
+} from "../../packages/contracts/src/index.js";
 import type { EvaluationFixture } from "./fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
@@ -44,6 +52,18 @@ interface RequestObservation {
 
 export function sha256(input: string | Uint8Array) {
   return createHash("sha256").update(input).digest("hex");
+}
+
+export function roundBriefSystemPrompt(language: SupportedLocale) {
+  return [
+    "Draft a brief for a facilitator to review before creating a Polling Pops Round.",
+    "Return a JSON object with exactly these keys: title, audience, durationMinutes, language, style, objective, assumptions.",
+    "Keep title and audience brief. Use a whole number for durationMinutes and honour any duration limit.",
+    `Use the exact language code ${language} and write the brief in that locale. If language was omitted from the request, make "Language defaults to ${language}." the first assumption.`,
+    "Use the requester's tone and approach words in style. In objective, describe what the audience will do and retain any explicit constraints or exclusions.",
+    "Use one to five short assumptions about unspecified details. Omit any requirement the requester already provided, including their exclusions.",
+    "Check that every explicit requirement is reflected in the brief. Omit facts, questions, answers, sources, and citations.",
+  ].join(" ");
 }
 
 function isTokenCount(value: unknown): value is number {
@@ -127,7 +147,7 @@ function failureOutcome(error: unknown, stage: Stage, status: number | null): Fa
   return "transport";
 }
 
-/** Run serially inside the CLI. The scoped fetch records metadata at the production adapter boundary. */
+/** Run serially inside the CLI. The scoped fetch records metadata at the transport boundary. */
 export async function evaluateFixture(
   fixture: EvaluationFixture,
   model: string,
@@ -179,6 +199,25 @@ export async function evaluateFixture(
 
   try {
     switch (fixture.operation) {
+      case "round_brief": {
+        raw = await requestAuthoringAiOutput({
+          // Reuse the bounded text transport for this synthetic check.
+          operation: "presentation_text",
+          endpoint,
+          apiKey: undefined,
+          modelName: model,
+          providerName: provider,
+          messages: [
+            { role: "system", content: roundBriefSystemPrompt(fixture.language) },
+            { role: "user", content: RoundBriefPromptSchema.parse(fixture.prompt) },
+          ],
+        });
+        stage = "validation";
+        const brief = RoundBriefSchema.parse(raw);
+        if (brief.language !== fixture.language) throw new Error("Unexpected Round brief language");
+        artifact = brief;
+        break;
+      }
       case "round": {
         stage = "extraction";
         const sourceText = fixture.source.sourceType === "pasted_text" ? fixture.source.text : null;

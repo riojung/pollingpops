@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { closeSpecialistInspector } from "./option-b-specialist-support";
 import {
   selectE01Object,
   openSlideIdeas,
@@ -204,6 +205,75 @@ async function recovery(page: Page) {
   return values;
 }
 
+test("French discussion generation keeps the source and action reachable at 320×256 @mobile", async ({
+  page,
+}) => {
+  await signInBeta(page);
+  const original = await fixture(page);
+  const baseline = await status(page, original.id);
+  const localeUrl = `${e01ApiUrl}/v1/account/locale`;
+  const origin = new URL(page.url()).origin;
+  const jobs: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/v1/presentation-question-suggestions/jobs"
+    ) {
+      jobs.push(request.url());
+    }
+  });
+
+  try {
+    expect((await page.request.put(localeUrl, { data: { locale: "fr-FR" } })).status()).toBe(200);
+    await page
+      .context()
+      .addCookies([{ name: "openround-locale", value: "fr-FR", url: origin, sameSite: "Lax" }]);
+    await page.goto(`/presentation/${original.id}`);
+    await closeSpecialistInspector(page);
+    const map = page.locator('button[aria-controls="presentation-slide-navigator"]');
+    if ((await map.getAttribute("aria-expanded")) === "true") await map.click();
+
+    const ideas = page.locator(
+      'summary[aria-label="Idées de diapositives et activités du public"]',
+    );
+    if ((await ideas.locator("xpath=ancestor::details[1]").getAttribute("open")) === null)
+      await ideas.click();
+    await page
+      .getByRole("button", { name: "Suggérer des questions de discussion", exact: true })
+      .click();
+
+    const dialog = page.getByRole("dialog", {
+      name: "Vérifier les suggestions de discussion",
+      exact: true,
+    });
+    await expect(dialog).toHaveAttribute("lang", "fr-FR");
+    const source = dialog.getByRole("region", { name: "Contexte source privé", exact: true });
+    const authoredTitle = source.getByText(title, { exact: true });
+    const authoredBody = source.getByText(points.join("\n"), { exact: true });
+    const generate = dialog.getByRole("button", {
+      name: "Générer des suggestions de discussion",
+      exact: true,
+    });
+
+    await page.setViewportSize({ width: 320, height: 256 });
+    await expect(generate).toBeEnabled();
+    await authoredTitle.scrollIntoViewIfNeeded({ timeout: 5_000 });
+    await expect(authoredTitle).toBeInViewport({ ratio: 0.99 });
+    await authoredBody.scrollIntoViewIfNeeded({ timeout: 5_000 });
+    await expect(authoredBody).toBeInViewport();
+    await generate.click({ trial: true, timeout: 5_000 });
+    await expect(generate).toBeInViewport();
+    expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
+      true,
+    );
+    expect(jobs).toEqual([]);
+    expect(calls).toEqual([]);
+    expect((await status(page, original.id)).used).toBe(baseline.used);
+  } finally {
+    expect((await page.request.put(localeUrl, { data: { locale: "en-CA" } })).status()).toBe(200);
+  }
+});
+
 for (const suffix of ["", " @mobile"]) {
   test(`AI discussion suggestions require review, preserve the source and insert one undoable opinion${suffix}`, async ({
     page,
@@ -221,22 +291,35 @@ for (const suffix of ["", " @mobile"]) {
     expect(published.status()).toBe(200);
     const originalVersion = (await published.json()).version.id;
     await enterE01Editor(page, original.id, (info.project.use.viewport?.width ?? 1280) <= 700);
-    let dialog = await openSuggestions(page);
+    const dialog = await openSuggestions(page);
+    const body = dialog.locator("[data-question-suggestions-body]");
+    const actions = dialog.locator("[data-question-suggestions-actions]");
+    const close = actions.getByRole("button", { name: "Close review", exact: true });
+    const generate = actions.getByRole("button", {
+      name: "Generate discussion suggestions",
+      exact: true,
+    });
+    const insert = actions.getByRole("button", { name: "Insert reviewed question", exact: true });
     await expect(dialog).toContainText("One generation uses one AI job");
-    const context = dialog.getByRole("region", { name: "Private source context", exact: true });
+    const context = body.getByRole("region", { name: "Private source context", exact: true });
     await expect(context).toContainText(points[0]!);
     await expect(context.getByText(title, { exact: true })).toHaveAttribute("lang", "fr");
     await expect(dialog).not.toContainText(privateMarker);
     await expect(dialog).not.toContainText(closedMarker);
     expect(calls).toEqual([]);
-    await dialog.getByRole("button", { name: "Close review", exact: true }).last().click();
+    await expect(generate).toBeInViewport({ ratio: 0.99 });
+    await expect(close).toBeInViewport({ ratio: 0.99 });
+    await close.click();
     await expect(dialog).toBeHidden();
     expect((await readE01Record(page, original.id)).draftRevision).toBe(original.draftRevision);
-    dialog = await openSuggestions(page);
-    await dialog
-      .getByRole("button", { name: "Generate discussion suggestions", exact: true })
-      .click();
-    await review(page);
+    await openSuggestions(page);
+    await generate.click();
+    const proposal = body.getByRole("region", {
+      name: "Review both suggested questions",
+      exact: true,
+    });
+    await expect(proposal).toBeVisible({ timeout: 60_000 });
+    await expect(insert).toBeDisabled();
     expect((await readE01Record(page, original.id)).draft).toEqual(original.draft);
     expect((await status(page, original.id)).used).toBe(baseline.used + 1);
     expect(calls).toHaveLength(1);
@@ -249,20 +332,64 @@ for (const suffix of ["", " @mobile"]) {
     expect(calls[0]!.raw).not.toMatch(
       /PRIVATE_DISCUSSION_CONTEXT|CLOSED_DISCUSSION_DETAIL|Body:ExactDiscussionSource|sourceDigest|speakerNotes/,
     );
-    await expect(dialog.getByRole("radio")).toHaveCount(2);
-    await dialog.getByRole("radio", { name: "Reflection question", exact: true }).check();
-    await confirmation(page).check();
-    await expect(dialog).toContainText("Opinion · 0 points · confidence off · no correct answer");
-    await expect(dialog.getByText(reflection, { exact: true })).toHaveAttribute("lang", "en");
+    await expect(proposal.getByRole("radio")).toHaveCount(2);
+    for (const [name, prompt, excerpt] of [
+      ["Discussion question", discussion, points[0]!],
+      ["Reflection question", reflection, points[2]!],
+    ] as const) {
+      const card = proposal.getByRole("article").filter({
+        has: page.getByRole("radio", { name, exact: true }),
+      });
+      await expect(card.getByText(prompt, { exact: true })).toHaveAttribute("lang", "en");
+      const citedText = card.locator("blockquote");
+      await expect(citedText).toBeVisible();
+      await expect(citedText).toHaveText(excerpt);
+      await expect(citedText).toHaveAttribute("lang", "fr");
+    }
+    await expect(proposal).toContainText("Opinion · 0 points · confidence off · no correct answer");
+    const source = body.locator("details[data-question-suggestions-source-disclosure]");
+    const provenance = body.locator("details[data-question-suggestions-provenance]");
+    await expect(source).toHaveJSProperty("open", false);
+    await expect(provenance).toHaveJSProperty("open", false);
+    await expect(provenance.locator("time")).toBeHidden();
+    await expect(context).toBeHidden();
     expect((await recovery(page)).length).toBeGreaterThan(0);
+    await body.evaluate((element) => {
+      element.scrollTop = 0;
+    });
     await page.screenshot({ path: info.outputPath("discussion-review.png"), fullPage: true });
-    await page.setViewportSize({ width: 320, height: 760 });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(proposal.getByText(discussion, { exact: true })).toBeInViewport();
+    await expect(insert).toBeInViewport({ ratio: 0.99 });
+    await expect(close).toBeInViewport({ ratio: 0.99 });
+    await page.screenshot({ path: info.outputPath("discussion-review-320.png"), fullPage: true });
+    await source.locator("summary").click();
+    await expect(context).toBeVisible();
+    await expect(context.getByText(points[1]!, { exact: false })).toBeVisible();
+    await source.locator("summary").click();
+    await expect(context).toBeHidden();
+    await provenance.locator("summary").click();
+    await expect(provenance).toHaveJSProperty("open", true);
+    await expect(provenance).toContainText("synthetic-source-fixture");
+    await expect(provenance.locator("time")).toBeVisible();
+    await provenance.locator("summary").click();
+    await expect(provenance).toHaveJSProperty("open", false);
+    await proposal.getByRole("radio", { name: "Reflection question", exact: true }).check();
+    await expect(insert).toBeDisabled();
+    await confirmation(page).check();
+    await expect.poll(() => body.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect(insert).toBeEnabled();
+    await expect(insert).toBeInViewport({ ratio: 0.99 });
+    await expect(close).toBeInViewport({ ratio: 0.99 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
       true,
     );
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    await page.screenshot({ path: info.outputPath("discussion-review-320.png"), fullPage: true });
-    await dialog.getByRole("button", { name: "Insert reviewed question", exact: true }).click();
+    await page.screenshot({
+      path: info.outputPath("discussion-review-320-confirmed.png"),
+      fullPage: true,
+    });
+    await insert.click();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole("textbox", { name: "Question prompt", exact: true })).toBeFocused();
     await expect

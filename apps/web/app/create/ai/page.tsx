@@ -20,6 +20,8 @@ import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
+import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
+import { RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefInputReview } from "./round-brief-input-review";
 import {
   RoundBriefSourcePicker,
@@ -138,25 +140,37 @@ function RoundBriefPreview({
   const [review, setReview] = useState<{
     prompt: string;
     locale: SupportedLocale;
-    inputs: RoundBriefInputs;
+    inputs?: RoundBriefInputs;
+    excerpts: RoundBriefExcerptSelection | null;
   } | null>(null);
+  const [excerpts, setExcerpts] = useState<RoundBriefExcerptSelection | null>(null);
+  const [needsExcerptSelection, setNeedsExcerptSelection] = useState(false);
   const [pending, setPending] = useState(false);
   const [inputError, setInputError] = useState<"changed" | "inputsError" | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
+  const promptField = useRef<HTMLTextAreaElement>(null);
   const restorePromptFocus = useRef(false);
+  const composerVisible = !review && !brief;
   const focusReviewHeading = useCallback((heading: HTMLHeadingElement | null) => {
     heading?.focus();
   }, []);
-  const focusRestoredPrompt = useCallback((field: HTMLTextAreaElement | null) => {
-    if (field && restorePromptFocus.current) {
-      restorePromptFocus.current = false;
-      field.focus();
-    }
-  }, []);
+  const updateExcerpts = useCallback(
+    (selected: RoundBriefExcerptSelection | null, needsSelection: boolean) => {
+      setExcerpts(selected);
+      setNeedsExcerptSelection(needsSelection);
+      setInputError(null);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!composerVisible || pending || !restorePromptFocus.current) return;
+    restorePromptFocus.current = false;
+    promptField.current?.focus();
+  }, [composerVisible, pending]);
   useEffect(() => () => activeRequest.current?.abort(), []);
 
-  const hasSelection = Boolean(selection.roundId || selection.starterId);
+  const hasCatalogSelection = Boolean(selection.roundId || selection.starterId);
 
   function showBrief(
     turnPrompt: string,
@@ -179,9 +193,11 @@ function RoundBriefPreview({
   function buildPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const turnPrompt = prompt.trim();
-    if (!turnPrompt) return;
-    if (!hasSelection) {
-      showBrief(turnPrompt, locale);
+    if (!turnPrompt || needsExcerptSelection || !composerVisible || activeRequest.current) return;
+    const turn = { prompt: turnPrompt, locale, excerpts };
+    if (!hasCatalogSelection) {
+      if (excerpts) setReview(turn);
+      else showBrief(turnPrompt, locale);
       return;
     }
     const { roundId, starterId } = selection;
@@ -202,7 +218,7 @@ function RoundBriefPreview({
           inputsChanged();
           return;
         }
-        setReview({ prompt: turnPrompt, locale, inputs });
+        setReview({ ...turn, inputs });
       },
     );
   }
@@ -239,17 +255,22 @@ function RoundBriefPreview({
 
   function approveInputs() {
     if (!review) return;
+    const reviewedInputs = review.inputs;
+    if (!reviewedInputs) {
+      showBrief(review.prompt, review.locale);
+      return;
+    }
     void fetchInputs(
       {
         mode: "verify",
         actorId,
         workspaceId,
-        round: review.inputs.round?.ref,
-        starter: review.inputs.starter?.ref,
+        round: reviewedInputs.round?.ref,
+        starter: reviewedInputs.starter?.ref,
       },
       (inputs) => {
         // Review remains valid only for the exact displayed projection.
-        if (JSON.stringify(inputs) !== JSON.stringify(review.inputs)) {
+        if (JSON.stringify(inputs) !== JSON.stringify(reviewedInputs)) {
           inputsChanged();
           return;
         }
@@ -289,6 +310,7 @@ function RoundBriefPreview({
           <RoundBriefInputReview
             approved={Boolean(brief)}
             briefLocale={review.locale}
+            excerpts={review.excerpts}
             headingRef={focusReviewHeading}
             inputs={review.inputs}
             locale={locale}
@@ -314,43 +336,58 @@ function RoundBriefPreview({
               {copy.ready}
             </p>
           </>
-        ) : (
-          <form className={styles.composer} onSubmit={buildPreview}>
-            <label className="field">
-              <span>{copy.prompt}</span>
-              <textarea
-                className="textarea"
-                dir="auto"
+        ) : null}
+        <form className={styles.composer} hidden={!composerVisible} onSubmit={buildPreview}>
+          {composerVisible ? (
+            <>
+              <label className="field">
+                <span>{copy.prompt}</span>
+                <textarea
+                  className="textarea"
+                  dir="auto"
+                  disabled={pending}
+                  maxLength={roundBriefLimits.prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  ref={promptField}
+                  required
+                  rows={4}
+                  spellCheck={false}
+                  value={prompt}
+                />
+              </label>
+              <RoundBriefSourcePicker
                 disabled={pending}
-                maxLength={roundBriefLimits.prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                ref={focusRestoredPrompt}
-                required
-                rows={4}
-                spellCheck={false}
-                value={prompt}
+                locale={locale}
+                onChange={(value) => {
+                  setSelection(value);
+                  setInputError(null);
+                }}
+                selection={selection}
               />
-            </label>
-            <RoundBriefSourcePicker
-              disabled={pending}
-              locale={locale}
-              onChange={(value) => {
-                setSelection(value);
-                setInputError(null);
-              }}
-              selection={selection}
-            />
-            <div className={styles.actions}>
-              <button className="button" disabled={pending || !prompt.trim()} type="submit">
-                {pending
-                  ? inputCopy.checking
-                  : hasSelection
-                    ? inputCopy.review
-                    : copy.previewAction}
-              </button>
-            </div>
-          </form>
-        )}
+            </>
+          ) : null}
+          <RoundBriefExcerptPicker
+            actorId={actorId}
+            disabled={!composerVisible || pending}
+            locale={locale}
+            needsSelection={needsExcerptSelection}
+            onChange={updateExcerpts}
+            workspaceId={workspaceId}
+          />
+          <div className={styles.actions}>
+            <button
+              className="button"
+              disabled={pending || needsExcerptSelection || !prompt.trim()}
+              type="submit"
+            >
+              {pending
+                ? inputCopy.checking
+                : hasCatalogSelection || excerpts
+                  ? inputCopy.review
+                  : copy.previewAction}
+            </button>
+          </div>
+        </form>
       </section>
       <section aria-labelledby="round-brief-preview" className={styles.previewPanel}>
         <header className={styles.panelHeader}>

@@ -33,6 +33,11 @@ import {
   SourceAuthoringJobRequestV1Schema,
 } from "./authoring-ai";
 export * from "./authoring-ai";
+import {
+  AuthoringDocumentSourceSchema,
+  requireAuthoringDocumentMime,
+} from "./round-brief-document";
+export * from "./round-brief-document";
 import { PresentationTextLanguageSchema } from "./presentation-languages";
 export * from "./presentation-languages";
 import { PresentationTextResponseMetadataSchema } from "./presentation-text";
@@ -4639,35 +4644,14 @@ const PastedAuthoringSourceSchema = z.object({
   text: z.string().trim().min(50).max(100_000),
 });
 
-const FileAuthoringSourceSchema = z.object({
+const FileAuthoringSourceSchema = AuthoringDocumentSourceSchema.extend({
   requestId: AuthoringRequestIdSchema.optional(),
-  sourceType: z.enum(["pdf", "docx", "pptx"]),
-  sourceName: z.string().trim().min(1).max(200),
-  mimeType: z.enum([
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  ]),
-  encoding: z.literal("base64"),
-  data: z.string().min(4).max(8_000_000),
 });
 
 export const CreateAuthoringJobSchema = z
   .discriminatedUnion("sourceType", [PastedAuthoringSourceSchema, FileAuthoringSourceSchema])
   .superRefine((input, context) => {
-    if (input.sourceType === "pasted_text") return;
-    const expected = {
-      pdf: "application/pdf",
-      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    }[input.sourceType];
-    if (input.mimeType !== expected) {
-      context.addIssue({
-        code: "custom",
-        path: ["mimeType"],
-        message: `The MIME type does not match the ${input.sourceType.toUpperCase()} source type`,
-      });
-    }
+    if (input.sourceType !== "pasted_text") requireAuthoringDocumentMime(input, context);
   });
 export type CreateAuthoringJob = z.infer<typeof CreateAuthoringJobSchema>;
 

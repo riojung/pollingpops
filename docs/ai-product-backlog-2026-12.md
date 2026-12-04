@@ -12,7 +12,7 @@ The chat and visual creation checkpoints were updated December 4, 2026.
 | Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. Browser preview and revision-bound Round and starter review implemented for eligible beta authors. Provider-backed generation and the Round adapter are pending.                      |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. Beta browser preview supports revision-bound Round and starter inputs plus selected text and document excerpts. Provider-backed generation and the Round adapter are pending.         |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
@@ -216,10 +216,17 @@ rechecks workspace and role access and both pins. A changed or unavailable input
 review. The API receives the references, while the browser keeps the prompt and builds the preview.
 This projection covers Round and starter metadata. [Source review endpoint](../apps/server/src/round-brief-input-routes.ts)
 
+The same turn can include pasted text or one PDF, DOCX, or PPTX. Pasted text is split into
+paragraphs in the browser. A document is sent to the workspace server only when the author
+chooses to scan and inspect it. The server scans the file, extracts readable text in an isolated
+worker, and returns a bounded preview by page, paragraph, or slide. Authors select up to six
+excerpts and see their text and any omission notices before approving. The file and extracted
+text have no persistent authoring record. The approved preview stays in the browser. Documents
+with image-only pages need a text-based copy or pasted text. [Document inspection](../apps/server/src/round-brief-document-routes.ts)
+
 **Pending.** Qualify the provider operation with the shared job lifecycle, per-turn approval,
-and dispatch-time authorization. Extend selection to pasted text, scanned documents, and eligible
-source sections. Add cited summaries and follow-up brief revision. AI-06 owns proposal-to-Round
-creation, rehearsal, and reviewed Apply.
+and dispatch-time authorization. Add cited summaries and follow-up brief revision. Qualify OCR
+under AI-14. AI-06 owns proposal-to-Round creation, rehearsal, and reviewed Apply.
 
 ### AI-06 Create a Round and Recovery Loop
 
@@ -460,8 +467,8 @@ trusted-source insertion into existing Presentations. It also covers explicit ca
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints. In-deck locale expansion, multilingual quality evaluation, and cross-queue lifecycle
 qualification remain pending.
-AI-05 has a prompt-only beta preview, a synthetic local model fixture, and revision-bound review
-for one workspace Round and one built-in Round starter. Document and section selection, cited
-summaries, brief revision, and a qualified provider path remain pending. AI-06–AI-20 cover artifact
-creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model approval,
-independent review, and measured facilitator outcomes remain pending.
+AI-05 has a prompt-only beta preview, a synthetic local model fixture, revision-bound Round and
+starter review, and editable brief previews with selected text and scanned document excerpts.
+Cited summaries, brief revision, and a qualified provider path remain pending. AI-06–AI-20 cover
+artifact creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model
+approval, independent review, and measured facilitator outcomes remain pending.

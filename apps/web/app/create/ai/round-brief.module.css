@@ -85,10 +85,21 @@
   white-space: pre-wrap;
 }
 
+.reviewExcerpts {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
 .composer,
 .briefFields {
   display: grid;
   gap: 0.875rem;
+}
+
+.composer[hidden] {
+  display: none;
 }
 
 .composer :global(.field),

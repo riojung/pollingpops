@@ -3,11 +3,14 @@ import type { RoundBriefInputs, SupportedLocale } from "@openround/contracts";
 import { localeOptions } from "../../../lib/i18n/config";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
+import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
+import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import styles from "./round-brief.module.css";
 
 export function RoundBriefInputReview({
   prompt,
   inputs,
+  excerpts,
   locale,
   briefLocale,
   approved,
@@ -15,7 +18,8 @@ export function RoundBriefInputReview({
   children,
 }: {
   prompt: string;
-  inputs: RoundBriefInputs;
+  inputs?: RoundBriefInputs;
+  excerpts: RoundBriefExcerptSelection | null;
   locale: SupportedLocale;
   briefLocale: SupportedLocale;
   approved: boolean;
@@ -24,7 +28,9 @@ export function RoundBriefInputReview({
 }) {
   const copy = roundBriefInputCopy(locale);
   const briefCopy = roundBriefCopy(locale);
-  const { round, starter } = inputs;
+  const excerptCopy = roundBriefExcerptCopy(locale);
+  const round = inputs?.round;
+  const starter = inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
 
   return (
@@ -69,6 +75,22 @@ export function RoundBriefInputReview({
               {briefCopy.duration} · {starter.durationMinutes}
             </p>
           ) : null}
+        </div>
+      ) : null}
+      {excerpts ? (
+        <div className={styles.inputCard}>
+          <h4>{excerptCopy.selectedExcerpts}</h4>
+          <strong dir="auto">{excerpts.sourceName}</strong>
+          {excerpts.truncated ? <p className="muted">{excerptCopy.sourceLimited}</p> : null}
+          <ol className={styles.reviewExcerpts}>
+            {excerpts.sections.map(({ id, locator, text, truncated }) => (
+              <li key={id}>
+                <strong lang="en-CA">{locator}</strong>
+                <p dir="auto">{text}</p>
+                {truncated ? <p className="muted">{excerptCopy.sectionLimited}</p> : null}
+              </li>
+            ))}
+          </ol>
         </div>
       ) : null}
       {children}

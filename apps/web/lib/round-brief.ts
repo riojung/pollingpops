@@ -10,7 +10,7 @@ export function canPreviewRoundBrief(canEdit: boolean, features: WorkspaceProduc
   return canEdit && features?.uxBeta === true && features.builderV2;
 }
 
-function excerpt(text: string, limit: number) {
+export function roundBriefTextExcerpt(text: string, limit: number) {
   // Drop any unmatched high surrogate at the end of a UTF-16 slice.
   return text
     .slice(0, limit)
@@ -29,8 +29,8 @@ export function previewRoundBrief(prompt: string, defaults: BriefDefaults): Roun
   if (!parsed.success) return null;
   return RoundBriefSchema.parse({
     ...defaults,
-    title: excerpt(parsed.data.split(/\r?\n/u, 1)[0]!.trim(), roundBriefLimits.title),
+    title: roundBriefTextExcerpt(parsed.data.split(/\r?\n/u, 1)[0]!.trim(), roundBriefLimits.title),
     durationMinutes: defaults.durationMinutes ?? 15,
-    objective: excerpt(parsed.data, roundBriefLimits.objective),
+    objective: roundBriefTextExcerpt(parsed.data, roundBriefLimits.objective),
   });
 }

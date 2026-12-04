@@ -347,6 +347,10 @@ export const deliveryAuthoringEnglishMessages = {
     "PDF, DOCX, or PPTX; 6 MB maximum. Arbitrary web URLs are not accepted.",
   "delivery.assistant.fileUploadUnavailable":
     "File uploads are unavailable because this deployment has no file scanning configured. You can paste text instead.",
+  "delivery.assistant.outputLanguage": "AI output language",
+  "delivery.assistant.outputLanguageDefault": "Default",
+  "delivery.assistant.outputLanguageHelp":
+    "AI-generated checks use this language. Excerpts, citations, slides, and intervention cards drawn from the source keep their original language.",
   "delivery.assistant.uploading": "Uploading source…",
   "delivery.assistant.createProposal": "Create review proposal",
   "delivery.assistant.viewerNotice":
@@ -362,7 +366,6 @@ export const deliveryAuthoringEnglishMessages = {
   "delivery.assistant.proposedSlides": "Proposed content slides",
   "delivery.assistant.recoveryPaired":
     "Recovery questions stay paired when either question is selected.",
-  "delivery.assistant.includeQuestion": "Include {question}",
   "delivery.assistant.mainQuestion": "Main question",
   "delivery.assistant.mainCheckpoint": "Main checkpoint",
   "delivery.assistant.generatedReview":

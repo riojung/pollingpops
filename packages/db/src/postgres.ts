@@ -32,6 +32,7 @@ import { reportHistoryInitialAccuracyPercent } from "./report-history.js";
 import {
   authoringAiOperations,
   authoringDraftContentHash,
+  PresentationTextLanguageSchema,
   SourceAuthoringJobRequestV1Schema,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
@@ -85,6 +86,7 @@ import {
   authoringRoundApplyAudit,
   authoringRoundApplyResult,
   matchAuthoringJobRequest,
+  parseAuthoringJobAdmission,
 } from "./authoring-round.js";
 import { runMigrations } from "./migrations.js";
 import { roundResponseSchemaVersion, upcastRoundResponse } from "./response-schemas.js";
@@ -987,6 +989,7 @@ const authoringSourceEditorExists = `EXISTS (
 const authoringWorkspaceAccepting = `workspaces.deletion_started_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = job.workspace_id
 )`;
+const authoringJobAvailableAt = "COALESCE(job.localized_available_at, job.available_at)";
 
 function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
   return {
@@ -1002,12 +1005,15 @@ function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
     ...(row.request_contract
       ? { requestContract: SourceAuthoringJobRequestV1Schema.parse(row.request_contract) }
       : {}),
+    ...(row.output_locale == null
+      ? {}
+      : { outputLocale: PresentationTextLanguageSchema.parse(row.output_locale) }),
     status: row.status,
     ...(row.canceled_at ? { canceledAt: date(row.canceled_at) } : {}),
     attempts: Number(row.attempts),
     appliedQuizId: row.applied_quiz_id ? String(row.applied_quiz_id) : null,
     ...(row.applied_round_id ? { appliedRoundId: String(row.applied_round_id) } : {}),
-    availableAt: date(row.available_at),
+    availableAt: date(row.localized_available_at ?? row.available_at),
     output: (row.output as AuthoringJobRecord["output"] | null) ?? null,
     lastError: row.last_error ? String(row.last_error) : null,
     expiresAt: date(row.expires_at),
@@ -7848,17 +7854,14 @@ export class PostgresRepository implements Repository {
   }
 
   private async insertAuthoringJob(client: PoolClient, input: AuthoringJobRecord) {
-    const contract = input.requestContract
-      ? SourceAuthoringJobRequestV1Schema.parse(input.requestContract)
-      : null;
-    if (contract && contract.sourceDigest !== input.sourceDigest)
-      throw new AuthoringJobRequestConflictError();
+    const { requestContract, outputLocale } = parseAuthoringJobAdmission(input);
     const result = await client.query(
       `INSERT INTO authoring_jobs
          (id, workspace_id, created_by, source_type, source_name, source_mime_type,
           source_text, source_blob, source_digest, status, attempts, available_at, output,
-          last_error, expires_at, created_at, updated_at, request_contract)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+          last_error, expires_at, created_at, updated_at, request_contract, output_locale,
+          localized_available_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        RETURNING *`,
       [
         input.id,
@@ -7872,13 +7875,15 @@ export class PostgresRepository implements Repository {
         input.sourceDigest,
         input.status,
         input.attempts,
-        input.availableAt,
+        outputLocale ? input.expiresAt : input.availableAt,
         input.output ? JSON.stringify(input.output) : null,
         input.lastError,
         input.expiresAt,
         input.createdAt,
         input.updatedAt,
-        contract ? JSON.stringify(contract) : null,
+        requestContract ? JSON.stringify(requestContract) : null,
+        outputLocale,
+        outputLocale ? input.availableAt : null,
       ],
     );
     return mapAuthoringJob(result.rows[0]!);
@@ -8080,12 +8085,12 @@ export class PostgresRepository implements Repository {
              (SELECT job.id FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
                 WHERE job.status IN ('pending', 'processing') AND job.expires_at > $1
                   AND ${authoringWorkspaceAccepting}
-                ORDER BY job.available_at, job.created_at LIMIT 32)
+                ORDER BY ${authoringJobAvailableAt}, job.created_at LIMIT 32)
              UNION
              (SELECT job.id FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
                 WHERE job.status = 'processing' AND job.request_contract IS NOT NULL
-                  AND job.available_at > $1 AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
-                ORDER BY job.available_at, job.created_at LIMIT 32)
+                  AND ${authoringJobAvailableAt} > $1 AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
+                ORDER BY ${authoringJobAvailableAt}, job.created_at LIMIT 32)
            ), revoked AS (
              SELECT job.id FROM queue_window JOIN authoring_jobs job USING (id)
              WHERE job.status IN ('pending', 'processing') AND job.expires_at > $1
@@ -8102,15 +8107,17 @@ export class PostgresRepository implements Repository {
           `WITH candidate AS (
              SELECT job.id FROM authoring_jobs job
              JOIN workspaces ON workspaces.id = job.workspace_id
-             WHERE job.status IN ('pending', 'processing') AND job.available_at <= $1
+             WHERE job.status IN ('pending', 'processing') AND ${authoringJobAvailableAt} <= $1
                AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
                AND (job.request_contract IS NULL OR ${authoringSourceEditorExists})
-             ORDER BY job.available_at, job.created_at
+             ORDER BY ${authoringJobAvailableAt}, job.created_at
              FOR UPDATE OF job SKIP LOCKED
              LIMIT 1
            )
            UPDATE authoring_jobs AS job
-           SET status = 'processing', attempts = attempts + 1, available_at = $2,
+           SET status = 'processing', attempts = attempts + 1,
+               available_at = CASE WHEN output_locale IS NULL THEN $2 ELSE available_at END,
+               localized_available_at = CASE WHEN output_locale IS NOT NULL THEN $2 END,
                updated_at = $1
            FROM candidate
            WHERE job.id = candidate.id
@@ -8130,7 +8137,7 @@ export class PostgresRepository implements Repository {
     const result = await this.systemQuery(
       `SELECT 1 FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
        WHERE job.id = $1 AND job.status = 'processing' AND job.attempts = $2 AND job.updated_at = $3
-         AND job.available_at > $4 AND job.expires_at > $4 AND ${authoringWorkspaceAccepting}
+         AND ${authoringJobAvailableAt} > $4 AND job.expires_at > $4 AND ${authoringWorkspaceAccepting}
          AND (job.request_contract IS NULL OR ${authoringSourceEditorExists})`,
       [jobId, attempts, claimedAt, now],
     );
@@ -8376,7 +8383,9 @@ export class PostgresRepository implements Repository {
     failed: boolean,
   ) {
     const result = await this.systemQuery(
-      `UPDATE authoring_jobs SET status = $4, last_error = $5, available_at = $6,
+      `UPDATE authoring_jobs SET status = $4, last_error = $5,
+         available_at = CASE WHEN output_locale IS NULL THEN $6 ELSE available_at END,
+         localized_available_at = CASE WHEN output_locale IS NOT NULL THEN $6 END,
          source_text = CASE WHEN $4 = 'failed' THEN NULL ELSE source_text END,
          source_blob = CASE WHEN $4 = 'failed' THEN NULL ELSE source_blob END,
          updated_at = now()
@@ -8400,7 +8409,9 @@ export class PostgresRepository implements Repository {
     if (availableAt <= claimedAt) return false;
     const result = await this.systemQuery(
       `UPDATE authoring_jobs SET status = 'pending', attempts = attempts - 1,
-         available_at = $4, updated_at = now()
+         available_at = CASE WHEN output_locale IS NULL THEN $4 ELSE available_at END,
+         localized_available_at = CASE WHEN output_locale IS NOT NULL THEN $4 END,
+         updated_at = now()
        WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3 RETURNING id`,
       [jobId, attempts, claimedAt, availableAt],
     );

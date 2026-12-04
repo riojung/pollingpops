@@ -328,6 +328,10 @@ export default {
   "delivery.assistant.fileHelp": "PDF、DOCX 或 PPTX，最大 6 MB。不接受任意网页 URL。",
   "delivery.assistant.fileUploadUnavailable":
     "此部署环境未配置文件安全扫描，无法上传文件。您可以改为粘贴文本。",
+  "delivery.assistant.outputLanguage": "AI 生成内容的语言",
+  "delivery.assistant.outputLanguageDefault": "默认",
+  "delivery.assistant.outputLanguageHelp":
+    "AI 使用此语言生成检查题。来源摘录、引文以及根据来源制作的幻灯片和干预卡保留原有语言。",
   "delivery.assistant.uploading": "正在上传来源…",
   "delivery.assistant.createProposal": "创建审核建议",
   "delivery.assistant.viewerNotice": "查看者可以检查建议，但不能创建草稿。",
@@ -341,7 +345,6 @@ export default {
   "delivery.assistant.proposalFailed": "无法创建建议：",
   "delivery.assistant.proposedSlides": "建议的内容幻灯片",
   "delivery.assistant.recoveryPaired": "选择其中任一问题时，恢复问题会保持成对。",
-  "delivery.assistant.includeQuestion": "包含{question}",
   "delivery.assistant.mainQuestion": "主要问题",
   "delivery.assistant.mainCheckpoint": "主要检查点",
   "delivery.assistant.generatedReview":

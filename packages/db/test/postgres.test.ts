@@ -1548,6 +1548,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 131, name: "presentation_authoring_request_contracts" },
       { version: 132, name: "presentation_source_apply_receipt_blocks" },
       { version: 133, name: "authoring_job_cancellation" },
+      { version: 134, name: "authoring_job_output_locale" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.

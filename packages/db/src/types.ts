@@ -21,6 +21,7 @@ import type {
   InteractionSettings,
   ProductEvent,
   PresentationCompanionPublishedQuestionCatalog,
+  PresentationTextLanguage,
   QuestionHealthDismissalReason,
   QuestionHealthRevisionChange,
   QuizDraft,
@@ -607,6 +608,7 @@ export interface AuthoringJobRecord {
   sourceBlob: Buffer | null;
   sourceDigest: string;
   requestContract?: SourceAuthoringJobRequestV1;
+  outputLocale?: PresentationTextLanguage;
   status: "pending" | "processing" | "ready" | "failed";
   canceledAt?: Date;
   attempts: number;
@@ -636,6 +638,7 @@ export type AuthoringJobRequestIdentity = Pick<
   | "sourceMimeType"
   | "sourceDigest"
   | "requestContract"
+  | "outputLocale"
 >;
 
 export interface AuthoringRoundApplyIdentity {

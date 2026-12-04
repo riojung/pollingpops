@@ -33,6 +33,7 @@ import {
   SourceAuthoringJobRequestV1Schema,
 } from "./authoring-ai";
 export * from "./authoring-ai";
+import { PresentationTextLanguageSchema } from "./presentation-languages";
 export * from "./presentation-languages";
 import { PresentationTextResponseMetadataSchema } from "./presentation-text";
 export * from "./session-summaries";
@@ -4590,6 +4591,14 @@ export const CreateAuthoringJobSchema = z
   });
 export type CreateAuthoringJob = z.infer<typeof CreateAuthoringJobSchema>;
 
+export const CreateLocalizedAuthoringJobSchema = CreateAuthoringJobSchema.and(
+  z.object({
+    requestId: AuthoringRequestIdSchema,
+    outputLocale: PresentationTextLanguageSchema,
+  }),
+);
+export type CreateLocalizedAuthoringJob = z.infer<typeof CreateLocalizedAuthoringJobSchema>;
+
 export const AuthoringCitationSchema = z.object({
   checkpointId: z.string().uuid(),
   locator: z.string().min(1).max(120),
@@ -4707,6 +4716,8 @@ export type ApproveRecoveryPackSource = z.infer<typeof ApproveRecoveryPackSource
 export const AuthoringJobSchema = z.object({
   id: z.string().uuid(),
   requestContract: SourceAuthoringJobRequestV1Schema.optional(),
+  // The locale is an additive job field so the strict v1 descriptor stays readable.
+  outputLocale: PresentationTextLanguageSchema.optional(),
   sourceType: AuthoringSourceTypeSchema,
   sourceName: z.string(),
   status: z.enum(["pending", "processing", "ready", "failed"]),

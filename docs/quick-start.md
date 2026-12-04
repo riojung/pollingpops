@@ -625,6 +625,19 @@ DOCX, or PPTX file no larger than 6 MB in a profile with file scanning. The resu
 proposal. Select **Create unpublished review draft**, verify it in the editor, and publish
 manually. The worker only uses source content provided for the draft.
 
+### Choose a language for generated checkpoints
+
+In the trusted-source authoring form, use **AI output language** to choose the language for generated
+checkpoint wording. The same choice applies when you create a Round, Presentation, or Recovery Pack from
+that proposal, or insert its questions into an existing Presentation. Exact source excerpts,
+extracted slides, and source-derived Pack interventions keep their original wording. Review the
+generated text and evidence before applying it. Leave the default selected to use the existing
+generation behavior.
+
+Apply migration 134 before updating the API and workers. Upgrade the workers with the API so
+they can process jobs with a selected output language. Older workers continue processing default
+jobs while localized jobs wait for an updated worker.
+
 ### Cancel an AI authoring job
 
 Use **Cancel proposal** while a trusted-source or in-deck Presentation job is queued, running,

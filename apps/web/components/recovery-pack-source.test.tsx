@@ -149,6 +149,21 @@ afterEach(() => {
 });
 
 describe("source Pack review components", () => {
+  it("marks generated checks for pronunciation in the requested language", () => {
+    const { draft } = sourcePackFixtures();
+    draft.title = "Les fractions";
+    draft.diagnostic.prompt = "Quelle est la moitié de huit?";
+    draft.diagnostic.explanation = "Divise huit en deux groupes égaux.";
+    draft.interventions[0]!.body = "Draw eight squares.";
+    draft.citations[0]!.excerpt = "Put the squares in two equal groups.";
+    const markup = renderToStaticMarkup(<PackSourceContentView draft={draft} outputLocale="fr" />);
+    expect(markup).toContain('<h4 lang="fr">Les fractions</h4>');
+    expect(markup).toContain('<p lang="fr">Quelle est la moitié de huit?</p>');
+    expect(markup).toContain('<p lang="fr">Divise huit en deux groupes égaux.</p>');
+    expect(markup).toContain('<p lang="">Draw eight squares.</p>');
+    expect(markup).toContain('<p lang="">Put the squares in two equal groups.</p>');
+  });
+
   it("shows every item and global citation, full answer keys, and source excerpts as wrapping plaintext", () => {
     const { draft } = sourcePackFixtures();
     const markup = renderToStaticMarkup(<PackSourceContentView draft={draft} />);

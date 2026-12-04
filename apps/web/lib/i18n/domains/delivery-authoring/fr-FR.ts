@@ -358,6 +358,10 @@ export default {
     "PDF, DOCX ou PPTX ; 6 Mo maximum. Les URL web ne sont pas acceptées.",
   "delivery.assistant.fileUploadUnavailable":
     "L’importation de fichiers est indisponible, car l’analyse des fichiers n’est pas configurée sur cette instance. Vous pouvez coller du texte à la place.",
+  "delivery.assistant.outputLanguage": "Langue du contenu généré par l’IA",
+  "delivery.assistant.outputLanguageDefault": "Par défaut",
+  "delivery.assistant.outputLanguageHelp":
+    "L’IA génère les questions de vérification dans cette langue. Les extraits, les citations, les diapositives et les cartes d’intervention tirés de la source restent dans leur langue d’origine.",
   "delivery.assistant.uploading": "Import de la source…",
   "delivery.assistant.createProposal": "Créer une proposition à réviser",
   "delivery.assistant.viewerNotice":
@@ -373,7 +377,6 @@ export default {
   "delivery.assistant.proposedSlides": "Diapositives de contenu proposées",
   "delivery.assistant.recoveryPaired":
     "Les questions de récupération restent associées si l’une d’elles est sélectionnée.",
-  "delivery.assistant.includeQuestion": "Inclure {question}",
   "delivery.assistant.mainQuestion": "Question principale",
   "delivery.assistant.mainCheckpoint": "Point de contrôle principal",
   "delivery.assistant.generatedReview":

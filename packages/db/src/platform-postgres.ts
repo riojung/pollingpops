@@ -551,7 +551,11 @@ export class PostgresPlatformStore implements PlatformStore {
       return this.transaction("operator", (store) => store.retryFailedProductJob(kind, id, now));
     const result = await this.client.query(
       kind === "authoring"
-        ? `UPDATE authoring_jobs SET status='pending',available_at=$2,last_error=NULL,updated_at=$2 WHERE id=$1 AND status='failed' AND expires_at>$2 AND applied_quiz_id IS NULL AND output IS NULL AND (source_text IS NOT NULL OR source_blob IS NOT NULL) RETURNING id`
+        ? `UPDATE authoring_jobs SET status='pending',last_error=NULL,updated_at=$2,
+             available_at=CASE WHEN output_locale IS NULL THEN $2 ELSE available_at END,
+             localized_available_at=CASE WHEN output_locale IS NOT NULL THEN $2 END
+           WHERE id=$1 AND status='failed' AND expires_at>$2 AND applied_quiz_id IS NULL
+             AND output IS NULL AND (source_text IS NOT NULL OR source_blob IS NOT NULL) RETURNING id`
         : kind === "round-report"
           ? `UPDATE reports job SET status='pending',available_at=$2,last_error=NULL,updated_at=$2 WHERE id=$1 AND status='failed' AND EXISTS(SELECT 1 FROM game_sessions room WHERE room.id=job.session_id AND room.deleted_at IS NULL AND room.retention_expires_at>$2) RETURNING id`
           : `UPDATE presentation_session_reports job SET status='pending',available_at=$2,lease_token=NULL,last_error=NULL,updated_at=$2 WHERE id=$1 AND status='failed' AND EXISTS(SELECT 1 FROM presentation_live_sessions room WHERE room.id=job.session_id AND room.retention_expires_at>$2) RETURNING id`,

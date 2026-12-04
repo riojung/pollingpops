@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   AuthoringJobSchema,
+  PresentationTextLanguageSchema,
   QuizDraftSchema,
   type ApplyAuthoringJob,
   type AuthoringJob,
   type CreateAuthoringJob,
+  type CreateLocalizedAuthoringJob,
   type QuizDraft,
   type SourceAuthoringJobRequestV1,
 } from "@openround/contracts";
@@ -40,6 +42,7 @@ function jobView(job: AuthoringJobRecord): AuthoringJob {
   return AuthoringJobSchema.parse({
     id: job.id,
     requestContract: job.requestContract,
+    outputLocale: job.outputLocale,
     sourceType: job.sourceType,
     sourceName: job.sourceName,
     status: job.status,
@@ -121,6 +124,7 @@ export class AuthoringService {
     return {
       enabled,
       fileUploadAvailable: enabled && this.scanner !== null,
+      outputLocales: PresentationTextLanguageSchema.options,
       monthlyLimit,
       used,
       remaining: monthlyLimit === null ? null : Math.max(0, monthlyLimit - used),
@@ -145,7 +149,7 @@ export class AuthoringService {
 
   async admit(
     creator: CreatorContext,
-    input: CreateAuthoringJob,
+    input: CreateAuthoringJob | CreateLocalizedAuthoringJob,
     monthlyLimit: number | null,
     retentionDays: number,
     { now = new Date(), auditRequestId }: AuthoringAcceptanceOptions = {},
@@ -200,6 +204,7 @@ export class AuthoringService {
       sourceBlob,
       sourceDigest,
       requestContract,
+      ...("outputLocale" in input ? { outputLocale: input.outputLocale } : {}),
       status: "pending",
       attempts: 0,
       appliedQuizId: null,

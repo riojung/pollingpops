@@ -347,6 +347,10 @@ export default {
   "delivery.assistant.fileHelp": "PDF、DOCX、PPTX（最大6 MB）。任意のWeb URLは使用できません。",
   "delivery.assistant.fileUploadUnavailable":
     "この環境ではファイルのセキュリティスキャンが設定されていないため、ファイルをアップロードできません。代わりにテキストを貼り付けられます。",
+  "delivery.assistant.outputLanguage": "AIが生成する内容の言語",
+  "delivery.assistant.outputLanguageDefault": "既定",
+  "delivery.assistant.outputLanguageHelp":
+    "AIが生成する確認問題にはこの言語を使います。出典の抜粋や引用、出典から作成したスライドや介入カードは元の言語のままです。",
   "delivery.assistant.uploading": "ソースをアップロード中…",
   "delivery.assistant.createProposal": "確認用の提案を作成",
   "delivery.assistant.viewerNotice": "閲覧者は提案を確認できますが、下書きは作成できません。",
@@ -361,7 +365,6 @@ export default {
   "delivery.assistant.proposedSlides": "提案されたコンテンツスライド",
   "delivery.assistant.recoveryPaired":
     "どちらかの質問を選択すると、リカバリー質問はペアのまま保持されます。",
-  "delivery.assistant.includeQuestion": "{question}を含める",
   "delivery.assistant.mainQuestion": "メイン質問",
   "delivery.assistant.mainCheckpoint": "メインチェックポイント",
   "delivery.assistant.generatedReview":

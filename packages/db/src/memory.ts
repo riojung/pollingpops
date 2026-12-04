@@ -1,7 +1,6 @@
 import {
   authoringAiOperations,
   authoringDraftContentHash,
-  SourceAuthoringJobRequestV1Schema,
   DEFAULT_SESSION_POLICY,
   SessionPolicySchema,
   type AuthoringAiOperation,
@@ -20,6 +19,7 @@ import {
   authoringRoundApplyAudit,
   authoringRoundApplyResult,
   matchAuthoringJobRequest,
+  parseAuthoringJobAdmission,
 } from "./authoring-round.js";
 import { upgradeGameState, type EngineAnswer } from "@openround/game-engine";
 import { roundAnswerExportAllowed, roundStateForExport } from "./response-export.js";
@@ -5634,11 +5634,7 @@ export class MemoryRepository implements Repository {
       this.authoringAdmissions.has(`${input.workspaceId}:legacy:${input.id}`)
     )
       throw new Error("Authoring job already exists");
-    if (input.requestContract) {
-      const contract = SourceAuthoringJobRequestV1Schema.parse(input.requestContract);
-      if (contract.sourceDigest !== input.sourceDigest)
-        throw new AuthoringJobRequestConflictError();
-    }
+    parseAuthoringJobAdmission(input);
     this.authoringJobs.set(input.id, structuredClone(input));
     this.recordAuthoringAdmission("legacy", input.workspaceId, input.id, input.createdAt);
     return structuredClone(input);

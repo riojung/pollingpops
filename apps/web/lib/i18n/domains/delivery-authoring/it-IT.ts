@@ -356,6 +356,10 @@ export default {
     "PDF, DOCX o PPTX; massimo 6 MB. Gli URL web arbitrari non sono accettati.",
   "delivery.assistant.fileUploadUnavailable":
     "Non puoi caricare file perché la scansione dei file non è configurata in questa installazione. Puoi incollare del testo al loro posto.",
+  "delivery.assistant.outputLanguage": "Lingua dei contenuti generati dall’IA",
+  "delivery.assistant.outputLanguageDefault": "Predefinita",
+  "delivery.assistant.outputLanguageHelp":
+    "L’IA genera le verifiche in questa lingua. Gli estratti, le citazioni, le diapositive e le schede di intervento tratti dalla fonte mantengono la lingua originale.",
   "delivery.assistant.uploading": "Caricamento della fonte…",
   "delivery.assistant.createProposal": "Crea proposta da rivedere",
   "delivery.assistant.viewerNotice":
@@ -371,7 +375,6 @@ export default {
   "delivery.assistant.proposedSlides": "Diapositive di contenuto proposte",
   "delivery.assistant.recoveryPaired":
     "Le domande di recupero restano abbinate quando ne selezioni una.",
-  "delivery.assistant.includeQuestion": "Includi {question}",
   "delivery.assistant.mainQuestion": "Domanda principale",
   "delivery.assistant.mainCheckpoint": "Checkpoint principale",
   "delivery.assistant.generatedReview":

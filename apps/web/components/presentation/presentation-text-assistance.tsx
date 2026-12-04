@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   PRESENTATION_TEXT_LANGUAGES,
-  presentationTextLanguageLabel,
   PresentationTextLanguageSchema,
   type PresentationTextLanguage,
   type PresentationTextAssistanceProposal,
@@ -17,6 +16,7 @@ import {
   canCancelPresentationAuthoringJob,
 } from "../../lib/authoring-job-cancellation";
 import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
+import { presentationTextLanguageDisplay as textAssistanceLanguageDisplay } from "../../lib/i18n/presentation-text-language-display";
 import {
   createPresentationTextAssistance,
   fetchTextAssistanceStatus,
@@ -61,24 +61,8 @@ interface Props {
   onRecoveryChange: (present: boolean) => void;
 }
 
-export const textAssistanceLanguageLabel = presentationTextLanguageLabel;
-
-/** Canonical request languages stay separate from the selected UI locale. */
-export function textAssistanceLanguageDisplay(
-  language: PresentationTextLanguage,
-  locale: SupportedLocale = "en-CA",
-) {
-  const fallback = { text: textAssistanceLanguageLabel(language), lang: "en-CA" };
-  if (locale === "en-CA") return fallback;
-  try {
-    const text = new Intl.DisplayNames([locale], { type: "language", fallback: "none" }).of(
-      language,
-    );
-    return text ? { text, lang: locale } : fallback;
-  } catch {
-    return fallback;
-  }
-}
+export { textAssistanceLanguageDisplay };
+export { presentationTextLanguageLabel as textAssistanceLanguageLabel } from "@openround/contracts";
 
 function LanguageName({
   language,

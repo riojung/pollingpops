@@ -358,6 +358,10 @@ export default {
     "PDF, DOCX oder PPTX; maximal 6 MB. Beliebige Web-URLs werden nicht akzeptiert.",
   "delivery.assistant.fileUploadUnavailable":
     "Sie können keine Dateien hochladen, da für diese Installation keine Sicherheitsprüfung für Dateien konfiguriert ist. Sie können stattdessen Text einfügen.",
+  "delivery.assistant.outputLanguage": "Sprache der KI-Ausgabe",
+  "delivery.assistant.outputLanguageDefault": "Standard",
+  "delivery.assistant.outputLanguageHelp":
+    "Die KI erstellt Lernchecks in dieser Sprache. Auszüge, Quellenangaben sowie Folien und Interventionskarten aus der Quelle behalten ihre ursprüngliche Sprache.",
   "delivery.assistant.uploading": "Quelle wird hochgeladen…",
   "delivery.assistant.createProposal": "Prüfvorschlag erstellen",
   "delivery.assistant.viewerNotice":
@@ -373,7 +377,6 @@ export default {
   "delivery.assistant.proposedSlides": "Vorgeschlagene Inhaltsfolien",
   "delivery.assistant.recoveryPaired":
     "Wiederholungsfragen bleiben gekoppelt, wenn eine der Fragen ausgewählt wird.",
-  "delivery.assistant.includeQuestion": "{question} einbeziehen",
   "delivery.assistant.mainQuestion": "Hauptfrage",
   "delivery.assistant.mainCheckpoint": "Haupt-Checkpoint",
   "delivery.assistant.generatedReview":

@@ -5,16 +5,18 @@ The current source-grounded and Presentation capabilities are the baseline for r
 local evaluation slice is implemented. The [release ledger](release-readiness.json) remains the source for hosted
 qualification. The [product delivery plan](product-market-delivery-plan-2026-12.md) records the
 decisions for Recovery Loop research, disclosure, and commercial rollout.
+The chat and visual creation checkpoints were updated December 4, 2026.
 
 ## Delivery order
 
-| Milestone               | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Foundation              | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature  | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. First pilot after the foundation passes.                                                                                                                                              |
-| Four-format creation    | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
-| Evidence after delivery | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
-| Expanded assistance     | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
+| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. First pilot after the foundation passes.                                                                                                                                              |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
+| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
+| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
+| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
 
 Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
 changes, and **L** should ship as the listed checkpoints. Owners below are responsible roles.
@@ -174,39 +176,57 @@ contract for AI-05.
 
 ### AI-05 Source brief and cited summary
 
-**P1 · M · After AI-01–04 for live provider use · Source authoring and UX.** Add a unified Create
-entry with a brief-only path and a document-backed path. Reuse approved pasted text and scanned
-PDF/DOCX/PPTX with the current size bound. Show extraction status, selected sections, omissions
-and exact source excerpts. Generate a concise editable summary, objectives, and where more
-evidence is needed. Carry this brief into the destination editor. Run previews and scan/error
-recovery against synthetic sources while production approvals are pending.
+**P1 · M · After AI-01–04 for live provider use · Source authoring and UX.** Add **Create with AI**
+with a single prompt, an editable brief, and a preview beside the chat. Infer the requested format
+with visible, editable audience, duration, language, and style defaults. Support a prompt-only
+brief, pasted text, scanned PDF/DOCX/PPTX within the current limit, authorized items in My workspace,
+and eligible built-in starters. Organization library and Shared with me inputs need separate
+qualification. Show extraction status, selected sections, omissions, and exact source excerpts.
+Carry the approved brief into the artifact generator. Run previews and source recovery against
+synthetic fixtures while production approvals are pending.
 
-**Acceptance.** The provider receives only the displayed selection and task parameters. Citation
-IDs and matching excerpts must come from the exact outbound selection. Empty/encrypted/failed or
+**Checkpoints.** (1) Prompt and editable Round brief preview. (2) Revision-bound sources and
+eligible starter references with per-turn provider input review. (3) Follow-up revision of the
+same brief. Artifact-level revision and undo belong to the AI-06 Round adapter.
+
+**Acceptance.** The provider receives only the displayed, approved inputs for the turn. At
+dispatch, reauthorize pinned sources and any history derived from them for the current selection
+and provider policy. Capture actual outbound requests to verify that earlier quotes and
+paraphrases are excluded after deselection, deletion, permission revocation, or policy changes.
+Cover changes while queued and a follow-up with an eligible source still selected. A stale
+approval stops dispatch until the creator reviews the refreshed inputs. Citation IDs and
+matching excerpts must come from the exact outbound selection. Empty, encrypted, failed, or
 truncated extraction receives a specific recovery action. Prompt-only output labels assumptions.
-A creator can inspect, regenerate one section, discard, retry, or apply with keyboard and on
-mobile. Validate scan failure, long-source coverage, source deletion and untrusted instructions
-embedded in a document. [Current source flow](quick-start.md#optional-enable-source-grounded-authoring)
+A creator can inspect, revise, discard, and retry the brief with keyboard and on mobile. Verify
+scan failure, long-source coverage, and untrusted instructions embedded in a document.
+[Current source flow](quick-start.md#optional-enable-source-grounded-authoring)
 
 ### AI-06 Create a Round and Recovery Loop
 
-**P1 · L · After AI-05 · Round authoring, learning evidence and product research.** Start with a
-small set of ordinary assessed items and one reviewed diagnostic → intervention → distinct
-recheck. Add an unscored poll-only option after its schema and editor fixtures pass. Preview each
-proposed purpose, key, distractor rationale, confidence policy and source citation. Let the
-facilitator choose which items to apply to a new draft. Reuse the existing Recovery Pack path
-for a selected plan where eligible.
+**P1 · L · After the AI-05 brief and source checkpoints (1–2) · Round authoring, learning evidence
+and product research.** Start with a small set of ordinary assessed items and one reviewed
+diagnostic → intervention → distinct recheck. Add an unscored poll-only option after its schema
+and editor fixtures pass. Preview each proposed purpose, key, distractor rationale, confidence
+policy, and source citation. Let the facilitator choose which items to apply to a new draft.
+Reuse the existing Recovery Pack path for a selected plan where eligible. Before Apply, validate
+the selected proposal revision with the existing Round content schema. Pass the resulting draft
+to the [Round rehearsal component](../apps/web/app/quiz/[id]/preview/round-rehearsal.tsx) for
+presenter and participant previews inside chat. Use the experience preset and eligible question
+images described in AI-18. Apply creates a new Library draft and opens the normal editor.
 
-**Checkpoints.** (1) Cited Round proposal and apply to a new draft. (2) Reviewed intervention and
-distinct recheck using existing concepts and rehearsal. (3) Pilot the full publish, rehearse,
-live delivery and retained report workflow.
+**Checkpoints.** (1) Cited Round proposal, in-chat rehearsal, and explicit Apply to a new draft.
+(2) Selected-item revision and undo on proposal revisions, plus a reviewed intervention and
+distinct recheck. (3) Pilot the full publish, rehearse, live delivery and retained report workflow.
 
 **Acceptance.** Existing validators enforce supported formats, distinct choices, numeric units,
 valid keys and linkage. A human checks whether the recheck tests the same concept with a
-different scenario. Prompt-only assessment drafts clearly request key verification. The
-rehearsal uses synthetic data, and the normal report reconciles eligible, paired, recovered and
-unresolved counts. Compare time and substantive corrections to the manual baseline before
-extending scored formats. [First Recovery Loop path](product-market-delivery-plan-2026-12.md#pm-02-first-recovery-loop-path)
+different scenario. Prompt-only assessment drafts clearly request key verification. Verify the
+rehearsal presents the current revision and keeps test answers local. Assert that opening,
+revising, and discarding the preview create zero Library drafts or sessions. Apply checks the
+reviewed proposal revision, and an exact retry returns the same saved draft. The normal report
+reconciles eligible, paired, recovered and unresolved counts. Compare time and substantive
+corrections to the manual baseline before extending scored formats.
+[First Recovery Loop path](product-market-delivery-plan-2026-12.md#pm-02-first-recovery-loop-path)
 
 ## Four-format creation and assistance
 
@@ -358,6 +378,55 @@ on the exact candidate. Update Help and public claims only for qualified operati
 [PM-05](product-market-delivery-plan-2026-12.md#pm-05-test-the-offer-and-onboarding-message) ·
 [Release readiness](runbooks/production-readiness.md)
 
+## Visual creation and reusable templates
+
+### AI-18 Editable visual composition
+
+**P1 · M · After the AI-05 brief, alongside AI-06 and AI-07 · Design, accessibility, and
+authoring.** Apply an existing experience preset and eligible scanned question images with alt
+text to a Round. Compose Presentations from the model's typed plan with native layout roles and
+editable sequence, comparison, and worked-example patterns. Additional Round visual blocks
+require a separate contract, editor, and renderer change. Extend to Survey page hierarchy and
+editable Board layouts as their adapters land. Use the destination's native preview components.
+
+**Checkpoints.** Preview and apply one Round with an experience preset and a purposeful question
+image. Add editable Presentation composition with a source-backed chart or diagram. Adapt the
+small set of patterns for Survey and Board where their current contracts support them.
+
+**Acceptance.** The Round preset, eligible media references, and alt text survive Apply and reopen
+in the editor. Native Presentation content and labels are editable, and chart values reconcile with
+the approved input. Check reading order, contrast, text fit at projector and mobile sizes, alt
+text, and keyboard review. A scoped visual revision preserves accepted wording and interactions.
+Compare time to a usable draft, visual rework, and preview failures with existing templates on the
+same tasks. [Round draft contract](../packages/contracts/src/index.ts) · [Native Presentation composition](../apps/web/lib/presentation-designs.ts)
+
+### AI-19 Save and remix AI-assisted templates
+
+**P1 · M · After the first accepted artifact workflow · Library, design, and permissions.** Save
+an approved artifact design as a reusable private template with editable defaults and
+placeholders. In Create chat, allow an approved starter to seed structure, visual style, or both.
+Use the existing independent-draft pattern. Add organization publishing after curator permissions
+and media reuse are supported for the chosen artifact.
+
+**Acceptance.** A preview shows copied design elements and placeholders before save. Each remix
+uses current authoring permissions and creates a new draft. Session history, responses, and
+private evidence remain with their originating artifacts. Shared versions require a reviewer and
+use the appropriate Library scope. Verify media ownership, permission changes, and retry without
+duplicates. [Templates gallery](../apps/web/app/templates/page.tsx) · [Organization template work](workspace-experience-backlog-2026-11.md)
+
+### AI-20 Generated illustrations and asset review
+
+**P2 · M · After AI-18 and approval of the image operation · Media, design, and operations.** Offer
+an optional cover or scenario illustration in an eligible Round, Presentation, or Canvas Board.
+Use the workspace's approved image route. Preview a replacement, attribution or generation
+provenance, and editable alt text. Save approved assets through the scoped media pipeline.
+
+**Acceptance.** Text and interactions remain editable throughout. Each asset's authorization,
+generation purpose, receipt, and retention are traceable. Verify failed and canceled renders,
+safe retry, scoped media deletion, and draft usability when asset generation is delayed. Include
+image spend and corrections in cost per accepted artifact. Compare usefulness and visual quality
+against existing approved imagery on representative tasks. [Media workflow](quick-start.md#optional-enable-visual-presentation-import)
+
 ## Status at this planning checkpoint
 
 The existing authoring and Presentation operations have a reproducible local AI-01 baseline.
@@ -371,5 +440,6 @@ trusted-source insertion into existing Presentations. It also covers explicit ca
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints. In-deck locale expansion, multilingual quality evaluation, and cross-queue lifecycle
 qualification remain pending.
-AI-05–AI-17 cover the proposed creation, Help, reporting, and rollout milestones. Hosted model
-approval, independent review and measured facilitator outcomes remain pending.
+AI-05–AI-20 cover the proposed chat creation, visuals, reusable templates, Help, reporting, and
+rollout milestones. Hosted model approval, independent review, and measured facilitator outcomes
+remain pending.

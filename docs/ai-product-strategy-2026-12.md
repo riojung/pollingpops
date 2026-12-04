@@ -3,13 +3,15 @@
 December 2, 2026. Product and engineering proposal. The source inventory was checked against
 `origin/main` at `7df062ba`. Provider documentation describes capabilities to evaluate. Production
 qualification and customer demand need their own evidence.
+The chat and visual creation proposal below was updated December 4, 2026, after PR #386.
 
 ## Product decision
 
-Start with **Create with AI** for a facilitator who has a document or a short brief and needs
-something editable. Offer a source summary alongside a draft Round or Presentation first, then use
-the same entry point for Surveys and Idea Boards. Carry the accepted source and objective into the
-editor so the facilitator can check the draft before publishing.
+Start with **Create with AI**, a chat beside an editable preview. A facilitator can describe the
+whole activity, select eligible content from My workspace or a built-in starter, or attach a
+source. Generate a complete Round first, then extend the same workflow to Presentations,
+Surveys, and Idea Boards. A reviewed draft can become a reusable template through its own save
+and sharing flow. Carry the goal and approved evidence into the editor for review and publishing.
 
 The differentiator to test is a **source-to-Recovery Loop**. For an assessed objective, propose a
 diagnostic, plausible misconception-linked distractors, a short intervention, and a distinct
@@ -41,6 +43,26 @@ hypothesis that needs side-by-side testing.
 | AhaSlides         | Creates interactive presentations from prompts or files and offers plain-language report questions. Its external assistant integration can create saved reports.                                                                                  | Benchmark easy draft creation and results discovery. Require links back to the actual approved report snapshot for evidence claims. [Presentation creator](https://ahaslides.com/product/ai-presentation-maker/) · [Report assistant](https://docs.ahaslides.com/ai-powered-features/using-ask-ai-on-your-presentation-report) · [Report integration](https://docs.ahaslides.com/integrations/create-reports-with-ai)                                                                                                                                                                                                                                         |
 | Typeform and Miro | Typeform documents prompt and attached-file form creation and AI response summaries. Miro documents generating, clustering, and summarizing selected sticky notes.                                                                                | Use these as specialist benchmarks for neutral Survey drafts and reversible Board grouping. [Typeform creation](https://help.typeform.com/hc/en-us/articles/42053773420948-Use-Typeform-AI) · [Typeform insights](https://help.typeform.com/hc/en-us/articles/14955071444244-Get-the-most-out-of-Typeform-with-AI) · [Miro sticky notes](https://help.miro.com/hc/en-us/articles/28781881506834-Miro-AI-with-Sticky-notes)                                                                                                                                                                                                                                    |
 
+### Chat and visual creation benchmarks
+
+- Mentimeter builds an interactive deck from a prompt or files and revises existing slides from
+  chat. Kahoot's ChatGPT flow offers a slide carousel and previews a real quiz draft before a
+  handoff to the full editor. Polling Pops should show a playable draft preview with the questions
+  and answer checks that the facilitator will actually use. [Mentimeter](https://help.mentimeter.com/en/articles/16730234-create-and-edit-mentis-with-the-ai-assistant) · [Kahoot](https://support.kahoot.com/hc/en-us/articles/36769571498397-How-to-create-kahoots-with-ChatGPT)
+- Wayground lets creators page through generated questions and reveal answers in chat. Slido can
+  suggest editable polls from a deck and place them beside relevant slides. Show proposed
+  interaction placement and let the creator select individual items. [Wayground](https://help.wayground.com/support/solutions/articles/158000453043-using-wayground-with-chatgpt) · [Slido](https://community.slido.com/slido-ai-features-guides-231/ai-generated-polls-from-slides-4483)
+- Gamma turns a short conversation into a plan, then creates slides with coordinated layouts and
+  imagery. Canva lets creators apply a Brand Kit or an existing template before generating. These
+  are benchmarks for fast design choices and selective visual changes. [Gamma](https://help.gamma.app/en/articles/15002203-how-do-i-create-with-agent-in-gamma) · [Canva](https://www.canva.com/help/create-on-brand-designs/)
+- Typeform can build or edit an existing form through chat, with a respondent preview. SurveyMonkey
+  Quick Create puts chat beside an editable survey, with device previews and a full-editor handoff.
+  Adopt the side-by-side review pattern for question order, neutral wording, and mobile completion.
+  [Typeform](https://help.typeform.com/hc/en-us/articles/50533853201300-Use-Typeform-from-ChatGPT) · [SurveyMonkey](https://help.surveymonkey.com/en/surveymonkey/create/editing-questions/)
+- Miro builds editable boards with structured frames and objects, and can use selected board content
+  as context. Generate the facilitator's workspace with real, movable objects and a visible source
+  selection. [Miro board generation](https://help.miro.com/hc/en-us/articles/36650745968914-Miro-AI-board-layout-with-Sidekicks-and-Flows) · [Miro selected context](https://help.miro.com/hc/en-us/articles/20164358139794-Create-with-AI)
+
 ## What Polling Pops already has
 
 | Surface                  | Reuse                                                                                                                                                                                                                                                                                            | Work to add                                                                                                                                                                                                                                                                                                                                                                  |
@@ -52,27 +74,75 @@ hypothesis that needs side-by-side testing.
 
 ## Customer workflow
 
-1. Choose **Create with AI** from Create or **Source assistance** from an editor. Pick Round,
-   Presentation, Survey, or Idea Board. Enter a goal, audience, language, expected delivery time
-   and optional topic constraints. Use a short brief, pasted source, or an eligible uploaded file.
-2. For a document, show scan and extraction status, detected sections, a cited summary, and pages
-   or slides that need attention. Let the creator choose sections and specify which may be sent to
-   the workspace's approved provider. A prompt-only brief labels suggested facts and answer keys
-   for verification. Citations require an approved source excerpt.
-3. Generate an asynchronous, editable proposal. Show source excerpts beside each evidence-backed
-   assertion or item. Label unsupported suggestions and missing or conflicting source evidence.
-   Show coverage, readiness warnings, and which sections were analyzed when input was truncated.
-   Regenerate a selected item or section and compare the result.
-4. Save selected items to a new unpublished draft or explicitly insert them at a named position in
-   a current draft, using the destination editor's revision and permissions. The normal preview,
-   publishing, and launch controls complete the task. A saved draft remains available during
-   provider outages. A failed or ambiguous retry must recover the same request.
+1. Open **Create with AI** from Create, Library, or an eligible editor. Describe what to make in one
+   message. Show the intended format, audience, language, duration, and style as editable choices.
+   Ask a short follow-up when a decision materially changes the draft.
+2. Attach eligible pasted or scanned sources, select authorized items or sections from **My
+   workspace**, or choose an eligible built-in starter. Show whether each selection supplies
+   evidence, a reusable layout, or both. Pin sources and starters to their revisions. Show scan
+   status, excerpts, and omissions before sending selected content to the provider. Flag facts and
+   answer keys from prompt-only generation for review. Direct use of Organization library and
+   Shared with me items requires separate qualification of the pinned published projection,
+   current **Can use** rights, and destination authoring eligibility. [Library access](organization-shared-library.md#access-and-ownership)
+3. Build a complete proposal and preview it with the appropriate native components. For a Round,
+   render the validated proposal in chat with the rehearsal component and local test answers.
+   Show evidence, answer keys, and readiness warnings in creator review. Follow-up requests can
+   regenerate one item, adjust the look, or revise the plan. Review changes to the same proposal
+   and restore the earlier version when needed.
+4. Save accepted content as a private draft in Library or apply selected changes to the current
+   draft. Recheck the destination revision and edit permission when applying. Exact retries
+   recover the same result. Open the normal Round editor after Apply creates the draft. Existing
+   editor controls own publication, launch, and rehearsal. A permitted creator can save an
+   accepted design as a reusable template with editable defaults and placeholders.
 
-**Example.** A trainer uploads a policy manual, selects the escalation section, and asks for a
-15-minute onboarding session. The proposed Round shows the cited policy rule, a diagnostic about
-which escalation path to use, a worked example for the likely misconception, and a distinct case
-for the recheck. The trainer can keep the Round or use the approved brief to draft a Presentation
-and a separate feedback Survey. Each artifact goes through its own review and publish controls.
+Store one versioned brief and proposal in the creator's workspace. Bind each turn to the approved
+input revisions, proposal revision when present, and selected item IDs. Track which source revisions
+contributed to retained summaries, proposal items, and chat excerpts. Build the outbound payload
+from the displayed, approved turn inputs and include derived context only if all its contributing
+revisions are still selected and authorized for provider use. Omit any derived context whose
+provenance cannot be verified. Recheck creator and workspace access, selection, and provider
+policy immediately before each attempt, including retries and fallback. If approval no longer
+covers the payload, stop and ask the creator to review a refreshed selection. Reuse AI-02–04 for
+admission, budgeting, cancellation, and mutation receipts. The destination service turns the
+reviewed proposal into the native draft and returns the accepted revision. Include chat, source
+snapshots, proposal versions, and accepted artifacts in retention and erasure verification.
+
+**Example.** A trainer selects the escalation section of a policy manual, chooses the onboarding
+starter, and asks for a 15-minute session. The Round uses an experience preset and an approved
+image to illustrate a diagnostic scenario, with an explanation for the likely misconception and
+a distinct recheck. Each assessed answer links to its evidence. The trainer can reuse the
+approved brief for a Presentation with an editable decision diagram and a separate feedback
+Survey. Each artifact goes through its own review and publish controls.
+
+### Visual generation and editable output
+
+The model proposes a typed design using supported content, layout, and interaction types. Polling
+Pops validates the proposal and composes the artifact with existing native renderers. Start with
+approved themes, concise text hierarchy, accessible layouts, and scanned workspace media. For
+Rounds, use the existing experience presets and eligible question images with alt text. Use
+editable sequences, comparisons, and worked examples where native layouts support them, starting
+with Presentations. Richer Round layouts require a separate contract, editor, and renderer change.
+Keep supported labels, shapes, data, and live interactions editable. Charts use creator-approved
+data with visible values and a table when supported. Review contrast, reading order, overflow,
+and mobile or projector presentation before applying.
+
+| Output       | What the creator should receive                                                                                                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Round        | A playable sequence with a welcome, questions, response settings, explanations, and an optional linked recheck. Include approved question imagery when it helps the participant answer.                                                                                                   |
+| Presentation | A coherent deck with editable slides, diagrams, source-backed charts, speaker cues, and native live interactions. Show placement and Stage preview before apply.                                                                                                                          |
+| Survey       | A respondent-ready flow with a welcome, clear page hierarchy, balanced choices or scales, and a closing message. Start with native layouts and text. Question media needs changes to the Survey contract and respondent renderer. [Survey contract](../packages/contracts/src/surveys.ts) |
+| Idea Board   | An editable facilitation agenda with sections, prompts, starter notes, and suitable shapes or connectors where Canvas supports them. Keep facilitator starters distinct from participant activity.                                                                                        |
+| Template     | An approved design with replaceable content, editable defaults, and reusable assets. Each use creates an independent draft. Sharing follows the applicable template permissions.                                                                                                          |
+
+Use Qwen3 8B on local Ollama as the text baseline. Evaluate illustration generation as a separate
+approved operation with its own allowance, retention, and quality tests. Show a preview and alt
+text before inserting an image through the scoped media pipeline. Support replacing a single
+asset and keep the native draft usable if imagery is unavailable. Use separate qualification for
+reading images supplied as source evidence.
+
+Build the in-product experience first. An external chat client can later use the same scoped
+create, preview, revise, and apply contracts once Library permissions and exact retry behavior
+are verified.
 
 | Where AI helps                             | First scope                                                                                                                                                       | Later, subject to evidence                                                                                                                                                     |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -233,11 +303,12 @@ while queued. Treat any unauthorized egress, unsupported scored answer that reac
 draft without an explicit warning, or disclosure failure as a pilot stop.
 
 Measure median time to the first usable draft, proportions applied and substantively corrected,
-citation entailment and distinct-recheck quality by human review, p95 queue-to-review time, and
-model cost per **accepted** artifact, including retries and abandoned outputs. Compare against
-manual creation and the best existing workflow for each pilot task. Document the exact model
-version, dataset, workspace eligibility, observed latency and pricing assumptions before setting an
-advertised service limit. Run an unassisted facilitator pilot before paid rollout.
+citation entailment and distinct-recheck quality by human review, visual rework, rehearsal success,
+p95 queue-to-review time, and model cost per **accepted** artifact, including retries and abandoned
+outputs. Compare against manual creation and the best existing workflow for each pilot task.
+Document the exact model version, dataset, workspace eligibility, observed latency, and pricing
+assumptions before setting an advertised service limit. Run an unassisted facilitator pilot before
+paid rollout.
 
 Begin with the operator and evaluation work, then deliver one complete Round workflow before
 expanding generation. Each later slice has a customer action, owner, dependencies, and testable

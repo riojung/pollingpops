@@ -677,7 +677,7 @@ describe("optional discussion suggestion review", () => {
         locale="ko-KR"
       />,
     );
-    expect(markup).toContain('lang="en">Discussion question</p>');
+    expect(markup).toContain('lang="en">Discussion question</span>');
     expect(markup).toContain('lang="">Close</p>');
     expect(markup).toContain('<blockquote lang="">Private source context</blockquote>');
   });
@@ -696,6 +696,46 @@ describe("optional discussion suggestion review", () => {
       "Free question starters and manual questions remain available",
     );
     h.unmount();
+  });
+  it("keeps generation and insertion actions outside the scrollable review", async () => {
+    const h = harness();
+    await h.settle();
+    const footerButtons = () => {
+      const footer = h.nodes.find((node) => node.props["data-question-suggestions-actions"] === "");
+      return elements(footer?.props.children as ReactNode)
+        .filter((node) => node.type === "button")
+        .map((node) => node.props.children);
+    };
+    expect(footerButtons()).toContain("Generate discussion suggestions");
+    expect(footerButtons()).toContain("Close review");
+    await h.click("Generate discussion suggestions");
+    expect(footerButtons()).toContain("Insert reviewed question");
+    expect(footerButtons()).not.toContain("Generate discussion suggestions");
+    expect(
+      h.nodes.findIndex((node) => node.type === QuestionSuggestionsProposalReview),
+    ).toBeLessThan(h.nodes.findIndex((node) => node.props["data-reviewing"] === true));
+    h.unmount();
+  });
+
+  it("keeps each suggested question and its excerpts visible with auxiliary context collapsed", () => {
+    const markup = renderToStaticMarkup(
+      <QuestionSuggestionsProposalReview
+        proposal={proposal}
+        suggestionId={proposal.suggestions[1]!.id}
+        reviewed={false}
+        disabled={false}
+        onSelect={vi.fn()}
+        onReview={vi.fn()}
+      />,
+    );
+    const disclosures = markup.match(/<details[^>]*>/gu);
+    expect(disclosures).toHaveLength(2);
+    expect(disclosures?.every((opening) => !/\sopen(?:="[^"]*")?/u.test(opening))).toBe(true);
+    const comparison = markup.slice(0, markup.indexOf("<details"));
+    for (const suggestion of proposal.suggestions) {
+      expect(comparison).toContain(suggestion.prompt);
+      for (const citation of suggestion.citations) expect(comparison).toContain(citation.excerpt);
+    }
   });
   it.each(["status", "preflight", "admission"])(
     "localizes availability guidance after a disabled %s and permits a later availability check",

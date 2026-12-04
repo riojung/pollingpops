@@ -1,5 +1,5 @@
 import type { SupportedLocale } from "@openround/contracts";
-import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/i18n/authoring-ai-copy";
 import { assistanceCopy, type AssistanceCopyKey } from "./assistance-copy";
 import { nativeControlsCopy, type NativeControlsCopyKey } from "./native-controls-copy";
 

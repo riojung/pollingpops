@@ -309,12 +309,25 @@ for (const suffix of ["desktop", "@mobile"]) {
         `${e01ApiUrl}/v1/presentation-question-suggestions/jobs/${retained.value.jobId}?presentationId=${record.id}`,
       );
       expect(jobResponse.status()).toBe(200);
-      const job = (await jobResponse.json()).job;
+      const generatedAt: string = (await jobResponse.json()).job.proposal.generatedAt;
       await expect(
         review.getByText("beta-fixture / synthetic-source-fixture", { exact: true }),
       ).toHaveAttribute("lang", "");
-      await expect(review.locator("time")).toHaveText(job.proposal.generatedAt);
-      await expect(review.locator("time")).toHaveAttribute("datetime", job.proposal.generatedAt);
+      const provenance = review.locator("details[data-question-suggestions-provenance]");
+      const provenanceSummary = provenance.locator("summary");
+      await provenanceSummary.click();
+      const timestamp = provenance.locator("time");
+      const formattedTimestamp = await page.evaluate(
+        (iso) =>
+          new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short" }).format(
+            new Date(iso),
+          ),
+        generatedAt,
+      );
+      await expect(timestamp).toBeVisible();
+      await expect(timestamp).toHaveText(formattedTimestamp);
+      await expect(timestamp).toHaveAttribute("datetime", generatedAt);
+      await provenanceSummary.click();
       const calls = providerCalls.slice(callsBefore);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.maxTokens).toBe(2048);

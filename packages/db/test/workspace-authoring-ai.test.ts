@@ -518,6 +518,197 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(await repository.countAuthoringJobsSince(owner.workspaceId, now)).toBe(1);
       });
 
+      it("binds an explicit output locale to the accepted source request", async () => {
+        const owner = await createCreator(repository);
+        const now = new Date();
+        const legacy = keyedSourceJob(owner, now);
+        const job = { ...keyedSourceJob(owner, now), outputLocale: "zh-Hant" as const };
+        await expect(repository.admitAuthoringJobWithinLimit(job, now, 1)).resolves.toMatchObject({
+          created: true,
+          job: { outputLocale: "zh-Hant" },
+        });
+        await expect(repository.admitAuthoringJobWithinLimit(job, now, 1)).resolves.toMatchObject({
+          created: false,
+          job: { id: job.id, outputLocale: "zh-Hant" },
+        });
+        await expect(repository.getAuthoringJob(owner.workspaceId, job.id)).resolves.toMatchObject({
+          outputLocale: "zh-Hant",
+        });
+        await expect(repository.listAuthoringJobs(owner.workspaceId, 5)).resolves.toMatchObject([
+          { outputLocale: "zh-Hant" },
+        ]);
+
+        for (const outputLocale of ["zh-Hans", undefined] as const) {
+          await expect(
+            repository.recoverAuthoringJobRequest({ ...job, outputLocale }, now),
+          ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        }
+        await repository.admitAuthoringJobWithinLimit(legacy, now, 2);
+        await expect(repository.recoverAuthoringJobRequest(legacy, now)).resolves.toMatchObject({
+          id: legacy.id,
+          requestContract: legacy.requestContract,
+        });
+        await expect(
+          repository.recoverAuthoringJobRequest({ ...legacy, outputLocale: "en" }, now),
+        ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        await expect(
+          repository.createAuthoringJob({ ...sourceJob(owner, now), outputLocale: "en" }),
+        ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        await expect(
+          repository.cancelAuthoringJob(owner.workspaceId, job.id, owner.userId, now),
+        ).resolves.toMatchObject({ outputLocale: "zh-Hant", status: "failed" });
+      });
+
+      it.skipIf(backend !== "postgres")(
+        "lets the old worker claim the next default job in a mixed queue",
+        async () => {
+          const postgres = repository as PostgresRepository;
+          const owner = await createCreator(postgres);
+          const now = new Date(Date.now() + 90_000);
+          const claimAt = new Date(now.getTime() + 1_000);
+          const legacyLeaseUntil = new Date(now.getTime() + 10_000);
+          const leaseUntil = new Date(now.getTime() + 15_000);
+          const nextLeaseUntil = new Date(now.getTime() + 20_000);
+          const retryAt = new Date(now.getTime() + 25_000);
+          const retryLeaseUntil = new Date(now.getTime() + 30_000);
+          const deferUntil = new Date(now.getTime() + 35_000);
+          const finalLeaseUntil = new Date(now.getTime() + 40_000);
+          const legacy = keyedSourceJob(owner, claimAt);
+          const job = { ...keyedSourceJob(owner, now), outputLocale: "fr" as const };
+          await postgres.createAuthoringJob(legacy);
+          await postgres.createAuthoringJob(job);
+
+          // Use the former worker's global candidate selection and ordering.
+          const claimFromOldWorker = (claimedAt: Date, until: Date) =>
+            postgres.systemTransaction((client) =>
+              client.query(
+                `WITH candidate AS (
+                   SELECT job.id FROM authoring_jobs job
+                   JOIN workspaces ON workspaces.id = job.workspace_id
+                   WHERE job.status IN ('pending', 'processing') AND job.available_at <= $1
+                     AND job.expires_at > $1 AND workspaces.deletion_started_at IS NULL
+                     AND NOT EXISTS (
+                       SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = job.workspace_id
+                     )
+                     AND (job.request_contract IS NULL OR EXISTS (
+                       SELECT 1 FROM users
+                       JOIN workspace_members member ON member.user_id = users.id
+                       WHERE users.id = job.created_by AND users.deleted_at IS NULL
+                         AND member.workspace_id = job.workspace_id AND member.role IN ('owner', 'editor')
+                     ))
+                   ORDER BY job.available_at, job.created_at
+                   FOR UPDATE OF job SKIP LOCKED
+                   LIMIT 1
+                 )
+                 UPDATE authoring_jobs job
+                 SET status = 'processing', attempts = attempts + 1, available_at = $2,
+                     updated_at = $1
+                 FROM candidate WHERE job.id = candidate.id
+                 RETURNING job.id, job.request_contract`,
+                [claimedAt, until],
+              ),
+            );
+          const legacyClaim = { id: legacy.id, request_contract: legacy.requestContract };
+          expect((await claimFromOldWorker(claimAt, legacyLeaseUntil)).rows).toEqual([legacyClaim]);
+          expect((await claimFromOldWorker(claimAt, legacyLeaseUntil)).rows).toEqual([]);
+          await expect(
+            postgres.claimAuthoringJob(legacyLeaseUntil, leaseUntil),
+          ).resolves.toMatchObject({
+            id: job.id,
+            outputLocale: "fr",
+            status: "processing",
+            attempts: 1,
+            availableAt: leaseUntil,
+          });
+          const claim = { jobId: job.id, attempts: 1, claimedAt: legacyLeaseUntil };
+          expect(await postgres.isAuthoringJobClaimCurrent(claim, legacyLeaseUntil)).toBe(true);
+          expect(await postgres.isAuthoringJobClaimCurrent(claim, leaseUntil)).toBe(false);
+          expect((await claimFromOldWorker(legacyLeaseUntil, leaseUntil)).rows).toEqual([
+            legacyClaim,
+          ]);
+          expect((await claimFromOldWorker(leaseUntil, nextLeaseUntil)).rows).toEqual([
+            legacyClaim,
+          ]);
+          await postgres.cancelAuthoringJob(owner.workspaceId, legacy.id, owner.userId, leaseUntil);
+          await expect(
+            postgres.claimAuthoringJob(leaseUntil, nextLeaseUntil),
+          ).resolves.toMatchObject({ id: job.id, attempts: 2, availableAt: nextLeaseUntil });
+
+          const secondClaim = { jobId: job.id, attempts: 2, claimedAt: leaseUntil };
+          expect(await postgres.retryAuthoringJob(secondClaim, "Try again", retryAt, false)).toBe(
+            true,
+          );
+          expect(await postgres.claimAuthoringJob(nextLeaseUntil, retryLeaseUntil)).toBeNull();
+          expect((await claimFromOldWorker(retryAt, retryLeaseUntil)).rows).toEqual([]);
+          await expect(postgres.claimAuthoringJob(retryAt, retryLeaseUntil)).resolves.toMatchObject(
+            {
+              id: job.id,
+              attempts: 3,
+            },
+          );
+
+          const thirdClaim = { jobId: job.id, attempts: 3, claimedAt: retryAt };
+          expect(await postgres.deferAuthoringJob(thirdClaim, deferUntil)).toBe(true);
+          expect(await postgres.claimAuthoringJob(retryLeaseUntil, finalLeaseUntil)).toBeNull();
+          await expect(
+            postgres.claimAuthoringJob(deferUntil, finalLeaseUntil),
+          ).resolves.toMatchObject({ id: job.id, attempts: 3, availableAt: finalLeaseUntil });
+
+          const stored = await postgres.systemTransaction((client) =>
+            client.query(
+              "SELECT request_contract, output_locale, available_at FROM authoring_jobs WHERE id=$1",
+              [job.id],
+            ),
+          );
+          expect(stored.rows).toEqual([
+            {
+              request_contract: job.requestContract,
+              output_locale: "fr",
+              available_at: job.expiresAt,
+            },
+          ]);
+          await postgres.cancelAuthoringJob(owner.workspaceId, job.id, owner.userId, deferUntil);
+        },
+      );
+
+      it.skipIf(backend !== "postgres")(
+        "keeps localized jobs out of the old queue when either operator build requeues them",
+        async () => {
+          const postgres = repository as PostgresRepository;
+          const owner = await createCreator(postgres);
+          const now = new Date();
+          const past = new Date(now.getTime() - 1_000);
+          const localizedFailure = () => ({
+            ...keyedSourceJob(owner, past),
+            outputLocale: "fr" as const,
+            status: "failed" as const,
+          });
+          const oldJob = await postgres.createAuthoringJob(localizedFailure());
+          const newJob = await postgres.createAuthoringJob(localizedFailure());
+          const requeued = await postgres.systemTransaction((client) =>
+            client.query(
+              `UPDATE authoring_jobs SET status='pending',available_at=$2,last_error=NULL,updated_at=$2
+               WHERE id=$1 AND status='failed' AND expires_at>$2 AND applied_quiz_id IS NULL
+                 AND output IS NULL AND (source_text IS NOT NULL OR source_blob IS NOT NULL) RETURNING id`,
+              [oldJob.id, now],
+            ),
+          );
+          expect(requeued.rowCount).toBe(1);
+          const platform = createPlatformRepository(postgres);
+          expect(await platform.retryFailedProductJob("authoring", newJob.id, now)).toBe(true);
+          for (const job of [oldJob, newJob]) {
+            await expect(
+              postgres.getAuthoringJob(owner.workspaceId, job.id),
+            ).resolves.toMatchObject({ status: "pending", availableAt: now });
+            const stored = await postgres.systemTransaction((client) =>
+              client.query("SELECT available_at FROM authoring_jobs WHERE id=$1", [job.id]),
+            );
+            expect(stored.rows).toEqual([{ available_at: job.expiresAt }]);
+            await postgres.cancelAuthoringJob(owner.workspaceId, job.id, owner.userId, now);
+          }
+        },
+      );
+
       it.each([
         { kind: "keyed", createJob: keyedSourceJob },
         { kind: "legacy", createJob: sourceJob },
@@ -761,13 +952,17 @@ for (const backend of ["memory", "postgres"] as const) {
         const { workspaceId } = owner;
         const leased = {
           ...keyedSourceJob(editor, now),
+          outputLocale: "fr" as const,
           sourceType: "pdf" as const,
           sourceMimeType: "application/pdf",
           sourceText: null,
           sourceBlob: Buffer.from("Synthetic PDF source"),
         };
         const healthyLease = keyedSourceJob(owner, new Date(now.getTime() + 1));
-        const pending = keyedSourceJob(editor, new Date(now.getTime() + 2));
+        const pending = {
+          ...keyedSourceJob(editor, new Date(now.getTime() + 2)),
+          outputLocale: "ja" as const,
+        };
         const next = keyedSourceJob(unrelated, new Date(now.getTime() + 3));
         const expired = keyedSourceJob(editor, new Date(now.getTime() - 120_000));
         const claim = { jobId: leased.id, attempts: 1, claimedAt: now };

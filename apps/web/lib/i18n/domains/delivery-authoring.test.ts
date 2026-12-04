@@ -30,6 +30,9 @@ const criticalTranslatedKeys = [
   "delivery.assistant.retryAvailability",
   "delivery.assistant.availabilityUnavailable",
   "delivery.assistant.allowanceExhausted",
+  "delivery.assistant.outputLanguage",
+  "delivery.assistant.outputLanguageDefault",
+  "delivery.assistant.outputLanguageHelp",
 ] as const;
 
 describe("delivery and authoring message catalogs", () => {

@@ -1,4 +1,7 @@
-import { SourceAuthoringJobRequestV1Schema } from "@openround/contracts";
+import {
+  PresentationTextLanguageSchema,
+  SourceAuthoringJobRequestV1Schema,
+} from "@openround/contracts";
 import {
   AuthoringJobRequestConflictError,
   AuthoringJobUnavailableError,
@@ -40,6 +43,19 @@ export function authoringRoundApplyAudit(
   };
 }
 
+export function parseAuthoringJobAdmission(input: AuthoringJobRecord) {
+  const requestContract = input.requestContract
+    ? SourceAuthoringJobRequestV1Schema.parse(input.requestContract)
+    : null;
+  const outputLocale = PresentationTextLanguageSchema.nullish().parse(input.outputLocale) ?? null;
+  if (
+    (requestContract && requestContract.sourceDigest !== input.sourceDigest) ||
+    (outputLocale && !requestContract)
+  )
+    throw new AuthoringJobRequestConflictError();
+  return { requestContract, outputLocale };
+}
+
 export function matchAuthoringJobRequest(
   input: AuthoringJobRequestIdentity,
   prior: AuthoringJobRecord | null,
@@ -58,7 +74,7 @@ export function matchAuthoringJobRequest(
     prior.requestContract.destination !== request.destination ||
     prior.requestContract.sourceDigest !== request.sourceDigest ||
     prior.requestContract.inputLocale !== request.inputLocale ||
-    prior.requestContract.outputLocale !== request.outputLocale
+    (prior.outputLocale ?? null) !== (input.outputLocale ?? null)
   )
     throw new AuthoringJobRequestConflictError();
   return prior;

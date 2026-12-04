@@ -1,4 +1,9 @@
-import { authoringDraftContentHash, type AuthoringJob } from "@openround/contracts";
+import {
+  PRESENTATION_TEXT_LANGUAGES,
+  authoringDraftContentHash,
+  type AuthoringJob,
+  type PresentationTextLanguage,
+} from "@openround/contracts";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type * as ReactModule from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +20,7 @@ const mocked = vi.hoisted(() => ({
 
 vi.mock("react", async (original) => ({
   ...(await original<typeof ReactModule>()),
+  useId: () => "source-output-language",
   useState: <T,>(initial: T | (() => T)) => {
     const hooks = mocked.hooks!;
     const index = hooks.cursor++;
@@ -78,6 +84,8 @@ const insertedBlockIds = [
 const endpoints = {
   status: "/v1/authoring/status",
   jobs: "/v1/authoring/jobs",
+  create: "/v1/authoring/jobs?expectedWorkspaceId=workspace",
+  createLocalized: "/v1/authoring/jobs/localized?expectedWorkspaceId=workspace",
   insert: `/v1/presentations/${presentationId}/blocks/source-proposals`,
 };
 
@@ -87,21 +95,25 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   return [node, ...elements(node.props.children as ReactNode)];
 }
 
-async function editor(job: AuthoringJob, otherJobs: AuthoringJob[] = []) {
+async function assistant(
+  props: Parameters<typeof AuthoringAssistant>[0],
+  jobs: AuthoringJob[],
+  outputLocales?: PresentationTextLanguage[],
+) {
   mocked.request.mockImplementation((path, init) => {
     if (path === endpoints.status) {
-      return Promise.resolve({ status: { enabled: true, monthlyLimit: null, used: 0 } });
+      return Promise.resolve({
+        status: {
+          enabled: true,
+          monthlyLimit: null,
+          used: 0,
+          ...(outputLocales ? { outputLocales } : {}),
+        },
+      });
     }
-    if (path === endpoints.jobs) return Promise.resolve({ jobs: [job, ...otherJobs] });
+    if (path === endpoints.jobs) return Promise.resolve({ jobs });
     return mocked.insert(path, init);
   });
-  const onInserted = vi.fn();
-  const props: Parameters<typeof AuthoringAssistant>[0] = {
-    artifactType: "presentation",
-    canEdit: true,
-    plain: true,
-    insertionTarget: { presentationId, afterBlockId, expectedRevision: 8, onInserted },
-  };
   const slots: unknown[] = [];
   function render() {
     const wrapper = AuthoringAssistant(props)!;
@@ -117,6 +129,18 @@ async function editor(job: AuthoringJob, otherJobs: AuthoringJob[] = []) {
   }
   render();
   await Promise.resolve();
+  return render;
+}
+
+async function editor(job: AuthoringJob, otherJobs: AuthoringJob[] = []) {
+  const onInserted = vi.fn();
+  const props: Parameters<typeof AuthoringAssistant>[0] = {
+    artifactType: "presentation",
+    canEdit: true,
+    plain: true,
+    insertionTarget: { presentationId, afterBlockId, expectedRevision: 8, onInserted },
+  };
+  const render = await assistant(props, [job, ...otherJobs]);
   return {
     onInserted,
     render,
@@ -145,6 +169,199 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("trusted-source output language", () => {
+  const text = "Trusted learning material for creating a diagnostic and a recheck.";
+  const source = {
+    sourceType: "pasted_text",
+    sourceName: "delivery.assistant.pastedSource",
+    text,
+  };
+
+  function input(
+    render: () => ReturnType<typeof elements>,
+    name: "select" | "textarea",
+    value: string,
+  ) {
+    const field = render().find(({ type }) => type === name)!;
+    (field.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
+  }
+
+  function submit(render: () => ReturnType<typeof elements>) {
+    const form = render().find(({ type }) => type === "form")!;
+    return (form.props.onSubmit as (event: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: vi.fn(),
+    });
+  }
+
+  it.each([[undefined], [[]], [["fr"]]] satisfies Array<[PresentationTextLanguage[] | undefined]>)(
+    "keeps the current default request when advertised languages are %j",
+    async (outputLocales) => {
+      const { job } = sourcePackFixtures();
+      const render = await assistant({ canEdit: true, plain: true }, [], outputLocales);
+      expect(render().find(({ type }) => type === "select")?.props.value).toBe(
+        outputLocales?.length ? "" : undefined,
+      );
+      mocked.insert.mockResolvedValue({ job });
+      input(render, "textarea", text);
+      await submit(render);
+      expect(mocked.insert).toHaveBeenCalledExactlyOnceWith(endpoints.create, {
+        method: "POST",
+        body: expect.any(String),
+      });
+      expect(JSON.parse(mocked.insert.mock.lastCall![1].body)).toEqual({
+        ...source,
+        requestId: expect.any(String),
+      });
+    },
+  );
+
+  it.each(["round", "presentation", "recovery_pack", "insertion"] as const)(
+    "offers all supported languages and submits the explicit selection for %s",
+    async (destination) => {
+      const { job } = sourcePackFixtures();
+      const localizedJob = { ...job, outputLocale: "fr" as const };
+      const outputLocales = PRESENTATION_TEXT_LANGUAGES.map(({ code }) => code);
+      const render = await assistant(
+        {
+          canEdit: true,
+          plain: true,
+          artifactType: destination === "insertion" ? "presentation" : destination,
+          ...(destination === "insertion"
+            ? {
+                insertionTarget: {
+                  presentationId,
+                  afterBlockId,
+                  expectedRevision: 8,
+                  onInserted: vi.fn(),
+                },
+              }
+            : {}),
+        },
+        [localizedJob],
+        outputLocales,
+      );
+      expect(
+        render()
+          .filter(({ type }) => type === "option")
+          .map(({ props }) => props.value),
+      ).toEqual(["", ...outputLocales]);
+      expect(
+        render().find(({ type, props }) => type === "option" && props.value === "fr")?.props
+          .children,
+      ).toBe("French");
+      expect(
+        render().some(({ type, props }) => type === "span" && props.children === "French"),
+      ).toBe(true);
+
+      mocked.insert.mockResolvedValue({ job: localizedJob });
+      input(render, "textarea", text);
+      input(render, "select", "fr");
+      await submit(render);
+      expect(mocked.insert).toHaveBeenCalledExactlyOnceWith(endpoints.createLocalized, {
+        method: "POST",
+        body: expect.any(String),
+      });
+      expect(JSON.parse(mocked.insert.mock.lastCall![1].body)).toEqual({
+        ...source,
+        outputLocale: "fr",
+        requestId: expect.any(String),
+      });
+    },
+  );
+
+  it.each(["creation", "insertion"] as const)(
+    "names checkpoint selections from their generated prompts during Presentation %s",
+    async (destination) => {
+      const { job } = sourcePackFixtures();
+      const prompts = ["Comment former deux groupes égaux ?", "Comment partager équitablement ?"];
+      const localizedJob: AuthoringJob = {
+        ...job,
+        id: "10000000-0000-4000-8000-000000000079",
+        outputLocale: "fr",
+        output: {
+          ...job.output!,
+          checkpointSet: {
+            ...job.output!.checkpointSet,
+            questions: job.output!.checkpointSet.questions.map((question, index) => ({
+              ...question,
+              prompt: prompts[index]!,
+            })),
+          },
+        },
+      };
+      const render =
+        destination === "insertion"
+          ? (await editor(localizedJob, [job])).render
+          : await assistant({ artifactType: "presentation", canEdit: true, plain: true }, [
+              localizedJob,
+              job,
+            ]);
+      const checkpointInputs = () =>
+        render()
+          .filter(({ props }) => props.className === "authoring-question-proposal")
+          .map((question) => elements(question).find(({ type }) => type === "input")!);
+      const nodes = render();
+      const inputs = checkpointInputs();
+      const labels = inputs.map(({ props }) => props["aria-labelledby"]);
+      const expectedQuestions = [localizedJob, job].flatMap(({ outputLocale, output }) =>
+        output!.checkpointSet.questions.map(({ prompt }) => ({ lang: outputLocale ?? "", prompt })),
+      );
+      expect(inputs).toHaveLength(expectedQuestions.length);
+      expect(new Set(labels).size).toBe(inputs.length);
+      inputs.forEach(({ props }, index) => {
+        const { lang, prompt } = expectedQuestions[index]!;
+        expect(props).toMatchObject({ type: "checkbox", lang, checked: true });
+        expect(props["aria-label"]).toBeUndefined();
+        expect(
+          nodes.find((node) => node.props.id === props["aria-labelledby"])?.props,
+        ).toMatchObject({ lang, children: prompt });
+        expect(
+          nodes.find((node) => node.props.id === props["aria-describedby"])?.props,
+        ).toMatchObject({ lang: "en-CA", children: "delivery.assistant.recoveryPaired" });
+      });
+
+      (inputs[2]!.props.onChange as () => void)();
+      expect(checkpointInputs().map(({ props }) => props.checked)).toEqual([
+        true,
+        true,
+        false,
+        false,
+      ]);
+      expect(checkpointInputs().map(({ props }) => props["aria-labelledby"])).toEqual(labels);
+    },
+  );
+
+  it("retries an explicit selection exactly and starts a new request when the locale changes", async () => {
+    const render = await assistant({ canEdit: true, plain: true }, [], ["fr", "ko"]);
+    mocked.insert.mockRejectedValue(new TypeError("Connection lost"));
+    input(render, "textarea", text);
+    input(render, "select", "fr");
+    await submit(render);
+    const first = mocked.insert.mock.lastCall!;
+    const firstBody = JSON.parse(first[1].body);
+    expect(first[0]).toBe(endpoints.createLocalized);
+    await submit(render);
+    expect(mocked.insert.mock.lastCall).toEqual(first);
+
+    input(render, "select", "ko");
+    mocked.insert.mockRejectedValueOnce(new ApiClientError("Route missing", "NOT_FOUND", 404));
+    await submit(render);
+    expect(mocked.insert).toHaveBeenCalledTimes(3);
+    const korean = mocked.insert.mock.lastCall!;
+    expect(korean[0]).toBe(endpoints.createLocalized);
+    expect(JSON.parse(korean[1].body)).toMatchObject({ outputLocale: "ko" });
+    expect(JSON.parse(korean[1].body).requestId).not.toBe(firstBody.requestId);
+
+    input(render, "select", "");
+    await submit(render);
+    const defaultRequest = mocked.insert.mock.lastCall!;
+    expect(defaultRequest[0]).toBe(endpoints.create);
+    const defaultBody = JSON.parse(defaultRequest[1].body);
+    expect(defaultBody).not.toHaveProperty("outputLocale");
+    expect(defaultBody.requestId).not.toBe(JSON.parse(korean[1].body).requestId);
+  });
 });
 
 describe("trusted source insertion in the Presentation editor", () => {

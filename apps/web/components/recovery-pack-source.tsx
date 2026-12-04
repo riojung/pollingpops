@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type {
   AuthoringJob,
+  PresentationTextLanguage,
   QuestionDraft,
   RecoveryPackDraft,
   SupportedLocale,
@@ -60,17 +61,19 @@ function PackSourceCheckpoint({
   label,
   question,
   locale,
+  outputLocale,
 }: {
   label: string;
   question: QuestionDraft;
   locale: SupportedLocale;
+  outputLocale?: PresentationTextLanguage;
 }) {
   const t = packSourceCopy(locale);
   return (
     <section lang={locale} role="group" aria-label={label}>
       <h4>{label}</h4>
-      <p lang="">{question.prompt}</p>
-      <p lang="">{question.explanation}</p>
+      <p lang={outputLocale ?? ""}>{question.prompt}</p>
+      <p lang={outputLocale ?? ""}>{question.explanation}</p>
       <p className="muted">
         {packSourceQuestionType(locale, question.type)} ·{" "}
         {packSourcePurpose(locale, question.purpose)} ·{" "}
@@ -90,11 +93,11 @@ function PackSourceCheckpoint({
         <ul aria-label={t("{label} response options", { label })}>
           {question.choices.map((choice) => (
             <li key={choice.id}>
-              <span lang="">{choice.label}</span>
+              <span lang={outputLocale ?? ""}>{choice.label}</span>
               {t(choice.isCorrect ? " (correct)" : " (incorrect)")}
               {choice.feedback ? (
                 <p>
-                  {t("Rationale:")} <span lang="">{choice.feedback}</span>
+                  {t("Rationale:")} <span lang={outputLocale ?? ""}>{choice.feedback}</span>
                 </p>
               ) : null}
               {choice.misconceptionKey ? (
@@ -109,7 +112,7 @@ function PackSourceCheckpoint({
         <p>
           {t("Accepted value:")} <span lang="">{question.correctValue}</span> · {t("tolerance")}{" "}
           <span lang="">{question.tolerance}</span>
-          {question.unit ? <span lang="">{` ${question.unit}`}</span> : null}
+          {question.unit ? <span lang={outputLocale ?? ""}>{` ${question.unit}`}</span> : null}
         </p>
       ) : null}
       <PackSourceCitations citations={question.sourceCitations ?? []} locale={locale} />
@@ -120,15 +123,17 @@ function PackSourceCheckpoint({
 export function PackSourceContentView({
   draft,
   locale = "en-CA",
+  outputLocale,
 }: {
   draft: RecoveryPackDraft;
   locale?: SupportedLocale;
+  outputLocale?: PresentationTextLanguage;
 }) {
   const t = packSourceCopy(locale);
   return (
     <div lang={locale} style={{ minWidth: 0, overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
-      <h4 lang="">{draft.title}</h4>
-      <p lang="">{draft.description}</p>
+      <h4 lang={outputLocale ?? ""}>{draft.title}</h4>
+      <p lang={outputLocale ?? ""}>{draft.description}</p>
       <p>
         {t("Shared concepts:")} <span lang="">{draft.conceptKeys.join(", ")}</span>
       </p>
@@ -143,6 +148,7 @@ export function PackSourceContentView({
       <PackSourceCheckpoint
         locale={locale}
         label={t("Source diagnostic")}
+        outputLocale={outputLocale}
         question={draft.diagnostic}
       />
       {draft.interventions.map((card, index) => (
@@ -161,6 +167,7 @@ export function PackSourceContentView({
       <PackSourceCheckpoint
         locale={locale}
         label={t("Source linked recheck")}
+        outputLocale={outputLocale}
         question={draft.recheck}
       />
       {draft.delayedProbe ? (
@@ -348,7 +355,11 @@ export function RecoveryPackSourceProposalPanel({
           <p>
             {t("Content hash:")} <code lang="">{state.proposal.contentHash}</code>
           </p>
-          <PackSourceContentView draft={state.proposal.draft} locale={locale} />
+          <PackSourceContentView
+            draft={state.proposal.draft}
+            locale={locale}
+            outputLocale={job.outputLocale}
+          />
           {state.proposal.conversionNotes.length ? (
             <div className="notice">
               <strong>{t("Conversion review")}</strong>

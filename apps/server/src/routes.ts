@@ -30,6 +30,7 @@ import {
   CreateFolderSchema,
   FolderListQuerySchema,
   CreateAuthoringJobSchema,
+  CreateLocalizedAuthoringJobSchema,
   WorkspaceAuthoringAiPreferenceUpdateSchema,
   CreateChatMessageSchema,
   CreateFollowupSchema,
@@ -1896,35 +1897,43 @@ export async function registerRoutes(
     return { jobs: await authoring.list(creator.workspaceId) };
   });
 
-  app.post(
-    "/v1/authoring/jobs",
-    {
-      bodyLimit: 8_100_000,
-      config: { rateLimit: { max: 10, timeWindow: "5 minutes" } },
-    },
-    async (request, reply) => {
-      reply.header("cache-control", "private, no-store");
-      const creator = await auth.requireCreator(request, reply);
-      if (!creator) return;
-      if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
-      requireExpectedWorkspace(request.query, creator.workspaceId);
-      const input = CreateAuthoringJobSchema.parse(request.body);
-      const entitlements = await workspaceEntitlements(
-        repository,
-        config,
-        creator.workspaceId,
-        creator.plan,
-      );
-      const { job, created } = await authoring.admit(
-        creator,
-        input,
-        entitlements.authoringJobsPerMonth,
-        entitlements.reportRetentionDays,
-        { auditRequestId: request.id },
-      );
-      return reply.code(created ? 202 : 200).send({ job });
-    },
-  );
+  const limitAuthoringSubmission = app.rateLimit({ max: 10, timeWindow: "5 minutes" });
+  // Older APIs reject the localized endpoint instead of silently ignoring a language choice.
+  for (const [path, schema] of [
+    ["/v1/authoring/jobs", CreateAuthoringJobSchema],
+    ["/v1/authoring/jobs/localized", CreateLocalizedAuthoringJobSchema],
+  ] as const) {
+    app.post(
+      path,
+      {
+        bodyLimit: 8_100_000,
+        config: { rateLimit: false },
+        onRequest: limitAuthoringSubmission,
+      },
+      async (request, reply) => {
+        reply.header("cache-control", "private, no-store");
+        const creator = await auth.requireCreator(request, reply);
+        if (!creator) return;
+        if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
+        requireExpectedWorkspace(request.query, creator.workspaceId);
+        const input = schema.parse(request.body);
+        const entitlements = await workspaceEntitlements(
+          repository,
+          config,
+          creator.workspaceId,
+          creator.plan,
+        );
+        const { job, created } = await authoring.admit(
+          creator,
+          input,
+          entitlements.authoringJobsPerMonth,
+          entitlements.reportRetentionDays,
+          { auditRequestId: request.id },
+        );
+        return reply.code(created ? 202 : 200).send({ job });
+      },
+    );
+  }
 
   app.get("/v1/authoring/jobs/:id", async (request, reply) => {
     reply.header("cache-control", "private, no-store");

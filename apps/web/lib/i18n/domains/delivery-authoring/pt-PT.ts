@@ -357,6 +357,10 @@ export default {
     "PDF, DOCX ou PPTX; máximo de 6 MB. Não são aceites URL da Web arbitrários.",
   "delivery.assistant.fileUploadUnavailable":
     "Não é possível carregar ficheiros porque a análise de ficheiros não está configurada nesta instalação. Em alternativa, pode colar texto.",
+  "delivery.assistant.outputLanguage": "Idioma dos conteúdos gerados pela IA",
+  "delivery.assistant.outputLanguageDefault": "Predefinido",
+  "delivery.assistant.outputLanguageHelp":
+    "A IA gera as perguntas de verificação neste idioma. Os excertos, as citações, os diapositivos e os cartões de intervenção extraídos da origem mantêm o idioma original.",
   "delivery.assistant.uploading": "A carregar fonte…",
   "delivery.assistant.createProposal": "Criar proposta para revisão",
   "delivery.assistant.viewerNotice":
@@ -372,7 +376,6 @@ export default {
   "delivery.assistant.proposedSlides": "Diapositivos de conteúdo propostos",
   "delivery.assistant.recoveryPaired":
     "As perguntas de recuperação permanecem emparelhadas quando uma delas é selecionada.",
-  "delivery.assistant.includeQuestion": "Incluir {question}",
   "delivery.assistant.mainQuestion": "Pergunta principal",
   "delivery.assistant.mainCheckpoint": "Ponto de verificação principal",
   "delivery.assistant.generatedReview":

@@ -2,7 +2,12 @@ import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { authoringDraftContentHash, type AuthoringJob } from "@openround/contracts";
+import {
+  AuthoringJobSchema,
+  authoringDraftContentHash,
+  PresentationTextLanguageSchema,
+  type AuthoringJob,
+} from "@openround/contracts";
 import { createPlatformRepository, MemoryRepository } from "@openround/db";
 import type { AuthoringAssistant } from "../src/authoring-assistant.js";
 import { buildApp } from "../src/app.js";
@@ -107,6 +112,101 @@ function config() {
 }
 
 describe("authoring assistant API", () => {
+  it("binds a chosen output locale to the exact trusted-source request and keeps source evidence unchanged", async () => {
+    const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
+    const assistant = testAssistant();
+    const built = await buildApp(config(), {
+      repository,
+      cache: new MemorySessionCache(),
+      authoringAssistant: assistant,
+    });
+    app = built.app;
+    const headers = { cookie: await signIn(app, "ai-language@example.com") };
+    const source = {
+      requestId: randomUUID(),
+      sourceType: "pasted_text",
+      sourceName: "Safety guide",
+      text: "Lockout physically isolates hazardous energy before maintenance. A warning sign does not provide isolation.",
+    };
+    const submit = (outputLocale: string, path = "/v1/authoring/jobs/localized") =>
+      built.app.inject({
+        method: "POST",
+        url: path,
+        headers,
+        payload: { ...source, outputLocale },
+      });
+    const status = () => built.app.inject({ method: "GET", url: "/v1/authoring/status", headers });
+    expect((await status()).json().status.outputLocales).toEqual(
+      PresentationTextLanguageSchema.options,
+    );
+    expect((await submit("fr-FR")).statusCode).toBe(400);
+    const missingKey = await built.app.inject({
+      method: "POST",
+      url: "/v1/authoring/jobs/localized",
+      headers,
+      payload: { ...source, requestId: undefined, outputLocale: "fr" },
+    });
+    expect(missingKey.statusCode).toBe(400);
+    expect(repository.authoringJobs.size).toBe(0);
+
+    const admitted = await submit("fr");
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const job = AuthoringJobSchema.parse(admitted.json().job);
+    expect(job.outputLocale).toBe("fr");
+    expect(job.requestContract).toMatchObject({ requestId: source.requestId, outputLocale: null });
+    expect(admitted.body).not.toContain(source.text);
+    const retry = await submit("fr");
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json().job).toEqual(admitted.json().job);
+    expect((await submit("es")).statusCode).toBe(409);
+    expect((await submit("fr", "/v1/authoring/jobs")).statusCode).toBe(409);
+    expect((await status()).json().status.used).toBe(1);
+
+    expect(await built.authoringWorker.runOnce()).toBe("completed");
+    expect(assistant.generate).toHaveBeenCalledOnce();
+    expect(vi.mocked(assistant.generate).mock.calls[0]?.[2]).toBe("fr");
+    const list = await built.app.inject({ method: "GET", url: "/v1/authoring/jobs", headers });
+    expect(list.json().jobs).toMatchObject([
+      {
+        id: job.id,
+        outputLocale: "fr",
+        status: "ready",
+        output: {
+          citations: expect.arrayContaining([
+            expect.objectContaining({
+              excerpt: "Lockout physically isolates hazardous energy",
+            }),
+          ]),
+        },
+      },
+    ]);
+  });
+
+  it("shares the authoring admission rate limit between default and localized submissions", async () => {
+    const built = await buildApp(config(), {
+      repository: new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID }),
+      cache: new MemorySessionCache(),
+      authoringAssistant: testAssistant(),
+    });
+    app = built.app;
+    const headers = { cookie: await signIn(app, "ai-language-limit@example.com") };
+    const source = {
+      sourceType: "pasted_text",
+      sourceName: "Safety guide",
+      text: "Lockout physically isolates hazardous energy before maintenance. A warning sign does not provide isolation.",
+    };
+    const submit = (localized: boolean) =>
+      built.app.inject({
+        method: "POST",
+        url: localized ? "/v1/authoring/jobs/localized" : "/v1/authoring/jobs",
+        headers,
+        payload: localized ? { ...source, requestId: randomUUID(), outputLocale: "fr" } : source,
+      });
+    for (let i = 0; i < 10; i++) await submit(i % 2 === 0);
+    expect((await submit(false)).statusCode).toBe(429);
+    expect((await submit(true)).statusCode).toBe(429);
+  });
+
   it("enforces workspace and operator controls while recovering previously admitted jobs", async () => {
     const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
     const assistant = testAssistant();
@@ -728,42 +828,47 @@ describe("authoring assistant API", () => {
     expect(newInsertion.json().error.code).toBe("AUTHORING_JOB_CANCELED");
   });
 
-  it("accepts a private file request above the global JSON body limit", async () => {
-    const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
-    const scan = vi.fn().mockResolvedValue({ clean: true, signature: null });
-    const built = await buildApp(config(), {
-      repository,
-      cache: new MemorySessionCache(),
-      authoringAssistant: testAssistant(),
-      scanner: { scan },
-    });
-    app = built.app;
-    const cookie = await signIn(app, "file-authoring@example.com");
-    const status = await app.inject({
-      method: "GET",
-      url: "/v1/authoring/status",
-      headers: { cookie },
-    });
-    expect(status.statusCode).toBe(200);
-    expect(status.json()).toMatchObject({ status: { enabled: true, fileUploadAvailable: true } });
-    expect(scan).not.toHaveBeenCalled();
+  it.each(["default", "ja"] as const)(
+    "accepts a %s private file request above the global JSON body limit",
+    async (locale) => {
+      const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });
+      const scan = vi.fn().mockResolvedValue({ clean: true, signature: null });
+      const built = await buildApp(config(), {
+        repository,
+        cache: new MemorySessionCache(),
+        authoringAssistant: testAssistant(),
+        scanner: { scan },
+      });
+      app = built.app;
+      const cookie = await signIn(app, "file-authoring@example.com");
+      const status = await app.inject({
+        method: "GET",
+        url: "/v1/authoring/status",
+        headers: { cookie },
+      });
+      expect(status.statusCode).toBe(200);
+      expect(status.json()).toMatchObject({ status: { enabled: true, fileUploadAvailable: true } });
+      expect(scan).not.toHaveBeenCalled();
 
-    const fakePdf = Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(180_000, 32)]);
-    const queued = await app.inject({
-      method: "POST",
-      url: "/v1/authoring/jobs",
-      headers: { cookie },
-      payload: {
-        sourceType: "pdf",
-        sourceName: "Large handout.pdf",
-        mimeType: "application/pdf",
-        encoding: "base64",
-        data: fakePdf.toString("base64"),
-      },
-    });
-    expect(queued.statusCode).toBe(202);
-    expect(scan).toHaveBeenCalledExactlyOnceWith(fakePdf);
-  });
+      const fakePdf = Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(180_000, 32)]);
+      const queued = await app.inject({
+        method: "POST",
+        url: locale === "default" ? "/v1/authoring/jobs" : "/v1/authoring/jobs/localized",
+        headers: { cookie },
+        payload: {
+          sourceType: "pdf",
+          sourceName: "Large handout.pdf",
+          mimeType: "application/pdf",
+          encoding: "base64",
+          data: fakePdf.toString("base64"),
+          ...(locale === "default" ? {} : { requestId: randomUUID(), outputLocale: locale }),
+        },
+      });
+      expect(queued.statusCode, queued.body).toBe(202);
+      expect(queued.json().job.outputLocale).toBe(locale === "default" ? undefined : locale);
+      expect(scan).toHaveBeenCalledExactlyOnceWith(fakePdf);
+    },
+  );
 
   it("rejects an in-flight file upload when the owner disables Round source authoring", async () => {
     const repository = new MemoryRepository({ initialWorkspaceId: BETA_WORKSPACE_ID });

@@ -327,6 +327,10 @@ export default {
   "delivery.assistant.fileHelp": "PDF、DOCX 或 PPTX，最大 6 MB。不接受任意網頁 URL。",
   "delivery.assistant.fileUploadUnavailable":
     "此部署環境未設定檔案安全掃描，無法上傳檔案。您可以改為貼上文字。",
+  "delivery.assistant.outputLanguage": "AI 生成內容的語言",
+  "delivery.assistant.outputLanguageDefault": "預設",
+  "delivery.assistant.outputLanguageHelp":
+    "AI 使用此語言生成檢核題。來源摘錄、引文，以及依來源製作的投影片和介入卡會保留原本的語言。",
   "delivery.assistant.uploading": "正在上傳來源…",
   "delivery.assistant.createProposal": "建立審核建議",
   "delivery.assistant.viewerNotice": "檢視者可以查看建議，但不能建立草稿。",
@@ -340,7 +344,6 @@ export default {
   "delivery.assistant.proposalFailed": "無法建立建議：",
   "delivery.assistant.proposedSlides": "建議的內容投影片",
   "delivery.assistant.recoveryPaired": "選擇其中任一問題時，恢復問題會保持配對。",
-  "delivery.assistant.includeQuestion": "包含{question}",
   "delivery.assistant.mainQuestion": "主要問題",
   "delivery.assistant.mainCheckpoint": "主要檢查點",
   "delivery.assistant.generatedReview":

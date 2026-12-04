@@ -190,7 +190,10 @@ export class AuthoringWorker {
       },
       defer,
       route,
-      send: (...observer) => assistant.generate(source, ...observer),
+      send: (...observer) =>
+        job.outputLocale
+          ? assistant.generate(source, observer[0], job.outputLocale)
+          : assistant.generate(source, ...observer),
       validate: (raw) =>
         validateAuthoringOutput({
           raw,
@@ -200,6 +203,7 @@ export class AuthoringWorker {
           model: assistant.modelName,
           modelVersion: assistant.modelVersion,
           generatedAt: now,
+          outputLocale: job.outputLocale,
         }),
     });
     if (execution.kind === "blocked") return execution.result;

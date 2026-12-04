@@ -1,14 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AuthoringApplyReceiptV1Schema,
   AuthoringJobSchema,
+  PRESENTATION_TEXT_LANGUAGES,
   authoringDraftContentHash,
   type AuthoringJob,
   type AuthoringSourceType,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "../lib/api";
 import { isAiAuthoringUnavailable } from "../lib/authoring-ai-availability";
@@ -19,6 +21,7 @@ import {
   verifyAuthoringJobCancellation,
 } from "../lib/authoring-job-cancellation";
 import { authoringJobCancellationCopy } from "../lib/i18n/authoring-job-cancellation-copy";
+import { presentationTextLanguageDisplay } from "../lib/i18n/presentation-text-language-display";
 import { clientUuid } from "../lib/uuid";
 import {
   authoringProposalSelectionCount,
@@ -39,6 +42,7 @@ import { packSourceCopy } from "../lib/i18n/pack-source-copy";
 interface AuthoringStatus {
   enabled: boolean;
   fileUploadAvailable?: boolean;
+  outputLocales?: PresentationTextLanguage[];
   monthlyLimit: number | null;
   used: number;
   remaining: number | null;
@@ -152,6 +156,8 @@ function WorkspaceAuthoringAssistant({
   const { locale, t } = useLocale();
   const packSourceUi = packSourceCopy(locale);
   const cancellation = authoringJobCancellationCopy(locale);
+  const assistantId = useId();
+  const outputLanguageId = `${assistantId}-output-language`;
   const [availability, setAvailability] = useState<AuthoringAvailability>({ kind: "checking" });
   const status = availability.kind === "ready" ? availability.status : null;
   const latestStatus = useRef<AuthoringStatus | null>(null);
@@ -162,6 +168,7 @@ function WorkspaceAuthoringAssistant({
   const [sourceName, setSourceName] = useState(() => t("delivery.assistant.pastedSource"));
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [outputLocale, setOutputLocale] = useState<PresentationTextLanguage | "">("");
   const [busy, setBusy] = useState(false);
   const [applyingId, setApplyingId] = useState("");
   const [cancelingId, setCancelingId] = useState("");
@@ -184,6 +191,9 @@ function WorkspaceAuthoringAssistant({
   const historyGeneration = useRef(0);
   const fileUploadBlocked = status?.enabled === true && status.fileUploadAvailable === false;
   const fileSelectionDisabled = !status?.enabled || fileUploadBlocked;
+  const outputLanguages = PRESENTATION_TEXT_LANGUAGES.filter(
+    ({ code }) => code === outputLocale || status?.outputLocales?.includes(code),
+  );
   // A Pack action's temporary busy state gates new submissions, not a source
   // request already in flight. Keep permission and source-generation fences.
   const sourcePermission = useRef(canEdit);
@@ -307,11 +317,12 @@ function WorkspaceAuthoringAssistant({
         return;
       requestId = sourceRequestId.current ?? clientUuid();
       sourceRequestId.current = requestId;
+      const path = outputLocale ? "/v1/authoring/jobs/localized" : "/v1/authoring/jobs";
       const { job } = await apiFetch<{ job: AuthoringJob }>(
-        `/v1/authoring/jobs?expectedWorkspaceId=${encodeURIComponent(workspaceId)}`,
+        `${path}?expectedWorkspaceId=${encodeURIComponent(workspaceId)}`,
         {
           method: "POST",
-          body: JSON.stringify({ ...body, requestId }),
+          body: JSON.stringify({ ...body, requestId, ...(outputLocale ? { outputLocale } : {}) }),
         },
       );
       if (!mounted.current) return;
@@ -775,6 +786,37 @@ function WorkspaceAuthoringAssistant({
                 <small>{t("delivery.assistant.fileHelp")}</small>
               </label>
             )}
+            {outputLanguages.length ? (
+              <div className="field">
+                <label htmlFor={outputLanguageId}>{t("delivery.assistant.outputLanguage")}</label>
+                <select
+                  aria-describedby={`${outputLanguageId}-help`}
+                  className="select"
+                  id={outputLanguageId}
+                  onChange={(event) => {
+                    const nextLocale =
+                      outputLanguages.find(({ code }) => code === event.target.value)?.code ?? "";
+                    if (nextLocale === outputLocale) return;
+                    sourceChanged();
+                    setOutputLocale(nextLocale);
+                  }}
+                  value={outputLocale}
+                >
+                  <option value="">{t("delivery.assistant.outputLanguageDefault")}</option>
+                  {outputLanguages.map(({ code }) => {
+                    const display = presentationTextLanguageDisplay(code, locale);
+                    return (
+                      <option key={code} lang={display.lang} value={code}>
+                        {display.text}
+                      </option>
+                    );
+                  })}
+                </select>
+                <small id={`${outputLanguageId}-help`}>
+                  {t("delivery.assistant.outputLanguageHelp")}
+                </small>
+              </div>
+            ) : null}
             <button
               className="button"
               disabled={!canSubmitSource(status, sourceMode, sourceReceiptPending)}
@@ -800,6 +842,11 @@ function WorkspaceAuthoringAssistant({
         >
           <h3>{t("delivery.assistant.recentProposals")}</h3>
           {jobs.map((job) => {
+            const jobId = `${assistantId}-job-${job.id}`;
+            const selectionHelpId = `${jobId}-checkpoint-selection-help`;
+            const outputLanguage = job.outputLocale
+              ? presentationTextLanguageDisplay(job.outputLocale, locale)
+              : null;
             const selection = selectionFor(job);
             const unconfirmedApply = unconfirmedApplyFor(job.id);
             const applyCanceled = canceledApplyJobs.has(job.id);
@@ -820,6 +867,12 @@ function WorkspaceAuthoringAssistant({
                       {localizedStatusLabel(job, jobCanceled)} ·{" "}
                       {t("delivery.assistant.attempt", { count: job.attempts })}
                     </p>
+                    {outputLanguage ? (
+                      <p className="muted">
+                        {t("delivery.assistant.outputLanguage")} ·{" "}
+                        <span lang={outputLanguage.lang}>{outputLanguage.text}</span>
+                      </p>
+                    ) : null}
                   </div>
                   <span className="status-pill" role="status">
                     {localizedStatusLabel(job, jobCanceled)}
@@ -870,7 +923,7 @@ function WorkspaceAuthoringAssistant({
                   />
                 ) : artifactType !== "recovery_pack" && job.output && !jobCanceled ? (
                   <div className="authoring-proposal">
-                    <h4 lang="">{job.output.checkpointSet.title}</h4>
+                    <h4 lang={job.outputLocale ?? ""}>{job.output.checkpointSet.title}</h4>
                     {artifactType === "presentation" && job.output.contentSlideProposals?.length ? (
                       <fieldset className="authoring-proposal-options">
                         <legend>{t("delivery.assistant.proposedSlides")}</legend>
@@ -894,44 +947,54 @@ function WorkspaceAuthoringAssistant({
                       </fieldset>
                     ) : null}
                     {artifactType === "presentation" ? (
-                      <p className="muted">{t("delivery.assistant.recoveryPaired")}</p>
+                      <p className="muted" id={selectionHelpId} lang={locale}>
+                        {t("delivery.assistant.recoveryPaired")}
+                      </p>
                     ) : null}
-                    {job.output.checkpointSet.questions.map((question) => (
-                      <section className="authoring-question-proposal" key={question.id}>
-                        {artifactType === "presentation" ? (
-                          <input
-                            aria-label={t("delivery.assistant.includeQuestion", {
-                              question: question.prompt,
-                            })}
-                            checked={selection.selectedQuestionIds.includes(question.id)}
-                            onChange={() => updateQuestionSelection(job, question.id)}
-                            type="checkbox"
-                          />
-                        ) : null}
-                        <div>
-                          <p>
-                            <strong>
-                              {question.delivery === "recheck"
-                                ? t("delivery.builder.linkedRecheck")
-                                : terminology === "round"
-                                  ? t("delivery.assistant.mainQuestion")
-                                  : t("delivery.assistant.mainCheckpoint")}
-                              :
-                            </strong>{" "}
-                            <span lang="">{question.prompt}</span>
-                          </p>
-                          <ul>
-                            {job.output?.citations
-                              .filter((citation) => citation.checkpointId === question.id)
-                              .map((citation) => (
-                                <li key={`${citation.locator}-${citation.excerpt}`} lang="">
-                                  <strong>{citation.locator}:</strong> “{citation.excerpt}”
-                                </li>
-                              ))}
-                          </ul>
-                        </div>
-                      </section>
-                    ))}
+                    {job.output.checkpointSet.questions.map((question) => {
+                      const promptId = `${jobId}-checkpoint-prompt-${question.id}`;
+                      return (
+                        <section className="authoring-question-proposal" key={question.id}>
+                          {artifactType === "presentation" ? (
+                            <input
+                              aria-describedby={selectionHelpId}
+                              aria-labelledby={promptId}
+                              checked={selection.selectedQuestionIds.includes(question.id)}
+                              lang={job.outputLocale ?? ""}
+                              onChange={() => updateQuestionSelection(job, question.id)}
+                              type="checkbox"
+                            />
+                          ) : null}
+                          <div>
+                            <p>
+                              <strong>
+                                {question.delivery === "recheck"
+                                  ? t("delivery.builder.linkedRecheck")
+                                  : terminology === "round"
+                                    ? t("delivery.assistant.mainQuestion")
+                                    : t("delivery.assistant.mainCheckpoint")}
+                                :
+                              </strong>{" "}
+                              <span
+                                id={artifactType === "presentation" ? promptId : undefined}
+                                lang={job.outputLocale ?? ""}
+                              >
+                                {question.prompt}
+                              </span>
+                            </p>
+                            <ul>
+                              {job.output?.citations
+                                .filter((citation) => citation.checkpointId === question.id)
+                                .map((citation) => (
+                                  <li key={`${citation.locator}-${citation.excerpt}`} lang="">
+                                    <strong>{citation.locator}:</strong> “{citation.excerpt}”
+                                  </li>
+                                ))}
+                            </ul>
+                          </div>
+                        </section>
+                      );
+                    })}
                     <p className="muted">
                       {t("delivery.assistant.generatedReview", {
                         provider: job.output.provider,

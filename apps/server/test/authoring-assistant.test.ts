@@ -116,6 +116,40 @@ describe("authoring provider request", () => {
     },
   );
 
+  it.each([
+    { locale: "fr", language: "French" },
+    { locale: "zh-Hant", language: "Chinese (Traditional)" },
+  ] as const)("requests $locale in its system instructions only", async ({ locale, language }) => {
+    const fetcher = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }))),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const assistant = new OpenAiCompatibleAuthoringAssistant(
+      "https://approved.example/v1/chat/completions",
+      undefined,
+      "approved-model",
+      "approved-provider",
+    );
+
+    await assistant.generate(source);
+    await assistant.generate(source, undefined, locale);
+
+    const [legacy, localized] = fetcher.mock.calls.map(([, options]) =>
+      JSON.parse(options?.body?.toString() ?? ""),
+    );
+    const system = localized.messages[0];
+    expect(system.role).toBe("system");
+    expect(system.content).toContain(`${language} (${locale})`);
+    expect(system.content).toContain("choice labels and rationales");
+    expect(system.content).toContain("citation excerpts and locators");
+    expect(system.content).toContain("conceptKey and misconceptionLabel as lowercase ASCII slugs");
+    expect(system.content).not.toContain(source.sections[0]!.text);
+    expect({
+      ...localized,
+      messages: [legacy.messages[0], ...localized.messages.slice(1)],
+    }).toEqual(legacy);
+  });
+
   it("reads both checkpoints and their evidence from text parts without usage metadata", async () => {
     const output = generatedOutput();
     const text = JSON.stringify(output);

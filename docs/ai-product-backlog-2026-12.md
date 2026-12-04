@@ -8,13 +8,13 @@ decisions for Recovery Loop research, disclosure, and commercial rollout.
 
 ## Delivery order
 
-| Milestone               | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                          |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Foundation              | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, and cancellation implemented. Hosted qualification and AI-04 locale and lifecycle work remain open. |
-| First creation feature  | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. First pilot after the foundation passes.                                                                                                    |
-| Four-format creation    | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                        |
-| Evidence after delivery | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                       |
-| Expanded assistance     | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                            |
+| Milestone               | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation              | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
+| First creation feature  | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. First pilot after the foundation passes.                                                                                                                                              |
+| Four-format creation    | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
+| Evidence after delivery | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
+| Expanded assistance     | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
 
 Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
 changes, and **L** should ship as the listed checkpoints. Owners below are responsible roles.
@@ -112,7 +112,7 @@ reconciliation rehearsal on hosted evidence remain pending.
 
 ### AI-04 Shared authoring job and receipt contract
 
-**P0 · M · Shared apply receipts and cancellation implemented, lifecycle qualification pending · Contracts, data and editor
+**P0 · M · Shared apply receipts, cancellation and trusted-source language selection implemented · Contracts, data and editor
 engineering.** Give authoring queues typed, versioned requests that record the operation,
 destination, request ID, selected source digest, locales, and prompt and output schema versions.
 Record the qualified model version when available. Use the existing artifact mutation paths to
@@ -127,7 +127,7 @@ readers. [Recovery Pack request binding](../apps/server/src/recovery-pack-source
 **Current progress.** Trusted-source submissions can use a stable request ID scoped to the actor
 and workspace. Exact retries recover the accepted job without another allowance charge. The
 versioned job descriptor binds the selected source digest and prompt and output schema versions.
-The source flow leaves locales unspecified and records the qualified model version when available.
+The legacy descriptor leaves locales unspecified and records the qualified model version when available.
 New Round and Presentation drafts use a shared apply receipt that binds the mutation ID, source
 job, destination, and created draft. A reviewed proposal hash fences creation. Accepted receipts
 can recover an existing draft after the source expires, when the caller retains edit access.
@@ -156,9 +156,21 @@ cancellation timestamp while the job is retained. Workers stop canceled claims b
 discard late output if the provider had already received the request. Provider attempts that were
 sent remain subject to normal accounting. [Cancel an AI authoring job](quick-start.md#cancel-an-ai-authoring-job)
 
-**Pending.** Expand locale selection within each operation's supported scope. Verify the full
-lifecycle across queues, including expiry, account erasure, and workspace access changes, before
-using the shared contract for AI-05.
+Trusted-source jobs can request one of the twelve languages already supported by Presentation text
+translation. The selection travels with the immutable job and is part of exact request replay.
+Generated checkpoint wording targets that language. Evidence excerpts, extracted slides, and
+source-derived Pack interventions retain their source wording. The existing default preserves its
+original prompt and request path. Older APIs cannot accept a localized submission, and older
+workers cannot claim one. [Choose a language for generated checkpoints](quick-start.md#choose-a-language-for-generated-checkpoints)
+
+On a synthetic fractions lesson, the local Qwen3 8B smoke check produced French checkpoints
+with English evidence excerpts and passed the existing grounding and output validators. A
+Traditional Chinese attempt on the same source omitted a choice label and was rejected.
+
+**Pending.** Extend explicit output language selection to in-deck outlines and discussion
+questions. Measure multilingual output quality on qualified models. Verify the full lifecycle across
+queues, including expiry, account erasure, and workspace access changes, before using the shared
+contract for AI-05.
 
 ### AI-05 Source brief and cited summary
 
@@ -356,7 +368,8 @@ transport, provider usage settlement and reconciliation, observability, and the 
 pause. AI-04 covers keyed trusted-source submissions and shared receipts for Round and
 Presentation creation, in-deck outline, text, and question queues, Recovery Pack creation, and
 trusted-source insertion into existing Presentations. It also covers explicit cancellation of
-trusted-source and in-deck jobs. Broader locale selection and cross-queue lifecycle qualification
-remain pending.
+trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
+checkpoints. In-deck locale expansion, multilingual quality evaluation, and cross-queue lifecycle
+qualification remain pending.
 AI-05–AI-17 cover the proposed creation, Help, reporting, and rollout milestones. Hosted model
 approval, independent review and measured facilitator outcomes remain pending.

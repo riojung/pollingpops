@@ -343,6 +343,10 @@ export default {
     "PDF, DOCX 또는 PPTX, 최대 6MB. 임의의 웹 URL은 허용되지 않습니다.",
   "delivery.assistant.fileUploadUnavailable":
     "이 배포 환경에는 파일 보안 검사가 설정되어 있지 않아 파일을 업로드할 수 없습니다. 대신 텍스트를 붙여 넣을 수 있습니다.",
+  "delivery.assistant.outputLanguage": "AI 생성 언어",
+  "delivery.assistant.outputLanguageDefault": "기본값",
+  "delivery.assistant.outputLanguageHelp":
+    "AI가 생성하는 확인 문제에는 이 언어가 사용됩니다. 출처 발췌문과 인용, 출처에서 만든 슬라이드와 중재 카드는 원래 언어로 유지됩니다.",
   "delivery.assistant.uploading": "출처 업로드 중…",
   "delivery.assistant.createProposal": "검토 제안 만들기",
   "delivery.assistant.viewerNotice":
@@ -357,7 +361,6 @@ export default {
   "delivery.assistant.proposalFailed": "제안을 만들 수 없습니다:",
   "delivery.assistant.proposedSlides": "제안된 콘텐츠 슬라이드",
   "delivery.assistant.recoveryPaired": "어느 질문을 선택해도 회복 질문은 쌍으로 유지됩니다.",
-  "delivery.assistant.includeQuestion": "{question} 포함",
   "delivery.assistant.mainQuestion": "기본 질문",
   "delivery.assistant.mainCheckpoint": "기본 체크포인트",
   "delivery.assistant.generatedReview":

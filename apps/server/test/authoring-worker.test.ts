@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   createAuthoringAiRegistryRepository,
@@ -29,6 +29,7 @@ import { AuthoringAiProviderError } from "../src/authoring-ai-transport.js";
 import { configureAuthoringAiProviders } from "../src/authoring-ai-providers.js";
 import { authoringAiUsageBillingKey } from "../src/authoring-ai-usage-config.js";
 import { ConfigSchema } from "../src/config.js";
+import { sourceRecoveryPackProposal } from "../src/recovery-pack-source-authoring.js";
 import { extractSource } from "../src/source-extraction.js";
 
 const creator: CreatorContext = {
@@ -739,12 +740,20 @@ describe("authoring jobs", () => {
       365,
       now,
     );
-    const provider = assistant(vi.fn().mockResolvedValue(rawOutput));
-    const worker = new AuthoringWorker(repository, provider, 60_000, 20_000, undefined, (input) =>
-      extractSource(input),
+    const generate = vi.fn().mockResolvedValue(rawOutput);
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      60_000,
+      20_000,
+      undefined,
+      (input) => extractSource(input),
     );
 
     await expect(worker.runOnce(new Date(now.getTime() + 1_000))).resolves.toBe("completed");
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sourceName: "Safety source" }),
+    );
     const ready = await repository.getAuthoringJob(creator.workspaceId, created.id);
     expect(ready).toMatchObject({
       status: "ready",
@@ -766,6 +775,181 @@ describe("authoring jobs", () => {
     const retried = await service.apply(creator, created.id, "Ignored retry title", applyAt);
     expect(retried.id).toBe(quiz.id);
     expect(repository.quizzes.size).toBe(1);
+  });
+
+  it("passes the selected output locale and preserves source wording in review evidence", async () => {
+    const { repository, creator, now } = await budgetFixture();
+    const service = new AuthoringService(repository, true);
+    const sourceName = "Safety source";
+    const sourceDigest = createHash("sha256").update(sourceText).digest("hex");
+    const { job } = await service.admit(
+      creator,
+      {
+        requestId: randomUUID(),
+        sourceType: "pasted_text",
+        sourceName,
+        text: sourceText,
+        outputLocale: "fr",
+      },
+      100,
+      365,
+      { now },
+    );
+    const localized = {
+      ...rawOutput,
+      title: "Révision de l’isolement",
+      description: "Vérifier le principe de séparation.",
+      main: {
+        ...rawOutput.main,
+        prompt: "Qu’est-ce qui sépare les personnes de l’énergie dangereuse?",
+        explanation: "L’isolement crée une séparation physique.",
+        choices: [
+          {
+            ...rawOutput.main.choices[0],
+            label: "L’isolement",
+            rationale: "Il sépare les personnes.",
+          },
+          {
+            ...rawOutput.main.choices[1],
+            label: "Un rappel",
+            rationale: "Il ne crée aucune séparation.",
+          },
+        ],
+      },
+      recheck: {
+        ...rawOutput.recheck,
+        prompt: "L’isolement physique contrôle-t-il l’exposition à l’énergie dangereuse?",
+        explanation: "La source décrit cette mesure de contrôle.",
+        choices: [
+          { ...rawOutput.recheck.choices[0], label: "Vrai", rationale: "Cela reprend la source." },
+          {
+            ...rawOutput.recheck.choices[1],
+            label: "Faux",
+            rationale: "La source décrit l’isolement.",
+          },
+        ],
+      },
+    };
+    const generate = vi.fn().mockResolvedValue(localized);
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      60_000,
+      20_000,
+      undefined,
+      (input) => extractSource(input),
+    );
+
+    await expect(worker.runOnce(now)).resolves.toBe("completed");
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        sourceName,
+        sections: [{ locator: "paragraph 1", text: sourceText }],
+      }),
+      undefined,
+      "fr",
+    );
+    const ready = (await repository.getAuthoringJob(creator.workspaceId, job.id))!;
+    const evidence = { sourceName, sourceDigest, ...rawOutput.citations[0] };
+    const main = expect.objectContaining({
+      prompt: localized.main.prompt,
+      explanation: localized.main.explanation,
+      conceptKeys: ["isolation"],
+      sourceCitations: [evidence],
+      choices: [
+        expect.objectContaining({ label: "L’isolement", feedback: "Il sépare les personnes." }),
+        expect.objectContaining({
+          label: "Un rappel",
+          misconceptionKey: "communication-is-control",
+        }),
+      ],
+    });
+    const recheck = expect.objectContaining({
+      prompt: localized.recheck.prompt,
+      explanation: localized.recheck.explanation,
+      sourceCitations: [evidence],
+    });
+    const round = await service.apply(creator, job.id, undefined, now);
+    expect(round.draft).toMatchObject({ title: localized.title, questions: [main, recheck] });
+    const { draft: pack } = sourceRecoveryPackProposal(ready).proposal;
+    expect(pack).toMatchObject({ title: localized.title, diagnostic: main, recheck });
+
+    const [sourceTitle, sourceBody] = sourceText.split(". ");
+    expect(ready.output?.contentSlideProposals).toMatchObject([
+      {
+        title: `${sourceTitle}.`,
+        body: sourceBody,
+        citations: [{ locator: "paragraph 1", excerpt: `${sourceTitle}.` }],
+      },
+    ]);
+    expect(pack.interventions[0]).toMatchObject({
+      title: `${sourceTitle}.`,
+      body: `${sourceTitle}.\n\n${sourceBody}`,
+      citations: [{ ...evidence, excerpt: `${sourceTitle}.` }],
+    });
+  });
+
+  it.each([
+    { name: "localized", outputLocale: "fr", lastSlide: 9, intervention: "Close the valve." },
+    {
+      name: "legacy",
+      outputLocale: undefined,
+      lastSlide: 8,
+      intervention: "La vanne isole la source d’énergie.",
+    },
+  ] as const)("converts a $name job citing a section beyond the slide limit", async (scenario) => {
+    const { repository, creator, now } = await budgetFixture();
+    const service = new AuthoringService(repository, true);
+    const sections = Array.from({ length: 8 }, (_, index) => `Safety note ${index + 1}.`);
+    const citedParagraph = "Close the valve.";
+    const citedSection = { locator: "paragraph 9", excerpt: "valve" };
+    const generated = {
+      ...rawOutput,
+      citations: [{ locator: "paragraph 1", excerpt: sections[0] }, citedSection],
+      main: {
+        ...rawOutput.main,
+        explanation: "La vanne isole la source d’énergie.",
+        citationIndexes: [1, 0],
+      },
+    };
+    const { job } = await service.admit(
+      creator,
+      {
+        requestId: randomUUID(),
+        sourceType: "pasted_text",
+        sourceName: "Safety source",
+        text: [...sections, citedParagraph].join("\n\n"),
+        ...(scenario.outputLocale ? { outputLocale: scenario.outputLocale } : {}),
+      },
+      100,
+      365,
+      { now },
+    );
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(vi.fn().mockResolvedValue(generated)),
+      60_000,
+      20_000,
+      undefined,
+      (input) => extractSource(input),
+    );
+
+    await expect(worker.runOnce(now)).resolves.toBe("completed");
+    const ready = (await repository.getAuthoringJob(creator.workspaceId, job.id))!;
+    expect(ready.sourceText).toBeNull();
+    const { proposal } = sourceRecoveryPackProposal(ready);
+    expect(proposal.draft.diagnostic.sourceCitations?.[0]).toMatchObject(citedSection);
+    expect(proposal.draft.interventions[0]?.body).toBe(scenario.intervention);
+    const readyWithoutLocale = { ...ready };
+    delete readyWithoutLocale.outputLocale;
+    expect(sourceRecoveryPackProposal(readyWithoutLocale).proposal).toEqual(proposal);
+    expect(
+      ready.output?.contentSlideProposals?.map((slide) => slide.citations[0]?.locator),
+    ).toEqual(
+      [...Array.from({ length: 7 }, (_, index) => index + 1), scenario.lastSlide].map(
+        (index) => `paragraph ${index}`,
+      ),
+    );
   });
 
   it("enforces the monthly allowance before storing another source", async () => {

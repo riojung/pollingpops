@@ -43,18 +43,36 @@ test.beforeAll(async () => {
     main: { ...common, purpose: "diagnostic", prompt: "What is half of eight?", correctValue: "4" },
     recheck: { ...common, purpose: "practice", prompt: "What is half of six?", correctValue: "3" },
   };
+  const explanation = "Divisez le tout en deux groupes égaux pour trouver la moitié.";
+  const frenchOutput = {
+    ...output,
+    title: "Calculer la moitié",
+    description: "Un exemple pour vérifier la notion de moitié.",
+    citations: [{ locator: "paragraph 9", excerpt }],
+    main: { ...output.main, prompt: "Quelle est la moitié de huit ?", explanation },
+    recheck: { ...output.recheck, prompt: "Quelle est la moitié de six ?", explanation },
+  };
   provider = createServer((request, response) => {
     if (request.method !== "POST" || request.url !== "/chat/completions") {
       response.writeHead(404).end();
       return;
     }
-    request.resume();
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", async () => {
+      const { messages } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages: { role: string; content: string }[];
+      };
+      const french = messages.some(
+        ({ role, content }) => role === "system" && content.includes("in French (fr)"),
+      );
       providerCalls += 1;
       await providerResponseHold?.promise;
-      response
-        .writeHead(200, { "content-type": "application/json" })
-        .end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
+      response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify(french ? frenchOutput : output) } }],
+        }),
+      );
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -74,6 +92,43 @@ test.afterAll(async () => {
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
+});
+
+test("Source-assisted Pack requests French checkpoints and keeps a later English intervention", async ({
+  page,
+}) => {
+  await signInBeta(page);
+  await page.goto("/recovery-packs");
+  const assistant = page.locator("details.authoring-assistant");
+  await assistant.locator("summary").click();
+  const sourceName = `Localized halves ${randomUUID().slice(0, 8)}`;
+  await assistant.getByLabel("Source name").fill(sourceName);
+  const laterSource = [
+    ...Array.from({ length: 8 }, (_, index) => `Preparatory note ${index + 1} for the lesson.`),
+    sourceText,
+  ].join("\n\n");
+  await assistant.getByLabel("Trusted source text").fill(laterSource);
+  await assistant.getByLabel("AI output language").selectOption("fr");
+  const [queued] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/v1/authoring/jobs/localized",
+    ),
+    assistant.getByRole("button", { name: "Create review proposal", exact: true }).click(),
+  ]);
+  expect(queued.status()).toBe(202);
+  expect((await queued.json()).job).toMatchObject({ outputLocale: "fr" });
+  const article = assistant.getByRole("article").filter({ hasText: sourceName });
+  await expect(article.getByText("French", { exact: true })).toBeVisible();
+  const review = article.getByRole("button", { name: "Review Pack source proposal" });
+  await expect(review).toBeEnabled({ timeout: 45_000 });
+  await review.click();
+  await expect(article).toContainText("Quelle est la moitié de huit ?");
+  await expect(article).toContainText(excerpt);
+  const intervention = article.getByRole("group", { name: "Source intervention card 1" });
+  await expect(intervention).toContainText("Half of six is three.");
+  await expect(intervention).toContainText("paragraph 9");
 });
 
 async function sourcePackWorkflow(page: Page) {

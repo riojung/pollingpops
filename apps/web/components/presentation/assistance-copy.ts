@@ -1,5 +1,5 @@
 import type { SupportedLocale } from "@openround/contracts";
-import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
+import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/i18n/authoring-ai-copy";
 import { presentationCommandCopy } from "./presentation-command-copy";
 
 const locales = [

@@ -1,0 +1,178 @@
+.workspace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.chatPanel,
+.previewPanel {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+  padding: clamp(0.875rem, 2vw, 1.5rem);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius);
+  background: var(--ui-surface);
+  box-shadow: var(--ui-shadow-sm);
+  overflow-wrap: anywhere;
+}
+
+.chatPanel {
+  flex: 1 1 20rem;
+}
+
+.previewPanel {
+  flex: 1 1 24rem;
+}
+
+.panelHeader {
+  display: grid;
+  gap: 0.35rem;
+  padding-block-end: 0.875rem;
+  border-block-end: 1px solid var(--ui-border-subtle);
+}
+
+.panelHeader h2 {
+  margin: 0;
+  color: var(--ui-text-strong);
+  font-size: 1.125rem;
+  line-height: 1.25;
+}
+
+.panelHeader p {
+  margin: 0;
+  color: var(--ui-text-subtle);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.promptMessage {
+  justify-self: end;
+  max-inline-size: 95%;
+  margin: 0;
+  padding: 0.75rem 0.875rem;
+  border-radius: var(--radius-small);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-ink);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.promptMessage p {
+  margin: 0;
+}
+
+.composer,
+.briefFields {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.composer :global(.field),
+.briefFields :global(.field) {
+  min-inline-size: 0;
+  margin: 0;
+  gap: 0.4rem;
+}
+
+.composer :global(.field) > span:first-child,
+.briefFields :global(.field) > span:first-child {
+  color: var(--ui-text-strong);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.composer :is(input, textarea),
+.briefFields :is(input, select, textarea) {
+  min-inline-size: 0;
+}
+
+.composer textarea {
+  min-block-size: 8rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.actions > :is(a, button) {
+  max-inline-size: 100%;
+  text-align: center;
+  white-space: normal;
+}
+
+.emptyState {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.4rem;
+  min-block-size: 9rem;
+  padding: 1rem;
+  border: 1px dashed var(--ui-border-strong);
+  border-radius: var(--radius-small);
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-subtle);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.emptyState :is(h2, h3, p) {
+  margin: 0;
+}
+
+.emptyState :is(h2, h3) {
+  color: var(--ui-text-strong);
+  font-size: 1rem;
+}
+
+.fieldPair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: 0.875rem;
+}
+
+.assumptions {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-small);
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-subtle);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.assumptions h3 {
+  margin: 0;
+  color: var(--ui-text-strong);
+  font-size: inherit;
+}
+
+.assumptions ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-inline-start: 1.125rem;
+}
+
+.status {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.status[role="status"] {
+  color: var(--ui-text-subtle);
+}
+
+@media (max-width: 48rem) {
+  .chatPanel,
+  .previewPanel {
+    flex-basis: 100%;
+  }
+}

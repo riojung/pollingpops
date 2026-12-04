@@ -19,6 +19,34 @@ const groundedSlides = fixture.outline.split("\n").map((body, index) => ({
   citations: [{ locator: `outline line ${index + 1}`, excerpt: body }],
 }));
 
+const roundBriefFixture = {
+  id: "round-brief-test",
+  tags: ["synthetic", "prompt-only"],
+  reviewFocus: "Preserve the audience and activity goal. Label inferred defaults.",
+  operation: "round_brief",
+  prompt: "Plan a short, encouraging Round on equivalent fractions for Grade 5 students.",
+  language: "en-CA",
+} as const satisfies EvaluationFixture;
+
+const validBrief = {
+  title: "Equivalent Fractions Check-in",
+  audience: "Grade 5 students",
+  durationMinutes: 7,
+  language: "en-CA",
+  style: "Encouraging and visual",
+  objective: "Use visual models to recognize equivalent fractions.",
+  assumptions: ["Canadian English is the default language."],
+};
+
+function briefTransport(output: unknown) {
+  return vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({
+      choices: [{ message: { content: JSON.stringify(output) }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 240, completion_tokens: 110 },
+    }),
+  );
+}
+
 function transportFor(slides: unknown) {
   return vi.fn<typeof fetch>().mockResolvedValue(
     Response.json({
@@ -29,6 +57,50 @@ function transportFor(slides: unknown) {
 }
 
 describe("local AI evaluation", () => {
+  it("evaluates the prompt-only Round brief against the local model", async () => {
+    const transport = briefTransport(validBrief);
+    const { summary, review } = await evaluateFixture(roundBriefFixture, "qwen3:8b", transport);
+
+    expect(transport).toHaveBeenCalledTimes(1);
+    const [url, request] = transport.mock.calls[0]!;
+    expect(url).toBe("http://127.0.0.1:11434/v1/chat/completions");
+    expect(request).toMatchObject({ method: "POST", redirect: "error" });
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      model: "qwen3:8b",
+      reasoning_effort: "none",
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: expect.stringContaining("en-CA") },
+        { role: "user", content: roundBriefFixture.prompt },
+      ],
+    });
+    expect(summary).toMatchObject({
+      operation: "round_brief",
+      outcome: "valid",
+      stage: "validation",
+      requests: [{ status: 200, usage: { promptTokens: 240, completionTokens: 110 } }],
+    });
+    expect(JSON.stringify(summary)).not.toContain(roundBriefFixture.prompt);
+    expect(review.artifact).toEqual(validBrief);
+  });
+
+  it.each([
+    { citations: [{ excerpt: "Invented evidence" }] },
+    { questions: [{ prompt: "Which fractions are equivalent?" }] },
+    { language: "English" },
+    { language: "fr-CA" },
+    { durationMinutes: 7.5 },
+    { assumptions: [] },
+  ])("rejects Round brief fields that violate the fixture contract (%j)", async (fields) => {
+    const { summary, review } = await evaluateFixture(
+      roundBriefFixture,
+      "qwen3:8b",
+      briefTransport({ ...validBrief, ...fields }),
+    );
+    expect(summary).toMatchObject({ outcome: "schema", stage: "validation" });
+    expect(review.artifact).toBeUndefined();
+  });
+
   it("uses the production request and retains usage and output in their respective records", async () => {
     const transport = transportFor(groundedSlides);
     const originalFetch = globalThis.fetch;

@@ -286,6 +286,32 @@ export const LOCALE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 export const SupportedLocaleSchema = z.enum(supportedLocales);
 export type SupportedLocale = z.infer<typeof SupportedLocaleSchema>;
 
+export const roundBriefLimits = {
+  prompt: 2_000,
+  title: 160,
+  audience: 120,
+  durationMinutes: 180,
+  style: 80,
+  objective: 400,
+  assumptions: 5,
+  assumptionLength: 240,
+} as const;
+export const RoundBriefPromptSchema = z.string().trim().min(1).max(roundBriefLimits.prompt);
+/** A planning brief only. It carries no sourced claims, questions, or answer keys. */
+export const RoundBriefSchema = z.strictObject({
+  title: z.string().trim().min(1).max(roundBriefLimits.title),
+  audience: z.string().trim().min(1).max(roundBriefLimits.audience),
+  durationMinutes: z.number().int().min(1).max(roundBriefLimits.durationMinutes),
+  language: SupportedLocaleSchema,
+  style: z.string().trim().min(1).max(roundBriefLimits.style),
+  objective: z.string().trim().min(1).max(roundBriefLimits.objective),
+  assumptions: z
+    .array(z.string().trim().min(1).max(roundBriefLimits.assumptionLength))
+    .min(1)
+    .max(roundBriefLimits.assumptions),
+});
+export type RoundBrief = z.infer<typeof RoundBriefSchema>;
+
 export const UpdateLocalePreferenceSchema = z.object({
   locale: SupportedLocaleSchema,
 });

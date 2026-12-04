@@ -241,6 +241,17 @@ describe("Round creation launcher", () => {
     expect(fixtures.request).not.toHaveBeenCalled();
   });
 
+  it("offers the AI brief preview only to eligible workspace authors", () => {
+    expect(renderToStaticMarkup(<CreatePage />)).not.toContain('href="/create/ai"');
+    fixtures.features = { ...allFeatures(), uxBeta: true };
+    expect(renderToStaticMarkup(<CreatePage />)).toContain('href="/create/ai"');
+    fixtures.features = { ...allFeatures(), uxBeta: true, builderV2: false };
+    expect(renderToStaticMarkup(<CreatePage />)).not.toContain('href="/create/ai"');
+    fixtures.features = { ...allFeatures(), uxBeta: true };
+    fixtures.canEdit = false;
+    expect(renderToStaticMarkup(<CreatePage />)).not.toContain('href="/create/ai"');
+  });
+
   it("opens a quiz blank draft form immediately and keeps alternatives in the same surface", () => {
     fixtures.query = "type=quiz";
     const markup = renderToStaticMarkup(<CreatePage />);

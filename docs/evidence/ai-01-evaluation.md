@@ -158,3 +158,19 @@ data out of the synthetic fixtures and committed evidence. Hosted requests with 
 require written approval for the exact provider, model, operation, region, and data class.
 [Privacy and legal approval](privacy-legal-approval.md) ·
 [Production readiness](../runbooks/production-readiness.md)
+
+## AI-05 prompt-only Round brief
+
+Run the opt-in synthetic case with an installed local model. The default nine-case set is unchanged.
+
+```sh
+pnpm ai:evaluate --case round-brief-prompt --output /tmp/polling-pops-ai-05-review --include-review
+```
+
+On December 4, 2026, Qwen3 8B Q4_K_M on local Ollama 0.40.19 returned one schema-valid brief in
+5.604 seconds with 223 input tokens and 132 output tokens. The result retained Grade 5, seven
+minutes, an encouraging tone, and decimal-free visual reasoning. It identified Canadian English
+as an assumption and repeated an explicit decimal restriction under assumptions. All five simulated
+transport checks passed. Independent review and repeated quality measurements are pending. The
+browser-only beta preview uses local planning defaults, and this command evaluates the model
+separately. [AI-05 backlog](../ai-product-backlog-2026-12.md#ai-05-source-brief-and-cited-summary)

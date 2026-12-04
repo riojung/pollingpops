@@ -27,6 +27,8 @@ import { workspaceDiscoveryCopy } from "../../lib/i18n/workspace-discovery-messa
 import { creationGoalMessages } from "../../lib/i18n/creation-goal-messages";
 import { creationContent } from "../../lib/i18n/creation-content";
 import { creationMethodCopy } from "../../lib/i18n/creation-method-copy";
+import { roundBriefCopy } from "../../lib/i18n/round-brief-copy";
+import { canPreviewRoundBrief } from "../../lib/round-brief";
 import launcherStyles from "./create-launcher.module.css";
 
 const methodDetails = {
@@ -79,6 +81,7 @@ function CreateContent() {
   const copy = workspaceDiscoveryCopy(locale);
   const goals = creationGoalMessages(locale);
   const methodCopy = creationMethodCopy(locale);
+  const briefCopy = roundBriefCopy(locale);
   const { creator, canEdit, entitlements, checkpointSetImportUnavailableReason, productFeatures } =
     useWorkspace();
   const creationOptions = workspaceCreationOptions({ canEdit, productFeatures });
@@ -268,6 +271,14 @@ function CreateContent() {
       ) : null}
       {!kind ? (
         <div className={launcherStyles.goalLauncher}>
+          {canPreviewRoundBrief(canEdit, productFeatures) ? (
+            <div className={launcherStyles.aiPreviewEntry}>
+              <p>{briefCopy.entry}</p>
+              <Link className="button-quiet" href="/create/ai">
+                {briefCopy.create}
+              </Link>
+            </div>
+          ) : null}
           <nav className={launcherStyles.goalGrid} aria-label={goals.title}>
             {(primaryCards.length ? primaryCards : moreCards).map(goalCard)}
           </nav>

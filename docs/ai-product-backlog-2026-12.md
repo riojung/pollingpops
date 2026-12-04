@@ -12,7 +12,7 @@ The chat and visual creation checkpoints were updated December 4, 2026.
 | Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. First pilot after the foundation passes.                                                                                                                                              |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. Prompt-only browser preview implemented for eligible beta authors. Provider-backed generation, scoped sources, and the Round adapter are pending.                                     |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
@@ -200,6 +200,18 @@ truncated extraction receives a specific recovery action. Prompt-only output lab
 A creator can inspect, revise, discard, and retry the brief with keyboard and on mobile. Verify
 scan failure, long-source coverage, and untrusted instructions embedded in a document.
 [Current source flow](quick-start.md#optional-enable-source-grounded-authoring)
+
+**Current progress.** Authors with the beta Round builder can open **Create with AI** from
+**Create** and try a prompt about a fictional topic. The browser turns the prompt into an editable
+Round brief with audience, duration, language, and style defaults, an objective, and assumptions
+to verify. Discard returns to the prompt. Prompt text and edits stay in the tab. Provider-backed
+generation and Library draft creation require later checkpoints. A separate synthetic Qwen3 8B
+evaluation uses the same brief contract. [Prompt-only evaluation](evidence/ai-01-evaluation.md#ai-05-prompt-only-round-brief)
+
+**Pending.** Qualify a prompt-only provider operation with the shared job lifecycle and per-turn
+approval. Add revision-bound source and starter selection with visible inputs and dispatch-time
+authorization, then add follow-up brief revision. AI-06 owns proposal-to-Round creation, rehearsal,
+and reviewed Apply.
 
 ### AI-06 Create a Round and Recovery Loop
 
@@ -440,6 +452,7 @@ trusted-source insertion into existing Presentations. It also covers explicit ca
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints. In-deck locale expansion, multilingual quality evaluation, and cross-queue lifecycle
 qualification remain pending.
-AI-05–AI-20 cover the proposed chat creation, visuals, reusable templates, Help, reporting, and
-rollout milestones. Hosted model approval, independent review, and measured facilitator outcomes
-remain pending.
+AI-05 has a prompt-only beta preview and a synthetic local model fixture. Scoped sources, brief
+revision, and a qualified provider path remain pending. AI-06–AI-20 cover artifact creation,
+visuals, reusable templates, Help, reporting, and rollout. Hosted model approval, independent
+review, and measured facilitator outcomes remain pending.

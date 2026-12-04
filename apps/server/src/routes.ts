@@ -178,6 +178,7 @@ import {
 } from "./customer-account.js";
 import { registerCheckpointSetImportRoutes } from "./checkpoint-set-import-routes.js";
 import { historyCursor, HistoryDateRangeQuery, HistoryPaginationQuery } from "./history-query.js";
+import { registerRoundBriefInputRoutes } from "./round-brief-input-routes.js";
 
 const IdParamsSchema = z.object({ id: z.string().uuid() });
 const RoundHistoryParamsSchema = z.object({
@@ -1188,6 +1189,7 @@ export async function registerRoutes(
 
   registerCustomerAccountRoutes(app, { repository, config, auth });
   registerCheckpointSetImportRoutes(app, { repository, config, auth });
+  registerRoundBriefInputRoutes(app, { repository, config, auth });
 
   app.put("/v1/account/locale", async (request, reply) => {
     const user = await auth.requireUser(request, reply);

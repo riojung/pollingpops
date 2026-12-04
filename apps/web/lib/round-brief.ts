@@ -20,6 +20,7 @@ function excerpt(text: string, limit: number) {
 
 type BriefDefaults = Pick<RoundBrief, "audience" | "language" | "style"> & {
   assumptions: readonly string[];
+  durationMinutes?: number;
 };
 
 /** Build the beta preview in the browser from the prompt and visible defaults. */
@@ -29,7 +30,7 @@ export function previewRoundBrief(prompt: string, defaults: BriefDefaults): Roun
   return RoundBriefSchema.parse({
     ...defaults,
     title: excerpt(parsed.data.split(/\r?\n/u, 1)[0]!.trim(), roundBriefLimits.title),
-    durationMinutes: 15,
+    durationMinutes: defaults.durationMinutes ?? 15,
     objective: excerpt(parsed.data, roundBriefLimits.objective),
   });
 }

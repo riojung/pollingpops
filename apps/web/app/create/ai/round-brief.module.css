@@ -63,6 +63,28 @@
   margin: 0;
 }
 
+.turnReview {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.turnReview :is(h3, h4, p) {
+  margin: 0;
+}
+
+.inputCard {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-small);
+  background: var(--ui-surface-soft);
+}
+
+.inputCard p {
+  white-space: pre-wrap;
+}
+
 .composer,
 .briefFields {
   display: grid;

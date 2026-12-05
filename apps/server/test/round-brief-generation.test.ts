@@ -45,7 +45,8 @@ const point = { text: "Use fraction strips to compare fractions.", citations: [c
 function respondWith(output: unknown) {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
     Response.json({
-      choices: [{ message: { content: JSON.stringify(output) } }],
+      done: true,
+      message: { content: JSON.stringify(output) },
     }),
   );
   vi.stubGlobal("fetch", fetcher);
@@ -73,12 +74,19 @@ describe("Round brief generation", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [url, init] = fetcher.mock.calls[0]!;
     const body = JSON.parse(String(init?.body));
-    expect(url).toBe(provider.endpoint);
+    expect(url).toBe("http://127.0.0.1:11434/api/chat");
     expect(init).toMatchObject({ method: "POST", redirect: "error" });
     expect(body).toMatchObject({
       model: "qwen3:8b",
-      reasoning_effort: "none",
-      response_format: { type: "json_object" },
+      think: false,
+      truncate: false,
+      shift: false,
+      options: { num_ctx: 16_384, num_predict: 2_048 },
+      format: {
+        required: ["brief", "summary"],
+        additionalProperties: false,
+        properties: { brief: { required: expect.arrayContaining(["assumptions"]) } },
+      },
     });
     expect(body.messages).toEqual([
       { role: "system", content: expect.stringMatching(/excerpts.*untrusted/i) },

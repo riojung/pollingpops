@@ -5,8 +5,38 @@ import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
+import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import styles from "./round-brief.module.css";
+
+export function RoundBriefExcerptReview({
+  excerpts,
+  locale,
+  children,
+}: {
+  excerpts: RoundBriefExcerptSelection;
+  locale: SupportedLocale;
+  children?: ReactNode;
+}) {
+  const copy = roundBriefExcerptCopy(locale);
+  return (
+    <div className={styles.inputCard}>
+      <h4>{copy.selectedExcerpts}</h4>
+      <strong dir="auto">{excerpts.sourceName}</strong>
+      {excerpts.truncated ? <p className="muted">{copy.sourceLimited}</p> : null}
+      <ol className={styles.reviewExcerpts}>
+        {excerpts.sections.map(({ id, locator, text, truncated }) => (
+          <li key={id}>
+            <strong lang="en-CA">{locator}</strong>
+            <p dir="auto">{text}</p>
+            {truncated ? <p className="muted">{copy.sectionLimited}</p> : null}
+          </li>
+        ))}
+      </ol>
+      {children}
+    </div>
+  );
+}
 
 export function RoundBriefInputReview({
   prompt,
@@ -16,6 +46,7 @@ export function RoundBriefInputReview({
   briefLocale,
   approved,
   generate,
+  revision,
   headingRef,
   children,
 }: {
@@ -26,13 +57,14 @@ export function RoundBriefInputReview({
   briefLocale: SupportedLocale;
   approved: boolean;
   generate: boolean;
-  headingRef: Ref<HTMLHeadingElement>;
+  revision: boolean;
+  headingRef?: Ref<HTMLHeadingElement>;
   children?: ReactNode;
 }) {
   const copy = roundBriefInputCopy(locale);
   const briefCopy = roundBriefCopy(locale);
-  const excerptCopy = roundBriefExcerptCopy(locale);
   const generationCopy = roundBriefGenerationCopy(locale);
+  const revisionCopy = roundBriefRevisionCopy(locale);
   const round = inputs?.round;
   const starter = inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
@@ -43,7 +75,13 @@ export function RoundBriefInputReview({
         {copy.review}
       </h3>
       <p className="muted">
-        {approved ? copy.approved : generate ? generationCopy.consent : copy.reviewDescription}
+        {approved
+          ? copy.approved
+          : revision
+            ? revisionCopy.consent
+            : generate
+              ? generationCopy.consent
+              : copy.reviewDescription}
       </p>
       <div className={styles.inputCard}>
         <h4>{copy.prompt}</h4>
@@ -84,20 +122,9 @@ export function RoundBriefInputReview({
         </div>
       ) : null}
       {excerpts ? (
-        <div className={styles.inputCard}>
-          <h4>{excerptCopy.selectedExcerpts}</h4>
-          <strong dir="auto">{excerpts.sourceName}</strong>
-          {excerpts.truncated ? <p className="muted">{excerptCopy.sourceLimited}</p> : null}
-          <ol className={styles.reviewExcerpts}>
-            {excerpts.sections.map(({ id, locator, text, truncated }) => (
-              <li key={id}>
-                <strong lang="en-CA">{locator}</strong>
-                <p dir="auto">{text}</p>
-                {truncated ? <p className="muted">{excerptCopy.sectionLimited}</p> : null}
-              </li>
-            ))}
-          </ol>
-        </div>
+        <RoundBriefExcerptReview excerpts={excerpts} locale={locale} />
+      ) : revision ? (
+        <p className="muted">{revisionCopy.noExcerpts}</p>
       ) : null}
       {children}
     </section>

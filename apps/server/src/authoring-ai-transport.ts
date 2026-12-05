@@ -1,5 +1,5 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
-import { localOllamaRequestOptions } from "./local-ollama.js";
+import { localOllamaPreset, localOllamaRequestOptions } from "./local-ollama.js";
 
 export const authoringAiTransportLimits = {
   round_source: {
@@ -175,6 +175,8 @@ export async function requestAuthoringAiOutput(
     modelName: string;
     providerName: string;
     messages: { role: "system" | "user"; content: string }[];
+    responseSchema?: { name: string; schema: Record<string, unknown> };
+    ollamaContextTokens?: number;
   } & Partial<AuthoringAiUsageContext>,
 ): Promise<unknown> {
   const {
@@ -184,24 +186,58 @@ export async function requestAuthoringAiOutput(
     modelName,
     providerName,
     messages,
+    responseSchema,
+    ollamaContextTokens,
     observeUsage,
     clientRequestId,
   } = input;
   const limits = authoringAiTransportLimits[operation];
   const signal = AbortSignal.timeout(limits.timeoutMs);
+  const useNativeOllama = ollamaContextTokens !== undefined;
   try {
-    const body = JSON.stringify({
-      ...localOllamaRequestOptions(endpoint, modelName, providerName),
-      model: modelName,
-      temperature: 0.2,
-      max_tokens: limits.maxOutputTokens,
-      response_format: { type: "json_object" },
-      messages,
-    });
+    let body: string;
+    if (useNativeOllama) {
+      if (
+        endpoint !== "http://127.0.0.1:11434/v1/chat/completions" ||
+        apiKey !== undefined ||
+        modelName !== localOllamaPreset.AUTHORING_AI_MODEL ||
+        providerName !== localOllamaPreset.AUTHORING_AI_PROVIDER_NAME ||
+        !responseSchema ||
+        !Number.isSafeInteger(ollamaContextTokens) ||
+        ollamaContextTokens <= 0
+      ) {
+        throw new AuthoringAiProviderError("provider_unavailable", false);
+      }
+      body = JSON.stringify({
+        model: modelName,
+        messages,
+        format: responseSchema.schema,
+        options: {
+          num_ctx: ollamaContextTokens,
+          num_predict: limits.maxOutputTokens,
+          temperature: 0.2,
+        },
+        stream: false,
+        think: false,
+        truncate: false,
+        shift: false,
+      });
+    } else {
+      body = JSON.stringify({
+        ...localOllamaRequestOptions(endpoint, modelName, providerName),
+        model: modelName,
+        temperature: 0.2,
+        max_tokens: limits.maxOutputTokens,
+        response_format: responseSchema
+          ? { type: "json_schema", json_schema: { ...responseSchema, strict: true } }
+          : { type: "json_object" },
+        messages,
+      });
+    }
     if (Buffer.byteLength(body, "utf8") > limits.requestBytes) {
       throw new AuthoringAiProviderError("provider_unavailable", false);
     }
-    const response = await fetch(endpoint, {
+    const response = await fetch(useNativeOllama ? "http://127.0.0.1:11434/api/chat" : endpoint, {
       method: "POST",
       redirect: "error",
       headers: {
@@ -225,6 +261,13 @@ export async function requestAuthoringAiOutput(
     }
     const bytes = await readBoundedResponse(response, limits.responseBytes);
     const envelope = parseJson(bytes);
+    if (useNativeOllama) {
+      const message = isObject(envelope) && envelope.done === true ? envelope.message : undefined;
+      if (!isObject(message) || typeof message.content !== "string") {
+        throw new AuthoringAiProviderError("invalid_response");
+      }
+      return parseJson(message.content);
+    }
     if (observeUsage) {
       const usage = readProviderUsage(envelope, headerRequestId);
       if (usage) reportUsage(observeUsage, usage);

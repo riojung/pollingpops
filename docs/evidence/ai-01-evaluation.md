@@ -191,3 +191,20 @@ The French result contained two exact citations. Neither turn created a saved jo
 These runs check basic compatibility. Independent entailment review, repeated latency and
 quality measurements, and hosted qualification remain open.
 [Local generation setup](../quick-start.md#try-local-round-brief-generation)
+
+### AI-05 local follow-up revision smoke
+
+On December 4, 2026, a signed-in French turn generated a brief from two synthetic gardening
+excerpts with local Qwen3 8B. A follow-up asked for a six-minute activity and reused the
+approved prior prompt and brief with the same excerpts. The revised brief returned in 10.3
+seconds, set the duration to six minutes, and included two exact citations. Sending the same
+history receipt with the excerpts removed returned the stale-history response before Ollama
+received a request. The two successful turns created no saved job or Round.
+
+A Canadian English revision of a synthetic museum brief also changed the duration to six
+minutes and returned one exact citation in 8.5 seconds.
+
+An earlier run using generic JSON omitted the required brief assumptions and added a
+top-level field. The Round brief adapter now sends the existing output contract as a JSON schema
+and continues to validate citations against the current excerpts.
+[Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)

@@ -4,7 +4,7 @@ const messages = {
   "account.ai.title": "AI 創作",
   "account.ai.description": "選擇此工作區中哪些 AI 創作工具可以提出新請求。",
   "account.ai.sourceDrafting": "根據來源資料起草互動測驗、簡報和 Recovery Pack",
-  "account.ai.roundBrief": "產生回合計畫",
+  "account.ai.roundBrief": "產生回合計畫和題目",
   "account.ai.presentationOutline": "起草簡報大綱",
   "account.ai.presentationText": "編輯簡報文字",
   "account.ai.presentationQuestions": "起草簡報問題",

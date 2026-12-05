@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import {
   authoringAiOperations,
   type AuthoringAiOperation,
+  type RoundBriefGeneration,
   type RoundBriefInputs,
 } from "@openround/contracts";
 import {
@@ -234,6 +235,69 @@ for (const backend of ["memory", "postgres"] as const) {
         const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
         return { ...f, input, claim, quiz, catalog, approval: { ...f.approval, catalog } };
       }
+
+      it("round trips a question proposal and clears its private queued inputs", async () => {
+        const f = await briefFixture();
+        const questionBrief = f.output.brief;
+        const input = {
+          ...f.input,
+          payload: { ...f.input.payload, prompt: questionBrief.objective, questionBrief },
+        };
+        const questionIds = Array.from({ length: 4 }, () => randomUUID());
+        const output: RoundBriefGeneration = {
+          ...f.output,
+          proposal: {
+            draft: {
+              title: questionBrief.title,
+              description: questionBrief.objective,
+              category: "general",
+              experiencePreset: { id: "focus", version: 1 },
+              questions: questionIds.map((id, index) => ({
+                id,
+                type: "single_select",
+                prompt: [
+                  "Spot the sample",
+                  "Explain the pattern",
+                  "Check the rule",
+                  "Test it in a new setting",
+                ][index]!,
+                choices: [
+                  { id: randomUUID(), label: "Matches the rule", isCorrect: true },
+                  {
+                    id: randomUUID(),
+                    label: "Changes the rule",
+                    isCorrect: false,
+                    feedback: "This changes the required pattern.",
+                  },
+                ],
+                explanation: "Choose the response that preserves the pattern.",
+                purpose: index === 2 ? "diagnostic" : "practice",
+                delivery: index === 3 ? "recheck" : "main",
+                linkedRecheckQuestionId: index === 2 ? questionIds[3]! : null,
+                conceptKeys: index >= 2 ? ["pattern"] : [],
+                confidence: "off",
+                basePoints: 100,
+                timeLimitSeconds: 30,
+                mediaId: null,
+                mediaAlt: null,
+              })),
+            },
+            intervention: { title: "Review the rule", body: "Compare a match with a near miss." },
+            citations: [],
+          },
+        };
+        expect(await f.jobs.admit(input, f.since, 2)).toMatchObject({ created: true });
+        const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        expect(claim.payload).toEqual(input.payload);
+        expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
+        expect(await f.peerJobs.complete(claim, output, f.at(3))).toBe(true);
+        expect(await f.jobs.get(input, f.at(4))).toMatchObject({
+          status: "ready",
+          payload: null,
+          output,
+        });
+        expect(await repository.listQuizzes(f.input.workspaceId)).toHaveLength(0);
+      });
 
       it("fences an unadmitted Round brief request only for the editor who canceled it", async () => {
         const f = await briefFixture();

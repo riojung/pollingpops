@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import {
   RoundBriefInputsSchema,
+  RoundQuestionProposalSchema,
   type RoundBrief,
   type RoundBriefGenerationResponse,
 } from "../../packages/contracts/src/index.ts";
@@ -1237,5 +1239,376 @@ test("oversized current inputs can be edited or previewed in the browser", async
   await expect(page.getByRole("textbox", { name: "Learning objective", exact: true })).toHaveValue(
     firstPrompt,
   );
+  expect(posts).toHaveLength(2);
+});
+
+function questionProposalResult(approvedBrief: RoundBrief, excerpts: (typeof firstExcerpt)[] = []) {
+  const recheckId = randomUUID();
+  const questions = [
+    "Quel signe faut-il observer sur un jeune arbre ?",
+    "Quand faut-il comparer deux arbres ?",
+    "Quelle observation indique un manque d’eau durant une semaine sèche ?",
+    "Après une période sans pluie, quel indice examiner dans un nouveau parc ?",
+  ].map((prompt, index) => ({
+    id: index === 3 ? recheckId : randomUUID(),
+    type: "single_select" as const,
+    prompt,
+    purpose: index === 2 ? "diagnostic" : "practice",
+    delivery: index === 3 ? "recheck" : "main",
+    confidence: index === 2 ? "required" : "off",
+    conceptKeys: ["water-stress"],
+    ...(index === 2 ? { linkedRecheckQuestionId: recheckId } : {}),
+    choices: [
+      { id: randomUUID(), label: "Feuilles flétries", isCorrect: true },
+      {
+        id: randomUUID(),
+        label: "Écorce brune",
+        isCorrect: false,
+        feedback: "La couleur de l’écorce ne permet pas de conclure.",
+      },
+    ],
+    explanation: "Vérifiez si les feuilles sont flétries.",
+    basePoints: 100,
+    timeLimitSeconds: 30,
+    mediaId: null,
+    mediaAlt: null,
+  }));
+  return {
+    brief: approvedBrief,
+    summary: [],
+    proposal: RoundQuestionProposalSchema.parse({
+      draft: { title: approvedBrief.title, description: approvedBrief.objective, questions },
+      intervention: { title: "Observer les feuilles", body: "Comparez deux rameaux." },
+      citations: questions.flatMap(({ id }) =>
+        excerpts.map(({ id: sourceId, text: quote }) => ({ questionId: id, sourceId, quote })),
+      ),
+    }),
+  } satisfies RoundBriefGenerationResponse;
+}
+
+test("an author reviews the edited brief and selected excerpt before proposing questions", async ({
+  page,
+}) => {
+  const editedBrief = {
+    ...brief,
+    title: "An urban tree observation walk",
+    objective: "Distinguish drought stress from seasonal changes.",
+    audience: "New volunteers",
+    style: "Field exercise",
+    durationMinutes: 8,
+    language: "fr-FR" as const,
+  };
+  const proposalResult = questionProposalResult(editedBrief, [firstExcerpt]);
+  const { questions } = proposalResult.proposal.draft;
+  const { posts, statusChecks, requestIds } = await stubGeneration(page, firstGeneration, {
+    steps: [{ status: "processing" }, { status: "ready", result: proposalResult }],
+  });
+  const sideEffects: string[] = [];
+  const sourceChecks: unknown[] = [];
+  await generateBriefWithSource(page);
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (
+      request.method() === "POST" &&
+      /^\/v1\/(?:authoring\/round-brief\/drafts|quizzes|sessions)(?:\/|$)/.test(pathname)
+    ) {
+      sideEffects.push(pathname);
+    }
+    if (request.method() === "POST" && pathname === inputsPath) {
+      sourceChecks.push(request.postDataJSON());
+    }
+  });
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill(editedBrief.title);
+  await page
+    .getByRole("textbox", { name: "Learning objective", exact: true })
+    .fill(editedBrief.objective);
+  await page.getByRole("textbox", { name: "Audience", exact: true }).fill(editedBrief.audience);
+  await page.getByRole("spinbutton", { name: "Duration (minutes)", exact: true }).fill("8");
+  await page
+    .getByRole("combobox", { name: "Language", exact: true })
+    .selectOption(editedBrief.language);
+  await page.getByRole("textbox", { name: "Style", exact: true }).fill(editedBrief.style);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const reviewButton = page.getByRole("button", { name: "Review question inputs", exact: true });
+  await reviewButton.click();
+  const review = page.getByRole("region", { name: "Review question inputs", exact: true });
+  await expect(review.getByRole("heading", { name: "Review question inputs" })).toBeFocused();
+  for (const value of [
+    editedBrief.title,
+    editedBrief.objective,
+    editedBrief.audience,
+    editedBrief.style,
+    ...brief.assumptions,
+    firstExcerpt.text,
+  ]) {
+    await expect(review.getByText(value, { exact: true })).toBeVisible();
+  }
+  await expect(review.getByText("8", { exact: true })).toBeVisible();
+  await expect(review.getByText("Français (fr-FR)", { exact: true })).toBeVisible();
+  await expect(review.getByText(firstPrompt, { exact: true })).toBeHidden();
+  await expect(review.getByText(secondExcerpt.text, { exact: true })).toBeHidden();
+  expect(posts).toHaveLength(1);
+
+  await review.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+  await expect(review.getByRole("button", { name: "Back to brief", exact: true })).toBeDisabled();
+  const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+  await expect(
+    proposal.getByRole("heading", { name: "Question proposals", exact: true }),
+  ).toBeFocused();
+  await expect(
+    proposal.getByRole("heading", { name: "Practice question", exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    proposal.getByRole("heading", { name: "Diagnostic question", exact: true }),
+  ).toBeVisible();
+  await expect(proposal.getByRole("heading", { name: "Intervention", exact: true })).toBeVisible();
+  await expect(
+    proposal.getByRole("heading", { name: "Linked recheck", exact: true }),
+  ).toBeVisible();
+  for (const { prompt } of questions)
+    await expect(proposal.getByText(prompt, { exact: true })).toBeVisible();
+  await expect(proposal.getByText("Observer les feuilles", { exact: true })).toBeVisible();
+  await expect(proposal.getByText("Comparez deux rameaux.", { exact: true })).toBeVisible();
+  await expect(proposal.getByText("Answer key", { exact: true })).toHaveCount(4);
+  await expect(proposal.getByText("Confidence", { exact: true })).toHaveCount(4);
+  await expect(
+    proposal.getByText("La couleur de l’écorce ne permet pas de conclure.", { exact: true }),
+  ).toHaveCount(4);
+  await expect(proposal.getByText(firstExcerpt.text, { exact: true })).toHaveCount(4);
+  await expect(proposal.getByText(/verify every answer key/i)).toBeVisible();
+  await expect(proposal.getByText(/same concept in a different scenario/i)).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+      ),
+    )
+    .toBe(true);
+  expect(posts[1].body).toEqual({
+    prompt: editedBrief.objective,
+    language: editedBrief.language,
+    excerpts: [firstExcerpt],
+    questionBrief: editedBrief,
+  });
+  expect(statusChecks.filter((id) => id === requestIds[1])).toEqual([requestIds[1], requestIds[1]]);
+  const backToBrief = proposal.getByRole("button", { name: "Back to brief", exact: true });
+  const viewProposals = page.getByRole("button", { name: "View question proposals", exact: true });
+  await backToBrief.click();
+  await expect(proposal).toBeHidden();
+  await expect(title).toHaveValue(editedBrief.title);
+  await expect(viewProposals).toBeFocused();
+  await expect(page.getByRole("button", { name: "Create Round draft", exact: true })).toBeEnabled();
+  await viewProposals.click();
+  await expect(
+    proposal.getByRole("heading", { name: "Question proposals", exact: true }),
+  ).toBeFocused();
+  for (const { prompt } of questions)
+    await expect(proposal.getByText(prompt, { exact: true })).toBeVisible();
+  await expect(proposal.getByText(firstExcerpt.text, { exact: true })).toHaveCount(4);
+  expect(posts).toHaveLength(2);
+  expect(statusChecks.filter((id) => id === requestIds[1])).toEqual([requestIds[1], requestIds[1]]);
+  expect(sourceChecks).toEqual([]);
+
+  await backToBrief.click();
+  await expect(page.getByRole("textbox", { name: "Learning objective", exact: true })).toHaveValue(
+    editedBrief.objective,
+  );
+  await expect(page.getByRole("textbox", { name: "Audience", exact: true })).toHaveValue(
+    editedBrief.audience,
+  );
+  await expect(
+    page.getByRole("spinbutton", { name: "Duration (minutes)", exact: true }),
+  ).toHaveValue(String(editedBrief.durationMinutes));
+  await expect(page.getByRole("combobox", { name: "Language", exact: true })).toHaveValue(
+    editedBrief.language,
+  );
+  await expect(page.getByRole("textbox", { name: "Style", exact: true })).toHaveValue(
+    editedBrief.style,
+  );
+  await title.fill("A changed tree observation title");
+  await expect(viewProposals).toBeHidden();
+  await reviewButton.click();
+  await expect(review.getByText("A changed tree observation title", { exact: true })).toBeVisible();
+  await expect(proposal).toBeHidden();
+  expect(posts).toHaveLength(2);
+
+  await review.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await title.fill(editedBrief.title);
+  await expect(viewProposals).toBeHidden();
+  await reviewButton.click();
+  await review.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+  await expect(proposal).toBeVisible();
+  expect(posts).toHaveLength(3);
+  await proposal.getByRole("button", { name: "Discard question proposals", exact: true }).click();
+  await expect(proposal).toBeHidden();
+  await expect(viewProposals).toBeHidden();
+  await expect(reviewButton).toBeFocused();
+  await expect(title).toHaveValue(editedBrief.title);
+  expect(posts).toHaveLength(3);
+  expect(sideEffects).toEqual([]);
+});
+
+test("a stale question job preserves the brief and requires a current source approval", async ({
+  page,
+}) => {
+  const { posts } = await stubGeneration(
+    page,
+    { brief, summary: [] },
+    {
+      steps: [{ status: "failed", errorCode: catalogStale }],
+    },
+  );
+  const source = await composeCatalogTurn(page, firstPrompt);
+  const approved = await reviewCatalogTurn(page);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toHaveValue(brief.title);
+  const editedTitle = "A draft title to preserve";
+  await title.fill(editedTitle);
+  const reviewButton = page.getByRole("button", { name: "Review question inputs", exact: true });
+  await reviewButton.click();
+  const review = page.getByRole("region", { name: "Review question inputs", exact: true });
+  await expect(review.getByText(source.description, { exact: true })).toBeVisible();
+  await expect(review.getByText(`Revision ${approved.round?.ref.revision}`)).toBeVisible();
+  expect(posts).toHaveLength(1);
+  await review.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: /revise or rebuild the brief/i }),
+  ).toBeVisible();
+  await expect(title).toHaveValue(editedTitle);
+  await expect(review).toBeHidden();
+  await expect(reviewButton).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Revise brief", exact: true })).toBeEnabled();
+  expect(posts).toHaveLength(2);
+  expect(posts[1].body).toEqual({
+    prompt: brief.objective,
+    language: brief.language,
+    excerpts: [],
+    questionBrief: { ...brief, title: editedTitle },
+    catalog: { round: approved.round?.ref, starter: approved.starter?.ref },
+  });
+});
+
+test("an updated catalog source blocks question review before a generation request", async ({
+  page,
+}) => {
+  const { posts } = await stubGeneration(page, { brief, summary: [] });
+  const { quiz } = await composeCatalogTurn(page, firstPrompt);
+  const approved = await reviewCatalogTurn(page);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+
+  const updated = await page.request.patch(`${api}/v1/quizzes/${quiz.id}`, {
+    data: {
+      draft: { ...quiz.draft, description: "Compare leaf wilt with seasonal changes." },
+      expectedDraftRevision: quiz.draftRevision,
+    },
+  });
+  expect(updated.ok()).toBe(true);
+  const verified = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === inputsPath,
+  );
+  const review = page.getByRole("button", { name: "Review question inputs", exact: true });
+  await review.click();
+  const response = await verified;
+  expect(response.status()).toBe(409);
+  expect(response.request().postDataJSON()).toEqual({
+    mode: "verify",
+    actorId: posts[0].query.expectedActorId,
+    workspaceId: posts[0].query.expectedWorkspaceId,
+    round: approved.round?.ref,
+    starter: approved.starter?.ref,
+  });
+  await expect(
+    page.getByRole("alert").filter({ hasText: /revise or rebuild the brief/i }),
+  ).toBeVisible();
+  await expect(review).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Generate question proposals", exact: true }),
+  ).toBeHidden();
+  expect(posts).toHaveLength(1);
+});
+
+test("reopening question proposals verifies the same catalog pins and drops stale results", async ({
+  page,
+}) => {
+  const approvedBrief = { ...brief, language: "fr-FR" as const };
+  const proposals = questionProposalResult(approvedBrief);
+  const { posts } = await stubGeneration(page, { brief, summary: [] }, proposals);
+  const { quiz } = await composeCatalogTurn(page, firstPrompt);
+  const approved = await reviewCatalogTurn(page);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toHaveValue(brief.title);
+  const language = page.getByRole("combobox", { name: "Language", exact: true });
+  await language.selectOption(approvedBrief.language);
+  await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+  const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+  const backToBrief = proposal.getByRole("button", { name: "Back to brief", exact: true });
+  const viewProposals = page.getByRole("button", { name: "View question proposals", exact: true });
+  await backToBrief.click();
+
+  const pins = {
+    mode: "verify",
+    actorId: posts[0].query.expectedActorId,
+    workspaceId: posts[0].query.expectedWorkspaceId,
+    round: approved.round?.ref,
+    starter: approved.starter?.ref,
+  };
+  const inputRoute = (url: URL) => url.pathname === inputsPath;
+  let failVerification = true;
+  await page.route(inputRoute, async (route) => {
+    const request = route.request();
+    if (request.method() === "POST" && failVerification) {
+      failVerification = false;
+      expect(request.postDataJSON()).toEqual(pins);
+      await route.abort();
+      return;
+    }
+    await route.fallback();
+  });
+  await expect(viewProposals).toBeEnabled();
+  await viewProposals.click();
+  await expect(page.getByRole("alert").filter({ hasText: /check the turn inputs/i })).toBeVisible();
+  await expect(viewProposals).toBeEnabled();
+  await expect(proposal).toBeHidden();
+  expect(posts).toHaveLength(2);
+
+  const verifyCatalog = () =>
+    page.waitForResponse(
+      (response) => response.request().method() === "POST" && inputRoute(new URL(response.url())),
+    );
+  const [verified] = await Promise.all([verifyCatalog(), viewProposals.click()]);
+  expect(verified.status()).toBe(200);
+  expect(verified.request().postDataJSON()).toEqual(pins);
+  for (const { prompt } of proposals.proposal.draft.questions)
+    await expect(proposal.getByText(prompt, { exact: true })).toBeVisible();
+  await backToBrief.click();
+
+  const updated = await page.request.patch(`${api}/v1/quizzes/${quiz.id}`, {
+    data: {
+      draft: { ...quiz.draft, description: "Compare leaf wilt with seasonal changes." },
+      expectedDraftRevision: quiz.draftRevision,
+    },
+  });
+  expect(updated.ok()).toBe(true);
+  const [stale] = await Promise.all([verifyCatalog(), viewProposals.click()]);
+  expect(stale.status()).toBe(409);
+  expect(stale.request().postDataJSON()).toEqual(pins);
+  await expect(
+    page.getByRole("alert").filter({ hasText: /revise or rebuild the brief/i }),
+  ).toBeVisible();
+  await expect(proposal).toBeHidden();
+  await expect(viewProposals).toBeHidden();
+  await expect(title).toHaveValue(brief.title);
+  await expect(language).toHaveValue(approvedBrief.language);
+  await expect(
+    page.getByRole("button", { name: "Review question inputs", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Revise brief", exact: true })).toBeEnabled();
   expect(posts).toHaveLength(2);
 });

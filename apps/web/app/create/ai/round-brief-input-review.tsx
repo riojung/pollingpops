@@ -1,12 +1,14 @@
 import type { ReactNode, Ref } from "react";
-import type { RoundBriefInputs, SupportedLocale } from "@openround/contracts";
+import type { RoundBrief, RoundBriefInputs, SupportedLocale } from "@openround/contracts";
 import { localeOptions } from "../../../lib/i18n/config";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
+import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
+import { RoundBriefReviewFields } from "./round-brief-review-fields";
 import styles from "./round-brief.module.css";
 
 export function RoundBriefExcerptReview({
@@ -46,6 +48,7 @@ export function RoundBriefInputReview({
   briefLocale,
   approved,
   generate,
+  questionBrief,
   revision,
   headingRef,
   children,
@@ -57,6 +60,7 @@ export function RoundBriefInputReview({
   briefLocale: SupportedLocale;
   approved: boolean;
   generate: boolean;
+  questionBrief?: RoundBrief;
   revision: boolean;
   headingRef?: Ref<HTMLHeadingElement>;
   children?: ReactNode;
@@ -65,6 +69,7 @@ export function RoundBriefInputReview({
   const briefCopy = roundBriefCopy(locale);
   const generationCopy = roundBriefGenerationCopy(locale);
   const revisionCopy = roundBriefRevisionCopy(locale);
+  const proposalCopy = roundQuestionProposalCopy(locale);
   const round = inputs?.round;
   const starter = inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
@@ -72,25 +77,38 @@ export function RoundBriefInputReview({
   return (
     <section aria-labelledby="round-brief-review-title" className={styles.turnReview}>
       <h3 id="round-brief-review-title" ref={headingRef} tabIndex={-1}>
-        {copy.review}
+        {questionBrief ? proposalCopy.review : copy.review}
       </h3>
       <p className="muted">
-        {approved
-          ? copy.approved
-          : revision
-            ? revisionCopy.consent
-            : generate
-              ? generationCopy.consent
-              : copy.reviewDescription}
+        {questionBrief
+          ? proposalCopy.consent
+          : approved
+            ? copy.approved
+            : revision
+              ? revisionCopy.consent
+              : generate
+                ? generationCopy.consent
+                : copy.reviewDescription}
       </p>
-      {!approved && generate && inputs ? <p className="muted">{copy.catalogConsent}</p> : null}
+      {!approved && generate && inputs && !questionBrief ? (
+        <p className="muted">{copy.catalogConsent}</p>
+      ) : null}
       {!approved && generate ? <p className="muted">{generationCopy.retention}</p> : null}
       <div className={styles.inputCard}>
-        <h4>{copy.prompt}</h4>
-        <p dir="auto">{prompt}</p>
-        <p className="muted">
-          {briefCopy.language} · <span lang={briefLocale}>{languageLabel ?? briefLocale}</span>
-        </p>
+        {questionBrief ? (
+          <>
+            <h4>{briefCopy.previewTitle}</h4>
+            <RoundBriefReviewFields brief={questionBrief} locale={locale} />
+          </>
+        ) : (
+          <>
+            <h4>{copy.prompt}</h4>
+            <p dir="auto">{prompt}</p>
+            <p className="muted">
+              {briefCopy.language} · <span lang={briefLocale}>{languageLabel ?? briefLocale}</span>
+            </p>
+          </>
+        )}
       </div>
       {round ? (
         <div className={styles.inputCard}>
@@ -100,6 +118,17 @@ export function RoundBriefInputReview({
           </p>
           <strong dir="auto">{round.title}</strong>
           {round.description ? <p dir="auto">{round.description}</p> : null}
+          {questionBrief ? (
+            <details>
+              <summary>{proposalCopy.pinnedReference}</summary>
+              <p dir="ltr">
+                <code>{round.ref.id}</code>
+              </p>
+              <p dir="ltr">
+                <code>{round.ref.digest}</code>
+              </p>
+            </details>
+          ) : null}
         </div>
       ) : null}
       {starter ? (
@@ -121,11 +150,22 @@ export function RoundBriefInputReview({
               {briefCopy.duration} · {starter.durationMinutes}
             </p>
           ) : null}
+          {questionBrief ? (
+            <details>
+              <summary lang={locale}>{proposalCopy.pinnedReference}</summary>
+              <p dir="ltr">
+                <code>{starter.ref.id}</code>
+              </p>
+              <p dir="ltr">
+                <code>{starter.ref.digest}</code>
+              </p>
+            </details>
+          ) : null}
         </div>
       ) : null}
       {excerpts ? (
         <RoundBriefExcerptReview excerpts={excerpts} locale={locale} />
-      ) : revision ? (
+      ) : revision || questionBrief ? (
         <p className="muted">{revisionCopy.noExcerpts}</p>
       ) : null}
       {children}

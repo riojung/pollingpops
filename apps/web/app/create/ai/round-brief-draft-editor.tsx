@@ -2,6 +2,8 @@
 
 import {
   CreateRoundBriefDraftResponseSchema,
+  RoundBriefSchema,
+  SupportedLocaleSchema,
   roundBriefLimits,
   type CreateRoundBriefDraft,
   type RoundBrief,
@@ -13,7 +15,9 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ApiClientError, apiFetch } from "../../../lib/api";
 import { localeOptions } from "../../../lib/i18n/config";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
+import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
+import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./round-brief.module.css";
 
@@ -25,9 +29,15 @@ export function RoundBriefDraftEditor({
   children,
   locale,
   objectiveIsExcerpt,
+  onBriefChange,
   onDiscard,
   onIdentityChanged,
+  onReviewQuestions,
   onRevise,
+  onViewProposals,
+  questionActionButtonRef,
+  questionReviewBlocked,
+  questionReviewPending,
   reviseButtonRef,
   revising,
   workspaceId,
@@ -37,17 +47,25 @@ export function RoundBriefDraftEditor({
   children?: ReactNode;
   locale: SupportedLocale;
   objectiveIsExcerpt: boolean;
+  onBriefChange?: () => void;
   onDiscard: () => void;
   onIdentityChanged: () => void;
+  onReviewQuestions?: (brief: RoundBrief) => void;
   onRevise?: () => void;
+  onViewProposals?: () => void;
+  questionActionButtonRef: Ref<HTMLButtonElement>;
+  questionReviewBlocked: boolean;
+  questionReviewPending: boolean;
   reviseButtonRef: Ref<HTMLButtonElement>;
   revising: boolean;
   workspaceId: string;
 }) {
   const router = useRouter();
   const copy = roundBriefCopy(locale);
-  const [title, setTitle] = useState(brief.title);
-  const [objective, setObjective] = useState(brief.objective);
+  const inputCopy = roundBriefInputCopy(locale);
+  const proposalCopy = roundQuestionProposalCopy(locale);
+  const [fields, setFields] = useState(brief);
+  const [duration, setDuration] = useState(String(brief.durationMinutes));
   const [attempt, setAttempt] = useState<CreateRoundBriefDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<DraftError | null>(null);
@@ -55,6 +73,14 @@ export function RoundBriefDraftEditor({
   const requestRef = useRef<AbortController | null>(null);
   const locked = Boolean(attempt || savedId);
   const draftHref = savedId ? `/quiz/${savedId}` : null;
+  const { title, objective } = fields;
+  const questionBrief =
+    onReviewQuestions && !onViewProposals
+      ? RoundBriefSchema.safeParse({ ...fields, durationMinutes: Number(duration) }).data
+      : undefined;
+  const questionAction =
+    onViewProposals ??
+    (questionBrief && onReviewQuestions ? () => onReviewQuestions(questionBrief) : undefined);
 
   useEffect(
     () => () => {
@@ -65,7 +91,7 @@ export function RoundBriefDraftEditor({
   );
 
   async function saveDraft() {
-    if (requestRef.current || revising || savedId || !title.trim()) return;
+    if (requestRef.current || revising || questionReviewPending || savedId || !title.trim()) return;
 
     // Keep the exact reviewed fields and ID together until the server confirms the write.
     const input = attempt ?? {
@@ -137,13 +163,17 @@ export function RoundBriefDraftEditor({
 
   return (
     <>
-      <fieldset className={styles.briefFields} disabled={locked}>
+      <fieldset
+        className={styles.briefFields}
+        disabled={locked || questionReviewPending}
+        onChange={onBriefChange}
+      >
         <label className="field">
           <span>{copy.title}</span>
           <input
             className="input"
             maxLength={roundBriefLimits.title}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => setFields({ ...fields, title: event.target.value })}
             required
             spellCheck={false}
             value={title}
@@ -154,25 +184,33 @@ export function RoundBriefDraftEditor({
             <span>{copy.audience}</span>
             <input
               className="input"
-              defaultValue={brief.audience}
               maxLength={roundBriefLimits.audience}
+              onChange={(event) => setFields({ ...fields, audience: event.target.value })}
               spellCheck={false}
+              value={fields.audience}
             />
           </label>
           <label className="field">
             <span>{copy.duration}</span>
             <input
               className="input"
-              defaultValue={brief.durationMinutes}
               max={roundBriefLimits.durationMinutes}
               min={1}
+              onChange={(event) => setDuration(event.target.value)}
               step={1}
               type="number"
+              value={duration}
             />
           </label>
           <label className="field">
             <span>{copy.language}</span>
-            <select className="select" defaultValue={brief.language}>
+            <select
+              className="select"
+              onChange={(event) =>
+                setFields({ ...fields, language: SupportedLocaleSchema.parse(event.target.value) })
+              }
+              value={fields.language}
+            >
               {localeOptions.map((option) => (
                 <option key={option.value} lang={option.value} value={option.value}>
                   {option.nativeLabel}
@@ -184,9 +222,10 @@ export function RoundBriefDraftEditor({
             <span>{copy.style}</span>
             <input
               className="input"
-              defaultValue={brief.style}
               maxLength={roundBriefLimits.style}
+              onChange={(event) => setFields({ ...fields, style: event.target.value })}
               spellCheck={false}
+              value={fields.style}
             />
           </label>
         </div>
@@ -196,7 +235,7 @@ export function RoundBriefDraftEditor({
             aria-describedby={objectiveIsExcerpt ? "round-brief-objective-excerpt" : undefined}
             className="textarea"
             maxLength={roundBriefLimits.objective}
-            onChange={(event) => setObjective(event.target.value)}
+            onChange={(event) => setFields({ ...fields, objective: event.target.value })}
             rows={3}
             spellCheck={false}
             value={objective}
@@ -234,9 +273,29 @@ export function RoundBriefDraftEditor({
             <>
               <p className={`${styles.status} muted`}>{copy.draftGuide}</p>
               <div className={styles.actions}>
+                {onReviewQuestions || onViewProposals ? (
+                  <button
+                    aria-describedby={
+                      questionReviewBlocked ? "round-question-catalog-error" : undefined
+                    }
+                    className="button-quiet"
+                    disabled={
+                      locked || questionReviewBlocked || questionReviewPending || !questionAction
+                    }
+                    onClick={questionAction}
+                    ref={questionActionButtonRef}
+                    type="button"
+                  >
+                    {questionReviewPending
+                      ? inputCopy.checking
+                      : onViewProposals
+                        ? proposalCopy.view
+                        : proposalCopy.review}
+                  </button>
+                ) : null}
                 <button
                   className="button"
-                  disabled={saving || !title.trim()}
+                  disabled={saving || questionReviewPending || !title.trim()}
                   onClick={saveDraft}
                   type="button"
                 >
@@ -245,7 +304,7 @@ export function RoundBriefDraftEditor({
                 {onRevise ? (
                   <button
                     className="button-quiet"
-                    disabled={locked}
+                    disabled={locked || questionReviewPending}
                     onClick={onRevise}
                     ref={reviseButtonRef}
                     type="button"
@@ -255,7 +314,7 @@ export function RoundBriefDraftEditor({
                 ) : null}
                 <button
                   className="button-quiet"
-                  disabled={locked}
+                  disabled={locked || questionReviewPending}
                   onClick={onDiscard}
                   type="button"
                 >

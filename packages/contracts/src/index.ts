@@ -328,7 +328,7 @@ export type RoundBriefHistory = z.infer<typeof RoundBriefHistorySchema>;
 
 const RoundBriefHistoryReceiptSchema = z.string().regex(/^\d{13}\.[a-f0-9]{64}$/u);
 
-/** The prompt, locale, excerpts, catalog references, and optional history are reviewed per turn. */
+/** Each turn carries only its approved prompt, locale, sources, and planning context. */
 export const RoundBriefGenerationRequestSchema = z.strictObject({
   prompt: RoundBriefPromptSchema,
   language: SupportedLocaleSchema,
@@ -340,6 +340,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
     }),
   catalog: z.lazy(() => RoundBriefCatalogRefsSchema).optional(),
   history: RoundBriefHistorySchema.extend({ receipt: RoundBriefHistoryReceiptSchema }).optional(),
+  questionBrief: RoundBriefSchema.optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
@@ -372,6 +373,7 @@ export const RoundBriefGenerationSchema = z.strictObject({
       }),
     )
     .max(roundBriefSummaryLimits.points),
+  proposal: z.lazy(() => RoundQuestionProposalSchema).optional(),
 });
 export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
@@ -405,17 +407,38 @@ export const RoundBriefJobSchema = z
   });
 export type RoundBriefJob = z.infer<typeof RoundBriefJobSchema>;
 
-/** Verify citation membership and spelling against this turn's approved text. */
+/** Verify the result against the brief and excerpts approved for this turn. */
 export function roundBriefGenerationMatchesInput(
   result: RoundBriefGeneration,
-  input: Pick<RoundBriefGenerationRequest, "language" | "excerpts">,
+  input: Pick<RoundBriefGenerationRequest, "language" | "excerpts" | "questionBrief">,
 ): boolean {
   if (result.brief.language !== input.language) return false;
-  if ((input.excerpts.length === 0) !== (result.summary.length === 0)) return false;
   const excerptText = new Map(input.excerpts.map(({ id, text }) => [id, text]));
-  return result.summary.every(({ citations }) =>
-    citations.every(({ sourceId, quote }) => excerptText.get(sourceId)?.includes(quote) === true),
-  );
+  const citesApprovedExcerpt = ({ sourceId, quote }: { sourceId: string; quote: string }) =>
+    excerptText.get(sourceId)?.includes(quote) === true;
+  if (result.proposal) {
+    if (result.summary.length > 0) return false;
+    // Parsing both objects gives the brief the same field order after JSONB storage.
+    const approved = RoundBriefSchema.safeParse(input.questionBrief);
+    const returned = RoundBriefSchema.safeParse(result.brief);
+    if (
+      !approved.success ||
+      !returned.success ||
+      JSON.stringify(approved.data) !== JSON.stringify(returned.data)
+    )
+      return false;
+
+    const { citations, draft } = result.proposal;
+    if (excerptText.size === 0) return citations.length === 0;
+    const citedQuestions = new Set(citations.map(({ questionId }) => questionId));
+    return (
+      draft.questions.every(({ id }) => citedQuestions.has(id)) &&
+      citations.every(citesApprovedExcerpt)
+    );
+  }
+  if (input.questionBrief || (input.excerpts.length === 0) !== (result.summary.length === 0))
+    return false;
+  return result.summary.every(({ citations }) => citations.every(citesApprovedExcerpt));
 }
 
 export const UpdateLocalePreferenceSchema = z.object({
@@ -1773,6 +1796,121 @@ export type QuizContent = Omit<ParsedQuizContent, "category" | "experiencePreset
   category?: RoundCategory;
   experiencePreset?: ExperiencePresetRef;
 };
+
+export const roundQuestionProposalLimits = {
+  questions: 4,
+  interventionBody: 600,
+  citationQuote: 180,
+} as const;
+
+const RoundProposalQuestionSchema = ChoiceQuestionSchema.safeExtend({
+  type: z.literal("single_select"),
+  purpose: QuestionPurposeSchema,
+  confidence: ConfidenceModeSchema,
+  basePoints: ChoiceQuestionSchema.shape.basePoints.min(1),
+  explanation: ChoiceQuestionSchema.shape.explanation.min(1),
+  mediaId: z.null(),
+  mediaAlt: z.null(),
+}).superRefine(applyCommonQuestionRules);
+
+export const RoundQuestionProposalSchema = z
+  .strictObject({
+    draft: QuizContentSchema.safeExtend({
+      questions: z.array(RoundProposalQuestionSchema).length(roundQuestionProposalLimits.questions),
+    }),
+    intervention: RecoveryInterventionCardSchema.pick({ title: true, body: true })
+      .extend({
+        body: RecoveryInterventionCardSchema.shape.body.max(
+          roundQuestionProposalLimits.interventionBody,
+        ),
+      })
+      .strict(),
+    citations: z
+      .array(
+        z.strictObject({
+          questionId: RoundProposalQuestionSchema.shape.id,
+          sourceId: RoundBriefExcerptSectionSchema.shape.id,
+          quote: RoundBriefExcerptSectionSchema.shape.text.max(
+            roundQuestionProposalLimits.citationQuote,
+          ),
+        }),
+      )
+      .max(roundQuestionProposalLimits.questions * roundBriefExcerptLimits.selectedSections),
+  })
+  .superRefine(({ draft, citations }, context) => {
+    const issue = (path: (string | number)[], message: string) =>
+      context.addIssue({ code: "custom", path, message });
+    const normalize = (text: string) =>
+      text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
+    const diagnostic = draft.questions[2];
+    const recheck = draft.questions[3];
+    if (
+      diagnostic &&
+      recheck &&
+      !diagnostic.conceptKeys?.some((key) => recheck.conceptKeys?.includes(key))
+    )
+      issue(
+        ["draft", "questions", 3, "conceptKeys"],
+        "The diagnostic and recheck must share a concept",
+      );
+    if (draft.recoveryPackInsertions?.length)
+      issue(
+        ["draft", "recoveryPackInsertions"],
+        "Generated checkpoints cannot claim Recovery Pack provenance",
+      );
+
+    const prompts = new Set<string>();
+    for (const [index, question] of draft.questions.entries()) {
+      const path = ["draft", "questions", index];
+      const delivery = index === 3 ? "recheck" : "main";
+      const purpose = index === 2 ? "diagnostic" : "practice";
+      if ((question.delivery ?? "main") !== delivery)
+        issue([...path, "delivery"], `Use ${delivery} delivery for this checkpoint`);
+      if (index === 3 ? question.purpose === "opinion" : question.purpose !== purpose)
+        issue([...path, "purpose"], "Use the assigned purpose for this checkpoint");
+      if (
+        index === 2
+          ? question.linkedRecheckQuestionId !== recheck?.id
+          : question.linkedRecheckQuestionId
+      )
+        issue([...path, "linkedRecheckQuestionId"], "Link only the diagnostic to the recheck");
+      if (question.sourceCitations?.length || question.recoveryPackSource)
+        issue(path, "Use the proposal citations for source references");
+
+      // Periods and exclamation marks can be part of an expression.
+      const prompt = normalize(question.prompt)
+        .replace(/[?？؟。｡]+$/u, "")
+        .trimEnd();
+      if (prompts.has(prompt))
+        issue([...path, "prompt"], "Use a distinct prompt for each checkpoint");
+      prompts.add(prompt);
+
+      const labels = new Set<string>();
+      for (const [choiceIndex, choice] of question.choices.entries()) {
+        const label = normalize(choice.label);
+        if (labels.has(label))
+          issue([...path, "choices", choiceIndex, "label"], "Use distinct answer choices");
+        labels.add(label);
+        if (!choice.isCorrect && !choice.feedback)
+          issue(
+            [...path, "choices", choiceIndex, "feedback"],
+            "Explain why this answer is incorrect",
+          );
+      }
+    }
+
+    const questionIds = new Set(draft.questions.map(({ id }) => id));
+    const citationKeys = new Set<string>();
+    for (const [index, { questionId, sourceId }] of citations.entries()) {
+      if (!questionIds.has(questionId))
+        issue(["citations", index, "questionId"], "Cite an existing proposed checkpoint");
+      const key = JSON.stringify([questionId, sourceId]);
+      if (citationKeys.has(key))
+        issue(["citations", index], "Cite each source once per checkpoint");
+      citationKeys.add(key);
+    }
+  });
+export type RoundQuestionProposal = z.infer<typeof RoundQuestionProposalSchema>;
 
 export const OpenRoundCheckpointSetExportV1Schema = z.object({
   format: z.literal("openround.checkpoint-set"),

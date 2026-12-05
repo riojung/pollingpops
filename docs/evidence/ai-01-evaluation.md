@@ -225,3 +225,15 @@ about classroom gardening and an English retrospective starter. The outbound req
 the exact reviewed metadata. A follow-up with the same selections included the approved
 previous prompt and brief and returned the requested eight-minute duration. A third job
 remained unsent after the selected Round was archived while queued.
+
+### AI-06 question proposal smoke
+
+On December 5, 2026, local Qwen3 8B generated four native single-choice items with a linked
+diagnostic and recheck, a facilitator intervention, and one exact excerpt citation per item.
+The fictional office-sorting fixture's four keys matched its supplied rules. The fractions
+fixture exposed equivalent answer choices that the model marked incorrect despite an explicit
+instruction to rule out equivalent distractors. Facilitator review and independent answer-key
+and transfer-quality evaluation remain necessary before publishing.
+
+A catalog-backed proposal stopped before provider dispatch when its Round was archived while
+queued. The smoke tests created no Round drafts or sessions beyond their initial source Round.

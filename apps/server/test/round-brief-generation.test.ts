@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   requestRoundBriefOutput,
+  roundBriefContextViolation,
   validateRoundBriefOutput,
 } from "../src/round-brief-generation.js";
 
@@ -32,7 +33,7 @@ const brief = {
   title: "Comparing Fractions",
   audience: "Grade 5 students",
   durationMinutes: 7,
-  language: "en-CA",
+  language: "en-CA" as const,
   style: "Hands-on",
   objective: "Compare fractions using strips.",
   assumptions: ["Students can name the numerator and denominator."],
@@ -63,6 +64,28 @@ function respondWith(output: unknown) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Round brief generation", () => {
+  it("bounds the proposal schema and the exact messages sent to the local provider", async () => {
+    const fetcher = respondWith({});
+    const input = { ...approved, prompt: brief.objective, questionBrief: brief };
+    await requestRoundBriefOutput(provider, input);
+    const { messages, format } = JSON.parse(String(fetcher.mock.calls[0]![1]?.body)) as {
+      messages: { content: string }[];
+      format: unknown;
+    };
+    const messageBound = messages.reduce(
+      (bytes, { content }) => bytes + Buffer.byteLength(content),
+      0,
+    );
+    const framingAllowance = 256;
+    expect(roundBriefContextViolation(input, messageBound + framingAllowance)).toBe("input");
+    expect(
+      roundBriefContextViolation(
+        input,
+        messageBound + Buffer.byteLength(JSON.stringify(format)) + framingAllowance,
+      ),
+    ).toBeNull();
+  });
+
   it("sends only the current prompt, language, and approved excerpt fields", async () => {
     const fetcher = respondWith({ brief, summary: [point] });
     const input = {

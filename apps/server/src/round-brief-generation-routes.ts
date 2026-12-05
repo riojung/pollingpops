@@ -1,74 +1,46 @@
-import { createHmac, randomBytes } from "node:crypto";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   AuthoringRequestIdSchema,
-  RoundBriefGenerationRequestSchema,
+  CreateRoundBriefJobSchema,
+  type RoundBrief,
   type RoundBriefGenerationRequest,
-  type RoundBriefHistory,
+  type RoundBriefJob,
 } from "@openround/contracts";
-import type { CreatorContext, Repository } from "@openround/db";
+import {
+  AuthoringJobAdmissionDisabledError,
+  AuthoringJobRequestConflictError,
+  AuthoringJobUnavailableError,
+  createRoundBriefJobRepository,
+  readRoundBriefDispatchState,
+  type CreatorContext,
+  type Repository,
+  type RoundBriefJobState,
+} from "@openround/db";
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
+import {
+  AUTHORING_AI_PAUSE_RETRY_MS,
+  type AuthoringAiGenerationDecision,
+} from "./authoring-ai-policy.js";
 import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
-import { workspaceFeatureEnabled } from "./feature-policy.js";
-import { localOllamaPreset } from "./local-ollama.js";
 import {
-  generateRoundBrief,
-  roundBriefContextViolation,
-  type AuthoringAiProviderConfig,
-} from "./round-brief-generation.js";
+  canEditRoundBrief,
+  roundBriefSessionAccess,
+  roundBriefWorkspaceEligible,
+} from "./round-brief-access.js";
+import { localRoundBriefProvider, roundBriefContextViolation } from "./round-brief-generation.js";
 import { safeHashEqual } from "./security.js";
-import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 const path = "/v1/authoring/round-brief/generation";
-const loopbackEndpoint = "http://127.0.0.1:11434/v1/chat/completions";
-const maxMonthlyTurns = 25;
-const maxActiveWorkspaces = 2;
 const historyLifetimeMs = 30 * 60 * 1_000;
 const expectedIdentity = z.object({
   expectedActorId: AuthoringRequestIdSchema,
   expectedWorkspaceId: AuthoringRequestIdSchema,
 });
 const optionalExpectedIdentity = expectedIdentity.partial();
-const invalidRequestMessage = "The Round brief request is invalid";
-const environmentProxyFlag = /^--use[-_]env[-_]proxy(?:=|$)/u;
-const environmentProxyOption = /(?:^|\s|")--use[-_]env[-_]proxy(?:=|\s|"|$)/u;
-
-function localProvider(config: AppConfig): AuthoringAiProviderConfig | null {
-  if (
-    !config.ROUND_BRIEF_LOCAL_GENERATION ||
-    config.OPENROUND_DEPLOYMENT_ENVIRONMENT !== "development" ||
-    config.NODE_ENV === "production" ||
-    config.AUTHORING_AI_MODE !== localOllamaPreset.AUTHORING_AI_MODE ||
-    config.AUTHORING_AI_ENDPOINT !== loopbackEndpoint ||
-    config.AUTHORING_AI_MODEL !== localOllamaPreset.AUTHORING_AI_MODEL ||
-    config.AUTHORING_AI_PROVIDER_NAME !== localOllamaPreset.AUTHORING_AI_PROVIDER_NAME ||
-    config.AUTHORING_AI_API_KEY ||
-    Object.keys(config.AUTHORING_AI_CREDENTIALS).length ||
-    config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL ||
-    config.AUTHORING_AI_PROVIDER_PROFILE ||
-    config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE ||
-    config.AUTHORING_AI_MONTHLY_TOKEN_LIMIT !== undefined ||
-    config.AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT !== undefined ||
-    config.AUTHORING_AI_PRIMARY_USAGE_PROFILE ||
-    config.AUTHORING_AI_FALLBACK_USAGE_PROFILE ||
-    process.env.NODE_USE_ENV_PROXY === "1" ||
-    process.execArgv.some((argument) => environmentProxyFlag.test(argument)) ||
-    environmentProxyOption.test(process.env.NODE_OPTIONS ?? "")
-  )
-    return null;
-  return {
-    endpoint: loopbackEndpoint,
-    apiKey: undefined,
-    modelName: localOllamaPreset.AUTHORING_AI_MODEL,
-    providerName: localOllamaPreset.AUTHORING_AI_PROVIDER_NAME,
-  };
-}
-
-function canEdit(creator: CreatorContext) {
-  return creator.role === "owner" || creator.role === "editor";
-}
+const jobParams = z.object({ id: AuthoringRequestIdSchema });
 
 function matchesIdentity(
   creator: CreatorContext,
@@ -82,6 +54,10 @@ function matchesIdentity(
 
 function generationError(reply: FastifyReply, status: number, code: string, message: string) {
   return reply.code(status).send({ error: { code, message, requestId: reply.request.id } });
+}
+
+function invalidRequest(reply: FastifyReply, status = 400) {
+  return generationError(reply, status, "VALIDATION_ERROR", "The Round brief request is invalid");
 }
 
 function unavailable(reply: FastifyReply) {
@@ -111,23 +87,30 @@ function historyStale(reply: FastifyReply) {
   );
 }
 
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function turnDigest(prompt: string, excerpts: RoundBriefGenerationRequest["excerpts"]) {
+  return digest([prompt, excerpts]);
+}
+
 function historyMac(
   key: Buffer,
   expiresAt: number,
-  { userId, workspaceId }: CreatorContext,
-  { prompt, brief }: RoundBriefHistory,
-  excerpts: RoundBriefGenerationRequest["excerpts"],
+  { actorId, workspaceId }: { actorId: string; workspaceId: string },
+  approvedTurnDigest: string,
+  brief: RoundBrief,
 ) {
   return createHmac("sha256", key)
     .update(
       JSON.stringify([
-        "round-brief-history:v1",
+        "round-brief-history:v2",
         expiresAt,
-        userId,
+        actorId,
         workspaceId,
-        prompt,
+        approvedTurnDigest,
         brief,
-        excerpts,
       ]),
     )
     .digest("hex");
@@ -139,57 +122,100 @@ export function registerRoundBriefGenerationRoutes(
     config,
     repository,
     auth,
-    canGenerateRound,
+    generationDecision,
   }: {
     config: AppConfig;
     repository: Repository;
     auth: AuthService;
-    canGenerateRound: (workspaceId: string) => Promise<boolean>;
+    generationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
   },
 ) {
-  // This pilot keeps no admitted payloads or provider results beyond the HTTP request.
-  // Receipts live for 30 minutes and become stale when this route is restarted.
   const historyKey = randomBytes(32);
-  const activeWorkspaces = new Set<string>();
-  const workspaceTurns = new Map<string, number>();
-  let usageMonth = "";
+  const jobs = createRoundBriefJobRepository(repository);
   const limitSubmissions = app.rateLimit({ max: 10, timeWindow: "5 minutes" });
   const noStore = async (_request: unknown, reply: FastifyReply) => {
     reply.header("cache-control", "private, no-store");
   };
 
-  async function workspaceEligible(creator: CreatorContext) {
-    const { workspaceId, plan } = creator;
-    const [restricted, builderEnabled] = await Promise.all([
-      workspaceOrganizationRestricted(repository, workspaceId),
-      workspaceFeatureEnabled(repository, config, workspaceId, "builderV2", plan),
-    ]);
-    return !restricted && builderEnabled;
-  }
-
   async function monthlyLimit({ workspaceId, plan }: CreatorContext) {
     const entitlements = await workspaceEntitlements(repository, config, workspaceId, plan);
-    return Math.min(
-      maxMonthlyTurns,
-      config.AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT,
-      entitlements.authoringJobsPerMonth ?? maxMonthlyTurns,
-    );
+    return entitlements.authoringJobsPerMonth;
+  }
+
+  async function sendJob(
+    job: RoundBriefJobState | null,
+    request: FastifyRequest,
+    reply: FastifyReply,
+    responseStatus = 200,
+  ) {
+    if (!job) return unavailable(reply);
+    if (job.status === "ready") {
+      const session = await auth.sessionFromRequest(request);
+      const dispatchIdentity = {
+        sessionId: job.sessionId,
+        actorId: job.actorId,
+        workspaceId: job.workspaceId,
+      };
+      if (
+        session?.sessionId !== job.sessionId ||
+        session.workspaceId !== job.workspaceId ||
+        !localRoundBriefProvider(config) ||
+        (await roundBriefSessionAccess(repository, config, {
+          ...dispatchIdentity,
+          now: new Date(),
+        })) !== "allowed"
+      )
+        return unavailable(reply);
+
+      const decision = await generationDecision(job.workspaceId);
+      const current = await jobs.get(job, new Date());
+      if (!current) return unavailable(reply);
+      job = current;
+      const dispatch = await readRoundBriefDispatchState(repository, {
+        ...dispatchIdentity,
+        now: new Date(),
+      });
+      if (decision === "denied" || dispatch === "identity_changed" || dispatch === "unavailable")
+        return unavailable(reply);
+      if (job.status === "ready" && (decision === "paused" || dispatch === "paused")) {
+        reply.header("retry-after", String(AUTHORING_AI_PAUSE_RETRY_MS / 1_000));
+        return generationError(
+          reply,
+          503,
+          "ROUND_BRIEF_RESULT_PAUSED",
+          "The Round brief result is temporarily unavailable",
+        );
+      }
+    }
+
+    const { id, status, expiresAt } = job;
+    const view: RoundBriefJob = { id, status, expiresAt: expiresAt.toISOString() };
+    if ("errorCode" in job && job.errorCode) view.errorCode = job.errorCode;
+    if (job.status === "ready") {
+      const { output } = job;
+      if (!output) return unavailable(reply);
+      const expiry = job.updatedAt.getTime() + historyLifetimeMs;
+      view.result = {
+        ...output,
+        historyReceipt: `${expiry}.${historyMac(historyKey, expiry, job, job.turnDigest, output.brief)}`,
+      };
+    }
+    return reply.code(responseStatus).send(view);
   }
 
   app.get(path, { onRequest: noStore }, async (request, reply) => {
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     const identity = optionalExpectedIdentity.safeParse(request.query);
-    if (!identity.success)
-      return generationError(reply, 400, "VALIDATION_ERROR", invalidRequestMessage);
+    if (!identity.success) return invalidRequest(reply);
     if (!matchesIdentity(creator, identity.data)) return identityChanged(reply);
     return {
       enabled:
-        Boolean(localProvider(config)) &&
-        canEdit(creator) &&
-        (await monthlyLimit(creator)) > 0 &&
-        (await workspaceEligible(creator)) &&
-        (await canGenerateRound(creator.workspaceId)),
+        Boolean(localRoundBriefProvider(config)) &&
+        canEditRoundBrief(creator) &&
+        (await monthlyLimit(creator)) !== 0 &&
+        (await roundBriefWorkspaceEligible(repository, config, creator)) &&
+        (await generationDecision(creator.workspaceId)) === "allowed",
     };
   });
 
@@ -202,127 +228,175 @@ export function registerRoundBriefGenerationRoutes(
       onRequest: [noStore, limitSubmissions],
       errorHandler: (error, _request, reply) => {
         if (error.statusCode === 400 || error.statusCode === 413 || error.statusCode === 415)
-          return generationError(
-            reply,
-            error.statusCode === 413 ? 413 : 400,
-            "VALIDATION_ERROR",
-            invalidRequestMessage,
-          );
+          return invalidRequest(reply, error.statusCode === 413 ? 413 : 400);
         throw error;
       },
     },
     async (request, reply) => {
       const creator = await auth.requireCreator(request, reply);
       if (!creator) return;
-      const identity = expectedIdentity.safeParse(request.query);
-      if (!identity.success)
-        return generationError(reply, 400, "VALIDATION_ERROR", invalidRequestMessage);
-      if (!matchesIdentity(creator, identity.data)) return identityChanged(reply);
-      if (!localProvider(config) || !canEdit(creator)) return unavailable(reply);
-      const input = RoundBriefGenerationRequestSchema.safeParse(request.body);
-      if (!input.success)
-        return generationError(reply, 400, "VALIDATION_ERROR", invalidRequestMessage);
-      const { history, ...turn } = input.data;
-      let historyExpiresAt: number | undefined;
-      if (history) {
-        const [expiry, digest] = history.receipt.split(".");
-        historyExpiresAt = Number(expiry);
-        if (
-          !digest ||
-          historyExpiresAt <= Date.now() ||
-          !safeHashEqual(
-            digest,
-            historyMac(historyKey, historyExpiresAt, creator, history, turn.excerpts),
-          )
-        )
-          return historyStale(reply);
-      }
-      const allowed = await monthlyLimit(creator);
-      if (allowed === 0) return unavailable(reply);
-
-      // Refresh the effective role and workspace eligibility after reading the entitlement.
-      const current = await auth.creatorFromRequest(request);
-      if (!current || !matchesIdentity(current, identity.data) || current.plan !== creator.plan)
-        return identityChanged(reply);
-      const { workspaceId } = current;
-      if (!(
-        canEdit(current) &&
-        (await workspaceEligible(current)) &&
-        (await canGenerateRound(workspaceId))
-      ))
+      const expected = expectedIdentity.safeParse(request.query);
+      if (!expected.success) return invalidRequest(reply);
+      if (!matchesIdentity(creator, expected.data)) return identityChanged(reply);
+      if (!localRoundBriefProvider(config) || !canEditRoundBrief(creator))
         return unavailable(reply);
-      const dispatch = await auth.roundBriefDispatchState(request, current);
-      if (dispatch === "identity_changed") return identityChanged(reply);
-      if (dispatch !== "allowed") return unavailable(reply);
-      if (historyExpiresAt !== undefined && historyExpiresAt <= Date.now())
-        return historyStale(reply);
-      const provider = localProvider(config);
-      if (!provider || request.raw.aborted || reply.raw.destroyed) return unavailable(reply);
-      const generationInput = {
-        ...turn,
-        history: history ? { prompt: history.prompt, brief: history.brief } : undefined,
-      };
-      const contextViolation = roundBriefContextViolation(generationInput);
-      if (contextViolation === "history")
-        return generationError(
-          reply,
-          422,
-          "ROUND_BRIEF_HISTORY_TOO_LARGE",
-          "The revision exceeds the local model context with the previous turn included",
-        );
-      if (contextViolation === "input")
-        return generationError(
-          reply,
-          422,
-          "ROUND_BRIEF_INPUT_TOO_LARGE",
-          "Shorten the prompt or select fewer excerpts to fit the local model context",
-        );
-      if (activeWorkspaces.has(workspaceId) || activeWorkspaces.size >= maxActiveWorkspaces) {
-        reply.header("retry-after", "5");
-        return generationError(
-          reply,
-          429,
-          "ROUND_BRIEF_GENERATION_BUSY",
-          "Round brief generation is busy. Try again shortly",
-        );
-      }
+      const input = CreateRoundBriefJobSchema.safeParse(request.body);
+      if (!input.success) return invalidRequest(reply);
 
-      const month = new Date().toISOString().slice(0, 7);
-      if (month !== usageMonth) {
-        workspaceTurns.clear();
-        usageMonth = month;
-      }
-      const used = workspaceTurns.get(workspaceId) ?? 0;
-      if (used >= allowed)
-        return generationError(
-          reply,
-          429,
-          "ROUND_BRIEF_GENERATION_LIMIT",
-          "This workspace has reached its local Round brief limit for this month",
-        );
-      workspaceTurns.set(workspaceId, used + 1);
-      activeWorkspaces.add(workspaceId);
+      const { requestId, history, ...turn } = input.data;
+      const identity = { id: requestId, actorId: creator.userId, workspaceId: creator.workspaceId };
+      const requestHash = digest(input.data);
       try {
-        const result = await generateRoundBrief(provider, generationInput);
-        const expiry = Date.now() + historyLifetimeMs;
-        const digest = historyMac(
-          historyKey,
-          expiry,
-          current,
-          { prompt: turn.prompt, brief: result.brief },
-          turn.excerpts,
+        const existing = await jobs.recover({ ...identity, requestHash }, new Date());
+        if (existing) return await sendJob(existing, request, reply, 202);
+
+        let historyExpiresAt = null;
+        if (history) {
+          const [expiry, mac] = history.receipt.split(".");
+          const ms = Number(expiry);
+          if (
+            !mac ||
+            ms <= Date.now() ||
+            !safeHashEqual(
+              mac,
+              historyMac(
+                historyKey,
+                ms,
+                identity,
+                turnDigest(history.prompt, turn.excerpts),
+                history.brief,
+              ),
+            )
+          )
+            return historyStale(reply);
+          historyExpiresAt = new Date(ms);
+        }
+
+        const allowed = await monthlyLimit(creator);
+        if (allowed === 0) return unavailable(reply);
+        const current = await auth.creatorFromRequest(request);
+        if (!current || !matchesIdentity(current, expected.data) || current.plan !== creator.plan)
+          return identityChanged(reply);
+        if (
+          !canEditRoundBrief(current) ||
+          !(await roundBriefWorkspaceEligible(repository, config, current)) ||
+          (await generationDecision(identity.workspaceId)) !== "allowed"
+        )
+          return unavailable(reply);
+        const session = await auth.sessionFromRequest(request);
+        if (!session || session.workspaceId !== current.workspaceId) return identityChanged(reply);
+        const dispatch = await readRoundBriefDispatchState(repository, {
+          ...identity,
+          sessionId: session.sessionId,
+          now: new Date(),
+        });
+        if (dispatch === "identity_changed") return identityChanged(reply);
+        if (dispatch !== "allowed" || !localRoundBriefProvider(config)) return unavailable(reply);
+        if (historyExpiresAt && historyExpiresAt.getTime() <= Date.now())
+          return historyStale(reply);
+
+        const payload = {
+          ...turn,
+          ...(history ? { history: { prompt: history.prompt, brief: history.brief } } : {}),
+        };
+        const violation = roundBriefContextViolation(
+          payload,
+          config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
         );
-        return { ...result, historyReceipt: `${expiry}.${digest}` };
-      } catch {
+        if (violation === "history")
+          return generationError(
+            reply,
+            422,
+            "ROUND_BRIEF_HISTORY_TOO_LARGE",
+            "The revision exceeds the local model context with the previous turn included",
+          );
+        if (violation === "input")
+          return generationError(
+            reply,
+            422,
+            "ROUND_BRIEF_INPUT_TOO_LARGE",
+            "Shorten the prompt or select fewer excerpts to fit the local model context",
+          );
+        if (request.raw.aborted || reply.raw.destroyed) return unavailable(reply);
+
+        const createdAt = new Date();
+        if (historyExpiresAt && historyExpiresAt <= createdAt) return historyStale(reply);
+        const monthStart = new Date(
+          Date.UTC(createdAt.getUTCFullYear(), createdAt.getUTCMonth(), 1),
+        );
+        const admitted = await jobs.admit(
+          {
+            ...identity,
+            sessionId: session.sessionId,
+            requestHash,
+            turnDigest: turnDigest(turn.prompt, turn.excerpts),
+            historyExpiresAt,
+            payload,
+            createdAt,
+          },
+          monthStart,
+          allowed,
+        );
+        if (!admitted)
+          return generationError(
+            reply,
+            429,
+            "ROUND_BRIEF_GENERATION_LIMIT",
+            "This workspace has reached its authoring job limit for this month",
+          );
+        return await sendJob(admitted.job, request, reply, 202);
+      } catch (error) {
+        if (error instanceof AuthoringJobRequestConflictError)
+          return generationError(
+            reply,
+            409,
+            "ROUND_BRIEF_REQUEST_CONFLICT",
+            "This Round brief request key was already used with different input",
+          );
+        if (
+          error instanceof AuthoringJobAdmissionDisabledError ||
+          error instanceof AuthoringJobUnavailableError
+        )
+          return unavailable(reply);
         return generationError(
           reply,
-          502,
-          "ROUND_BRIEF_GENERATION_FAILED",
-          "Round brief generation failed. Try again",
+          503,
+          "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+          "Round brief generation is temporarily unavailable",
         );
-      } finally {
-        activeWorkspaces.delete(workspaceId);
       }
     },
+  );
+
+  async function jobStatus(request: FastifyRequest, reply: FastifyReply, cancel: boolean) {
+    const creator = await auth.requireCreator(request, reply);
+    if (!creator) return;
+    const expected = expectedIdentity.safeParse(request.query);
+    const params = jobParams.safeParse(request.params);
+    if (!expected.success || !params.success) return invalidRequest(reply);
+    if (!matchesIdentity(creator, expected.data)) return identityChanged(reply);
+    if (!canEditRoundBrief(creator)) return unavailable(reply);
+    const identity = { ...params.data, actorId: creator.userId, workspaceId: creator.workspaceId };
+    try {
+      const job = await (cancel
+        ? jobs.cancel(identity, new Date())
+        : jobs.get(identity, new Date()));
+      return await sendJob(job, request, reply);
+    } catch (error) {
+      if (error instanceof AuthoringJobUnavailableError) return unavailable(reply);
+      return generationError(
+        reply,
+        503,
+        "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+        "Round brief generation is temporarily unavailable",
+      );
+    }
+  }
+
+  app.get(`${path}/:id`, { onRequest: noStore }, (request, reply) =>
+    jobStatus(request, reply, false),
+  );
+  app.post(`${path}/:id/cancel`, { onRequest: noStore }, (request, reply) =>
+    jobStatus(request, reply, true),
   );
 }

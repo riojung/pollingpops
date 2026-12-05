@@ -244,7 +244,7 @@ for (const backend of ["memory", "postgres"] as const) {
           set("round_source", false),
           repository.updateWorkspaceSessionPolicy(owner.workspaceId, policy),
         ]);
-        expect(writes.slice(0, -1)).toEqual([true, true, true, true, true]);
+        expect(writes.slice(0, -1)).toEqual(Array(authoringAiOperations.length + 1).fill(true));
         expect(
           await repository.getWorkspaceAuthoringAiDisabledOperations(owner.workspaceId),
         ).toEqual(authoringAiOperations);
@@ -256,7 +256,7 @@ for (const backend of ["memory", "postgres"] as const) {
         await Promise.all([set("round_source", true), set("presentation_text", true)]);
         expect(
           await repository.getWorkspaceAuthoringAiDisabledOperations(owner.workspaceId),
-        ).toEqual(["presentation_outline", "presentation_questions"]);
+        ).toEqual(["round_brief", "presentation_outline", "presentation_questions"]);
       });
 
       it("requires current owner membership, including after stewardship transfer or deletion", async () => {

@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { authoringAiOperations, type AuthoringAiOperation } from "@openround/contracts";
 import {
   assertRestrictedRuntimeDatabasePrincipal,
+  AuthoringJobRequestConflictError,
+  AuthoringJobUnavailableError,
   createAuthoringAiAttemptRepository,
+  createPlatformRepository,
+  createRoundBriefJobRepository,
   MemoryRepository,
   PostgresRepository,
   type AuthoringAiAttemptRepository,
@@ -15,6 +19,7 @@ import {
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import { presentationAssistanceFixture } from "./support/presentation-assistance-conformance.js";
 import { questionSuggestionsFixture } from "./support/presentation-question-suggestions-conformance.js";
+import { summaryMember } from "./support/session-summary-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -124,6 +129,327 @@ for (const backend of ["memory", "postgres"] as const) {
         owners.add(f.actor.userId);
         return f;
       }
+
+      async function briefFixture(sessionLifetimeMs = 15 * 60_000) {
+        const f = await fixture();
+        const sessionId = randomUUID();
+        const tokenHash = randomUUID();
+        await repository.createCreatorSession({
+          id: sessionId,
+          userId: f.actor.userId,
+          activeWorkspaceId: f.actor.workspaceId,
+          tokenHash,
+          createdAt: f.now,
+          expiresAt: new Date(f.now.getTime() + sessionLifetimeMs),
+        });
+        const input = {
+          id: randomUUID(),
+          actorId: f.actor.userId,
+          workspaceId: f.actor.workspaceId,
+          sessionId,
+          requestHash: "a".repeat(64),
+          turnDigest: "b".repeat(64),
+          payload: {
+            prompt: "Plan a short fictional workshop with symbols \u0000 and \ud800",
+            language: "en-CA" as const,
+            excerpts: [],
+          },
+          historyExpiresAt: null,
+          createdAt: f.now,
+        };
+        const output = {
+          brief: {
+            title: "Fictional workshop",
+            audience: "Workshop participants",
+            durationMinutes: 5,
+            language: "en-CA" as const,
+            style: "Discussion",
+            objective: "Identify a fictional starting point",
+            assumptions: ["Participants know the symbols \u0000 and \ud800"],
+          },
+          summary: [],
+        };
+        return {
+          ...f,
+          input,
+          output,
+          tokenHash,
+          jobs: createRoundBriefJobRepository(repository),
+          peerJobs: createRoundBriefJobRepository(peer),
+          at: (ms: number) => new Date(f.now.getTime() + ms),
+        };
+      }
+
+      it("fences an unadmitted Round brief request only for the editor who canceled it", async () => {
+        const f = await briefFixture();
+        const editor = (await fixture()).actor;
+        await summaryMember(repository, f.actor, editor, "editor");
+        const guessed = { ...f.input, actorId: editor.userId };
+        expect(await f.jobs.get(f.input, f.at(0))).toBeNull();
+        expect(await f.peerJobs.cancel(guessed, f.at(0))).toEqual({
+          id: f.input.id,
+          status: "canceled",
+          expiresAt: f.at(10 * 60_000),
+        });
+        expect(await f.jobs.get(f.input, f.at(0))).toBeNull();
+        expect(await f.jobs.admit(f.input, f.since, 1)).toMatchObject({ created: true });
+        expect(await f.peerJobs.cancel(guessed, f.at(1))).toMatchObject({ status: "canceled" });
+        expect(await f.jobs.get(f.input, f.at(1))).toMatchObject({ status: "pending" });
+
+        const canceledInput = { ...f.input, id: randomUUID() };
+        const canceled = await f.peerJobs.cancel(canceledInput, f.at(1));
+        expect(canceled).toEqual({
+          id: canceledInput.id,
+          status: "canceled",
+          expiresAt: f.at(10 * 60_000 + 1),
+        });
+        expect(await f.jobs.get(canceledInput, f.at(2))).toEqual(canceled);
+        expect(await f.jobs.get({ ...canceledInput, actorId: editor.userId }, f.at(2))).toBeNull();
+        expect(await f.jobs.admit(canceledInput, f.since, 1)).toEqual({
+          job: canceled,
+          created: false,
+        });
+        expect(await f.jobs.recover(canceledInput, f.at(2))).toEqual(canceled);
+        expect(await repository.countAuthoringJobsSince(f.input.workspaceId, f.since)).toBe(1);
+        expect(await attempts.getMonthlyAttemptUsage(f.input.workspaceId, f.now)).toBe(0);
+        await f.jobs.cancel(f.input, f.at(2));
+        expect(await f.jobs.claim(f.at(2), f.at(3))).toBeNull();
+        await f.jobs.expire(f.at(10 * 60_000 + 1));
+        expect(await f.jobs.get(canceledInput, f.at(10 * 60_000 + 1))).toBeNull();
+      });
+
+      it("admits one matching Round brief job and meters it against the shared cap", async () => {
+        const f = await briefFixture();
+        await repository.createAuthoringJob(f.legacy());
+        const [first, second, other] = await Promise.all([
+          f.jobs.admit(f.input, f.since, 2),
+          f.peerJobs.admit(f.input, f.since, 2),
+          f.jobs.admit({ ...f.input, id: randomUUID() }, f.since, 1),
+        ]);
+        expect([first?.created, second?.created].sort()).toEqual([false, true]);
+        expect(other).toBeNull();
+        expect(await repository.countAuthoringJobsSince(f.input.workspaceId, f.since)).toBe(2);
+        await expect(
+          f.peerJobs.admit({ ...f.input, requestHash: "c".repeat(64) }, f.since, 2),
+        ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        const otherWorkspace = await briefFixture();
+        expect(
+          await f.jobs.get({ ...f.input, actorId: otherWorkspace.input.actorId }, f.at(1)),
+        ).toBeNull();
+        expect(
+          await f.peerJobs.get({ ...otherWorkspace.input, id: f.input.id }, f.at(1)),
+        ).toBeNull();
+        expect(
+          (await attempts.summary(f.at(1))).find(({ operation }) => operation === "round_brief"),
+        ).toMatchObject({ queued: 1 });
+        const claim = (await f.jobs.claim(f.at(1), f.at(300_000)))!;
+        expect(claim.payload).toEqual(f.input.payload);
+        const attempt = reservation(f.input.workspaceId, claim.id, f.at(1), "round_brief");
+        expect(await peerAttempts.reserve(attempt)).toBe("reserved");
+        expect(await attempts.finish({ ...finishInput(attempt), outcome: "succeeded" })).toBe(true);
+        expect(await f.jobs.beginDispatch(claim, () => f.at(2))).toMatchObject({
+          expiresAt: claim.leaseUntil,
+        });
+        expect(await f.peerJobs.complete(claim, f.output, f.at(3))).toBe(true);
+        expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
+          status: "ready",
+          payload: null,
+          output: f.output,
+          updatedAt: f.at(3),
+        });
+        expect(await f.jobs.cancel(f.input, f.at(5))).toMatchObject({
+          status: "canceled",
+          payload: null,
+          output: null,
+        });
+        expect(await attempts.getMonthlyAttemptUsage(f.input.workspaceId, f.now)).toBe(1);
+      });
+
+      it("fences Round brief dispatch on live session, workspace settings, and history", async () => {
+        const f = await briefFixture();
+        const input = {
+          ...f.input,
+          payload: {
+            ...f.input.payload,
+            history: { prompt: "Plan an earlier example", brief: f.output.brief },
+          },
+          historyExpiresAt: f.at(60_000),
+        };
+        const platform = createPlatformRepository(repository);
+        await f.jobs.admit(input, f.since, 2);
+        const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        expect(claim.payload).toEqual(input.payload);
+        for (const operation of ["round_source", "round_brief"] as const) {
+          const update = { workspaceId: input.workspaceId, actorId: input.actorId, operation };
+          await repository.setWorkspaceAuthoringAiOperation({ ...update, enabled: false });
+          expect(await f.jobs.beginDispatch(claim, () => f.at(2))).toBeNull();
+          await repository.setWorkspaceAuthoringAiOperation({ ...update, enabled: true });
+        }
+        await platform.setWorkerControl("authoring-ai", true);
+        try {
+          expect(await f.jobs.beginDispatch(claim, () => f.at(3))).toBeNull();
+        } finally {
+          await platform.setWorkerControl("authoring-ai", false);
+        }
+        expect(await f.jobs.beginDispatch(claim, () => f.at(60_000))).toBeNull();
+        expect(await f.jobs.beginDispatch(claim, () => f.at(59_999))).toMatchObject({
+          expiresAt: input.historyExpiresAt,
+        });
+        await repository.revokeCreatorSession(f.tokenHash);
+        expect(await f.jobs.complete(claim, f.output, f.at(101))).toBe(false);
+        expect(await f.jobs.fail(claim, "ROUND_BRIEF_GENERATION_UNAVAILABLE", f.at(101))).toBe(
+          true,
+        );
+        expect(await f.peerJobs.get(input, f.at(102))).toMatchObject({
+          status: "failed",
+          payload: null,
+          historyExpiresAt: null,
+          output: null,
+        });
+      });
+
+      it.each([2 * 60_000, 15 * 60_000])(
+        "uses the earliest session deadline for a session with a %i ms lifetime",
+        async (sessionLifetimeMs) => {
+          const f = await briefFixture(sessionLifetimeMs);
+          const session = (await repository.getCreatorSession(f.tokenHash, f.now))!;
+          const deadline = new Date(
+            Math.min(session.expiresAt.getTime(), session.idleExpiresAt.getTime()),
+          );
+          await f.jobs.admit(f.input, f.since, 2);
+          const claim = (await f.peerJobs.claim(f.at(1), f.at(9 * 60_000)))!;
+          expect(await f.jobs.beginDispatch(claim, () => deadline)).toBeNull();
+          expect(await f.jobs.beginDispatch(claim, () => f.at(2))).toMatchObject({
+            expiresAt: deadline,
+          });
+        },
+      );
+
+      it.skipIf(backend !== "postgres")(
+        "does not mark dispatch after the lease expires while waiting on a job row lock",
+        async () => {
+          const f = await briefFixture();
+          await f.jobs.admit(f.input, f.since, 2);
+          const leaseEnd = new Date(Date.now() + 1_000);
+          const claim = (await f.peerJobs.claim(f.at(1), leaseEnd))!;
+          const postgres = repository as PostgresRepository;
+          let dispatch!: ReturnType<typeof f.jobs.beginDispatch>;
+          await postgres.systemTransaction(async (client) => {
+            await client.query("SELECT id FROM round_brief_jobs WHERE id = $1 FOR UPDATE", [
+              claim.id,
+            ]);
+            const requestedAt = new Date();
+            expect(requestedAt < leaseEnd).toBe(true);
+            dispatch = f.peerJobs.beginDispatch(claim, () => requestedAt);
+            await vi.waitFor(async () => {
+              const { rows } = await client.query(
+                `SELECT 1 FROM pg_stat_activity
+                 WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))`,
+              );
+              expect(rows).toHaveLength(1);
+            });
+            expect(new Date() < leaseEnd).toBe(true);
+            await client.query("SELECT pg_sleep_until($1::timestamptz)", [leaseEnd]);
+          });
+          expect(await dispatch).toBeNull();
+          const replacement = await f.jobs.claim(new Date(), f.at(5_000));
+          expect(replacement?.id).toBe(claim.id);
+          expect(replacement?.leaseToken).not.toBe(claim.leaseToken);
+        },
+      );
+
+      it("erases an editor's Round brief job and preserves the workspace's payload-free metering", async () => {
+        const f = await briefFixture();
+        const owner = (await fixture()).actor;
+        await summaryMember(repository, owner, f.actor, "editor");
+        const sessionId = randomUUID();
+        const input = { ...f.input, workspaceId: owner.workspaceId, sessionId };
+        await repository.createCreatorSession({
+          id: sessionId,
+          userId: f.actor.userId,
+          activeWorkspaceId: owner.workspaceId,
+          tokenHash: randomUUID(),
+          createdAt: f.now,
+          expiresAt: f.at(600_000),
+        });
+        await f.jobs.admit(input, f.since, 2);
+        if (repository instanceof PostgresRepository) {
+          const { rowCount } = await repository.pool.query("SELECT id FROM round_brief_jobs");
+          expect(rowCount).toBe(0);
+          await expect(
+            repository.systemTransaction((client) =>
+              client.query("UPDATE round_brief_jobs SET session_id = $1 WHERE id = $2", [
+                randomUUID(),
+                input.id,
+              ]),
+            ),
+          ).rejects.toMatchObject({ code: "42501" });
+        }
+        const attempt = reservation(input.workspaceId, input.id, f.at(1), "round_brief");
+        expect(await attempts.reserve(attempt)).toBe("reserved");
+        await repository.deleteUserIdentity(f.actor.userId);
+        expect(await f.peerJobs.get(input, f.at(2))).toBeNull();
+        expect(await f.peerJobs.claim(f.at(2), f.at(100))).toBeNull();
+        expect(await repository.countAuthoringJobsSince(input.workspaceId, f.since)).toBe(1);
+        expect(await attempts.getMonthlyAttemptUsage(input.workspaceId, f.now)).toBe(1);
+      });
+
+      it("fences expired leases and never requeues a Round brief once dispatch began", async () => {
+        const f = await briefFixture();
+        await f.jobs.admit(f.input, f.since, 2);
+        const stale = (await f.jobs.claim(f.at(1), f.at(2_000)))!;
+        const renewed = (await f.peerJobs.claim(f.at(2_000), f.at(4_000)))!;
+        expect(stale.leaseToken).not.toBe(renewed.leaseToken);
+        expect(await f.jobs.beginDispatch(stale, () => f.at(2_000))).toBeNull();
+        expect(await f.jobs.requeueUnsent(renewed, f.at(4_000), f.at(3_000))).toBe(true);
+        expect(await f.jobs.claim(f.at(3_000), f.at(10_000))).toBeNull();
+        const sent = (await f.peerJobs.claim(f.at(4_000), f.at(6_000)))!;
+        expect(await f.jobs.beginDispatch(sent, () => f.at(5_000))).toMatchObject({
+          expiresAt: sent.leaseUntil,
+        });
+        expect(await f.peerJobs.beginDispatch(sent, () => f.at(5_000))).toBeNull();
+        expect(await f.jobs.requeueUnsent(sent, f.at(5_000), f.at(5_000))).toBe(false);
+        expect(await f.peerJobs.claim(f.at(6_000), f.at(8_000))).toBeNull();
+        expect(await f.jobs.complete(sent, f.output, f.at(6_000))).toBe(false);
+        expect(await f.jobs.get(f.input, f.at(7_000))).toMatchObject({
+          status: "failed",
+          errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+          payload: null,
+          output: null,
+        });
+      });
+
+      it("purges Round brief payloads on expiry and workspace erasure", async () => {
+        const f = await briefFixture();
+        const admitted = (await f.jobs.admit(f.input, f.since, 2))!;
+        expect(admitted.job.expiresAt).toEqual(f.at(10 * 60_000));
+        expect(await f.peerJobs.get(f.input, admitted.job.expiresAt)).toMatchObject({
+          status: "expired",
+          payload: null,
+          output: null,
+        });
+        await f.jobs.expire(admitted.job.expiresAt);
+        expect(await f.peerJobs.get(f.input, admitted.job.expiresAt)).toBeNull();
+        await expect(f.jobs.recover(f.input, admitted.job.expiresAt)).rejects.toBeInstanceOf(
+          AuthoringJobUnavailableError,
+        );
+
+        const active = { ...f.input, id: randomUUID() };
+        await f.jobs.admit(active, f.since, 2);
+        const waiting = (await f.jobs.claim(f.at(1), f.at(20)))!;
+        await repository.claimWorkspaceMediaDeletion(active.workspaceId);
+        expect(await f.peerJobs.get(active, f.at(2))).toBeNull();
+        expect(await f.peerJobs.isClaimCurrent(waiting, f.at(2))).toBe(false);
+        if (repository instanceof PostgresRepository) {
+          const { rows } = await repository.systemTransaction((client) =>
+            client.query("SELECT id FROM round_brief_jobs WHERE workspace_id=$1", [
+              active.workspaceId,
+            ]),
+          );
+          expect(rows).toHaveLength(0);
+        }
+        expect(await repository.countAuthoringJobsSince(active.workspaceId, f.since)).toBe(2);
+      });
 
       it("serializes workspace and operation caps across workers and permits independent workspaces", async () => {
         const f = await fixture();
@@ -735,18 +1061,40 @@ for (const backend of ["memory", "postgres"] as const) {
             scoped.release();
           }
         }
-        expect((await attempts.summary(presentation.now)).map(({ queued }) => queued)).toEqual([
-          1, 1, 1, 1,
-        ]);
+        expect(
+          Object.fromEntries(
+            (await attempts.summary(presentation.now)).map(({ operation, queued }) => [
+              operation,
+              queued,
+            ]),
+          ),
+        ).toEqual({
+          round_source: 1,
+          round_brief: 0,
+          presentation_outline: 1,
+          presentation_text: 1,
+          presentation_questions: 1,
+        });
         await repository.deleteAccount(f.actor.userId);
         owners.delete(f.actor.userId);
         expect(await peerAttempts.finish({ ...finishInput(first), outcome: "succeeded" })).toBe(
           false,
         );
         expect(await attempts.listUsageForReconciliation(beforeDeletion)).toEqual([]);
-        expect((await attempts.summary(presentation.now)).map(({ attempts }) => attempts)).toEqual([
-          0, 0, 1, 1,
-        ]);
+        expect(
+          Object.fromEntries(
+            (await attempts.summary(presentation.now)).map(({ operation, attempts }) => [
+              operation,
+              attempts,
+            ]),
+          ),
+        ).toEqual({
+          round_source: 0,
+          round_brief: 0,
+          presentation_outline: 0,
+          presentation_text: 1,
+          presentation_questions: 1,
+        });
       });
     },
   );

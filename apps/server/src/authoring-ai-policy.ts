@@ -15,6 +15,8 @@ import { workspaceFeatureEnabled } from "./feature-policy.js";
 type Decision = WorkspaceAuthoringAiSettings["operations"][AuthoringAiOperation];
 type Route = "primary" | "fallback";
 type Resolution = Decision & { route?: Route };
+const requiresPresentation = (operation: AuthoringAiOperation) =>
+  operation.startsWith("presentation_");
 export type AuthoringAiGenerationDecision = "allowed" | "paused" | "denied";
 export type AuthoringAiWorkerDecision<Provider> =
   AuthoringAiGenerationDecision | { provider: Provider };
@@ -109,11 +111,14 @@ export function createAuthoringAiPolicy(
         : undefined,
   };
 
-  async function snapshot(workspaceId: string, includePresentation: boolean) {
-    const [disabled, presentationsEnabled, deleting] = await Promise.all([
+  async function snapshot(workspaceId: string, operation?: AuthoringAiOperation) {
+    const [disabled, presentationsEnabled, roundBriefEnabled, deleting] = await Promise.all([
       repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId),
-      includePresentation
+      operation === undefined || requiresPresentation(operation)
         ? workspaceFeatureEnabled(repository, config, workspaceId, "presentations")
+        : true,
+      (operation === undefined || operation === "round_brief") && providers.round_brief
+        ? workspaceFeatureEnabled(repository, config, workspaceId, "builderV2")
         : true,
       repository.workspaceDeletionStarted(workspaceId),
     ]);
@@ -122,6 +127,7 @@ export function createAuthoringAiPolicy(
     return {
       disabled,
       presentationsEnabled,
+      roundBriefEnabled,
       deleting,
       ...dispatch,
     };
@@ -133,6 +139,7 @@ export function createAuthoringAiPolicy(
       disabled,
       paused,
       presentationsEnabled,
+      roundBriefEnabled,
       deleting,
       primaryApproved,
       fallbackApproved,
@@ -140,13 +147,16 @@ export function createAuthoringAiPolicy(
   ): Resolution {
     if (disabled.includes(operation))
       return { enabled: false, available: false, reason: "workspace_disabled" };
+    if (operation === "round_brief" && disabled.includes("round_source"))
+      return { enabled: true, available: false, reason: "operation_unavailable" };
     if (paused || primary?.status === "paused")
       return { enabled: true, available: false, reason: "operator_paused" };
     if (!providers[operation] || !primaryMatches)
       return { enabled: true, available: false, reason: "provider_unavailable" };
     if (
       deleting ||
-      (operation !== "round_source" && !presentationsEnabled) ||
+      (requiresPresentation(operation) && !presentationsEnabled) ||
+      (operation === "round_brief" && !roundBriefEnabled) ||
       (primary && (!primary.structuredOutput || !primary.operations.includes(operation)))
     )
       return { enabled: true, available: false, reason: "operation_unavailable" };
@@ -173,7 +183,7 @@ export function createAuthoringAiPolicy(
   }
 
   async function resolve(operation: AuthoringAiOperation, workspaceId: string) {
-    return select(operation, await snapshot(workspaceId, operation !== "round_source"));
+    return select(operation, await snapshot(workspaceId, operation));
   }
 
   function generationStatus(current: Resolution): AuthoringAiGenerationDecision {
@@ -183,7 +193,7 @@ export function createAuthoringAiPolicy(
 
   return {
     async settings(workspaceId: string) {
-      const state = await snapshot(workspaceId, true);
+      const state = await snapshot(workspaceId);
       const operations = authoringAiOperations.map((operation) => {
         const { enabled, available, reason } = select(operation, state);
         return [operation, { enabled, available, ...(reason ? { reason } : {}) }] as const;

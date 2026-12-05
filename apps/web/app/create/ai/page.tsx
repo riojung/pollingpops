@@ -3,15 +3,17 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  RoundBriefGenerationResponseSchema,
   RoundBriefInputsSchema,
+  RoundBriefJobSchema,
   roundBriefGenerationMatchesInput,
   roundBriefLimits,
+  type CreateRoundBriefJob,
   type RoundBrief,
   type RoundBriefGenerationRequest,
   type RoundBriefGenerationResponse,
   type RoundBriefInputRequest,
   type RoundBriefInputs,
+  type RoundBriefJob,
   type SupportedLocale,
 } from "@openround/contracts";
 import { useLocale } from "../../../components/locale-provider";
@@ -27,6 +29,7 @@ import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
+import { clientUuid } from "../../../lib/uuid";
 import { RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefExcerptReview, RoundBriefInputReview } from "./round-brief-input-review";
 import { RoundBriefRevisionHistory, type RevisionHistory } from "./round-brief-revision-history";
@@ -47,6 +50,25 @@ type TurnInputs = {
 
 type TurnReview = { turn: TurnInputs; history?: RevisionHistory };
 
+type GenerationAttempt = {
+  id: string;
+  turn: TurnInputs;
+  input: RoundBriefGenerationRequest;
+  admitted: boolean;
+};
+type GenerationStatus =
+  "submitting" | "unconfirmed" | "pending" | "processing" | "paused" | "canceled";
+type GenerationError =
+  | "approvalUnconfirmed"
+  | "cancelUnconfirmed"
+  | "expired"
+  | "failed"
+  | "inputTooLarge"
+  | "limit"
+  | "resultPaused"
+  | "statusUnavailable"
+  | "unavailable";
+
 type AcceptedTurn = {
   key: number;
   turn: TurnInputs;
@@ -59,6 +81,21 @@ type RevisionDraft = {
   excerpts: RoundBriefExcerptSelection | null;
   needsExcerptSelection: boolean;
 };
+
+const generationPath = "/v1/authoring/round-brief/generation";
+const generationWaitMs = 60_000;
+
+function waitForGenerationPoll(signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 1_000);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
 
 function generationExcerpts(selection: RoundBriefExcerptSelection | null) {
   return selection?.sections.map(({ id, locator, text }) => ({ id, locator, text })) ?? [];
@@ -84,7 +121,10 @@ function reviewRevisionHistory(accepted: AcceptedTurn, turn: TurnInputs): Revisi
 }
 
 function generationIdentityChanged(error: unknown) {
-  return error instanceof ApiClientError && [401, 409].includes(error.status);
+  return (
+    error instanceof ApiClientError &&
+    (error.status === 401 || (error.status === 409 && error.code === "CONFLICT"))
+  );
 }
 
 function BriefFields({
@@ -204,13 +244,15 @@ function RoundBriefPreview({
   const [excerpts, setExcerpts] = useState<RoundBriefExcerptSelection | null>(null);
   const [needsExcerptSelection, setNeedsExcerptSelection] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<
-    "changed" | "inputsError" | "generation" | "inputTooLarge" | null
-  >(null);
+  const [error, setError] = useState<"changed" | "inputsError" | GenerationError | null>(null);
   const [generationEnabled, setGenerationEnabled] = useState<boolean | null>(null);
+  const [generationStatus, setGenerationStatus] = useState<GenerationStatus | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  const generationAttempt = useRef<GenerationAttempt | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
+  const approveButton = useRef<HTMLButtonElement>(null);
   const restorePromptFocus = useRef(false);
   const restoreReviseButtonFocus = useRef(false);
   const displayedReview =
@@ -227,7 +269,9 @@ function RoundBriefPreview({
     expectedActorId: actorId,
     expectedWorkspaceId: workspaceId,
   });
-  const generationPath = `/v1/authoring/round-brief/generation?${generationParams}`;
+  const generationEndpoint = `${generationPath}?${generationParams}`;
+  const generationOpen = generationStatus !== null && generationStatus !== "canceled";
+  const generationLocked = Boolean(review?.turn.generate && (pending || generationOpen));
 
   const focusReviewHeading = useCallback((heading: HTMLHeadingElement | null) => {
     heading?.focus();
@@ -259,7 +303,16 @@ function RoundBriefPreview({
     restorePromptFocus.current = false;
     promptField.current?.focus();
   }, [composerVisible, pending]);
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(
+    () => () => {
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (generationStatus === "canceled" && !pending) approveButton.current?.focus();
+  }, [generationStatus, pending]);
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
@@ -267,7 +320,7 @@ function RoundBriefPreview({
       request.abort();
       setGenerationEnabled(false);
     }, 8_000);
-    void apiFetch<{ enabled: boolean }>(generationPath, {
+    void apiFetch<{ enabled: boolean }>(generationEndpoint, {
       cache: "no-store",
       signal,
     })
@@ -286,7 +339,7 @@ function RoundBriefPreview({
       window.clearTimeout(timeout);
       request.abort();
     };
-  }, [generationPath, onIdentityChanged]);
+  }, [generationEndpoint, onIdentityChanged]);
 
   function showResult(turn: TurnInputs, result: RoundBriefGenerationResponse, reviewed: boolean) {
     setAccepted((previous) => ({ key: (previous?.key ?? 0) + 1, turn, result, reviewed }));
@@ -357,20 +410,30 @@ function RoundBriefPreview({
   async function runRequest(
     send: (signal: AbortSignal) => Promise<void>,
     onError: (error: unknown) => void,
+    timeoutMs?: number,
   ) {
     if (activeRequest.current) return;
     const request = new AbortController();
     activeRequest.current = request;
     setPending(true);
     setError(null);
+    let timedOut = false;
+    const timeout = timeoutMs
+      ? window.setTimeout(() => {
+          timedOut = true;
+          request.abort();
+        }, timeoutMs)
+      : undefined;
     try {
       await send(request.signal);
     } catch (error) {
-      if (!request.signal.aborted) onError(error);
+      if (activeRequest.current === request && !request.signal.aborted) onError(error);
     } finally {
-      if (activeRequest.current === request && !request.signal.aborted) {
+      window.clearTimeout(timeout);
+      if (activeRequest.current === request) {
         activeRequest.current = null;
-        setPending(false);
+        if (timedOut) onError(null);
+        if (!request.signal.aborted || timedOut) setPending(false);
       }
     }
   }
@@ -394,56 +457,176 @@ function RoundBriefPreview({
     );
   }
 
+  function jobEndpoint(id: string, action = "") {
+    return `${generationPath}/${encodeURIComponent(id)}${action}?${generationParams}`;
+  }
+
+  function clearGenerationAttempt() {
+    generationAttempt.current = null;
+    setGenerationStatus(null);
+  }
+
+  function showGenerationFailure({ input, turn }: GenerationAttempt, code?: string) {
+    if (code === "ROUND_BRIEF_INPUT_TOO_LARGE") setError("inputTooLarge");
+    else if (code === "ROUND_BRIEF_GENERATION_LIMIT") setError("limit");
+    else if (code === "ROUND_BRIEF_GENERATION_UNAVAILABLE") setError("unavailable");
+    else if (input.history && code === "ROUND_BRIEF_HISTORY_TOO_LARGE") {
+      setReview({ turn, history: { state: "reapprove", reason: "historyTooLarge" } });
+    } else if (input.history && code === "ROUND_BRIEF_HISTORY_STALE") {
+      setAccepted((previous) =>
+        previous
+          ? { ...previous, result: { ...previous.result, historyReceipt: undefined } }
+          : previous,
+      );
+      setReview({ turn, history: { state: "reapprove", reason: "historyStale" } });
+    } else setError("failed");
+  }
+
+  function acceptGenerationJob(raw: unknown, attempt: GenerationAttempt): RoundBriefJob["status"] {
+    const job = RoundBriefJobSchema.parse(raw);
+    if (job.id !== attempt.id) throw new Error("The Round brief job ID does not match.");
+    if (job.status === "pending" || job.status === "processing") {
+      attempt.admitted = true;
+      setGenerationStatus(job.status);
+      return job.status;
+    }
+
+    clearGenerationAttempt();
+    if (job.result && roundBriefGenerationMatchesInput(job.result, attempt.input)) {
+      showResult(attempt.turn, job.result, true);
+    } else if (job.status === "canceled") setGenerationStatus("canceled");
+    else if (job.status === "expired") setError("expired");
+    else showGenerationFailure(attempt, job.errorCode);
+    return job.status;
+  }
+
+  async function pollGeneration(
+    attempt: GenerationAttempt,
+    signal: AbortSignal,
+    initialResponse = apiFetch(jobEndpoint(attempt.id), { cache: "no-store", signal }),
+  ) {
+    let response = await initialResponse;
+    while (!signal.aborted) {
+      const status = acceptGenerationJob(response, attempt);
+      if (status !== "pending" && status !== "processing") return;
+      await waitForGenerationPoll(signal);
+      if (signal.aborted) return;
+      response = await apiFetch(jobEndpoint(attempt.id), { cache: "no-store", signal });
+    }
+  }
+
+  function handleGenerationAccessError(error: unknown, attempt: GenerationAttempt) {
+    if (generationIdentityChanged(error)) {
+      onIdentityChanged();
+      return true;
+    }
+    if (!(error instanceof ApiClientError)) return false;
+    if (error.status === 503 && error.code === "ROUND_BRIEF_RESULT_PAUSED") {
+      attempt.admitted = true;
+      setGenerationStatus("paused");
+      setError("resultPaused");
+      return true;
+    }
+    // An unconfirmed submission can still be admitting when a status read returns 404.
+    if (
+      attempt.admitted &&
+      error.status === 404 &&
+      error.code === "ROUND_BRIEF_GENERATION_UNAVAILABLE"
+    ) {
+      clearGenerationAttempt();
+      showGenerationFailure(attempt, error.code);
+      return true;
+    }
+    return false;
+  }
+
   function generateBrief({ turn, history }: TurnReview) {
-    const input: RoundBriefGenerationRequest = {
-      prompt: turn.prompt,
-      language: turn.locale,
-      excerpts: generationExcerpts(turn.excerpts),
-      ...(history?.state === "available" && history.selected ? { history: history.previous } : {}),
+    if (activeRequest.current || generationAttempt.current) return;
+    const attempt: GenerationAttempt = {
+      id: clientUuid(),
+      admitted: false,
+      turn,
+      input: {
+        prompt: turn.prompt,
+        language: turn.locale,
+        excerpts: generationExcerpts(turn.excerpts),
+        ...(history?.state === "available" && history.selected
+          ? { history: history.previous }
+          : {}),
+      },
     };
-    return runRequest(
+    generationAttempt.current = attempt;
+    setGenerationStatus("submitting");
+    void runRequest(
+      (signal) => {
+        const body: CreateRoundBriefJob = { requestId: attempt.id, ...attempt.input };
+        return pollGeneration(
+          attempt,
+          signal,
+          apiFetch(generationEndpoint, {
+            method: "POST",
+            body: JSON.stringify(body),
+            cache: "no-store",
+            signal,
+          }),
+        );
+      },
+      (error) => {
+        if (handleGenerationAccessError(error, attempt)) return;
+        if (attempt.admitted) setError("statusUnavailable");
+        else if (
+          error instanceof ApiClientError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408
+        ) {
+          clearGenerationAttempt();
+          showGenerationFailure(attempt, error.code);
+        } else {
+          setGenerationStatus("unconfirmed");
+          setError("approvalUnconfirmed");
+        }
+      },
+      generationWaitMs,
+    );
+  }
+
+  function checkGenerationStatus() {
+    const attempt = generationAttempt.current;
+    if (!attempt) return;
+    void runRequest(
+      (signal) => pollGeneration(attempt, signal),
+      (error) => {
+        if (!handleGenerationAccessError(error, attempt))
+          setError(generationStatus === "paused" ? "resultPaused" : "statusUnavailable");
+      },
+      generationWaitMs,
+    );
+  }
+
+  function cancelGeneration() {
+    const attempt = generationAttempt.current;
+    if (!attempt || canceling || generationStatus === "paused") return;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    if (!attempt.admitted) setGenerationStatus("unconfirmed");
+    setCanceling(true);
+    void runRequest(
       async (signal) => {
-        const response = await apiFetch(generationPath, {
+        const response = await apiFetch(jobEndpoint(attempt.id, "/cancel"), {
           method: "POST",
-          body: JSON.stringify(input),
           cache: "no-store",
           signal,
         });
         if (signal.aborted) return;
-        const generated = RoundBriefGenerationResponseSchema.safeParse(response);
-        if (generated.success && roundBriefGenerationMatchesInput(generated.data, input)) {
-          showResult(turn, generated.data, true);
-        } else {
-          setError("generation");
-        }
+        const status = acceptGenerationJob(response, attempt);
+        if (status === "pending" || status === "processing") setError("cancelUnconfirmed");
       },
       (error) => {
-        if (generationIdentityChanged(error)) {
-          onIdentityChanged();
-          return;
-        }
-        if (error instanceof ApiClientError && error.status === 422) {
-          if (error.code === "ROUND_BRIEF_INPUT_TOO_LARGE") {
-            setError("inputTooLarge");
-            return;
-          }
-          if (input.history && error.code === "ROUND_BRIEF_HISTORY_TOO_LARGE") {
-            setReview({ turn, history: { state: "reapprove", reason: "historyTooLarge" } });
-            return;
-          }
-          if (input.history && error.code === "ROUND_BRIEF_HISTORY_STALE") {
-            setAccepted((previous) =>
-              previous
-                ? { ...previous, result: { ...previous.result, historyReceipt: undefined } }
-                : previous,
-            );
-            setReview({ turn, history: { state: "reapprove", reason: "historyStale" } });
-            return;
-          }
-        }
-        setError("generation");
+        if (!handleGenerationAccessError(error, attempt)) setError("cancelUnconfirmed");
       },
-    );
+      8_000,
+    ).finally(() => setCanceling(false));
   }
 
   function approveInputs() {
@@ -478,8 +661,9 @@ function RoundBriefPreview({
   }
 
   function continueWithPreview() {
-    if (!review) return;
+    if (!review || generationAttempt.current) return;
     setError(null);
+    clearGenerationAttempt();
     showLocalBrief({ ...review.turn, generate: false }, true);
   }
 
@@ -490,16 +674,18 @@ function RoundBriefPreview({
   }
 
   function closeReview() {
+    if (generationAttempt.current) return false;
     activeRequest.current?.abort();
     activeRequest.current = null;
     setPending(false);
+    clearGenerationAttempt();
     setError(null);
     setReview(null);
+    return true;
   }
 
   function backToInputs() {
-    restorePromptFocus.current = true;
-    closeReview();
+    if (closeReview()) restorePromptFocus.current = true;
   }
 
   function startRevision() {
@@ -513,7 +699,7 @@ function RoundBriefPreview({
   }
 
   function cancelRevision() {
-    closeReview();
+    if (!closeReview()) return;
     restorePromptFocus.current = false;
     restoreReviseButtonFocus.current = true;
     setRevisionDraft(null);
@@ -525,6 +711,9 @@ function RoundBriefPreview({
   }
 
   function selectHistory(selected: boolean) {
+    if (generationAttempt.current) return;
+    clearGenerationAttempt();
+    setError(null);
     setReview((current) =>
       current?.history?.state === "available"
         ? { ...current, history: { ...current.history, selected } }
@@ -532,17 +721,34 @@ function RoundBriefPreview({
     );
   }
 
+  const canRetryGeneration =
+    generationStatus === "canceled" ||
+    error === "expired" ||
+    error === "failed" ||
+    error === "limit" ||
+    error === "unavailable";
   const approvalLabel = review?.history
     ? review.history.state === "reapprove"
       ? revisionCopy.approveWithoutHistory
       : revisionCopy.approve
     : review?.turn.generate
-      ? error === "generation"
+      ? canRetryGeneration
         ? generationCopy.retry
         : generationCopy.approve
       : pending
         ? inputCopy.checking
         : inputCopy.approve;
+  const generationMessage = canceling
+    ? generationCopy.canceling
+    : generationStatus === "pending"
+      ? generationCopy.queued
+      : generationStatus === "processing"
+        ? generationCopy.generating
+        : generationStatus === "canceled"
+          ? generationCopy.canceled
+          : generationStatus === "submitting"
+            ? generationCopy.submitting
+            : null;
 
   return (
     <div className={styles.workspace}>
@@ -552,11 +758,9 @@ function RoundBriefPreview({
         </header>
         {error ? (
           <p className="error" role="alert">
-            {error === "generation"
-              ? generationCopy.failed
-              : error === "inputTooLarge"
-                ? generationCopy.inputTooLarge
-                : inputCopy[error]}
+            {error === "changed" || error === "inputsError"
+              ? inputCopy[error]
+              : generationCopy[error]}
           </p>
         ) : null}
         {displayedReview ? (
@@ -573,7 +777,7 @@ function RoundBriefPreview({
           >
             {review?.history ? (
               <RoundBriefRevisionHistory
-                disabled={pending}
+                disabled={generationLocked}
                 history={review.history}
                 locale={locale}
                 onSelect={selectHistory}
@@ -584,31 +788,57 @@ function RoundBriefPreview({
                 {error !== "inputTooLarge" ? (
                   <button
                     className="button"
-                    disabled={pending}
+                    disabled={pending || generationOpen}
                     onClick={approveInputs}
+                    ref={approveButton}
                     type="button"
                   >
                     {approvalLabel}
                   </button>
                 ) : null}
-                {(error === "generation" || error === "inputTooLarge") && !revisionDraft ? (
+                {generationOpen && !pending ? (
+                  <button className="button" onClick={checkGenerationStatus} type="button">
+                    {generationCopy.checkStatus}
+                  </button>
+                ) : null}
+                {generationOpen && generationStatus !== "paused" ? (
+                  <button
+                    className="button-quiet"
+                    disabled={canceling}
+                    onClick={cancelGeneration}
+                    type="button"
+                  >
+                    {generationCopy.cancel}
+                  </button>
+                ) : null}
+                {(canRetryGeneration || error === "inputTooLarge") && !revisionDraft ? (
                   <button className="button-quiet" onClick={continueWithPreview} type="button">
                     {generationCopy.browserPreview}
                   </button>
                 ) : null}
-                <button className="button-quiet" onClick={backToInputs} type="button">
+                <button
+                  className="button-quiet"
+                  disabled={generationLocked}
+                  onClick={backToInputs}
+                  type="button"
+                >
                   {inputCopy.back}
                 </button>
                 {revisionDraft ? (
-                  <button className="button-quiet" onClick={cancelRevision} type="button">
+                  <button
+                    className="button-quiet"
+                    disabled={generationLocked}
+                    onClick={cancelRevision}
+                    type="button"
+                  >
                     {revisionCopy.cancel}
                   </button>
                 ) : null}
               </div>
             ) : null}
-            {review?.turn.generate && pending ? (
+            {generationMessage && !error ? (
               <p className={styles.status} role="status">
-                {generationCopy.generating}
+                {generationMessage}
               </p>
             ) : null}
           </RoundBriefInputReview>

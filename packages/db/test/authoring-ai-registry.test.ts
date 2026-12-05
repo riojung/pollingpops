@@ -36,7 +36,7 @@ function registration(): AuthoringAiRegistryRegistration {
       processingRegion: "ca-central",
       storageRegion: "ca-central",
       structuredOutput: true,
-      operations: ["round_source", "presentation_text"],
+      operations: ["round_source", "round_brief", "presentation_text"],
     },
     fingerprint: "f".repeat(64),
     actorId: "registry-operator",
@@ -125,7 +125,7 @@ for (const backend of ["memory", "postgres"] as const) {
         const platform = createPlatformRepository(repository);
         await platform.setWorkerControl("authoring-ai", true);
         try {
-          await expect(read()).resolves.toBe("unavailable");
+          await expect(read()).resolves.toBe("paused");
         } finally {
           await platform.setWorkerControl("authoring-ai", false);
         }

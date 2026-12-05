@@ -6,6 +6,7 @@ const messages = {
     "Wählen Sie, mit welchen KI-Werkzeugen in diesem Arbeitsbereich neue Anfragen gestartet werden können.",
   "account.ai.sourceDrafting":
     "Runden, Präsentationen und Recovery Packs aus Quellenmaterial entwerfen",
+  "account.ai.roundBrief": "Round-Pläne erstellen",
   "account.ai.presentationOutline": "Eine Gliederung für eine Präsentation entwerfen",
   "account.ai.presentationText": "Text einer Präsentation bearbeiten",
   "account.ai.presentationQuestions": "Fragen für eine Präsentation entwerfen",

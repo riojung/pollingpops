@@ -1,0 +1,831 @@
+import { randomUUID } from "node:crypto";
+import {
+  RoundBriefGenerationRequestSchema,
+  RoundBriefGenerationSchema,
+  RoundBriefHistorySchema,
+  RoundBriefJobErrorCodeSchema,
+  roundBriefGenerationMatchesInput,
+  type RoundBriefGeneration,
+  type RoundBriefGenerationRequest,
+  type RoundBriefHistory,
+  type RoundBriefJobErrorCode,
+} from "@openround/contracts";
+import type { PoolClient } from "pg";
+import {
+  readMemoryRoundBriefDispatchState,
+  readPostgresRoundBriefDispatchState,
+  roundBriefDispatchAvailableSql,
+  roundBriefDispatchSessionSql,
+} from "./authoring-ai-registry.js";
+import { summarizeAuthoringAiQueue } from "./authoring-ai-queue.js";
+import {
+  MemoryRepository,
+  type MemoryRepositoryLifecycleContext,
+  type MemoryRepositoryLifecycleExtension,
+} from "./memory.js";
+import { getMemoryPlatformRepository, type MemoryPlatformStore } from "./platform-memory.js";
+import { PostgresRepository } from "./postgres.js";
+import {
+  AuthoringJobAdmissionDisabledError,
+  AuthoringJobRequestConflictError,
+  AuthoringJobUnavailableError,
+  type Repository,
+} from "./types.js";
+
+export type { RoundBriefJobErrorCode } from "@openround/contracts";
+
+export type RoundBriefJobPayload = Omit<RoundBriefGenerationRequest, "history"> & {
+  history?: RoundBriefHistory;
+};
+
+export interface RoundBriefJobIdentity {
+  id: string;
+  workspaceId: string;
+  actorId: string;
+}
+
+type RequestIdentity = RoundBriefJobIdentity & { requestHash: string };
+
+export interface AdmitRoundBriefJob extends RequestIdentity {
+  sessionId: string;
+  turnDigest: string;
+  payload: RoundBriefJobPayload;
+  historyExpiresAt: Date | null;
+  createdAt: Date;
+}
+
+export interface RoundBriefJob extends Omit<AdmitRoundBriefJob, "payload"> {
+  status: "pending" | "processing" | "ready" | "failed" | "expired" | "canceled";
+  payload: RoundBriefJobPayload | null;
+  output: RoundBriefGeneration | null;
+  errorCode: RoundBriefJobErrorCode | null;
+  updatedAt: Date;
+  expiresAt: Date;
+  availableAt: Date;
+  leaseToken: string | null;
+  leaseUntil: Date | null;
+}
+
+export interface RoundBriefJobClaim extends RoundBriefJob {
+  status: "processing";
+  payload: RoundBriefJobPayload;
+  leaseToken: string;
+  leaseUntil: Date;
+}
+
+type CanceledRoundBriefRequest = Pick<RoundBriefJob, "id" | "expiresAt"> & {
+  status: "canceled";
+};
+
+export type RoundBriefJobState = RoundBriefJob | CanceledRoundBriefRequest;
+
+type RoundBriefDispatchGrant = {
+  expiresAt: Date;
+  checkedAt: Date;
+  checkStartedAt: number;
+};
+
+export interface RoundBriefJobRepository {
+  admit(
+    input: AdmitRoundBriefJob,
+    since: Date,
+    monthlyLimit: number | null,
+  ): Promise<{ job: RoundBriefJobState; created: boolean } | null>;
+  recover(input: RequestIdentity, now: Date): Promise<RoundBriefJobState | null>;
+  get(identity: RoundBriefJobIdentity, now: Date): Promise<RoundBriefJobState | null>;
+  cancel(identity: RoundBriefJobIdentity, now: Date): Promise<RoundBriefJobState | null>;
+  claim(now: Date, leaseUntil: Date): Promise<RoundBriefJobClaim | null>;
+  isClaimCurrent(claim: RoundBriefJobClaim, now: Date): Promise<boolean>;
+  beginDispatch(
+    claim: RoundBriefJobClaim,
+    currentTime: () => Date,
+  ): Promise<RoundBriefDispatchGrant | null>;
+  complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date): Promise<boolean>;
+  fail(claim: RoundBriefJobClaim, errorCode: RoundBriefJobErrorCode, now: Date): Promise<boolean>;
+  requeueUnsent(claim: RoundBriefJobClaim, availableAt: Date, now: Date): Promise<boolean>;
+  expire(now: Date): Promise<number>;
+}
+
+const ttlMs = 10 * 60_000;
+const payloadSchema = RoundBriefGenerationRequestSchema.omit({ history: true }).extend({
+  history: RoundBriefHistorySchema.optional(),
+});
+
+function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
+  const payload = payloadSchema.parse(input.payload);
+  const { requestHash, turnDigest, historyExpiresAt, createdAt } = input;
+  if (
+    !/^[a-f0-9]{64}$/u.test(requestHash) ||
+    !/^[a-f0-9]{64}$/u.test(turnDigest) ||
+    !Number.isFinite(createdAt.getTime()) ||
+    Boolean(historyExpiresAt) !== Boolean(payload.history) ||
+    (historyExpiresAt &&
+      (!Number.isFinite(historyExpiresAt.getTime()) || historyExpiresAt <= createdAt))
+  )
+    throw new AuthoringJobRequestConflictError();
+  return payload;
+}
+
+function matchRequest(input: RequestIdentity, prior: RoundBriefJob | null, now: Date) {
+  if (!prior || prior.expiresAt <= now) throw new AuthoringJobUnavailableError();
+  if (prior.actorId !== input.actorId || prior.requestHash !== input.requestHash)
+    throw new AuthoringJobRequestConflictError();
+  return prior;
+}
+
+function validateResult(claim: RoundBriefJobClaim, output: RoundBriefGeneration) {
+  const parsed = RoundBriefGenerationSchema.parse(output);
+  if (!roundBriefGenerationMatchesInput(parsed, claim.payload))
+    throw new AuthoringJobRequestConflictError();
+  return parsed;
+}
+
+type JobRow = RoundBriefJob & { dispatchStarted: boolean };
+type TerminalStatus = "ready" | "failed" | "expired" | "canceled";
+type TerminalResult =
+  | { status: "ready"; output: RoundBriefGeneration }
+  | { status: "failed"; errorCode: RoundBriefJobErrorCode }
+  | { status: "expired" | "canceled" };
+
+function settle(job: JobRow, result: TerminalResult, now: Date) {
+  job.status = result.status;
+  job.errorCode = result.status === "failed" ? result.errorCode : null;
+  job.output = result.status === "ready" ? result.output : null;
+  job.payload = null;
+  job.historyExpiresAt = null;
+  job.leaseToken = null;
+  job.leaseUntil = null;
+  job.dispatchStarted = false;
+  job.updatedAt = new Date(Math.max(job.updatedAt.getTime(), now.getTime()));
+}
+
+function asClaim(job: RoundBriefJob | undefined): RoundBriefJobClaim | null {
+  if (job?.status !== "processing" || !job.payload || !job.leaseToken || !job.leaseUntil)
+    return null;
+  return {
+    ...job,
+    status: "processing",
+    payload: job.payload,
+    leaseToken: job.leaseToken,
+    leaseUntil: job.leaseUntil,
+  };
+}
+
+const rowKey = ({ workspaceId, id }: Pick<RoundBriefJobIdentity, "workspaceId" | "id">) =>
+  `${workspaceId}:${id}`;
+const cancellationKey = (identity: RoundBriefJobIdentity) =>
+  `${rowKey(identity)}:${identity.actorId}`;
+const interrupted = { status: "failed", errorCode: "ROUND_BRIEF_GENERATION_FAILED" } as const;
+
+class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryLifecycleExtension {
+  readonly authoringAiOperation = "round_brief" as const;
+  private readonly rows = new Map<string, JobRow>();
+  private readonly cancellations = new Map<
+    string,
+    RoundBriefJobIdentity & CanceledRoundBriefRequest
+  >();
+  private readonly memoryStore: MemoryPlatformStore;
+  constructor(private readonly repository: MemoryRepository) {
+    this.memoryStore = getMemoryPlatformRepository(repository).memoryStore;
+  }
+
+  private dispatchState(
+    { sessionId, actorId, workspaceId }: AdmitRoundBriefJob | JobRow,
+    now: Date,
+  ) {
+    const creator = this.repository.getCreatorBySessionId(sessionId, now);
+    return readMemoryRoundBriefDispatchState(this.memoryStore, creator, {
+      actorId,
+      workspaceId,
+      now,
+    });
+  }
+
+  private available(workspaceId: string) {
+    return (
+      this.repository.workspaces.has(workspaceId) &&
+      !this.repository.workspaceMediaDeletionClaims.has(workspaceId)
+    );
+  }
+
+  private canAccess({ workspaceId, actorId }: RoundBriefJobIdentity) {
+    const actor = this.repository.users.get(actorId);
+    const member = this.repository.workspaceMembers.get(`${workspaceId}:${actorId}`);
+    return (
+      this.available(workspaceId) &&
+      actor &&
+      !actor.deletedAt &&
+      (member?.role === "owner" || member?.role === "editor")
+    );
+  }
+
+  private hasReceipt({ workspaceId, id }: RoundBriefJobIdentity) {
+    return this.repository.authoringAdmissions.has(`${workspaceId}:round_brief:${id}`);
+  }
+
+  private cancellation(
+    identity: RoundBriefJobIdentity,
+    now: Date,
+  ): CanceledRoundBriefRequest | null {
+    const entry = this.cancellations.get(cancellationKey(identity));
+    return entry && entry.expiresAt > now
+      ? { id: entry.id, status: entry.status, expiresAt: new Date(entry.expiresAt) }
+      : null;
+  }
+
+  private recoverRow(input: RequestIdentity, now: Date) {
+    const prior = this.rows.get(rowKey(input));
+    return prior || this.hasReceipt(input)
+      ? structuredClone(matchRequest(input, prior ?? null, now))
+      : this.cancellation(input, now);
+  }
+
+  async recover(input: RequestIdentity, now: Date) {
+    if (!this.canAccess(input)) throw new AuthoringJobUnavailableError();
+    return this.recoverRow(input, now);
+  }
+
+  async admit(input: AdmitRoundBriefJob, since: Date, monthlyLimit: number | null) {
+    return this.memoryStore.transaction(`workspace:${input.workspaceId}`, async () => {
+      if (!this.canAccess(input)) throw new AuthoringJobUnavailableError();
+      const prior = this.recoverRow(input, input.createdAt);
+      if (prior) return { job: prior, created: false };
+      const payload = validateAdmission(input);
+      const dispatch = this.dispatchState(input, input.createdAt);
+      if (dispatch === "identity_changed") throw new AuthoringJobUnavailableError();
+      if (dispatch !== "allowed") throw new AuthoringJobAdmissionDisabledError();
+      if (
+        monthlyLimit !== null &&
+        this.repository.authoringUsageSince(input.workspaceId, since) >= monthlyLimit
+      )
+        return null;
+      const job: JobRow = {
+        id: input.id,
+        workspaceId: input.workspaceId,
+        actorId: input.actorId,
+        sessionId: input.sessionId,
+        requestHash: input.requestHash,
+        turnDigest: input.turnDigest,
+        historyExpiresAt: input.historyExpiresAt,
+        createdAt: input.createdAt,
+        payload,
+        status: "pending",
+        output: null,
+        errorCode: null,
+        updatedAt: input.createdAt,
+        availableAt: input.createdAt,
+        expiresAt: new Date(input.createdAt.getTime() + ttlMs),
+        leaseToken: null,
+        leaseUntil: null,
+        dispatchStarted: false,
+      };
+      this.rows.set(rowKey(input), structuredClone(job));
+      this.repository.recordAuthoringAdmission(
+        "round_brief",
+        input.workspaceId,
+        input.id,
+        input.createdAt,
+      );
+      return { job: structuredClone(job), created: true };
+    });
+  }
+
+  private resolve(identity: RoundBriefJobIdentity, now: Date, cancel: boolean) {
+    const job = this.rows.get(rowKey(identity));
+    if (job?.actorId !== identity.actorId) return null;
+    if (job.expiresAt <= now && job.status !== "expired") settle(job, { status: "expired" }, now);
+    else if (cancel && job.status !== "expired" && job.status !== "canceled")
+      settle(job, { status: "canceled" }, now);
+    return structuredClone(job);
+  }
+
+  async get(identity: RoundBriefJobIdentity, now: Date) {
+    if (!this.canAccess(identity)) return null;
+    return this.resolve(identity, now, false) ?? this.cancellation(identity, now);
+  }
+
+  async cancel(identity: RoundBriefJobIdentity, now: Date) {
+    return this.memoryStore.transaction(`workspace:${identity.workspaceId}`, async () => {
+      if (!this.canAccess(identity)) return null;
+      const existing = this.resolve(identity, now, true) ?? this.cancellation(identity, now);
+      if (existing || this.hasReceipt(identity)) return existing;
+      this.cancellations.set(cancellationKey(identity), {
+        ...identity,
+        status: "canceled",
+        expiresAt: new Date(now.getTime() + ttlMs),
+      });
+      return this.cancellation(identity, now);
+    });
+  }
+
+  async claim(now: Date, leaseUntil: Date) {
+    if (!(leaseUntil > now)) return null;
+    let next: JobRow | undefined;
+    for (const job of this.rows.values()) {
+      if (!this.available(job.workspaceId) || job.expiresAt <= now || job.availableAt > now)
+        continue;
+      if (job.status === "processing" && job.leaseUntil! <= now && job.dispatchStarted) {
+        settle(job, interrupted, now);
+        continue;
+      }
+      if (job.status !== "pending" && !(job.status === "processing" && job.leaseUntil! <= now))
+        continue;
+      if (!next || job.availableAt < next.availableAt) next = job;
+    }
+    if (!next) return null;
+    next.status = "processing";
+    next.leaseToken = randomUUID();
+    next.leaseUntil = new Date(Math.min(leaseUntil.getTime(), next.expiresAt.getTime()));
+    next.updatedAt = new Date(now);
+    return asClaim(structuredClone(next));
+  }
+
+  private current(claim: RoundBriefJobClaim, now: Date) {
+    const job = this.rows.get(rowKey(claim));
+    return job?.status === "processing" &&
+      job.actorId === claim.actorId &&
+      job.leaseToken === claim.leaseToken &&
+      job.leaseUntil! > now &&
+      job.expiresAt > now &&
+      job.updatedAt <= now &&
+      this.available(job.workspaceId)
+      ? job
+      : null;
+  }
+
+  async isClaimCurrent(claim: RoundBriefJobClaim, now: Date) {
+    return Boolean(this.current(claim, now));
+  }
+
+  async beginDispatch(claim: RoundBriefJobClaim, currentTime: () => Date) {
+    return this.memoryStore.read(() => {
+      const checkStartedAt = performance.now();
+      const now = currentTime();
+      const job = this.current(claim, now);
+      if (!job || job.dispatchStarted || (job.historyExpiresAt && job.historyExpiresAt <= now))
+        return null;
+      const session = this.repository.getCreatorSessionContextById(job.sessionId, now);
+      if (
+        !session ||
+        readMemoryRoundBriefDispatchState(this.memoryStore, session.creator, { ...job, now }) !==
+          "allowed"
+      )
+        return null;
+      const expiresAt = new Date(
+        Math.min(
+          job.expiresAt.getTime(),
+          job.leaseUntil!.getTime(),
+          job.historyExpiresAt?.getTime() ?? Infinity,
+          session.expiresAt.getTime(),
+          session.idleExpiresAt.getTime(),
+        ),
+      );
+      job.dispatchStarted = true;
+      return { expiresAt, checkedAt: now, checkStartedAt };
+    });
+  }
+
+  async complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date) {
+    return this.memoryStore.read(() => {
+      const job = this.current(claim, now);
+      if (!job?.dispatchStarted || this.dispatchState(job, now) !== "allowed") return false;
+      settle(job, { status: "ready", output: validateResult(claim, output) }, now);
+      return true;
+    });
+  }
+
+  async fail(claim: RoundBriefJobClaim, errorCode: RoundBriefJobErrorCode, now: Date) {
+    const job = this.current(claim, now);
+    if (!job) return false;
+    settle(
+      job,
+      { status: "failed", errorCode: RoundBriefJobErrorCodeSchema.parse(errorCode) },
+      now,
+    );
+    return true;
+  }
+
+  async requeueUnsent(claim: RoundBriefJobClaim, availableAt: Date, now: Date) {
+    const job = this.current(claim, now);
+    if (!job || job.dispatchStarted || !(availableAt >= now)) return false;
+    job.status = "pending";
+    job.availableAt = new Date(availableAt);
+    job.updatedAt = new Date(now);
+    job.leaseToken = null;
+    job.leaseUntil = null;
+    return true;
+  }
+
+  async expire(now: Date) {
+    for (const [key, cancellation] of this.cancellations)
+      if (cancellation.expiresAt <= now) this.cancellations.delete(key);
+    let count = 0;
+    for (const [key, job] of this.rows) {
+      if (job.expiresAt > now) continue;
+      this.rows.delete(key);
+      count += 1;
+    }
+    return count;
+  }
+
+  async purgeExpired(now: Date) {
+    await this.expire(now);
+    return [];
+  }
+
+  hasAuthoringAiExecutionJob(workspaceId: string, id: string, now: Date) {
+    const job = this.rows.get(rowKey({ workspaceId, id }));
+    return Boolean(
+      job && job.expiresAt > now && (job.status === "pending" || job.status === "processing"),
+    );
+  }
+
+  authoringAiQueueSummary(now: Date) {
+    return summarizeAuthoringAiQueue(this.rows.values(), now, (job) => job);
+  }
+
+  beginWorkspaceErasure(workspaceId: string) {
+    for (const [key, job] of this.rows) if (job.workspaceId === workspaceId) this.rows.delete(key);
+    for (const [key, cancellation] of this.cancellations)
+      if (cancellation.workspaceId === workspaceId) this.cancellations.delete(key);
+  }
+
+  deleteAccount({ userId, ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+    for (const [key, job] of this.rows)
+      if (job.actorId === userId || ownedWorkspaceIds.has(job.workspaceId)) this.rows.delete(key);
+    for (const [key, cancellation] of this.cancellations)
+      if (cancellation.actorId === userId || ownedWorkspaceIds.has(cancellation.workspaceId))
+        this.cancellations.delete(key);
+  }
+
+  exportAccount() {
+    return {};
+  }
+}
+
+const jobColumns = `id, workspace_id AS "workspaceId", actor_id AS "actorId",
+  session_id AS "sessionId", request_hash AS "requestHash", turn_digest AS "turnDigest",
+  status, payload, output, error_code AS "errorCode",
+  history_expires_at AS "historyExpiresAt", created_at AS "createdAt", updated_at AS "updatedAt",
+  expires_at AS "expiresAt", available_at AS "availableAt", lease_token AS "leaseToken",
+  lease_until AS "leaseUntil"`;
+const availableWorkspace = `workspace.deletion_started_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id = workspace.id
+  )`;
+const actorAccess = `EXISTS (
+  SELECT 1 FROM workspace_members member JOIN users actor ON actor.id = member.user_id
+  JOIN workspaces workspace ON workspace.id = member.workspace_id
+  WHERE member.workspace_id = $1 AND member.user_id = $3 AND member.role IN ('owner', 'editor')
+    AND actor.deleted_at IS NULL AND ${availableWorkspace}
+)`;
+const leaseClaim = `job.workspace_id = $1 AND job.id = $2 AND job.actor_id = $3
+  AND job.lease_token = $4 AND job.status = 'processing'`;
+const leaseFenceAt = (now: string) => `${leaseClaim}
+  AND job.expires_at > ${now} AND job.lease_until > ${now} AND job.updated_at <= ${now}
+  AND EXISTS (SELECT 1 FROM workspaces workspace WHERE workspace.id = $1 AND ${availableWorkspace})`;
+const leaseFence = leaseFenceAt("$5");
+const dispatchAllowed = `EXISTS (
+  SELECT 1 ${roundBriefDispatchSessionSql}
+  WHERE session.id = job.session_id AND actor.id = job.actor_id AND workspace.id = job.workspace_id
+    AND session.revoked_at IS NULL AND session.expires_at > $5 AND session.idle_expires_at > $5
+    AND membership.role IN ('owner', 'editor') AND ${roundBriefDispatchAvailableSql}
+)`;
+
+const clearPrivateFields = `payload = NULL, history_expires_at = NULL,
+  lease_token = NULL, lease_until = NULL, dispatch_started = false`;
+
+const identityValues = ({ workspaceId, id, actorId }: RoundBriefJobIdentity) =>
+  [workspaceId, id, actorId] as const;
+const cancellationColumns = `id, 'canceled' AS status, expires_at AS "expiresAt"`;
+
+class PostgresRoundBriefJobs implements RoundBriefJobRepository {
+  constructor(private readonly repository: PostgresRepository) {}
+
+  private async cancellation(client: PoolClient, identity: RoundBriefJobIdentity, now: Date) {
+    const {
+      rows: [canceled],
+    } = await client.query<CanceledRoundBriefRequest>(
+      `SELECT ${cancellationColumns} FROM round_brief_cancellations
+       WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 AND expires_at > $4
+         AND ${actorAccess}`,
+      [...identityValues(identity), now],
+    );
+    return canceled ?? null;
+  }
+
+  private async lockAdmissionScope(client: PoolClient, identity: RoundBriefJobIdentity) {
+    // Account erasure locks the user first. All authoring queues share the workspace write fence.
+    const actor = await client.query(
+      "SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+      [identity.actorId],
+    );
+    if (!actor.rowCount) return false;
+    const workspace = await client.query(
+      `SELECT id FROM workspaces workspace WHERE id = $1 AND ${availableWorkspace} FOR NO KEY UPDATE`,
+      [identity.workspaceId],
+    );
+    if (!workspace.rowCount) return false;
+    const member = await client.query(
+      `SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
+       AND role IN ('owner', 'editor') FOR SHARE`,
+      [identity.workspaceId, identity.actorId],
+    );
+    return member.rowCount === 1;
+  }
+
+  private async recoverRow(client: PoolClient, input: RequestIdentity, now: Date) {
+    const {
+      rows: [receipt],
+    } = await client.query<{ present: boolean }>(
+      `SELECT true AS present FROM authoring_admission_receipts
+       WHERE workspace_id = $1 AND job_id = $2 AND kind = 'round_brief'`,
+      [input.workspaceId, input.id],
+    );
+    if (!receipt) return this.cancellation(client, input, now);
+    const {
+      rows: [job],
+    } = await client.query<RoundBriefJob>(
+      `SELECT ${jobColumns} FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2`,
+      [input.workspaceId, input.id],
+    );
+    return matchRequest(input, job ?? null, now);
+  }
+
+  async recover(input: RequestIdentity, now: Date) {
+    return this.repository.systemTransaction(async (client) => {
+      const { rowCount } = await client.query(
+        `SELECT 1 WHERE $2::uuid IS NOT NULL AND ${actorAccess}`,
+        [...identityValues(input)],
+      );
+      if (!rowCount) throw new AuthoringJobUnavailableError();
+      return this.recoverRow(client, input, now);
+    });
+  }
+
+  async admit(input: AdmitRoundBriefJob, since: Date, monthlyLimit: number | null) {
+    return this.repository.systemTransaction(
+      async (client) => {
+        if (!(await this.lockAdmissionScope(client, input)))
+          throw new AuthoringJobUnavailableError();
+        const prior = await this.recoverRow(client, input, input.createdAt);
+        if (prior) return { job: prior, created: false };
+        const payload = validateAdmission(input);
+        const dispatch = await readPostgresRoundBriefDispatchState(client, {
+          ...input,
+          now: input.createdAt,
+        });
+        if (dispatch === "identity_changed") throw new AuthoringJobUnavailableError();
+        if (dispatch !== "allowed") throw new AuthoringJobAdmissionDisabledError();
+        if (monthlyLimit !== null) {
+          const {
+            rows: [usage],
+          } = await client.query<{ count: number }>(
+            `SELECT count(*)::integer AS count FROM authoring_admission_receipts
+           WHERE workspace_id = $1 AND created_at >= $2`,
+            [input.workspaceId, since],
+          );
+          if ((usage?.count ?? 0) >= monthlyLimit) return null;
+        }
+        const {
+          rows: [job],
+        } = await client.query<RoundBriefJob>(
+          `INSERT INTO round_brief_jobs
+           (workspace_id, id, actor_id, session_id, request_hash, turn_digest, payload,
+            history_expires_at, created_at, updated_at, expires_at, available_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9,
+                 $9::timestamptz + interval '10 minutes', $9)
+         RETURNING ${jobColumns}`,
+          [
+            ...identityValues(input),
+            input.sessionId,
+            input.requestHash,
+            input.turnDigest,
+            payload,
+            input.historyExpiresAt,
+            input.createdAt,
+          ],
+        );
+        return { job: job!, created: true };
+      },
+      { readCommitted: true },
+    );
+  }
+
+  private async resolve(identity: RoundBriefJobIdentity, now: Date, cancel: boolean) {
+    return this.repository.systemTransaction(
+      async (client) => {
+        if (cancel && !(await this.lockAdmissionScope(client, identity))) return null;
+        const values = [...identityValues(identity)];
+        const {
+          rows: [job],
+        } = await client.query<RoundBriefJob>(
+          `SELECT ${jobColumns} FROM round_brief_jobs
+         WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 AND ${actorAccess} FOR UPDATE`,
+          values,
+        );
+        if (!job) {
+          const canceled = await this.cancellation(client, identity, now);
+          if (canceled || !cancel) return canceled;
+          // Scope the pre-admission cancellation to this actor.
+          const {
+            rows: [entry],
+          } = await client.query<CanceledRoundBriefRequest>(
+            `INSERT INTO round_brief_cancellations (workspace_id, id, actor_id, expires_at)
+             SELECT $1, $2, $3, $4::timestamptz + interval '10 minutes'
+             WHERE NOT EXISTS (
+               SELECT 1 FROM authoring_admission_receipts
+               WHERE workspace_id = $1 AND job_id = $2 AND kind = 'round_brief'
+             )
+             ON CONFLICT (workspace_id, id, actor_id) DO UPDATE SET expires_at = EXCLUDED.expires_at
+             WHERE round_brief_cancellations.expires_at <= $4
+             RETURNING ${cancellationColumns}`,
+            [...values, now],
+          );
+          return entry ?? null;
+        }
+        const status: TerminalStatus | null =
+          job.expiresAt <= now ? "expired" : cancel ? "canceled" : null;
+        if (!status || job.status === status) return job;
+        const {
+          rows: [updated],
+        } = await client.query<RoundBriefJob>(
+          `UPDATE round_brief_jobs SET status = $4, ${clearPrivateFields},
+           output = NULL, error_code = NULL, updated_at = greatest(updated_at, $5)
+         WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 RETURNING ${jobColumns}`,
+          [...values, status, now],
+        );
+        return updated ?? null;
+      },
+      { readCommitted: true },
+    );
+  }
+
+  get(identity: RoundBriefJobIdentity, now: Date) {
+    return this.resolve(identity, now, false);
+  }
+
+  cancel(identity: RoundBriefJobIdentity, now: Date) {
+    return this.resolve(identity, now, true);
+  }
+
+  async claim(now: Date, leaseUntil: Date) {
+    if (!(leaseUntil > now)) return null;
+    return this.repository.systemTransaction(
+      async (client) => {
+        await client.query(
+          `WITH interrupted AS (
+           SELECT workspace_id, id FROM round_brief_jobs
+           WHERE status = 'processing' AND lease_until <= $1 AND expires_at > $1 AND dispatch_started
+           ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE round_brief_jobs job
+         SET status = 'failed', error_code = 'ROUND_BRIEF_GENERATION_FAILED',
+           ${clearPrivateFields}, updated_at = greatest(job.updated_at, $1)
+         WHERE (job.workspace_id, job.id) IN (SELECT workspace_id, id FROM interrupted)`,
+          [now],
+        );
+        const {
+          rows: [job],
+        } = await client.query<RoundBriefJob>(
+          `WITH next AS (
+           SELECT job.workspace_id, job.id FROM round_brief_jobs job
+           JOIN workspaces workspace ON workspace.id = job.workspace_id
+           WHERE ${availableWorkspace} AND job.available_at <= $1 AND job.expires_at > $1
+             AND (job.status = 'pending'
+               OR (job.status = 'processing' AND job.lease_until <= $1 AND NOT job.dispatch_started))
+           ORDER BY job.available_at, job.created_at, job.workspace_id, job.id
+           LIMIT 1 FOR UPDATE OF job SKIP LOCKED
+         )
+         UPDATE round_brief_jobs job
+         SET status = 'processing', lease_token = $2, lease_until = least($3, job.expires_at),
+           updated_at = greatest(job.updated_at, $1)
+         WHERE (job.workspace_id, job.id) IN (SELECT workspace_id, id FROM next)
+         RETURNING ${jobColumns}`,
+          [now, randomUUID(), leaseUntil],
+        );
+        return asClaim(job);
+      },
+      { readCommitted: true },
+    );
+  }
+
+  private fenceValues(claim: RoundBriefJobClaim, now: Date) {
+    return [...identityValues(claim), claim.leaseToken, now];
+  }
+
+  async isClaimCurrent(claim: RoundBriefJobClaim, now: Date) {
+    const { rowCount } = await this.repository.systemTransaction((client) =>
+      client.query(
+        `SELECT 1 FROM round_brief_jobs job WHERE ${leaseFence}`,
+        this.fenceValues(claim, now),
+      ),
+    );
+    return rowCount === 1;
+  }
+
+  async beginDispatch(claim: RoundBriefJobClaim, currentTime: () => Date) {
+    return this.repository.systemTransaction(
+      async (client) => {
+        // Wait for the claim row before taking the final authorization snapshot and clock sample.
+        const { rowCount } = await client.query(
+          `SELECT 1 FROM round_brief_jobs job WHERE ${leaseClaim} AND NOT job.dispatch_started
+           FOR NO KEY UPDATE`,
+          [...identityValues(claim), claim.leaseToken],
+        );
+        if (!rowCount) return null;
+        const checkStartedAt = performance.now();
+        const {
+          rows: [grant],
+        } = await client.query<Omit<RoundBriefDispatchGrant, "checkStartedAt">>(
+          `WITH dispatch_clock AS MATERIALIZED (
+             SELECT greatest($5::timestamptz, clock_timestamp()) AS sampled_at
+           ), dispatch_session AS (
+             SELECT session.id, least(session.expires_at, session.idle_expires_at) AS expires_at
+             ${roundBriefDispatchSessionSql}
+             WHERE session.id = $6 AND actor.id = $3 AND workspace.id = $1
+               AND session.revoked_at IS NULL AND membership.role IN ('owner', 'editor')
+               AND ${roundBriefDispatchAvailableSql}
+           )
+           UPDATE round_brief_jobs job SET dispatch_started = true
+           FROM dispatch_clock CROSS JOIN dispatch_session
+           WHERE ${leaseFenceAt("dispatch_clock.sampled_at")} AND NOT job.dispatch_started
+             AND (job.history_expires_at IS NULL OR job.history_expires_at > dispatch_clock.sampled_at)
+             AND job.session_id = dispatch_session.id
+             AND dispatch_session.expires_at > dispatch_clock.sampled_at
+           RETURNING least(job.expires_at, job.lease_until, job.history_expires_at,
+             dispatch_session.expires_at) AS "expiresAt", dispatch_clock.sampled_at AS "checkedAt"`,
+          [...this.fenceValues(claim, currentTime()), claim.sessionId],
+        );
+        return grant ? { ...grant, checkStartedAt } : null;
+      },
+      { readCommitted: true },
+    );
+  }
+
+  async complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date) {
+    const parsed = validateResult(claim, output);
+    const { rowCount } = await this.repository.systemTransaction(
+      (client) =>
+        client.query(
+          `UPDATE round_brief_jobs job SET status = 'ready', output = $6, ${clearPrivateFields},
+           updated_at = $5 WHERE ${leaseFence} AND job.dispatch_started AND ${dispatchAllowed}`,
+          [...this.fenceValues(claim, now), parsed],
+        ),
+      { readCommitted: true },
+    );
+    return rowCount === 1;
+  }
+
+  async fail(claim: RoundBriefJobClaim, errorCode: RoundBriefJobErrorCode, now: Date) {
+    const { rowCount } = await this.repository.systemTransaction(
+      (client) =>
+        client.query(
+          `UPDATE round_brief_jobs job SET status = 'failed', error_code = $6, ${clearPrivateFields},
+           updated_at = $5 WHERE ${leaseFence}`,
+          [...this.fenceValues(claim, now), RoundBriefJobErrorCodeSchema.parse(errorCode)],
+        ),
+      { readCommitted: true },
+    );
+    return rowCount === 1;
+  }
+
+  async requeueUnsent(claim: RoundBriefJobClaim, availableAt: Date, now: Date) {
+    if (!(availableAt >= now)) return false;
+    const { rowCount } = await this.repository.systemTransaction(
+      (client) =>
+        client.query(
+          `UPDATE round_brief_jobs job SET status = 'pending', available_at = $6,
+           lease_token = NULL, lease_until = NULL, updated_at = $5
+         WHERE ${leaseFence} AND NOT job.dispatch_started`,
+          [...this.fenceValues(claim, now), availableAt],
+        ),
+      { readCommitted: true },
+    );
+    return rowCount === 1;
+  }
+
+  async expire(now: Date) {
+    const { rowCount } = await this.repository.systemTransaction(
+      async (client) => {
+        const expired = await client.query("DELETE FROM round_brief_jobs WHERE expires_at <= $1", [
+          now,
+        ]);
+        await client.query("DELETE FROM round_brief_cancellations WHERE expires_at <= $1", [now]);
+        return expired;
+      },
+      { readCommitted: true },
+    );
+    return rowCount ?? 0;
+  }
+}
+
+export function createRoundBriefJobRepository(repository: Repository): RoundBriefJobRepository {
+  if (repository instanceof MemoryRepository)
+    return repository.getOrCreateLifecycleExtension(
+      "round_brief_jobs",
+      () => new MemoryRoundBriefJobs(repository),
+    );
+  if (repository instanceof PostgresRepository) return new PostgresRoundBriefJobs(repository);
+  throw new Error("Round brief jobs require the canonical repository");
+}

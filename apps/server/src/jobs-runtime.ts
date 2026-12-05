@@ -9,6 +9,7 @@ import { JobRunner } from "./job-runner.js";
 import { ReportWorker } from "./report-worker.js";
 import { PresentationReportWorker } from "./presentation-report-worker.js";
 import { AuthoringWorker } from "./authoring-worker.js";
+import { createRoundBriefWorker } from "./round-brief-worker.js";
 import { configureAuthoringAiProviders } from "./authoring-ai-providers.js";
 import { PresentationVisualImportWorker } from "./presentation-visual-import-worker.js";
 import { PresentationAssistanceService } from "./presentation-assistance-service.js";
@@ -72,6 +73,12 @@ export async function createJobsRuntime(
     authoringAi.workerDecision("round_source", aiProviders.round.fallback),
     aiProviders.executionBudget,
   );
+  const roundBrief = createRoundBriefWorker({
+    repository,
+    config,
+    generationDecision: authoringAi.generationDecision("round_brief"),
+    executionBudget: aiProviders.roundBriefExecutionBudget,
+  });
   const presentationRepository = createPresentationRepository(repository);
   const presentationEnabled = (workspaceId: string) =>
     workspaceFeatureEnabled(repository, config, workspaceId, "presentations");
@@ -164,6 +171,11 @@ export async function createJobsRuntime(
         run: () => presentationQuestionSuggestions.runUntilIdle(1),
       },
       {
+        name: "round-brief",
+        intervalMs: config.AUTHORING_WORKER_INTERVAL_MS,
+        run: () => roundBrief.runUntilIdle(),
+      },
+      {
         name: "retention",
         intervalMs: config.RETENTION_INTERVAL_MINUTES * 60_000,
         run: () => retention.run(),
@@ -201,6 +213,8 @@ export async function createJobsRuntime(
     ],
     onError,
     async (name) => {
+      // Keep expiry cleanup running. The worker checks the shared pause before sending.
+      if (name === "round-brief") return true;
       const controlId =
         name === "visual-imports" ||
         name === "presentation-assistance" ||

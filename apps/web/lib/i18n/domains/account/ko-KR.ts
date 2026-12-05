@@ -5,6 +5,7 @@ const messages = {
   "account.ai.description":
     "이 워크스페이스에서 새 요청을 시작할 수 있는 AI 제작 도구를 선택하세요.",
   "account.ai.sourceDrafting": "자료를 바탕으로 라운드, 프레젠테이션, Recovery Pack 초안 작성",
+  "account.ai.roundBrief": "라운드 계획 생성",
   "account.ai.presentationOutline": "프레젠테이션 개요 초안 작성",
   "account.ai.presentationText": "프레젠테이션 텍스트 편집",
   "account.ai.presentationQuestions": "프레젠테이션 질문 초안 작성",

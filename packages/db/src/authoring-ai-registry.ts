@@ -1,4 +1,5 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
+import type { PoolClient } from "pg";
 import { MemoryRepository } from "./memory.js";
 import { getMemoryPlatformRepository, MemoryPlatformStore } from "./platform-memory.js";
 import { PostgresPlatformStore } from "./platform-postgres.js";
@@ -293,64 +294,99 @@ function memoryAuthoringPaused(store: MemoryPlatformStore) {
   );
 }
 
-export type RoundBriefDispatchState = "allowed" | "unavailable" | "identity_changed";
+export type RoundBriefDispatchState = "allowed" | "paused" | "unavailable" | "identity_changed";
+
+type RoundBriefDispatchIdentity = { actorId: string; workspaceId: string; now: Date };
+type RoundBriefDispatchInput = RoundBriefDispatchIdentity &
+  ({ tokenHash: string } | { sessionId: string });
+
+export async function getRoundBriefCreatorBySession(
+  repository: Repository,
+  { sessionId, actorId, workspaceId, now }: RoundBriefDispatchIdentity & { sessionId: string },
+): Promise<CreatorContext | null> {
+  if (!(repository instanceof MemoryRepository || repository instanceof PostgresRepository))
+    return null;
+  const creator = await repository.getCreatorBySessionId(sessionId, now);
+  return creator?.userId === actorId && creator.workspaceId === workspaceId ? creator : null;
+}
+
+const roundBriefWorkspaceAvailableSql = `workspace.platform_status = 'active'
+  AND organization.status = 'active' AND workspace.deletion_started_at IS NULL
+  AND NOT (workspace.authoring_ai_disabled_operations && ARRAY['round_source', 'round_brief'])`;
+
+export const roundBriefDispatchAvailableSql = `${roundBriefWorkspaceAvailableSql}
+  AND NOT ${authoringPausedSql}`;
+
+export const roundBriefDispatchSessionSql = `FROM creator_sessions session
+  JOIN users actor ON actor.id = session.user_id AND actor.deleted_at IS NULL
+  JOIN workspace_members membership ON membership.user_id = actor.id
+    AND membership.workspace_id = session.active_workspace_id
+  JOIN workspaces workspace ON workspace.id = membership.workspace_id
+  LEFT JOIN organizations organization ON organization.id = workspace.organization_id`;
+
+export async function readPostgresRoundBriefDispatchState(
+  client: PoolClient,
+  input: RoundBriefDispatchInput,
+): Promise<RoundBriefDispatchState> {
+  const byId = "sessionId" in input;
+  const {
+    rows: [row],
+  } = await client.query<{ role: CreatorContext["role"]; available: boolean; paused: boolean }>(
+    `SELECT membership.role, ${roundBriefWorkspaceAvailableSql} AS available,
+       ${authoringPausedSql} AS paused
+     ${roundBriefDispatchSessionSql}
+     WHERE session.${byId ? "id" : "token_hash"} = $1 AND actor.id = $2 AND workspace.id = $3
+       AND session.revoked_at IS NULL AND session.expires_at > $4 AND session.idle_expires_at > $4`,
+    [byId ? input.sessionId : input.tokenHash, input.actorId, input.workspaceId, input.now],
+  );
+  if (!row) return "identity_changed";
+  if (!row.available || (row.role !== "owner" && row.role !== "editor")) return "unavailable";
+  return row.paused ? "paused" : "allowed";
+}
+
+export function readMemoryRoundBriefDispatchState(
+  memoryStore: MemoryPlatformStore,
+  creator: CreatorContext | null,
+  { actorId, workspaceId }: RoundBriefDispatchIdentity,
+): RoundBriefDispatchState {
+  if (creator?.userId !== actorId || creator.workspaceId !== workspaceId) return "identity_changed";
+  const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
+  const organization = workspace
+    ? memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId)
+    : null;
+  const { repository } = memoryStore;
+  const disabled = repository.workspaces.get(workspaceId)?.authoringAiDisabledOperations;
+  const available =
+    (creator.role === "owner" || creator.role === "editor") &&
+    workspace?.status === "active" &&
+    organization?.status === "active" &&
+    !disabled?.has("round_source") &&
+    !disabled?.has("round_brief") &&
+    !repository.workspaceMediaDeletionClaims.has(workspaceId);
+  if (!available) return "unavailable";
+  return memoryAuthoringPaused(memoryStore) ? "paused" : "allowed";
+}
 
 /** Sample the live session and local-provider restrictions in one storage read. */
 export async function readRoundBriefDispatchState(
   repository: Repository,
-  input: { tokenHash: string; actorId: string; workspaceId: string; now: Date },
+  input: RoundBriefDispatchInput,
 ): Promise<RoundBriefDispatchState> {
-  const { tokenHash, actorId, workspaceId, now } = input;
+  const { now } = input;
   if (repository instanceof MemoryRepository) {
     const { memoryStore } = getMemoryPlatformRepository(repository);
     return memoryStore.read(async () => {
-      const creator = repository.getCreatorBySession(tokenHash, now);
-      const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
-      const organization = workspace
-        ? memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId)
-        : null;
-      const paused = memoryAuthoringPaused(memoryStore);
-      const [current, disabled, deleting] = await Promise.all([
-        creator,
-        repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId),
-        repository.workspaceDeletionStarted(workspaceId),
-      ]);
-      if (current?.userId !== actorId || current.workspaceId !== workspaceId)
-        return "identity_changed";
-      return (current.role === "owner" || current.role === "editor") &&
-        workspace?.status === "active" &&
-        organization?.status === "active" &&
-        !paused &&
-        !disabled.includes("round_source") &&
-        !deleting
-        ? "allowed"
-        : "unavailable";
+      const creator =
+        "sessionId" in input
+          ? repository.getCreatorBySessionId(input.sessionId, now)
+          : await repository.getCreatorBySession(input.tokenHash, now);
+      return readMemoryRoundBriefDispatchState(memoryStore, creator, input);
     });
   }
   if (!(repository instanceof PostgresRepository)) return "unavailable";
-  const row = await repository.systemTransaction(async (client) => {
-    const { rows } = await client.query<{ role: CreatorContext["role"]; available: boolean }>(
-      `SELECT membership.role,
-         workspace.platform_status = 'active' AND organization.status = 'active'
-           AND workspace.deletion_started_at IS NULL
-           AND NOT ('round_source' = ANY(workspace.authoring_ai_disabled_operations))
-           AND NOT ${authoringPausedSql} AS available
-       FROM creator_sessions session
-       JOIN users actor ON actor.id = session.user_id AND actor.deleted_at IS NULL
-       JOIN workspace_members membership ON membership.user_id = actor.id
-         AND membership.workspace_id = session.active_workspace_id
-       JOIN workspaces workspace ON workspace.id = membership.workspace_id
-       LEFT JOIN organizations organization ON organization.id = workspace.organization_id
-       WHERE session.token_hash = $1 AND actor.id = $2 AND workspace.id = $3
-         AND session.revoked_at IS NULL AND session.expires_at > $4 AND session.idle_expires_at > $4`,
-      [tokenHash, actorId, workspaceId, now],
-    );
-    return rows[0];
-  });
-  if (!row) return "identity_changed";
-  return row.available && (row.role === "owner" || row.role === "editor")
-    ? "allowed"
-    : "unavailable";
+  return repository.systemTransaction((client) =>
+    readPostgresRoundBriefDispatchState(client, input),
+  );
 }
 
 function memoryRegistryRows(store: PlatformStore): RegistryRows {

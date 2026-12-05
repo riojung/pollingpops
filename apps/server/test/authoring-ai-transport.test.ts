@@ -77,6 +77,30 @@ describe("authoring AI transport", () => {
     });
   });
 
+  it("reports native Ollama usage independently of the generated brief's validity", async () => {
+    const observeUsage = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          done: true,
+          prompt_eval_count: 147,
+          eval_count: 23,
+          message: { content: "invalid JSON" },
+        }),
+      ),
+    );
+    await expect(
+      requestAuthoringAiOutput({
+        ...localInput,
+        operation: "round_brief",
+        ollamaContextTokens,
+        observeUsage,
+      }),
+    ).rejects.toMatchObject({ failure: "invalid_response" });
+    expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ inputTokens: 147, outputTokens: 23 });
+  });
+
   it.each([
     { endpoint: "http://localhost:11434/v1/chat/completions" },
     { endpoint: "http://host.docker.internal:11434/v1/chat/completions" },

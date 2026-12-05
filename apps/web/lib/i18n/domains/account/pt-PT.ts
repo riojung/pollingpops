@@ -6,6 +6,7 @@ const messages = {
     "Escolha que ferramentas de criação com IA podem iniciar novos pedidos neste espaço de trabalho.",
   "account.ai.sourceDrafting":
     "Criar rascunhos de rondas, apresentações e Recovery Packs a partir de materiais de origem",
+  "account.ai.roundBrief": "Gerar planos de Round",
   "account.ai.presentationOutline": "Preparar o esquema de uma apresentação",
   "account.ai.presentationText": "Editar o texto de uma apresentação",
   "account.ai.presentationQuestions": "Preparar perguntas para uma apresentação",

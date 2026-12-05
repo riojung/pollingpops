@@ -114,6 +114,7 @@ export interface AuthoringAiAttemptRepository {
 
 const queues = {
   round_source: { table: "authoring_jobs", kind: "legacy" },
+  round_brief: { table: "round_brief_jobs", kind: "round_brief" },
   presentation_outline: { table: "presentation_assistance_jobs", kind: "presentation" },
   presentation_text: { table: "presentation_text_assistance_jobs", kind: "presentation" },
   presentation_questions: { table: "presentation_question_suggestions_jobs", kind: "presentation" },

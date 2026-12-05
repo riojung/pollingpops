@@ -285,6 +285,7 @@ export interface MemoryRepositoryLifecycleContext {
 
 export interface MemoryRepositoryLifecycleExtension {
   authoringAiOperation?: AuthoringAiOperation;
+  beginWorkspaceErasure?(workspaceId: string): void;
   hasAuthoringAiExecutionJob?(workspaceId: string, jobId: string, now: Date): boolean;
   authoringAiQueueSummary?(now: Date): AuthoringAiQueueSummary;
   deleteLibraryShareMetadata?(shareId: string): void;
@@ -450,7 +451,7 @@ export class MemoryRepository implements Repository {
   /** Compact admission receipts survive private source/job/deck retention. Kind prevents UUID collisions across queues. */
   readonly authoringAdmissions = new Map<string, { workspaceId: string; createdAt: Date }>();
   recordAuthoringAdmission(
-    kind: "legacy" | "presentation",
+    kind: "legacy" | "presentation" | "round_brief",
     workspaceId: string,
     jobId: string,
     createdAt: Date,
@@ -485,7 +486,12 @@ export class MemoryRepository implements Repository {
     operation: AuthoringAiOperation,
     now: Date,
   ) {
-    const kind = operation === "round_source" ? "legacy" : "presentation";
+    const kind =
+      operation === "round_source"
+        ? "legacy"
+        : operation === "round_brief"
+          ? "round_brief"
+          : "presentation";
     if (
       !this.workspaces.has(workspaceId) ||
       this.workspaceMediaDeletionClaims.has(workspaceId) ||
@@ -1089,6 +1095,25 @@ export class MemoryRepository implements Repository {
 
   async getCreatorBySession(tokenHash: string, now: Date) {
     const session = this.liveCreatorSession(tokenHash, now);
+    return this.creatorForSession(session);
+  }
+
+  getCreatorBySessionId(sessionId: string, now: Date) {
+    return this.getCreatorSessionContextById(sessionId, now)?.creator ?? null;
+  }
+
+  getCreatorSessionContextById(sessionId: string, now: Date) {
+    for (const [tokenHash, session] of this.creatorSessions) {
+      if (session.id !== sessionId) continue;
+      const creator = this.creatorForSession(this.liveCreatorSession(tokenHash, now));
+      return creator
+        ? { creator, expiresAt: session.expiresAt, idleExpiresAt: session.idleExpiresAt }
+        : null;
+    }
+    return null;
+  }
+
+  private creatorForSession(session: CreatorSessionRecord | null) {
     if (!session) return null;
     const user = this.users.get(session.userId);
     return user && !user.deletedAt && session.activeWorkspaceId
@@ -4597,6 +4622,8 @@ export class MemoryRepository implements Repository {
 
   async claimWorkspaceMediaDeletion(workspaceId: string, now = new Date()) {
     this.workspaceMediaDeletionClaims.add(workspaceId);
+    for (const { lifecycle } of this.lifecycleExtensions.values())
+      lifecycle.beginWorkspaceErasure?.(workspaceId);
     const claimed = [...this.mediaAssets.values()]
       .filter((asset) => asset.workspaceId === workspaceId)
       .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());

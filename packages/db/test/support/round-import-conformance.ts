@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
+import { createPlatformRepository } from "../../src/index.js";
 import type {
+  AuditInput,
   CreatorContext,
   QuizRecord,
   Repository,
@@ -36,6 +38,40 @@ export async function roundImportFixture(repository: Repository) {
     };
   };
   return { repository, actor, identity, record, idempotencyKey };
+}
+
+export function roundImportAudit(quiz: QuizRecord, requestId: string): AuditInput {
+  return {
+    workspaceId: quiz.workspaceId,
+    actorId: quiz.lastEditedBy!,
+    action: "quiz.create",
+    targetType: "quiz",
+    targetId: quiz.id,
+    requestId,
+  };
+}
+
+export async function expectActiveRoundImport(repository: Repository) {
+  const f = await roundImportFixture(repository);
+  const platform = createPlatformRepository(repository);
+  const workspaceId = f.actor.workspaceId;
+  const organization = await platform.getOrganizationForWorkspace(workspaceId);
+  const options = { requireActiveOrganization: true };
+  const create = () => repository.createImportedQuiz(f.record(), f.identity(), options);
+  const read = () => repository.getImportedQuiz(f.identity(), options);
+  await platform.updateWorkspaceStatus(workspaceId, "suspended");
+  await expect(create()).rejects.toMatchObject({ code: "ROUND_CREATION_UNAVAILABLE" });
+  await expect(read()).rejects.toMatchObject({ code: "ROUND_CREATION_UNAVAILABLE" });
+  await platform.updateWorkspaceStatus(workspaceId, "active");
+  expect(await repository.listQuizzes(workspaceId)).toEqual([]);
+  expect(await read()).toBeNull();
+  const { quiz } = await create();
+  await platform.updateOrganizationStatus(organization!.id, "suspended");
+  await expect(create()).rejects.toMatchObject({ code: "ROUND_CREATION_UNAVAILABLE" });
+  await expect(read()).rejects.toMatchObject({ code: "ROUND_CREATION_UNAVAILABLE" });
+  await platform.updateOrganizationStatus(organization!.id, "active");
+  expect(await read()).toMatchObject({ id: quiz.id });
+  expect(await create()).toMatchObject({ status: "duplicate", quiz: { id: quiz.id } });
 }
 
 export async function expectRoundImportRecovery(repository: Repository) {
@@ -106,6 +142,9 @@ export async function expectRoundImportAuthority(repository: Repository) {
   expect(await repository.getImportedQuiz(f.identity(editor))).toMatchObject({
     id: second.quiz.id,
   });
+  await expect(
+    repository.getImportedQuiz(f.identity(editor), { requireActiveOrganization: true }),
+  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   expect(await repository.createImportedQuiz(f.record(editor), f.identity(editor))).toMatchObject({
     status: "duplicate",
     quiz: { id: second.quiz.id },

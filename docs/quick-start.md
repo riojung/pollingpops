@@ -597,9 +597,17 @@ execution-attempt budget. The worker permits one Round brief attempt per workspa
 Local Ollama token counts appear in the operator's **Round brief generation** usage row. To set
 `AUTHORING_AI_MONTHLY_TOKEN_LIMIT`, configure a matching `AUTHORING_AI_PRIMARY_USAGE_PROFILE`.
 Canceling a job clears its private input and result. Usage remains counted for requests that
-reached Ollama. The job
-expires ten minutes after admission. Library Round and starter selections use the browser
-preview. A generated brief remains a preview until a later artifact creation step.
+reached Ollama. The job expires ten minutes after admission. Library Round and starter selections
+use the browser preview.
+
+### Create a Library draft from a Round brief
+
+Review and edit the title and learning objective in either the browser preview or a generated
+brief. Choose **Create Round draft** to save them as the Round title and description and open
+the editor. Find the draft later in **Library → My workspace → Rounds**. Add questions and
+publish it through the normal Round editor. Creating the draft uses no AI allowance.
+If the save response is lost, choose **Retry draft creation** in the same tab to recover the
+original draft.
 
 ### Configure other source-grounded authoring
 

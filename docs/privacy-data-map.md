@@ -22,7 +22,7 @@ Scheduled retention removes it after 90 days; account deletion explicitly remove
 when the user row is soft-deleted, and workspace deletion cascades. Do not log message bodies.
 Deployment operators must assign an owner and monitored triage process before public beta.
 
-## AI Round brief development pilot
+## AI Round brief generation and draft creation
 
 An approved turn creates a private job with the new prompt, output locale, selected excerpts,
 and optional reviewed previous prompt and generated brief. The queue binds the job to its
@@ -38,6 +38,11 @@ the request, actor, and workspace IDs and a ten-minute expiry. Cancellation and 
 account erasure remove private content. Shared admission receipts and provider usage carry
 operation and timing metadata without the reviewed content. The development pilot is restricted
 to the same host.
+
+Explicit draft creation sends the edited title and learning objective as standard Round title
+and description fields. These fields follow Library draft access, export, and deletion rules.
+The request omits the chat, selected excerpts, citations, and brief planning defaults as separate
+fields. A content digest and a scoped creation receipt allow retries to recover the same draft.
 
 ## Self-paced Survey participation
 

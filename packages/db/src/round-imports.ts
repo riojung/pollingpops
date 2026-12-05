@@ -8,17 +8,17 @@ export interface RoundImportIdentity {
   requestHash: string;
 }
 
+const roundImportErrorMessages = {
+  UNAUTHORIZED: "Your workspace role does not allow this action",
+  IDEMPOTENCY_CONFLICT: "This import request key was already used with different content",
+  IMPORT_TARGET_UNAVAILABLE:
+    "The imported Round was archived or deleted. Start a new import to create another draft.",
+  ROUND_CREATION_UNAVAILABLE: "Round draft creation is unavailable for this workspace",
+};
+
 export class RoundImportError extends Error {
-  constructor(
-    public readonly code: "UNAUTHORIZED" | "IDEMPOTENCY_CONFLICT" | "IMPORT_TARGET_UNAVAILABLE",
-  ) {
-    super(
-      code === "UNAUTHORIZED"
-        ? "Your workspace role does not allow this action"
-        : code === "IDEMPOTENCY_CONFLICT"
-          ? "This import request key was already used with different content"
-          : "The imported Round was archived or deleted. Start a new import to create another draft.",
-    );
+  constructor(public readonly code: keyof typeof roundImportErrorMessages) {
+    super(roundImportErrorMessages[code]);
   }
 }
 

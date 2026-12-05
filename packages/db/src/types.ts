@@ -1306,10 +1306,14 @@ export interface Repository {
     tags?: string[],
   ): Promise<QuizRecord | null>;
   createQuiz(input: QuizRecord): Promise<QuizRecord>;
-  getImportedQuiz(identity: RoundImportIdentity): Promise<QuizRecord | null>;
+  getImportedQuiz(
+    identity: RoundImportIdentity,
+    options?: { requireActiveOrganization?: boolean },
+  ): Promise<QuizRecord | null>;
   createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
+    options?: { requireActiveOrganization?: boolean; audit?: AuditInput },
   ): Promise<{ status: "created" | "duplicate"; quiz: QuizRecord }>;
   getStarterCopy(identity: StarterCopyIdentity): Promise<QuizRecord | null>;
   createStarterCopy(

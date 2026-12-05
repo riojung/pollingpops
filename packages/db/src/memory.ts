@@ -26,7 +26,11 @@ import { roundAnswerExportAllowed, roundStateForExport } from "./response-export
 import { countHistoryActivity, reportHistoryInitialAccuracyPercent } from "./report-history.js";
 import { assertAudienceAdmissionInMemory } from "./platform-memory.js";
 import { getMemoryPlatformRepository } from "./platform-memory.js";
-import { PlatformError } from "./platform-types.js";
+import {
+  PlatformError,
+  type OrganizationRecord,
+  type OrganizationWorkspaceRecord,
+} from "./platform-types.js";
 import { RoundImportError, roundImportKey, type RoundImportIdentity } from "./round-imports.js";
 import {
   StarterCopyError,
@@ -1625,8 +1629,7 @@ export class MemoryRepository implements Repository {
       throw new RoundImportError("UNAUTHORIZED");
   }
 
-  async getImportedQuiz(identity: RoundImportIdentity) {
-    this.assertRoundImportActor(identity);
+  private findImportedQuiz(identity: RoundImportIdentity) {
     const prior = this.roundImportReceipts.get(roundImportKey(identity));
     if (!prior) return null;
     if (prior.requestHash !== identity.requestHash)
@@ -1637,51 +1640,122 @@ export class MemoryRepository implements Repository {
     return structuredClone(normalizeQuizRecord(quiz));
   }
 
-  async createImportedQuiz(input: QuizRecord, identity: RoundImportIdentity) {
-    return this.withPublicationLock(identity.workspaceId, async () => {
-      const prior = await this.getImportedQuiz(identity);
-      if (prior) return { status: "duplicate" as const, quiz: prior };
+  private async withRoundImportAuthority<T>(
+    identity: RoundImportIdentity,
+    requireActiveOrganization: boolean,
+    work: () => T,
+  ) {
+    if (!requireActiveOrganization) {
+      this.assertRoundImportActor(identity);
+      return work();
+    }
+    const { memoryStore } = getMemoryPlatformRepository(this);
+    return memoryStore.read(() => {
       this.assertRoundImportActor(identity, true);
-      if (
-        input.workspaceId !== identity.workspaceId ||
-        input.lastEditedBy !== identity.actorId ||
-        input.status !== "draft" ||
-        input.currentVersionId !== null ||
-        (input.draftRevision ?? 0) !== 0 ||
-        this.quizzes.has(input.id)
-      )
-        throw new RoundImportError("IDEMPOTENCY_CONFLICT");
-      try {
-        // Keep the draft, initial history, media references and receipt in one synchronous
-        // section so actor/workspace erasure cannot interleave between these writes.
-        const quiz = this.insertQuiz(input);
-        this.roundImportReceipts.set(roundImportKey(identity), {
-          workspaceId: identity.workspaceId,
-          quizId: quiz.id,
-          requestHash: identity.requestHash,
-          createdAt: new Date(input.createdAt),
-        });
-        return { status: "created" as const, quiz };
-      } catch (error) {
-        this.quizzes.delete(input.id);
-        const historyIds = new Set<string>();
-        for (const [key, history] of this.quizDraftHistory) {
-          if (history.quizId === input.id) {
-            historyIds.add(history.id);
-            this.quizDraftHistory.delete(key);
-          }
-        }
-        for (const [key, reference] of this.mediaReferences) {
-          if (
-            reference.workspaceId === input.workspaceId &&
-            ((reference.ownerType === "quiz_draft" && reference.ownerId === input.id) ||
-              (reference.ownerType === "quiz_history" && historyIds.has(reference.ownerId)))
-          )
-            this.mediaReferences.delete(key);
-        }
-        throw error;
-      }
+      const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>(
+        "workspace",
+        identity.workspaceId,
+      );
+      const organization =
+        workspace &&
+        memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
+      if (workspace?.status !== "active" || organization?.status !== "active")
+        throw new RoundImportError("ROUND_CREATION_UNAVAILABLE");
+      return work();
     });
+  }
+
+  async getImportedQuiz(
+    identity: RoundImportIdentity,
+    { requireActiveOrganization = false }: { requireActiveOrganization?: boolean } = {},
+  ) {
+    return this.withRoundImportAuthority(identity, requireActiveOrganization, () =>
+      this.findImportedQuiz(identity),
+    );
+  }
+
+  async createImportedQuiz(
+    input: QuizRecord,
+    identity: RoundImportIdentity,
+    {
+      requireActiveOrganization = false,
+      audit,
+    }: {
+      requireActiveOrganization?: boolean;
+      audit?: AuditInput;
+    } = {},
+  ) {
+    return this.withPublicationLock(identity.workspaceId, async () => {
+      const stagedAudit: AuditEventRecord[] = [];
+      if (audit) {
+        const prior = await this.withRoundImportAuthority(identity, requireActiveOrganization, () =>
+          this.checkRoundImportCreation(input, identity),
+        );
+        if (prior) return { status: "duplicate" as const, quiz: prior };
+        await this.recordAudit(audit, stagedAudit);
+      }
+      // Authorization or another draft's ID may have changed while the audit was staged.
+      return this.withRoundImportAuthority(identity, requireActiveOrganization, () => {
+        const prior = this.checkRoundImportCreation(input, identity);
+        if (prior) return { status: "duplicate" as const, quiz: prior };
+        return this.saveImportedQuiz(input, identity, stagedAudit);
+      });
+    });
+  }
+
+  private checkRoundImportCreation(input: QuizRecord, identity: RoundImportIdentity) {
+    const prior = this.findImportedQuiz(identity);
+    if (prior) return prior;
+    this.assertRoundImportActor(identity, true);
+    if (
+      input.workspaceId !== identity.workspaceId ||
+      input.lastEditedBy !== identity.actorId ||
+      input.status !== "draft" ||
+      input.currentVersionId !== null ||
+      (input.draftRevision ?? 0) !== 0 ||
+      this.quizzes.has(input.id)
+    )
+      throw new RoundImportError("IDEMPOTENCY_CONFLICT");
+    return null;
+  }
+
+  private saveImportedQuiz(
+    input: QuizRecord,
+    identity: RoundImportIdentity,
+    stagedAudit: AuditEventRecord[],
+  ) {
+    const receiptKey = roundImportKey(identity);
+    try {
+      // Publish the draft, initial history, media references, receipt and audit together.
+      const quiz = this.insertQuiz(input);
+      this.roundImportReceipts.set(receiptKey, {
+        workspaceId: identity.workspaceId,
+        quizId: quiz.id,
+        requestHash: identity.requestHash,
+        createdAt: new Date(input.createdAt),
+      });
+      this.audits.push(...stagedAudit);
+      return { status: "created" as const, quiz };
+    } catch (error) {
+      this.roundImportReceipts.delete(receiptKey);
+      this.quizzes.delete(input.id);
+      const historyIds = new Set<string>();
+      for (const [key, history] of this.quizDraftHistory) {
+        if (history.quizId === input.id) {
+          historyIds.add(history.id);
+          this.quizDraftHistory.delete(key);
+        }
+      }
+      for (const [key, reference] of this.mediaReferences) {
+        if (
+          reference.workspaceId === input.workspaceId &&
+          ((reference.ownerType === "quiz_draft" && reference.ownerId === input.id) ||
+            (reference.ownerType === "quiz_history" && historyIds.has(reference.ownerId)))
+        )
+          this.mediaReferences.delete(key);
+      }
+      throw error;
+    }
   }
 
   private assertStarterCopyActor(identity: StarterCopyIdentity, write = false) {

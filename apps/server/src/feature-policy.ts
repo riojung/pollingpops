@@ -110,7 +110,10 @@ export async function resolveWorkspaceFeatures(
     planOverride ? Promise.resolve(planOverride) : repository.getPlan(workspaceId),
   ]);
   const plan = config.COMMUNITY_MODE ? "team" : storedPlan;
-  return featureResolver(policy?.features ?? {}, config, plan, workspaceId);
+  return {
+    ...featureResolver(policy?.features ?? {}, config, plan, workspaceId),
+    policyRevision: policy?.revision ?? 0,
+  };
 }
 
 export function featureResolver(

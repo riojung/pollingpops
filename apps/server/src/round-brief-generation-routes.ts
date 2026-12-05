@@ -27,10 +27,15 @@ import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
 import {
   canEditRoundBrief,
-  roundBriefSessionAccess,
+  roundBriefSessionAuthorization,
   roundBriefWorkspaceEligible,
 } from "./round-brief-access.js";
-import { localRoundBriefProvider, roundBriefContextViolation } from "./round-brief-generation.js";
+import { resolveRoundBriefCatalog, RoundBriefCatalogStaleError } from "./round-brief-catalog.js";
+import {
+  localRoundBriefProvider,
+  roundBriefContextViolation,
+  roundBriefProviderInput,
+} from "./round-brief-generation.js";
 import { safeHashEqual } from "./security.js";
 
 const path = "/v1/authoring/round-brief/generation";
@@ -91,8 +96,12 @@ function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function turnDigest(prompt: string, excerpts: RoundBriefGenerationRequest["excerpts"]) {
-  return digest([prompt, excerpts]);
+function turnDigest({
+  prompt,
+  excerpts,
+  catalog,
+}: Pick<RoundBriefGenerationRequest, "prompt" | "excerpts" | "catalog">) {
+  return digest(catalog ? [prompt, excerpts, catalog] : [prompt, excerpts]);
 }
 
 function historyMac(
@@ -160,10 +169,10 @@ export function registerRoundBriefGenerationRoutes(
         session?.sessionId !== job.sessionId ||
         session.workspaceId !== job.workspaceId ||
         !localRoundBriefProvider(config) ||
-        (await roundBriefSessionAccess(repository, config, {
+        !(await roundBriefSessionAuthorization(repository, config, {
           ...dispatchIdentity,
           now: new Date(),
-        })) !== "allowed"
+        }))
       )
         return unavailable(reply);
 
@@ -263,7 +272,7 @@ export function registerRoundBriefGenerationRoutes(
                 historyKey,
                 ms,
                 identity,
-                turnDigest(history.prompt, turn.excerpts),
+                turnDigest({ ...turn, prompt: history.prompt }),
                 history.brief,
               ),
             )
@@ -292,6 +301,11 @@ export function registerRoundBriefGenerationRoutes(
         });
         if (dispatch === "identity_changed") return identityChanged(reply);
         if (dispatch !== "allowed" || !localRoundBriefProvider(config)) return unavailable(reply);
+        const catalog = await resolveRoundBriefCatalog(
+          repository,
+          identity.workspaceId,
+          turn.catalog,
+        );
         if (historyExpiresAt && historyExpiresAt.getTime() <= Date.now())
           return historyStale(reply);
 
@@ -300,7 +314,7 @@ export function registerRoundBriefGenerationRoutes(
           ...(history ? { history: { prompt: history.prompt, brief: history.brief } } : {}),
         };
         const violation = roundBriefContextViolation(
-          payload,
+          roundBriefProviderInput(payload, catalog),
           config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
         );
         if (violation === "history")
@@ -315,7 +329,7 @@ export function registerRoundBriefGenerationRoutes(
             reply,
             422,
             "ROUND_BRIEF_INPUT_TOO_LARGE",
-            "Shorten the prompt or select fewer excerpts to fit the local model context",
+            "Shorten the prompt or select fewer inputs to fit the local model context",
           );
         if (request.raw.aborted || reply.raw.destroyed) return unavailable(reply);
 
@@ -329,7 +343,7 @@ export function registerRoundBriefGenerationRoutes(
             ...identity,
             sessionId: session.sessionId,
             requestHash,
-            turnDigest: turnDigest(turn.prompt, turn.excerpts),
+            turnDigest: turnDigest(turn),
             historyExpiresAt,
             payload,
             createdAt,
@@ -346,6 +360,13 @@ export function registerRoundBriefGenerationRoutes(
           );
         return await sendJob(admitted.job, request, reply, 202);
       } catch (error) {
+        if (error instanceof RoundBriefCatalogStaleError)
+          return generationError(
+            reply,
+            422,
+            "ROUND_BRIEF_CATALOG_STALE",
+            "A selected Library Round or built-in starter changed or is unavailable. Review inputs again.",
+          );
         if (error instanceof AuthoringJobRequestConflictError)
           return generationError(
             reply,

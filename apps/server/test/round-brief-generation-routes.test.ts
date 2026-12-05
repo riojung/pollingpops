@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   roundBriefExcerptLimits,
   roundBriefLimits,
+  type RoundBriefInputs,
   type RoundBriefJob,
 } from "@openround/contracts";
 import {
@@ -196,6 +197,60 @@ async function fixture(overrides: Record<string, string> = {}) {
     runOnce,
     generate,
     restart,
+  };
+}
+
+async function reviewedCatalog(f: Awaited<ReturnType<typeof fixture>>) {
+  const now = new Date();
+  const round = await f.repository.createQuiz({
+    id: randomUUID(),
+    workspaceId: f.owner.workspaceId,
+    title: "Workshop on equivalent fractions",
+    description: "Use fraction strips and compare two ways to make a half.",
+    draft: {
+      title: "Workshop on equivalent fractions",
+      description: "Use fraction strips and compare two ways to make a half.",
+      questions: [
+        {
+          id: randomUUID(),
+          type: "numeric",
+          prompt: "PRIVATE_QUESTION",
+          explanation: "PRIVATE_EXPLANATION",
+          correctValue: "2",
+          tolerance: "0",
+          unit: null,
+          timeLimitSeconds: 30,
+          basePoints: 100,
+          mediaId: null,
+          mediaAlt: null,
+        },
+      ],
+    },
+    status: "draft",
+    currentVersionId: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const review = await f.server.inject({
+    method: "POST",
+    url: "/v1/authoring/round-brief/inputs",
+    headers: f.owner.headers,
+    payload: {
+      mode: "resolve",
+      actorId: f.owner.userId,
+      workspaceId: f.owner.workspaceId,
+      roundId: round.id,
+      starter: { id: "team-retrospective", locale: "fr-FR" },
+    },
+  });
+  expect(review.statusCode, review.body).toBe(200);
+  const inputs = review.json<RoundBriefInputs>();
+  const { ref: roundRef, ...roundText } = inputs.round!;
+  const { ref: starterRef, ...starterText } = inputs.starter!;
+  return {
+    round,
+    refs: { round: roundRef, starter: starterRef },
+    metadata: { round: roundText, starter: starterText },
   };
 }
 
@@ -550,6 +605,201 @@ describe("Round brief local generation", () => {
     expect(init?.body).not.toContain(f.owner.workspaceId);
     expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual(before);
     expect(await f.repository.listAuthoringJobs(f.owner.workspaceId, 10)).toEqual([]);
+  });
+
+  it("sends only reviewed Library and starter metadata and reuses history with the same pins", async () => {
+    const f = await fixture();
+    const { refs, metadata } = await reviewedCatalog(f);
+    const request = { prompt, language, excerpts, catalog: refs };
+    const history = historyFrom(await f.generate(request));
+    expect(f.provider).toHaveBeenCalledTimes(1);
+    const first = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(first.messages[1].content)).toEqual({
+      prompt,
+      language,
+      excerpts,
+      catalog: metadata,
+    });
+    expect(first.messages[0].content).toMatch(/catalog.*untrusted/i);
+    expect(JSON.stringify(first)).not.toMatch(/PRIVATE_QUESTION|PRIVATE_EXPLANATION/);
+
+    const revised = await f.generate({ ...request, prompt: revisionPrompt, history });
+    historyFrom(revised, revisionPrompt);
+    const second = JSON.parse(String(f.provider.mock.calls[1]?.[1]?.body));
+    expect(JSON.parse(second.messages[1].content)).toEqual({
+      prompt: revisionPrompt,
+      language,
+      excerpts,
+      catalog: metadata,
+      history: { prompt, brief: output.brief },
+    });
+
+    const removed = await f.submit({ prompt: revisionPrompt, language, excerpts, history });
+    expectStale(removed);
+    expect(f.provider).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["edited", "archived", "deleted"])(
+    "keeps a queued brief unsent when the selected Library Round is %s",
+    async (change) => {
+      const f = await fixture();
+      const { round, refs } = await reviewedCatalog(f);
+      const submitted = await f.submit({ prompt, language, excerpts, catalog: refs });
+      expect(submitted.statusCode, submitted.body).toBe(202);
+      const { id } = submitted.json<RoundBriefJob>();
+      if (change === "edited")
+        await f.repository.updateQuiz(f.owner.workspaceId, round.id, round.draft);
+      else {
+        await f.repository.archiveQuiz(f.owner.workspaceId, round.id, true);
+        if (change === "deleted")
+          expect(await f.repository.deleteQuiz(f.owner.workspaceId, round.id)).toBe("deleted");
+      }
+
+      expect(await f.runOnce()).toBe("failed");
+      expect((await f.job(id)).json()).toMatchObject({
+        status: "failed",
+        errorCode: "ROUND_BRIEF_CATALOG_STALE",
+      });
+      expect(f.provider).not.toHaveBeenCalled();
+      expect(await createAuthoringAiAttemptRepository(f.repository).summary()).toContainEqual(
+        expect.objectContaining({ operation: "round_brief", attempts: 0, queued: 0 }),
+      );
+    },
+  );
+
+  it("fences a Round edit after the worker reads the reviewed metadata", async () => {
+    const f = await fixture();
+    const { round, refs } = await reviewedCatalog(f);
+    const submitted = await f.submit({ prompt, language, excerpts, catalog: refs });
+    expect(submitted.statusCode, submitted.body).toBe(202);
+    const getQuiz = f.repository.getQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "getQuiz").mockImplementationOnce(async (...args) => {
+      const projected = await getQuiz(...args);
+      await f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+        ...round.draft,
+        description: "The newer revision was never approved.",
+      });
+      return projected;
+    });
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(submitted.json<RoundBriefJob>().id)).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_CATALOG_STALE",
+    });
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it.each(["builderV2", "uxBeta"] as const)(
+    "keeps reviewed catalog data unsent when %s is disabled at the dispatch fence",
+    async (feature) => {
+      const f = await fixture();
+      const { refs } = await reviewedCatalog(f);
+      const submitted = await f.submit({ prompt, language, excerpts, catalog: refs });
+      expect(submitted.statusCode, submitted.body).toBe(202);
+      const jobs = createRoundBriefJobRepository(f.repository);
+      const beginDispatch = jobs.beginDispatch.bind(jobs);
+      vi.spyOn(jobs, "beginDispatch").mockImplementationOnce(async (...args) => {
+        await createPlatformRepository(f.repository).saveFeaturePolicy({
+          expectedRevision: 0,
+          features: { [feature]: { enabled: false, plans: [] } },
+        });
+        return beginDispatch(...args);
+      });
+
+      expect(await f.runOnce()).toBe("failed");
+      expect(f.provider).not.toHaveBeenCalled();
+      expect(
+        await createAuthoringAiAttemptRepository(f.repository).getMonthlyAttemptUsage(
+          f.owner.workspaceId,
+          new Date(),
+        ),
+      ).toBe(0);
+      expect((await f.job(submitted.json<RoundBriefJob>().id)).json()).toMatchObject({
+        status: "failed",
+        errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+      });
+    },
+  );
+
+  it("rechecks a queued brief under a new policy when builder access still permits it", async () => {
+    const f = await fixture();
+    const { refs } = await reviewedCatalog(f);
+    const submitted = await f.submit({ prompt, language, excerpts, catalog: refs });
+    expect(submitted.statusCode, submitted.body).toBe(202);
+    const jobs = createRoundBriefJobRepository(f.repository);
+    const beginDispatch = jobs.beginDispatch.bind(jobs);
+    vi.spyOn(jobs, "beginDispatch").mockImplementationOnce(async (...args) => {
+      await createPlatformRepository(f.repository).saveFeaturePolicy({
+        expectedRevision: 0,
+        features: { ideaBoards: { enabled: false, plans: [] } },
+      });
+      return beginDispatch(...args);
+    });
+
+    const started = Date.now();
+    expect(await f.runOnce(new Date(started))).toBe("retry_scheduled");
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(await f.runOnce(new Date(started + AUTHORING_AI_PAUSE_RETRY_MS + 1_000))).toBe(
+      "completed",
+    );
+    expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a queued starter from a previous catalog release", async () => {
+    const f = await fixture();
+    const { refs } = await reviewedCatalog(f);
+    const id = randomUUID();
+    const [session] = f.repository.creatorSessions.values();
+    const jobs = createRoundBriefJobRepository(f.repository);
+    // Simulate a job admitted by the previous starter catalog release.
+    const admission = await jobs.admit(
+      {
+        id,
+        workspaceId: f.owner.workspaceId,
+        actorId: f.owner.userId,
+        sessionId: session!.id,
+        requestHash: "1".repeat(64),
+        turnDigest: "2".repeat(64),
+        historyExpiresAt: null,
+        createdAt: new Date(),
+        payload: {
+          prompt,
+          language,
+          excerpts,
+          catalog: { starter: { ...refs.starter, contentVersion: "previous-release" } },
+        },
+      },
+      new Date(0),
+      null,
+    );
+    expect(admission?.created).toBe(true);
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(id)).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_CATALOG_STALE",
+    });
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it("does not send catalog context or history after workspace AI access is withdrawn", async () => {
+    const f = await fixture();
+    const { refs } = await reviewedCatalog(f);
+    const turn = { prompt, language, excerpts, catalog: refs };
+    const history = historyFrom(await f.generate(turn));
+    const queued = await f.submit({ ...turn, prompt: revisionPrompt, history });
+    expect(queued.statusCode, queued.body).toBe(202);
+    await f.repository.setWorkspaceAuthoringAiOperation({
+      workspaceId: f.owner.workspaceId,
+      actorId: f.owner.userId,
+      operation: "round_brief",
+      enabled: false,
+    });
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(queued.json<RoundBriefJob>().id)).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+    });
+    expect(f.provider).toHaveBeenCalledTimes(1);
   });
 
   it("passes only this turn's approved inputs and the immediately previous prompt and brief", async () => {

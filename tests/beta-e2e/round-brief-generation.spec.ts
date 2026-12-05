@@ -1,12 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
-import type {
-  RoundBrief,
-  RoundBriefGenerationResponse,
+import {
+  RoundBriefInputsSchema,
+  type RoundBrief,
+  type RoundBriefGenerationResponse,
 } from "../../packages/contracts/src/index.ts";
 import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
 const generationPath = "/v1/authoring/round-brief/generation";
+const inputsPath = "/v1/authoring/round-brief/inputs";
+const api = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
 const retentionNotice =
   "Polling Pops stores the approved inputs and generated result in a private job for up to 10 minutes.";
 const brief: RoundBrief = {
@@ -522,29 +525,323 @@ test("an author can choose a browser preview after a generation failure", async 
   expect(posts).toHaveLength(1);
 });
 
-test("a built-in starter still uses only the browser preview when generation is available", async ({
-  page,
-}) => {
-  const { posts } = await stubGeneration(page, { brief, summary: [] });
+async function composeCatalogTurn(page: Page, prompt: string) {
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
+  const title = "Park volunteer field notes";
+  const description = "Group examples by the type of tree and the conditions where it grows.";
+  const created = await page.request.post(`${api}/v1/quizzes`, { data: { title, description } });
+  expect(created.status()).toBe(201);
+  const { quiz } = (await created.json()) as {
+    quiz: { id: string; draftRevision: number; draft: { title: string; description: string } };
+  };
   await page.goto("/create/ai");
-  await page
-    .getByRole("textbox", { name: "Describe your Round", exact: true })
-    .fill("Plan an exit ticket on caring for urban trees.");
+  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(prompt);
   await page.getByRole("button", { name: "Add sources", exact: true }).click();
+  await page.getByRole("combobox", { name: "Library Round", exact: true }).selectOption(quiz.id);
   await page
     .getByRole("combobox", { name: "Built-in starter", exact: true })
     .selectOption("exit-ticket");
-  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  return { quiz, title, description };
+}
+
+async function reviewCatalogTurn(page: Page) {
+  const [resolved] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === inputsPath,
+    ),
+    page.getByRole("button", { name: "Review turn inputs", exact: true }).click(),
+  ]);
+  expect(resolved.status()).toBe(200);
+  return RoundBriefInputsSchema.parse(await resolved.json());
+}
+
+test("a creator reviews exact catalog metadata before generating with pinned references", async ({
+  page,
+}) => {
+  const prompt = "Plan an exit ticket on caring for urban trees.";
+  const generated = { brief, summary: [], historyReceipt: `1796400000000.${"a".repeat(64)}` };
+  const revision = "Make the activity shorter for new park volunteers.";
+  const nextBrief = { ...brief, title: "Quick tree check" };
+  const { posts } = await stubGeneration(page, generated, generated, {
+    brief: nextBrief,
+    summary: [],
+  });
+  const source = await composeCatalogTurn(page, prompt);
+  const resolved = await reviewCatalogTurn(page);
+  const catalog = { round: resolved.round?.ref, starter: resolved.starter?.ref };
   const review = page.getByRole("region", { name: "Review turn inputs", exact: true });
-  await expect(review.getByText(/browser alone builds this fixture preview/)).toBeVisible();
-  await review.getByRole("button", { name: "Approve and preview", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeEditable();
-  await expect(
-    page.getByRole("spinbutton", { name: "Duration (minutes)", exact: true }),
-  ).toHaveValue("8");
+  for (const value of [
+    prompt,
+    source.title,
+    source.description,
+    "Exit ticket",
+    "Close with a key-idea check and linked transfer question.",
+    "Duration (minutes) · 8",
+  ]) {
+    await expect(review.getByText(value, { exact: true })).toBeVisible();
+  }
+  await expect(review.getByText(/Language · English/)).toBeVisible();
+  await expect(review.getByText(resolved.starter?.audience ?? "")).toBeVisible();
+  await expect(review.getByText(/planning context/)).toBeVisible();
   expect(posts).toEqual([]);
+  await review.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toHaveValue(brief.title);
+  await expect(page.getByRole("region", { name: "Source summary", exact: true })).toBeHidden();
+
+  const revise = page.getByRole("button", { name: "Revise brief", exact: true });
+  const revisionPrompt = page.getByRole("textbox", { name: "Revision prompt", exact: true });
+  const includeHistory = review.getByRole("checkbox", {
+    name: "Include previous turn",
+    exact: true,
+  });
+  const approveRevision = review.getByRole("button", {
+    name: "Approve and generate revision",
+    exact: true,
+  });
+  const round = page.getByRole("combobox", { name: "Library Round", exact: true });
+  const starter = page.getByRole("combobox", { name: "Built-in starter", exact: true });
+  await revise.click();
+  await revisionPrompt.fill(revision);
+  await expect(round).toHaveValue(source.quiz.id);
+  await expect(starter).toHaveValue("exit-ticket");
+  expect(await reviewCatalogTurn(page)).toEqual(resolved);
+  await expect(includeHistory).not.toBeChecked();
+  await includeHistory.check();
+  await expect(review.getByText(prompt, { exact: true })).toBeVisible();
+  await approveRevision.click();
+  await expect(revise).toBeEnabled();
+
+  await revise.click();
+  await revisionPrompt.fill("Use a fresh example.");
+  await round.selectOption("");
+  await starter.selectOption("");
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await expect(includeHistory).toBeHidden();
+  await expect(review.getByText(revision, { exact: true })).toBeHidden();
+  await expect(review.getByText(brief.title, { exact: true })).toBeHidden();
+  await expect(review.getByText(/Catalog sources changed/)).toBeVisible();
+  expect(posts).toHaveLength(2);
+  await approveRevision.click();
+  await expect(title).toHaveValue(nextBrief.title);
+  expect(posts.map(({ body }) => body)).toEqual([
+    { prompt, language: "en-CA", excerpts: [], catalog },
+    {
+      prompt: revision,
+      language: "en-CA",
+      excerpts: [],
+      catalog,
+      history: { prompt, brief, receipt: generated.historyReceipt },
+    },
+    { prompt: "Use a fresh example.", language: "en-CA", excerpts: [] },
+  ]);
+});
+
+const catalogStale = "ROUND_BRIEF_CATALOG_STALE";
+for (const [phase, result] of [
+  ["admission", { status: 422, error: { code: catalogStale } }],
+  ["queue processing", { steps: [{ status: "failed", errorCode: catalogStale }] }],
+] satisfies [string, GenerationStubResponse][]) {
+  test(`changed catalog inputs during ${phase} require a fresh review before generation`, async ({
+    page,
+  }) => {
+    const { posts } = await stubGeneration(page, result, { brief, summary: [] });
+    const prompt = "Create a quick field check on caring for urban trees.";
+    const source = await composeCatalogTurn(page, prompt);
+    const reviewed = await reviewCatalogTurn(page);
+    const review = page.getByRole("region", { name: "Review turn inputs", exact: true });
+    const approve = review.getByRole("button", { name: "Approve and generate", exact: true });
+    const description = "Use field examples to compare water needs after a dry week.";
+    const updated = await page.request.patch(`${api}/v1/quizzes/${source.quiz.id}`, {
+      data: {
+        draft: { ...source.quiz.draft, description },
+        expectedDraftRevision: source.quiz.draftRevision,
+      },
+    });
+    expect(updated.ok()).toBe(true);
+
+    await approve.click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Review the current sources again" }),
+    ).toBeVisible();
+    await expect(approve).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Preview in this browser", exact: true }),
+    ).toBeHidden();
+    await expect(
+      page.getByRole("textbox", { name: "Describe your Round", exact: true }),
+    ).toHaveValue(prompt);
+    expect(posts).toHaveLength(1);
+
+    const refreshed = await reviewCatalogTurn(page);
+    expect(refreshed.round?.ref).not.toEqual(reviewed.round?.ref);
+    await expect(review.getByText(description, { exact: true })).toBeVisible();
+    await expect(review.getByText(source.description, { exact: true })).toBeHidden();
+    expect(posts).toHaveLength(1);
+    await approve.click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      brief.title,
+    );
+    expect(posts.map(({ body }) => body)).toEqual([
+      {
+        prompt,
+        language: "en-CA",
+        excerpts: [],
+        catalog: { round: reviewed.round?.ref, starter: reviewed.starter?.ref },
+      },
+      {
+        prompt,
+        language: "en-CA",
+        excerpts: [],
+        catalog: { round: refreshed.round?.ref, starter: refreshed.starter?.ref },
+      },
+    ]);
+  });
+}
+
+test("browser fallback rechecks a reviewed source and prompts to replace or remove it", async ({
+  page,
+}) => {
+  const { posts } = await stubGeneration(page, generationFailure, { brief, summary: [] });
+  const prompt = "Build a short exercise on caring for urban trees.";
+  const source = await composeCatalogTurn(page, prompt);
+  await reviewCatalogTurn(page);
+  const review = page.getByRole("region", { name: "Review turn inputs", exact: true });
+  await review.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const fallback = review.getByRole("button", { name: "Preview in this browser", exact: true });
+  await expect(fallback).toBeVisible();
+  const archived = await page.request.post(`${api}/v1/quizzes/${source.quiz.id}/archive`, {
+    data: { archived: true },
+  });
+  expect(archived.ok()).toBe(true);
+
+  await fallback.click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Remove or replace it, then review" }),
+  ).toBeVisible();
+  await expect(fallback).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Describe your Round", exact: true })).toHaveValue(
+    prompt,
+  );
+  expect(posts).toHaveLength(1);
+
+  await page.getByRole("combobox", { name: "Library Round", exact: true }).selectOption("");
+  const refreshed = await reviewCatalogTurn(page);
+  expect(refreshed).toEqual({ starter: expect.anything() });
+  await review.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  expect(posts[1].body).toEqual({
+    prompt,
+    language: "en-CA",
+    excerpts: [],
+    catalog: { starter: refreshed.starter?.ref },
+  });
+});
+
+test("browser fallback keeps the approved pins when input verification can be retried", async ({
+  page,
+}) => {
+  const { posts } = await stubGeneration(page, generationFailure, { brief, summary: [] });
+  const prompt = "Build a short exercise on caring for urban trees.";
+  await composeCatalogTurn(page, prompt);
+  const reviewed = await reviewCatalogTurn(page);
+  const verifications: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === inputsPath,
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      const body = route.request().postDataJSON();
+      verifications.push(body);
+      if (verifications.length === 1) {
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    },
+  );
+
+  const review = page.getByRole("region", { name: "Review turn inputs", exact: true });
+  const approve = review.getByRole("button", { name: "Approve and generate", exact: true });
+  await approve.click();
+  await review.getByRole("button", { name: "Preview in this browser", exact: true }).click();
+  const alert = page.getByRole("region", { name: "Plan your Round" }).getByRole("alert");
+  await expect(alert).toHaveText("Couldn’t check the turn inputs. Try again.");
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeHidden();
+  await expect(review.getByText(/Your browser builds the preview\./)).toBeVisible();
+  await expect(review.getByText(retentionNotice, { exact: true })).toBeHidden();
+  await expect(approve).toBeHidden();
+  await expect(review.getByRole("button", { name: "Retry generation", exact: true })).toBeHidden();
+
+  await review.getByRole("button", { name: "Approve and preview", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Learning objective", exact: true })).toHaveValue(
+    prompt,
+  );
+  const expectedVerification = {
+    mode: "verify",
+    actorId: posts[0].query.expectedActorId,
+    workspaceId: posts[0].query.expectedWorkspaceId,
+    round: reviewed.round?.ref,
+    starter: reviewed.starter?.ref,
+  };
+  expect(verifications).toEqual([expectedVerification, expectedVerification]);
+  expect(posts).toHaveLength(1);
+});
+
+test("stalled browser fallback verification times out and allows editing inputs", async ({
+  page,
+}) => {
+  const { posts } = await stubGeneration(page, generationFailure);
+  const prompt = "Build a short exercise on caring for urban trees.";
+  const { quiz } = await composeCatalogTurn(page, prompt);
+  await reviewCatalogTurn(page);
+  let verificationRequests = 0;
+  await page.route(
+    (url) => url.pathname === inputsPath,
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      verificationRequests++;
+      // Leave verification pending until it times out or the author goes back.
+    },
+  );
+
+  const review = page.getByRole("region", { name: "Review turn inputs", exact: true });
+  await review.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const fallback = review.getByRole("button", { name: "Preview in this browser", exact: true });
+  await expect(fallback).toBeVisible();
+  await page.clock.install();
+  await fallback.click();
+  await expect.poll(() => verificationRequests).toBe(1);
+  const back = review.getByRole("button", { name: "Back to inputs", exact: true });
+  await expect(back).toBeEnabled();
+  await expect(
+    review.getByRole("button", { name: "Checking current inputs…", exact: true }),
+  ).toBeDisabled();
+
+  await page.clock.fastForward(8_000);
+  const alert = page.getByRole("region", { name: "Plan your Round" }).getByRole("alert");
+  await expect(alert).toHaveText("Couldn’t check the turn inputs. Try again.");
+  await review.getByRole("button", { name: "Approve and preview", exact: true }).click();
+  await expect.poll(() => verificationRequests).toBe(2);
+  await back.click();
+  const input = page.getByRole("textbox", { name: "Describe your Round", exact: true });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(prompt);
+  await expect(page.getByRole("combobox", { name: "Library Round", exact: true })).toHaveValue(
+    quiz.id,
+  );
+  await expect(review).toBeHidden();
+  await expect(alert).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeHidden();
+  expect(posts).toHaveLength(1);
 });
 
 const firstPrompt = "Plan a Round about recognizing drought stress in urban trees.";

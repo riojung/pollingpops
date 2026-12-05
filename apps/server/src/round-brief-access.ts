@@ -6,35 +6,44 @@ import {
 } from "@openround/db";
 import { resolveEffectiveCreator } from "./auth.js";
 import type { AppConfig } from "./config.js";
-import { workspaceFeatureEnabled } from "./feature-policy.js";
+import { resolveWorkspaceFeatures } from "./feature-policy.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 export function canEditRoundBrief(creator: CreatorContext) {
   return creator.role === "owner" || creator.role === "editor";
 }
 
-export async function roundBriefWorkspaceEligible(
+async function roundBriefBuilderAuthorization(
   repository: Repository,
   config: AppConfig,
   { workspaceId, plan }: CreatorContext,
 ) {
-  const [restricted, builderEnabled] = await Promise.all([
+  const [restricted, features] = await Promise.all([
     workspaceOrganizationRestricted(repository, workspaceId),
-    workspaceFeatureEnabled(repository, config, workspaceId, "builderV2", plan),
+    resolveWorkspaceFeatures(repository, config, workspaceId, plan),
   ]);
-  return !restricted && builderEnabled;
+  return !restricted && features.enabled("builderV2")
+    ? { featurePolicyRevision: features.policyRevision }
+    : null;
 }
 
-export async function roundBriefSessionAccess(
+export async function roundBriefWorkspaceEligible(
+  repository: Repository,
+  config: AppConfig,
+  creator: CreatorContext,
+) {
+  return Boolean(await roundBriefBuilderAuthorization(repository, config, creator));
+}
+
+export async function roundBriefSessionAuthorization(
   repository: Repository,
   config: AppConfig,
   identity: Omit<RoundBriefJobIdentity, "id"> & { sessionId: string; now: Date },
 ) {
   const recorded = await getRoundBriefCreatorBySession(repository, identity);
-  if (!recorded) return "identity_changed";
+  if (!recorded) return null;
   const creator = await resolveEffectiveCreator(repository, config, recorded);
-  return canEditRoundBrief(creator) &&
-    (await roundBriefWorkspaceEligible(repository, config, creator))
-    ? "allowed"
-    : "unavailable";
+  return canEditRoundBrief(creator)
+    ? roundBriefBuilderAuthorization(repository, config, creator)
+    : null;
 }

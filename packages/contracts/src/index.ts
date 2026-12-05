@@ -328,7 +328,7 @@ export type RoundBriefHistory = z.infer<typeof RoundBriefHistorySchema>;
 
 const RoundBriefHistoryReceiptSchema = z.string().regex(/^\d{13}\.[a-f0-9]{64}$/u);
 
-/** The prompt, locale, excerpts, and optional history are reviewed for each turn. */
+/** The prompt, locale, excerpts, catalog references, and optional history are reviewed per turn. */
 export const RoundBriefGenerationRequestSchema = z.strictObject({
   prompt: RoundBriefPromptSchema,
   language: SupportedLocaleSchema,
@@ -338,6 +338,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
     .refine((excerpts) => new Set(excerpts.map(({ id }) => id)).size === excerpts.length, {
       message: "Duplicate excerpt identifier",
     }),
+  catalog: z.lazy(() => RoundBriefCatalogRefsSchema).optional(),
   history: RoundBriefHistorySchema.extend({ receipt: RoundBriefHistoryReceiptSchema }).optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
@@ -384,6 +385,7 @@ export const RoundBriefJobErrorCodeSchema = z.enum([
   "ROUND_BRIEF_GENERATION_FAILED",
   "ROUND_BRIEF_GENERATION_UNAVAILABLE",
   "ROUND_BRIEF_HISTORY_STALE",
+  "ROUND_BRIEF_CATALOG_STALE",
 ]);
 export type RoundBriefJobErrorCode = z.infer<typeof RoundBriefJobErrorCodeSchema>;
 
@@ -3663,6 +3665,16 @@ const RoundBriefStarterRefSchema = RoundBriefStarterSelectionSchema.extend({
   digest: AuthoringContentHashSchema,
 });
 
+export const RoundBriefCatalogRefsSchema = z
+  .strictObject({
+    round: RoundBriefRoundRefSchema.optional(),
+    starter: RoundBriefStarterRefSchema.optional(),
+  })
+  .refine((value) => value.round !== undefined || value.starter !== undefined, {
+    message: "Select a Library Round or a built-in starter",
+  });
+export type RoundBriefCatalogRefs = z.infer<typeof RoundBriefCatalogRefsSchema>;
+
 /** Catalog review uses references only. Catalog metadata is previewed in the browser. */
 export const RoundBriefInputRequestSchema = z
   .discriminatedUnion("mode", [
@@ -3702,6 +3714,15 @@ export const RoundBriefInputsSchema = z
     message: "Expected at least one selected input",
   });
 export type RoundBriefInputs = z.infer<typeof RoundBriefInputsSchema>;
+
+export function roundBriefCatalogRefs(
+  inputs?: RoundBriefInputs,
+): RoundBriefCatalogRefs | undefined {
+  const round = inputs?.round?.ref;
+  const starter = inputs?.starter?.ref;
+  if (!round && !starter) return undefined;
+  return { ...(round ? { round } : {}), ...(starter ? { starter } : {}) };
+}
 
 export const RoundFilterOptionSchema = z.object({
   id: z.string().uuid(),

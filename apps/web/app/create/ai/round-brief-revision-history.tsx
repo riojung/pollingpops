@@ -1,7 +1,6 @@
 import type { RoundBriefGenerationRequest, SupportedLocale } from "@openround/contracts";
-import { localeOptions } from "../../../lib/i18n/config";
-import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
+import { RoundBriefReviewFields } from "./round-brief-review-fields";
 import styles from "./round-brief.module.css";
 
 export type RevisionHistory =
@@ -25,7 +24,6 @@ export function RoundBriefRevisionHistory({
   onSelect: (selected: boolean) => void;
 }) {
   const copy = roundBriefRevisionCopy(locale);
-  const briefCopy = roundBriefCopy(locale);
 
   return (
     <section aria-labelledby="round-brief-revision-history" className={styles.inputCard}>
@@ -51,48 +49,10 @@ export function RoundBriefRevisionHistory({
               <p dir="auto">{history.previous.prompt}</p>
               <section
                 aria-labelledby="round-brief-previous-generated"
-                className={styles.historyBrief}
+                className={styles.reviewFields}
               >
                 <h5 id="round-brief-previous-generated">{copy.previousBrief}</h5>
-                <dl>
-                  <dt>{briefCopy.title}</dt>
-                  <dd dir="auto" lang={history.previous.brief.language}>
-                    {history.previous.brief.title}
-                  </dd>
-                  <dt>{briefCopy.audience}</dt>
-                  <dd dir="auto" lang={history.previous.brief.language}>
-                    {history.previous.brief.audience}
-                  </dd>
-                  <dt>{briefCopy.duration}</dt>
-                  <dd>{history.previous.brief.durationMinutes}</dd>
-                  <dt>{briefCopy.language}</dt>
-                  <dd lang={history.previous.brief.language}>
-                    {
-                      localeOptions.find(
-                        (option) => option.value === history.previous.brief.language,
-                      )?.nativeLabel
-                    }{" "}
-                    ({history.previous.brief.language})
-                  </dd>
-                  <dt>{briefCopy.style}</dt>
-                  <dd dir="auto" lang={history.previous.brief.language}>
-                    {history.previous.brief.style}
-                  </dd>
-                  <dt>{briefCopy.objective}</dt>
-                  <dd dir="auto" lang={history.previous.brief.language}>
-                    {history.previous.brief.objective}
-                  </dd>
-                  <dt>{briefCopy.assumptions}</dt>
-                  <dd>
-                    <ul lang={history.previous.brief.language}>
-                      {history.previous.brief.assumptions.map((assumption, index) => (
-                        <li dir="auto" key={index}>
-                          {assumption}
-                        </li>
-                      ))}
-                    </ul>
-                  </dd>
-                </dl>
+                <RoundBriefReviewFields brief={history.previous.brief} locale={locale} />
               </section>
             </>
           ) : null}

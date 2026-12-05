@@ -100,7 +100,10 @@ function turnDigest({
   prompt,
   excerpts,
   catalog,
-}: Pick<RoundBriefGenerationRequest, "prompt" | "excerpts" | "catalog">) {
+  questionBrief,
+}: Pick<RoundBriefGenerationRequest, "prompt" | "excerpts" | "catalog" | "questionBrief">) {
+  if (questionBrief)
+    return digest(["round-question-proposal:v1", questionBrief, excerpts, catalog]);
   return digest(catalog ? [prompt, excerpts, catalog] : [prompt, excerpts]);
 }
 
@@ -203,11 +206,14 @@ export function registerRoundBriefGenerationRoutes(
     if (job.status === "ready") {
       const { output } = job;
       if (!output) return unavailable(reply);
-      const expiry = job.updatedAt.getTime() + historyLifetimeMs;
-      view.result = {
-        ...output,
-        historyReceipt: `${expiry}.${historyMac(historyKey, expiry, job, job.turnDigest, output.brief)}`,
-      };
+      view.result = output;
+      if (!output.proposal) {
+        const expiry = job.updatedAt.getTime() + historyLifetimeMs;
+        view.result = {
+          ...output,
+          historyReceipt: `${expiry}.${historyMac(historyKey, expiry, job, job.turnDigest, output.brief)}`,
+        };
+      }
     }
     return reply.code(responseStatus).send(view);
   }
@@ -253,6 +259,13 @@ export function registerRoundBriefGenerationRoutes(
       if (!input.success) return invalidRequest(reply);
 
       const { requestId, history, ...turn } = input.data;
+      if (
+        turn.questionBrief &&
+        (history ||
+          turn.language !== turn.questionBrief.language ||
+          turn.prompt !== turn.questionBrief.objective)
+      )
+        return invalidRequest(reply);
       const identity = { id: requestId, actorId: creator.userId, workspaceId: creator.workspaceId };
       const requestHash = digest(input.data);
       try {

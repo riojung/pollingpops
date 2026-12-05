@@ -14,6 +14,11 @@ import {
 } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
 import { localOllamaPreset } from "./local-ollama.js";
+import {
+  buildRoundQuestionProposal,
+  roundQuestionProposalResponseSchema,
+  roundQuestionProposalSystemPrompt,
+} from "./round-question-proposal.js";
 
 export type AuthoringAiProviderConfig = {
   endpoint: string;
@@ -73,9 +78,10 @@ export function localRoundBriefProvider(config: AppConfig): AuthoringAiProviderC
 const briefExample =
   '{"title":"...","audience":"...","durationMinutes":7,"language":"en-CA","style":"...","objective":"...","assumptions":["..."]}';
 
-const responseSchema = {
+const briefOutputSchema = RoundBriefGenerationSchema.omit({ proposal: true });
+const briefResponseSchema = {
   name: "round_brief_generation",
-  schema: z.toJSONSchema(RoundBriefGenerationSchema),
+  schema: z.toJSONSchema(briefOutputSchema),
 };
 
 const draftInstruction = "Draft an editable planning brief for a Polling Pops Round.";
@@ -115,10 +121,10 @@ function systemPrompt(hasExcerpts: boolean, hasHistory: boolean, hasCatalog: boo
 }
 
 export function roundBriefProviderInput(
-  { prompt, language, excerpts, history }: RoundBriefJobPayload,
+  { prompt, language, excerpts, history, questionBrief }: RoundBriefJobPayload,
   catalog?: RoundBriefInputs,
 ): RoundBriefProviderInput {
-  const approved = { prompt, language, excerpts, history };
+  const approved = { prompt, language, excerpts, history, questionBrief };
   if (!catalog) return approved;
   const { round, starter } = catalog;
   return {
@@ -135,32 +141,43 @@ export function roundBriefProviderInput(
   };
 }
 
-function providerMessages(input: RoundBriefProviderInput) {
-  const { history, catalog } = input;
-  const approved = {
-    prompt: input.prompt,
-    language: input.language,
-    excerpts: input.excerpts.map(({ id, locator, text }) => ({ id, locator, text })),
-    ...(catalog ? { catalog } : {}),
-    ...(history ? { history: { prompt: history.prompt, brief: history.brief } } : {}),
-  };
+function providerRequest(input: RoundBriefProviderInput) {
+  const { history, catalog, questionBrief } = input;
+  const excerpts = input.excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
+  const reviewedSources = { excerpts, ...(catalog ? { catalog } : {}) };
+  const approved = questionBrief
+    ? { questionBrief, ...reviewedSources }
+    : {
+        prompt: input.prompt,
+        language: input.language,
+        ...reviewedSources,
+        ...(history ? { history: { prompt: history.prompt, brief: history.brief } } : {}),
+      };
   const messages = [
     {
       role: "system" as const,
-      content: systemPrompt(approved.excerpts.length > 0, Boolean(history), Boolean(catalog)),
+      content: questionBrief
+        ? roundQuestionProposalSystemPrompt(excerpts.length > 0)
+        : systemPrompt(excerpts.length > 0, Boolean(history), Boolean(catalog)),
     },
     { role: "user" as const, content: JSON.stringify(approved) },
   ];
-  return messages;
+  const responseSchema = questionBrief ? roundQuestionProposalResponseSchema : briefResponseSchema;
+  return { messages, responseSchema };
 }
 
 function fitsContext(input: RoundBriefProviderInput, inputTokenLimit: number) {
   // Qwen3 uses byte-level BPE. The UTF-8 byte count bounds text tokens even for digits,
   // mixed-language text and JSON escapes. Leave room for the chat template and the full reply.
-  const promptBound = providerMessages(input).reduce(
+  const { messages, responseSchema } = providerRequest(input);
+  // Include the proposal-specific format alongside the serialized messages in the input bound.
+  const schemaBound = input.questionBrief
+    ? Buffer.byteLength(JSON.stringify(responseSchema.schema))
+    : 0;
+  const promptBound = messages.reduce(
     (bytes, { content }) =>
       bytes + Math.max(Buffer.byteLength(content), Buffer.byteLength(content.normalize("NFC"))),
-    0,
+    schemaBound,
   );
   return promptBound + chatFramingTokens <= Math.min(inputTokenLimit, roundBriefMaxInputTokens);
 }
@@ -188,9 +205,8 @@ export function requestRoundBriefOutput(
     modelName: provider.modelName,
     providerName: provider.providerName,
     operation: transportOperation,
-    responseSchema,
     ollamaContextTokens,
-    messages: providerMessages(input),
+    ...providerRequest(input),
     beforeFetch,
     ...usage,
   });
@@ -200,7 +216,19 @@ export function validateRoundBriefOutput(
   raw: unknown,
   input: RoundBriefProviderInput,
 ): RoundBriefGeneration {
-  const result = RoundBriefGenerationSchema.safeParse(raw);
+  if (input.questionBrief) {
+    const brief = input.questionBrief;
+    const result = RoundBriefGenerationSchema.safeParse({
+      brief,
+      summary: [],
+      proposal: buildRoundQuestionProposal(raw, brief),
+    });
+    if (!result.success || !roundBriefGenerationMatchesInput(result.data, input))
+      throw new AuthoringAiProviderError("invalid_response");
+    return result.data;
+  }
+
+  const result = briefOutputSchema.safeParse(raw);
   if (!result.success || !roundBriefGenerationMatchesInput(result.data, input))
     throw new AuthoringAiProviderError("invalid_response");
 

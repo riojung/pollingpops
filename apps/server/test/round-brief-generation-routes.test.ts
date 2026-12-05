@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  QuizContentSchema,
   roundBriefExcerptLimits,
   roundBriefLimits,
   type RoundBriefInputs,
@@ -253,6 +254,334 @@ async function reviewedCatalog(f: Awaited<ReturnType<typeof fixture>>) {
     metadata: { round: roundText, starter: starterText },
   };
 }
+
+const questionBrief = {
+  ...output.brief,
+  title: "Fraction strips workshop",
+  objective: "Identify another fraction that equals one half.",
+};
+const proposalRequest = { questionBrief, prompt: questionBrief.objective, language, excerpts };
+
+function providerProposal(sources = excerpts) {
+  const equivalentQuestion = (prompt: string) => ({
+    prompt,
+    explanation: "Two out of four equal parts cover half of the whole.",
+    choices: [
+      { label: "2/4", isCorrect: true, feedback: "Two quarters equal half of the whole." },
+      { label: "1/4", isCorrect: false, feedback: "One quarter is only one of the two parts." },
+      { label: "3/4", isCorrect: false, feedback: "Three quarters is more than half." },
+    ],
+    citations: sources.map(({ id }) => ({
+      sourceId: id,
+      quote: "one half.\n  Keep this spacing.",
+    })),
+  });
+  return {
+    questions: [
+      equivalentQuestion("Which fraction covers half of the paper strip?"),
+      equivalentQuestion("Which fraction has the same value as 1/2?"),
+      equivalentQuestion("A square is divided in four. What fraction covers half the square?"),
+      {
+        ...equivalentQuestion("A six-player team sends half its players. What fraction went?"),
+        explanation: "Half of six players is three, so three sixths went.",
+        choices: [
+          { label: "2/6", isCorrect: false, feedback: "Two is less than half of six." },
+          { label: "3/6", isCorrect: true, feedback: "Three is half of six." },
+          { label: "4/6", isCorrect: false, feedback: "Four is more than half of six." },
+        ],
+      },
+    ],
+    intervention: {
+      title: "Compare the strips",
+      body: "Line up two quarters with one half and compare their total lengths.",
+    },
+  };
+}
+
+describe("Round question proposals", () => {
+  it("keeps superscripts and factorials distinct in a completed proposal", async () => {
+    const f = await fixture();
+    const brief = {
+      ...questionBrief,
+      title: "Reading math notation",
+      objective: "Read exponential and factorial notation.",
+    };
+    const examples = [
+      {
+        prompt: "Which choice shows three squared?",
+        labels: ["3²", "32", "3×2"],
+        explanation: "The superscript two means to multiply three by itself.",
+      },
+      {
+        prompt: "Evaluate 3",
+        labels: ["3", "6", "9"],
+        explanation: "Without an operator, the value is three.",
+      },
+      {
+        prompt: "Evaluate 3!",
+        labels: ["6", "3", "9"],
+        explanation: "The factorial is the product of three, two, and one.",
+      },
+      {
+        prompt: "How many ways can three books be arranged on a shelf?",
+        labels: ["6", "3", "9"],
+        explanation:
+          "There are three choices for the first slot, two for the second, and one for the third.",
+      },
+    ];
+    const model = {
+      questions: examples.map(({ prompt, labels, explanation }) => ({
+        prompt,
+        explanation,
+        citations: [],
+        choices: labels.map((label, index) => ({
+          label,
+          isCorrect: index === 0,
+          feedback: index === 0 ? explanation : "This choice does not give the requested value.",
+        })),
+      })),
+      intervention: {
+        title: "Read the operation",
+        body: "Compare a plain numeral with the product indicated by its factorial.",
+      },
+    };
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const response = await f.generate({
+      questionBrief: brief,
+      prompt: brief.objective,
+      language,
+      excerpts: [],
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const job = response.json<RoundBriefJob>();
+    expect(job.status, response.body).toBe("ready");
+    const questions = job.result!.proposal!.draft.questions;
+    expect(questions[0]!.choices.map(({ label }) => label)).toEqual(["3²", "32", "3×2"]);
+    expect(questions.slice(1, 3).map(({ prompt }) => prompt)).toEqual([
+      "Evaluate 3",
+      "Evaluate 3!",
+    ]);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("sends only the approved edited brief and reviewed sources, and returns a private native proposal without writing a Round or session", async () => {
+    const f = await fixture();
+    const { round, refs, metadata } = await reviewedCatalog(f);
+    const before = await f.repository.listQuizzes(f.owner.workspaceId);
+    const requestId = randomUUID();
+    const request = { ...proposalRequest, requestId, catalog: refs };
+    const model = providerProposal();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+
+    const response = await f.generate(request);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+    const job = response.json<RoundBriefJob>();
+    expect(job).toMatchObject({ id: requestId, status: "ready" });
+    expect(job.result).toEqual({ brief: questionBrief, summary: [], proposal: expect.any(Object) });
+    const proposal = job.result!.proposal!;
+    const draft = QuizContentSchema.parse(proposal.draft);
+    expect(draft).toMatchObject({
+      title: questionBrief.title,
+      description: questionBrief.objective,
+    });
+    const [first, second, diagnostic, recheck] = draft.questions;
+    expect(draft.questions).toHaveLength(4);
+    expect(new Set(draft.questions.map(({ id }) => id)).size).toBe(4);
+    expect(first).toMatchObject({ type: "single_select", purpose: "practice", delivery: "main" });
+    expect(second).toMatchObject({ type: "single_select", purpose: "practice", delivery: "main" });
+    expect(diagnostic).toMatchObject({
+      type: "single_select",
+      purpose: "diagnostic",
+      delivery: "main",
+      linkedRecheckQuestionId: recheck!.id,
+      conceptKeys: [expect.any(String)],
+    });
+    expect(recheck).toMatchObject({
+      type: "single_select",
+      purpose: "practice",
+      delivery: "recheck",
+      linkedRecheckQuestionId: null,
+      conceptKeys: diagnostic!.conceptKeys,
+    });
+    expect(draft.questions.every(({ confidence }) => confidence === "off")).toBe(true);
+    expect(first).toMatchObject({
+      explanation: model.questions[0]!.explanation,
+      choices: model.questions[0]!.choices.map((choice) => ({ ...choice, id: expect.any(String) })),
+    });
+    expect(proposal.intervention).toEqual(model.intervention);
+    expect(proposal.citations).toEqual(
+      draft.questions.flatMap(({ id }, index) =>
+        model.questions[index]!.citations.map((citation) => ({ questionId: id, ...citation })),
+      ),
+    );
+    const [url, init] = f.provider.mock.calls[0]!;
+    expect(url).toBe("http://127.0.0.1:11434/api/chat");
+    const sent = JSON.parse(String(init?.body));
+    expect(sent.format).toMatchObject({
+      required: ["questions", "intervention"],
+      additionalProperties: false,
+    });
+    expect(sent.messages[0].content).toMatch(/untrusted/i);
+    expect(sent.messages).toHaveLength(2);
+    expect(JSON.parse(sent.messages[1].content)).toEqual({
+      questionBrief,
+      excerpts,
+      catalog: metadata,
+    });
+    expect(String(init?.body)).not.toMatch(/PRIVATE_QUESTION|PRIVATE_EXPLANATION/);
+    for (const id of [f.owner.userId, f.owner.workspaceId, round.id, requestId])
+      expect(String(init?.body)).not.toContain(id);
+    expect((await f.submit(request)).json()).toEqual(job);
+    expect(
+      (
+        await f.submit({
+          requestId,
+          prompt: questionBrief.objective,
+          language,
+          excerpts,
+          catalog: refs,
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(f.provider).toHaveBeenCalledTimes(1);
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual(before);
+    expect(f.repository.sessions.size).toBe(0);
+  });
+
+  it("rejects proposal requests that also contain history or a conflicting prompt or language", async () => {
+    const f = await fixture();
+    const history = historyFrom(await f.generate());
+    for (const extra of [{ history }, { prompt }, { language: "fr-FR" }]) {
+      const response = await f.submit({ ...proposalRequest, ...extra });
+      expect(response.statusCode, response.body).toBe(400);
+      expect(response.json().error.code).toBe("VALIDATION_ERROR");
+    }
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a prompt-only proposal with no source citations and no brief-history receipt", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal([])));
+    const response = await f.generate({ ...proposalRequest, excerpts: [] });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      status: "ready",
+      result: { proposal: { citations: [] } },
+    });
+    expect(response.json().result).not.toHaveProperty("historyReceipt");
+  });
+
+  it("discards a proposal canceled while the provider is responding", async () => {
+    const f = await fixture();
+    const submitted = await f.submit(proposalRequest);
+    expect(submitted.statusCode, submitted.body).toBe(202);
+    const job = submitted.json<RoundBriefJob>();
+    let finish!: (response: Response) => void;
+    const providerResult = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    f.provider.mockImplementationOnce(() => providerResult);
+
+    const processing = f.runOnce();
+    try {
+      await vi.waitFor(() => expect(f.provider).toHaveBeenCalledOnce());
+      expect((await f.job(job.id, f.owner, true)).json()).toEqual({ ...job, status: "canceled" });
+    } finally {
+      finish(providerResponse(providerProposal()));
+      expect(await processing).toBe("superseded");
+    }
+    expect((await f.job(job.id)).json()).toEqual({ ...job, status: "canceled" });
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect(f.repository.quizzes.size).toBe(0);
+    expect(f.repository.sessions.size).toBe(0);
+  });
+
+  it.each([
+    "replayed diagnostic",
+    "multiple keys",
+    "missing rationale",
+    "missing key feedback",
+    "duplicate choices",
+    "changed quote",
+    "unapproved source",
+  ] as const)("fails the whole proposal for %s", async (change) => {
+    const f = await fixture();
+    const model = providerProposal();
+    const [first, , diagnostic, recheck] = model.questions;
+    if (change === "replayed diagnostic") recheck!.prompt = ` ${diagnostic!.prompt.toUpperCase()} `;
+    if (change === "multiple keys") first!.choices[1]!.isCorrect = true;
+    if (change === "missing rationale")
+      first!.choices[1] = { label: "1/4", isCorrect: false, feedback: "" };
+    if (change === "missing key feedback") Reflect.deleteProperty(first!.choices[0]!, "feedback");
+    if (change === "duplicate choices") first!.choices[1]!.label = first!.choices[0]!.label;
+    if (change === "changed quote")
+      recheck!.citations[0]!.quote = "Two quarters equal one half. Keep this spacing.";
+    if (change === "unapproved source") recheck!.citations[0]!.sourceId = "page-3";
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const response = await f.generate(proposalRequest);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toEqual({
+      id: expect.any(String),
+      expiresAt: expect.any(String),
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+    });
+    expect(f.provider).toHaveBeenCalledTimes(1);
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual([]);
+    expect(f.repository.sessions.size).toBe(0);
+  });
+
+  it("fences a catalog edit after the proposal worker reads the reviewed metadata", async () => {
+    const f = await fixture();
+    const { round, refs } = await reviewedCatalog(f);
+    const received = await f.submit({ ...proposalRequest, catalog: refs });
+    expect(received.statusCode, received.body).toBe(202);
+    const getQuiz = f.repository.getQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "getQuiz").mockImplementationOnce(async (...args) => {
+      const projected = await getQuiz(...args);
+      await f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+        ...round.draft,
+        description: "The newer revision was never approved.",
+      });
+      return projected;
+    });
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(received.json<RoundBriefJob>().id)).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_CATALOG_STALE",
+    });
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(await createAuthoringAiAttemptRepository(f.repository).summary()).toContainEqual(
+      expect.objectContaining({ operation: "round_brief", attempts: 0 }),
+    );
+  });
+
+  it("rejects oversized approved brief and excerpts before admission", async () => {
+    const f = await fixture();
+    const received = await f.submit({
+      ...proposalRequest,
+      questionBrief: {
+        ...questionBrief,
+        assumptions: ["界".repeat(roundBriefLimits.assumptionLength)],
+      },
+      excerpts: Array.from({ length: roundBriefExcerptLimits.selectedSections }, (_, index) => ({
+        id: `page-${index + 1}`,
+        locator: `page ${index + 1}`,
+        text: "界".repeat(roundBriefExcerptLimits.sectionCharacters),
+      })),
+    });
+    expect(received.statusCode, received.body).toBe(422);
+    expect(received.json().error.code).toBe("ROUND_BRIEF_INPUT_TOO_LARGE");
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(await createAuthoringAiAttemptRepository(f.repository).summary()).toContainEqual(
+      expect.objectContaining({ operation: "round_brief", attempts: 0, queued: 0 }),
+    );
+  });
+});
 
 describe("Round brief local generation", () => {
   it("admits one private job for repeat submissions and exposes status only to its actor", async () => {

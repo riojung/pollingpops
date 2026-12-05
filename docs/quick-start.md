@@ -592,16 +592,32 @@ then review the inputs again.
 
 The pilot uses direct loopback on port 11434 and the credential-free `qwen3:8b` model. Run it with
 Node's environment proxy mode, provider routing profiles, registry enforcement, and USD budgets
-disabled. Use synthetic material for testing. The workspace's **Generate Round briefs** and
-Round source AI settings and the operator outbound pause control availability.
+disabled. Use synthetic material for testing. The workspace's **Generate Round briefs and
+questions** and Round source AI settings and the operator outbound pause control availability.
 
 Round briefs use the plan's shared monthly authoring job allowance and the server's shared
 execution-attempt budget. The worker permits one Round brief attempt per workspace at a time.
-Local Ollama token counts appear in the operator's **Round brief generation** usage row. To set
-`AUTHORING_AI_MONTHLY_TOKEN_LIMIT`, configure a matching `AUTHORING_AI_PRIMARY_USAGE_PROFILE`.
+Local Ollama token counts appear in the operator's **Round briefs and question proposals** usage
+row. To set `AUTHORING_AI_MONTHLY_TOKEN_LIMIT`, configure a matching
+`AUTHORING_AI_PRIMARY_USAGE_PROFILE`.
 Canceling a job clears its private input and result. Usage remains counted for requests that
 reached Ollama. The job expires ten minutes after admission. When Ollama access is unavailable,
 you can still review a Library Round or starter for a browser preview.
+
+### Review proposed Round questions
+
+With local generation enabled, open a ready Round brief and choose **Review question inputs**.
+Check the displayed brief and any selected source metadata or excerpts, then choose
+**Generate question proposals**. Review the two practice questions and the Recovery Loop
+sequence with its diagnostic, facilitator intervention, and linked recheck.
+
+Check each answer key and rationale, and confirm that the recheck tests the same concept in a
+different scenario. When excerpts were approved, compare the questions with the quoted source.
+Use **Back to brief** to check the full inputs and **View question proposals** to reopen the
+same result in the current tab without using another AI job. Editing the brief or choosing
+**Discard question proposals** clears that result.
+If a catalog source has changed, revise or rebuild the brief with current inputs before reviewing
+another proposal. The proposal preview leaves Library drafts and live sessions untouched.
 
 ### Create a Library draft from a Round brief
 

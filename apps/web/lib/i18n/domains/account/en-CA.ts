@@ -4,7 +4,7 @@ export const accountEnglishMessages = {
     "Choose which AI authoring tools can start new requests in this workspace.",
   "account.ai.sourceDrafting":
     "Draft from source material for Rounds, Presentations and Recovery Packs",
-  "account.ai.roundBrief": "Generate Round briefs",
+  "account.ai.roundBrief": "Generate Round briefs and questions",
   "account.ai.presentationOutline": "Draft a Presentation outline",
   "account.ai.presentationText": "Edit Presentation text",
   "account.ai.presentationQuestions": "Draft Presentation questions",

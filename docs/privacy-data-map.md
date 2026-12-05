@@ -42,6 +42,11 @@ account erasure remove private content. Shared admission receipts and provider u
 operation and timing metadata without the reviewed content. The development pilot is restricted
 to the same host.
 
+Question proposal generation uses the same scoped job. A separate approval sends the displayed
+brief, current excerpts, and reauthorized catalog metadata. The proposal request omits earlier
+chat history. The job result contains the suggested questions, keys, intervention, and links to
+approved excerpts for facilitator review. Its retention and access follow the private brief job.
+
 Explicit draft creation sends the edited title and learning objective as standard Round title
 and description fields. These fields follow Library draft access, export, and deletion rules.
 The request omits the chat, selected excerpts, citations, and brief planning defaults as separate

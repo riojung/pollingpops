@@ -2028,6 +2028,18 @@ export class PostgresRepository implements Repository {
   }
 
   async getCreatorBySession(tokenHash: string, now: Date): Promise<CreatorContext | null> {
+    return this.getCreatorBySessionKey("token_hash", tokenHash, now);
+  }
+
+  async getCreatorBySessionId(sessionId: string, now: Date): Promise<CreatorContext | null> {
+    return this.getCreatorBySessionKey("id", sessionId, now);
+  }
+
+  private async getCreatorBySessionKey(
+    column: "token_hash" | "id",
+    key: string,
+    now: Date,
+  ): Promise<CreatorContext | null> {
     const result = await this.systemQuery(
       `SELECT u.id AS user_id, u.email, u.locale, u.locale_explicit,
               w.id AS workspace_id, w.segment, wm.role,
@@ -2037,10 +2049,10 @@ export class PostgresRepository implements Repository {
        JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = cs.active_workspace_id
        JOIN workspaces w ON w.id = wm.workspace_id
        LEFT JOIN subscriptions s ON s.workspace_id = w.id
-       WHERE cs.token_hash = $1 AND cs.revoked_at IS NULL AND cs.expires_at > $2 AND cs.idle_expires_at > $2
+       WHERE cs.${column} = $1 AND cs.revoked_at IS NULL AND cs.expires_at > $2 AND cs.idle_expires_at > $2
          AND u.deleted_at IS NULL
        LIMIT 1`,
-      [tokenHash, now],
+      [key, now],
     );
     const row = result.rows[0];
     return row
@@ -6549,6 +6561,12 @@ export class PostgresRepository implements Repository {
           [workspaceId, now],
         );
         if (!workspace.rows[0]) return [];
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        await client.query("DELETE FROM round_brief_jobs WHERE workspace_id = $1", [workspaceId]);
+        await client.query("DELETE FROM round_brief_cancellations WHERE workspace_id = $1", [
+          workspaceId,
+        ]);
+        await client.query("SELECT set_config('app.system_access','',true)");
         const claimed = await client.query(
           `UPDATE media_assets
            SET scan_status = 'deleting', finalization_token = NULL,
@@ -9528,6 +9546,8 @@ export class PostgresRepository implements Repository {
 
   private async eraseAuthoringIdentity(client: PoolClient, userId: string) {
     await client.query("DELETE FROM authoring_jobs WHERE created_by = $1", [userId]);
+    await client.query("DELETE FROM round_brief_jobs WHERE actor_id = $1", [userId]);
+    await client.query("DELETE FROM round_brief_cancellations WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM authoring_round_apply_receipts WHERE actor_id = $1", [userId]);
   }
 
@@ -9708,6 +9728,8 @@ export class PostgresRepository implements Repository {
         await client.query("DELETE FROM auth_email_pin_challenges WHERE expires_at <= $1", [now]);
         await client.query("DELETE FROM creator_sessions WHERE expires_at <= $1", [now]);
         await client.query("DELETE FROM authoring_jobs WHERE expires_at <= $1", [now]);
+        await client.query("DELETE FROM round_brief_jobs WHERE expires_at <= $1", [now]);
+        await client.query("DELETE FROM round_brief_cancellations WHERE expires_at <= $1", [now]);
         await client.query(
           `DELETE FROM authoring_ai_attempts WHERE attempt_id IN (
              SELECT attempt_id FROM authoring_ai_attempts

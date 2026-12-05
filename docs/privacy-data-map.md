@@ -22,6 +22,23 @@ Scheduled retention removes it after 90 days; account deletion explicitly remove
 when the user row is soft-deleted, and workspace deletion cascades. Do not log message bodies.
 Deployment operators must assign an owner and monitored triage process before public beta.
 
+## AI Round brief development pilot
+
+An approved turn creates a private job with the new prompt, output locale, selected excerpts,
+and optional reviewed previous prompt and generated brief. The queue binds the job to its
+workspace, actor, and internal session ID. It stores request and turn digests for retries and
+history verification. Uploaded files, unselected text, manual edits, prior summaries, and
+reusable session credentials are outside the job payload.
+
+The worker checks the creating session and workspace policy before sending the approved fields
+to local Ollama. Terminal processing clears the queued text. A ready result is available
+through the creating session until job expiry ten minutes after admission. An operator pause
+holds the result until the pause lifts or the job expires. Cancellation before admission records
+the request, actor, and workspace IDs and a ten-minute expiry. Cancellation and workspace or
+account erasure remove private content. Shared admission receipts and provider usage carry
+operation and timing metadata without the reviewed content. The development pilot is restricted
+to the same host.
+
 ## Self-paced Survey participation
 
 Survey versions/rooms retain organizer-authored opinions, category/preset references, deadlines and

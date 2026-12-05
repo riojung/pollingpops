@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateRoundBrief } from "../src/round-brief-generation.js";
+import {
+  requestRoundBriefOutput,
+  validateRoundBriefOutput,
+} from "../src/round-brief-generation.js";
 
 const provider = {
   endpoint: "http://127.0.0.1:11434/v1/chat/completions",
@@ -41,6 +44,10 @@ const citation = {
 };
 
 const point = { text: "Use fraction strips to compare fractions.", citations: [citation] };
+
+async function generateRoundBrief(...args: Parameters<typeof requestRoundBriefOutput>) {
+  return validateRoundBriefOutput(await requestRoundBriefOutput(...args), args[1]);
+}
 
 function respondWith(output: unknown) {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(

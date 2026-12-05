@@ -1,11 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { roundBriefExcerptLimits, roundBriefLimits } from "@openround/contracts";
-import { createPlatformRepository, MemoryRepository } from "@openround/db";
+import {
+  roundBriefExcerptLimits,
+  roundBriefLimits,
+  type RoundBriefJob,
+} from "@openround/contracts";
+import {
+  createAuthoringAiAttemptRepository,
+  createPlatformRepository,
+  createRoundBriefJobRepository,
+  MemoryRepository,
+} from "@openround/db";
 import { buildApp } from "../src/app.js";
+import { AUTHORING_AI_PAUSE_RETRY_MS } from "../src/authoring-ai-policy.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
+import { hashToken } from "../src/security.js";
 import { signInFromVerificationResponse } from "./support/email-auth.js";
 
 const path = "/v1/authoring/round-brief/generation";
@@ -37,15 +48,19 @@ const output = {
 let app: FastifyInstance | undefined;
 
 function providerResponse(value: unknown) {
-  return Response.json({ done: true, message: { content: JSON.stringify(value) } });
+  return Response.json({
+    done: true,
+    message: { content: JSON.stringify(value) },
+    prompt_eval_count: 240,
+    eval_count: 98,
+  });
 }
 
 function historyFrom(response: LightMyRequestResponse, priorPrompt = prompt) {
   expect(response.statusCode, response.body).toBe(200);
-  const { brief, historyReceipt } = response.json<{
-    brief: typeof output.brief;
-    historyReceipt: string;
-  }>();
+  const job = response.json<RoundBriefJob>();
+  expect(job.status, response.body).toBe("ready");
+  const { brief, historyReceipt = "" } = job.result!;
   expect(historyReceipt).toMatch(receiptPattern);
   return { prompt: priorPrompt, brief, receipt: historyReceipt };
 }
@@ -72,6 +87,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 async function fixture(overrides: Record<string, string> = {}) {
@@ -106,15 +122,16 @@ async function fixture(overrides: Record<string, string> = {}) {
       },
     });
     app = result.app;
-    return result.app;
+    return result;
   }
-  let server = await startServer();
+  let runtime = await startServer();
   async function restart() {
-    await server.close();
-    server = await startServer();
+    await runtime.app.close();
+    runtime = await startServer();
   }
   let ownerCount = 0;
   async function signIn() {
+    const server = runtime.app;
     const email = `round-brief-owner-${++ownerCount}@example.com`;
     const registration = await server.inject({
       method: "POST",
@@ -129,15 +146,375 @@ async function fixture(overrides: Record<string, string> = {}) {
     return { ...creator, headers, url: generationUrl(creator.userId, creator.workspaceId) };
   }
   const owner = await signIn();
-  const status = (actor = owner) => server.inject({ url: actor.url, headers: actor.headers });
-  const generate = (
+  async function newOwnerSession() {
+    const token = randomUUID();
+    await repository.createCreatorSession({
+      id: randomUUID(),
+      userId: owner.userId,
+      activeWorkspaceId: owner.workspaceId,
+      tokenHash: hashToken(token),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    return { ...owner, headers: { cookie: `${config.COOKIE_NAME}=${token}` } };
+  }
+  const status = (actor = owner) => runtime.app.inject({ url: actor.url, headers: actor.headers });
+  const submit = (
     payload: Record<string, unknown> = { prompt, language, excerpts },
     actor = owner,
-  ) => server.inject({ method: "POST", url: actor.url, headers: actor.headers, payload });
-  return { server, repository, provider, owner, signIn, status, generate, restart };
+  ) =>
+    runtime.app.inject({
+      method: "POST",
+      url: actor.url,
+      headers: actor.headers,
+      payload: { requestId: randomUUID(), ...payload },
+    });
+  const job = (id: string, actor = owner, cancel = false) =>
+    runtime.app.inject({
+      method: cancel ? "POST" : "GET",
+      url: actor.url.replace(path, `${path}/${id}${cancel ? "/cancel" : ""}`),
+      headers: actor.headers,
+    });
+  const runOnce = (now?: Date) => runtime.roundBrief.runOnce(now);
+  const generate = async (payload?: Record<string, unknown>, actor = owner) => {
+    const response = await submit(payload, actor);
+    if (response.statusCode !== 202) return response;
+    await runOnce();
+    return job(response.json<RoundBriefJob>().id, actor);
+  };
+  return {
+    get server() {
+      return runtime.app;
+    },
+    repository,
+    provider,
+    owner,
+    signIn,
+    newOwnerSession,
+    status,
+    submit,
+    job,
+    runOnce,
+    generate,
+    restart,
+  };
 }
 
 describe("Round brief local generation", () => {
+  it("admits one private job for repeat submissions and exposes status only to its actor", async () => {
+    const f = await fixture();
+    const requestId = randomUUID();
+    const payload = { requestId, prompt, language, excerpts };
+    const submit = (input = payload) =>
+      f.server.inject({
+        method: "POST",
+        url: f.owner.url,
+        headers: f.owner.headers,
+        payload: input,
+      });
+    const jobUrl = (actor: typeof f.owner) => actor.url.replace(path, `${path}/${requestId}`);
+
+    const first = await submit();
+    expect(first.statusCode, first.body).toBe(202);
+    expect(first.json()).toEqual({
+      id: requestId,
+      status: "pending",
+      expiresAt: expect.any(String),
+    });
+    expect(first.headers["cache-control"]).toBe("private, no-store");
+    expect((await submit()).json()).toEqual(first.json());
+    expect((await submit({ ...payload, prompt: revisionPrompt })).statusCode).toBe(409);
+    expect(f.provider).not.toHaveBeenCalled();
+
+    const ownerStatus = await f.server.inject({ url: jobUrl(f.owner), headers: f.owner.headers });
+    expect(ownerStatus.json()).toEqual(first.json());
+    const anotherActor = await f.signIn();
+    f.repository.workspaceMembers.set(`${f.owner.workspaceId}:${anotherActor.userId}`, {
+      workspaceId: f.owner.workspaceId,
+      userId: anotherActor.userId,
+      role: "editor",
+      joinedAt: new Date(),
+    });
+    const selected = await f.server.inject({
+      method: "POST",
+      url: `/v1/workspaces/${f.owner.workspaceId}/select`,
+      headers: anotherActor.headers,
+    });
+    expect(selected.statusCode, selected.body).toBe(200);
+    const otherStatus = await f.job(requestId, {
+      ...anotherActor,
+      url: generationUrl(anotherActor.userId, f.owner.workspaceId),
+    });
+    expect(otherStatus.statusCode, otherStatus.body).toBe(404);
+    expect(otherStatus.body).not.toContain(prompt);
+    const otherCancel = await f.job(
+      requestId,
+      { ...anotherActor, url: generationUrl(anotherActor.userId, f.owner.workspaceId) },
+      true,
+    );
+    expect(otherCancel.statusCode, otherCancel.body).toBe(404);
+    expect((await f.job(requestId)).json()).toEqual(first.json());
+
+    const canceled = await f.server.inject({
+      method: "POST",
+      url: f.owner.url.replace(path, `${path}/${requestId}/cancel`),
+      headers: f.owner.headers,
+    });
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    expect(canceled.json()).toEqual({ ...first.json(), status: "canceled" });
+    expect((await submit()).json()).toEqual(canceled.json());
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it("fences an uncertain submission canceled before its admission commits", async () => {
+    const f = await fixture();
+    const requestId = randomUUID();
+    let reachedPolicy!: () => void;
+    let releasePolicy!: () => void;
+    const enteredPolicy = new Promise<void>((resolve) => {
+      reachedPolicy = resolve;
+    });
+    const continueSubmission = new Promise<void>((resolve) => {
+      releasePolicy = resolve;
+    });
+    const disabledOperations = f.repository.getWorkspaceAuthoringAiDisabledOperations.bind(
+      f.repository,
+    );
+    vi.spyOn(f.repository, "getWorkspaceAuthoringAiDisabledOperations").mockImplementationOnce(
+      async (workspaceId) => {
+        reachedPolicy();
+        await continueSubmission;
+        return disabledOperations(workspaceId);
+      },
+    );
+
+    const payload = { requestId, prompt, language, excerpts };
+    const submission = Promise.resolve(f.submit(payload));
+    let canceled: LightMyRequestResponse;
+    try {
+      await enteredPolicy;
+      expect((await f.job(requestId)).statusCode).toBe(404);
+      canceled = await f.job(requestId, f.owner, true);
+      expect(canceled.statusCode, canceled.body).toBe(200);
+      expect(canceled.json()).toEqual({
+        id: requestId,
+        status: "canceled",
+        expiresAt: expect.any(String),
+      });
+    } finally {
+      releasePolicy();
+    }
+
+    const lateResponse = await submission;
+    expect(lateResponse.statusCode, lateResponse.body).toBe(202);
+    expect(lateResponse.json()).toEqual(canceled.json());
+    expect((await f.job(requestId)).json()).toEqual(canceled.json());
+    expect(f.repository.authoringUsageSince(f.owner.workspaceId, new Date(0))).toBe(0);
+    expect(await f.runOnce()).toBe("idle");
+    expect(await createAuthoringAiAttemptRepository(f.repository).summary()).toContainEqual(
+      expect.objectContaining({ operation: "round_brief", attempts: 0, queued: 0 }),
+    );
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it("discards provider output for a job canceled during processing without sending again", async () => {
+    const f = await fixture();
+    const admitted = await f.submit();
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id } = admitted.json<RoundBriefJob>();
+    let finish!: (response: Response) => void;
+    const providerResult = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    f.provider.mockImplementationOnce(() => providerResult);
+    const processing = f.runOnce();
+    try {
+      await vi.waitFor(() => expect(f.provider).toHaveBeenCalledTimes(1));
+      expect((await f.job(id)).json().status).toBe("processing");
+      expect((await f.job(id, f.owner, true)).json().status).toBe("canceled");
+    } finally {
+      finish(providerResponse(output));
+      expect(await processing).toBe("superseded");
+    }
+    const terminal = await f.job(id);
+    expect(terminal.json()).toEqual({ ...admitted.json(), status: "canceled" });
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a job pending during the outbound pause and resumes it after the pause lifts", async () => {
+    const f = await fixture();
+    const admitted = await f.submit();
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id } = admitted.json<RoundBriefJob>();
+    const platform = createPlatformRepository(f.repository);
+    await platform.setWorkerControl("authoring-ai", true);
+    const pausedAt = Date.now();
+    expect(await f.runOnce(new Date(pausedAt))).toBe("retry_scheduled");
+    expect((await f.job(id)).json().status).toBe("pending");
+    expect(f.provider).not.toHaveBeenCalled();
+
+    await platform.setWorkerControl("authoring-ai", false);
+    expect(await f.runOnce(new Date(pausedAt + AUTHORING_AI_PAUSE_RETRY_MS + 1_000))).toBe(
+      "completed",
+    );
+    historyFrom(await f.job(id));
+    expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds an authorized ready result during an operator pause and restores the same job", async () => {
+    const f = await fixture();
+    const requestId = randomUUID();
+    const payload = { requestId, prompt, language, excerpts };
+    const ready = await f.generate(payload);
+    historyFrom(ready);
+    const platform = createPlatformRepository(f.repository);
+    const attempts = createAuthoringAiAttemptRepository(f.repository);
+    const usageBeforePause = await attempts.summary();
+    await platform.setWorkerControl("authoring-ai", true);
+
+    const held = await f.job(requestId);
+    expect(held.statusCode, held.body).toBe(503);
+    expect(held.headers["cache-control"]).toBe("private, no-store");
+    expect(held.headers["retry-after"]).toBe(String(AUTHORING_AI_PAUSE_RETRY_MS / 1_000));
+    expect(held.json()).toEqual({
+      error: {
+        code: "ROUND_BRIEF_RESULT_PAUSED",
+        message: "The Round brief result is temporarily unavailable",
+        requestId: expect.any(String),
+      },
+    });
+    expect((await f.submit(payload)).json().error.code).toBe("ROUND_BRIEF_RESULT_PAUSED");
+    expect((await f.job(randomUUID())).statusCode).toBe(404);
+    expect((await f.job(requestId, await f.newOwnerSession())).statusCode).toBe(404);
+
+    await platform.setWorkerControl("authoring-ai", false);
+    const resumed = await f.job(requestId);
+    expect(resumed.statusCode, resumed.body).toBe(200);
+    expect(resumed.json()).toEqual(ready.json());
+    expect(f.repository.authoringUsageSince(f.owner.workspaceId, new Date(0))).toBe(1);
+    expect(await attempts.summary()).toEqual(usageBeforePause);
+    expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves an expired review unsent even when admitted before the receipt expired", async () => {
+    const f = await fixture();
+    await f.repository.updateWorkspaceSessionPolicy(f.owner.workspaceId, {
+      idleTimeoutMinutes: 60,
+      warningDurationSeconds: 60,
+    });
+    const [tokenHash] = f.repository.creatorSessions.keys();
+    await f.repository.renewCreatorSession(tokenHash!, new Date(), "activity");
+    const history = historyFrom(await f.generate());
+    const expiry = Number(history.receipt.split(".")[0]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(expiry - 5_000);
+    const admitted = await f.submit({ prompt: revisionPrompt, language, excerpts, history });
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    vi.setSystemTime(expiry);
+    expect(await f.runOnce()).toBe("failed");
+    const { id } = admitted.json<RoundBriefJob>();
+    expect((await f.job(id)).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_HISTORY_STALE",
+    });
+    expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("refunds an attempt when the captured session expires before the provider send", async () => {
+    const f = await fixture();
+    const admitted = await f.submit();
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id } = admitted.json<RoundBriefJob>();
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    const [session] = f.repository.creatorSessions.values();
+    session!.idleExpiresAt = new Date(Date.now() + 1_000);
+    const jobs = createRoundBriefJobRepository(f.repository);
+    const beginDispatch = jobs.beginDispatch.bind(jobs);
+    vi.spyOn(jobs, "beginDispatch").mockImplementation(async (...args) => {
+      const grant = await beginDispatch(...args);
+      expect(grant).toBeTruthy();
+      vi.advanceTimersByTime(1_000);
+      return grant;
+    });
+
+    expect(await f.runOnce()).toBe("failed");
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(
+      await createAuthoringAiAttemptRepository(f.repository).getMonthlyAttemptUsage(
+        f.owner.workspaceId,
+        new Date(),
+      ),
+    ).toBe(0);
+    expect((await f.job(id, await f.newOwnerSession())).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+    });
+  });
+
+  it.each(["before dispatch", "while the provider responds"] as const)(
+    "discards the job when its captured session is revoked %s",
+    async (phase) => {
+      const f = await fixture();
+      const admitted = await f.submit();
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      const [sessionToken] = f.repository.creatorSessions.keys();
+      const revoke = () => f.repository.revokeCreatorSession(sessionToken!);
+      if (phase === "before dispatch") await revoke();
+      else
+        f.provider.mockImplementationOnce(async () => {
+          await revoke();
+          return providerResponse(output);
+        });
+
+      expect(await f.runOnce()).toBe("failed");
+      const { id } = admitted.json<RoundBriefJob>();
+      expect((await f.job(id)).statusCode).toBe(401);
+      const signedInAgain = await f.newOwnerSession();
+      const status = await f.job(id, signedInAgain);
+      expect(status.json()).toEqual({
+        ...admitted.json(),
+        status: "failed",
+        errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+      });
+      expect(f.provider).toHaveBeenCalledTimes(phase === "before dispatch" ? 0 : 1);
+    },
+  );
+
+  it("settles native token counts and defers another dispatch when its reservation exceeds the shared budget", async () => {
+    const f = await fixture({
+      AUTHORING_AI_MONTHLY_TOKEN_LIMIT: "10500",
+      AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify({
+        endpoint,
+        provider: "ollama",
+        model: "qwen3:8b",
+        billingAccount: "local-test",
+        inputTokenLimit: 8_192,
+      }),
+    });
+    expect((await f.status()).json()).toEqual({ enabled: true });
+    const ready = await f.generate();
+    const history = historyFrom(ready);
+    expect((await f.job(ready.json<RoundBriefJob>().id)).json().result.historyReceipt).toBe(
+      history.receipt,
+    );
+    const blocked = await f.generate();
+    expect(blocked.json()).toMatchObject({ status: "pending" });
+    expect(f.provider).toHaveBeenCalledTimes(1);
+    expect(await createAuthoringAiAttemptRepository(f.repository).summary()).toContainEqual(
+      expect.objectContaining({
+        operation: "round_brief",
+        attempts: 1,
+        usage: expect.objectContaining({
+          reported: 1,
+          inputTokens: "240",
+          outputTokens: "98",
+          reservedTokens: "0",
+        }),
+      }),
+    );
+  });
+
   it("sends the exact approved prompt and excerpts to the configured loopback provider and returns its validated brief", async () => {
     const f = await fixture();
     const before = await f.repository.listQuizzes(f.owner.workspaceId);
@@ -151,8 +528,10 @@ describe("Round brief local generation", () => {
     expect(generated.statusCode, generated.body).toBe(200);
     expect(generated.headers["cache-control"]).toBe("private, no-store");
     expect(generated.json()).toEqual({
-      ...output,
-      historyReceipt: expect.stringMatching(receiptPattern),
+      id: expect.any(String),
+      status: "ready",
+      expiresAt: expect.any(String),
+      result: { ...output, historyReceipt: expect.stringMatching(receiptPattern) },
     });
     const [url, init] = f.provider.mock.calls[0]!;
     expect(url).toBe("http://127.0.0.1:11434/api/chat");
@@ -184,7 +563,10 @@ describe("Round brief local generation", () => {
     f.provider.mockResolvedValueOnce(providerResponse(revisedOutput));
     const response = await f.generate({ prompt: revisionPrompt, language, excerpts, history });
     const revisedHistory = historyFrom(response, revisionPrompt);
-    expect(response.json()).toEqual({ ...revisedOutput, historyReceipt: revisedHistory.receipt });
+    expect(response.json().result).toEqual({
+      ...revisedOutput,
+      historyReceipt: revisedHistory.receipt,
+    });
     expect(revisedHistory.receipt).not.toBe(history.receipt);
     const sent = JSON.parse(String(f.provider.mock.calls[1]?.[1]?.body));
     expect(sent.messages).toEqual([
@@ -329,7 +711,12 @@ describe("Round brief local generation", () => {
     expect(f.provider).toHaveBeenCalledTimes(2);
     const body = JSON.parse(String(f.provider.mock.calls[1]?.[1]?.body));
     expect(JSON.parse(body.messages[1].content)).not.toHaveProperty("history");
-    expect((await f.generate(input)).statusCode).toBe(429);
+    expect(
+      await createAuthoringAiAttemptRepository(f.repository).getMonthlyAttemptUsage(
+        f.owner.workspaceId,
+        new Date(),
+      ),
+    ).toBe(2);
   });
 
   it("rejects inputs whose JSON-escaped content overflows the context before consuming an attempt", async () => {
@@ -365,16 +752,6 @@ describe("Round brief local generation", () => {
     { AUTHORING_AI_API_KEY: "PRIVATE_KEY" },
     { AUTHORING_AI_CREDENTIALS: JSON.stringify({ local: { version: "1", apiKey: "PRIVATE" } }) },
     { AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true" },
-    {
-      AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify({
-        endpoint,
-        provider: "ollama",
-        model: "qwen3:8b",
-        billingAccount: "test-only",
-        inputTokenLimit: 8_192,
-      }),
-      AUTHORING_AI_MONTHLY_TOKEN_LIMIT: "0",
-    },
     { FEATURE_UX_BETA: "false" },
     { FEATURE_BUILDER_V2: "false" },
   ] as Record<string, string>[])("keeps generation disabled for %j", async (override) => {
@@ -427,6 +804,20 @@ describe("Round brief local generation", () => {
       workspaceId: f.owner.workspaceId,
       actorId: f.owner.userId,
       operation: "round_source",
+      enabled: true,
+    });
+    await f.repository.setWorkspaceAuthoringAiOperation({
+      workspaceId: f.owner.workspaceId,
+      actorId: f.owner.userId,
+      operation: "round_brief",
+      enabled: false,
+    });
+    expect((await f.status()).json()).toEqual({ enabled: false });
+    expect((await f.generate()).statusCode).toBe(404);
+    await f.repository.setWorkspaceAuthoringAiOperation({
+      workspaceId: f.owner.workspaceId,
+      actorId: f.owner.userId,
+      operation: "round_brief",
       enabled: true,
     });
     await platform.setWorkerControl("authoring", true);
@@ -536,8 +927,11 @@ describe("Round brief local generation", () => {
     expect(f.provider).not.toHaveBeenCalled();
     f.provider.mockResolvedValueOnce(providerResponse({ providerError: "PRIVATE_PROVIDER_ERROR" }));
     const failed = await f.generate();
-    expect(failed.statusCode, failed.body).toBe(502);
-    expect(failed.json().error.code).toBe("ROUND_BRIEF_GENERATION_FAILED");
+    expect(failed.statusCode, failed.body).toBe(200);
+    expect(failed.json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+    });
     expect(failed.body).not.toContain("PRIVATE_PROVIDER_ERROR");
   });
 
@@ -558,7 +952,7 @@ describe("Round brief local generation", () => {
     expect(f.provider).not.toHaveBeenCalled();
   });
 
-  it("allows prompt-only generation and charges attempted calls against the local plan cap", async () => {
+  it("allows prompt-only generation and applies the workspace's shared job admission limit", async () => {
     const f = await fixture();
     const withoutExcerpts = { prompt, language, excerpts: [] };
     const promptOnlyOutput = { ...output, summary: [] };
@@ -568,8 +962,11 @@ describe("Round brief local generation", () => {
       .mockResolvedValueOnce(providerResponse(promptOnlyOutput));
     const generated = await f.generate(withoutExcerpts);
     const history = historyFrom(generated);
-    expect(generated.json()).toEqual({ ...promptOnlyOutput, historyReceipt: history.receipt });
-    expect((await f.generate(withoutExcerpts)).statusCode).toBe(502);
+    expect(generated.json().result).toEqual({
+      ...promptOnlyOutput,
+      historyReceipt: history.receipt,
+    });
+    expect((await f.generate(withoutExcerpts)).json().status).toBe("failed");
     expect(
       (await f.generate({ ...withoutExcerpts, prompt: revisionPrompt, history })).statusCode,
     ).toBe(200);
@@ -584,26 +981,19 @@ describe("Round brief local generation", () => {
     });
   });
 
-  it("caps a paid workspace at 25 attempts per UTC month", async () => {
-    const f = await fixture();
+  it("admits paid workspace jobs separately from the shared execution attempt ceiling", async () => {
+    const f = await fixture({ AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: "1" });
     await f.repository.setPlan(f.owner.workspaceId, "pro");
-    for (let attempt = 1; attempt <= 26; attempt += 1) {
-      const result = await f.server.inject({
-        method: "POST",
-        url: f.owner.url,
-        headers: f.owner.headers,
-        remoteAddress: `192.0.2.${attempt}`,
-        payload: { prompt, language, excerpts },
-      });
-      expect(result.statusCode, result.body).toBe(attempt <= 25 ? 200 : 429);
-    }
-    expect(f.provider).toHaveBeenCalledTimes(25);
+    historyFrom(await f.generate());
+    const result = await f.generate();
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json().status).toBe("pending");
+    expect(f.provider).toHaveBeenCalledTimes(1);
   });
 
-  it("bounds concurrent generation to one per workspace and two globally", async () => {
+  it("defers concurrent work in one workspace while another workspace can dispatch", async () => {
     const f = await fixture();
     const second = await f.signIn();
-    const third = await f.signIn();
     await createPlatformRepository(f.repository).saveFeaturePolicy({
       expectedRevision: 0,
       features: {
@@ -620,16 +1010,23 @@ describe("Round brief local generation", () => {
       return providerResponse(output);
     });
     const payload = { prompt, language, excerpts };
-    const pending = Promise.all([f.generate(), f.generate(payload, second)]);
+    const first = await f.submit();
+    expect(first.statusCode, first.body).toBe(202);
+    const firstWorker = f.runOnce();
+    let secondWorker: ReturnType<typeof f.runOnce> | undefined;
     try {
+      await vi.waitFor(() => expect(f.provider).toHaveBeenCalledTimes(1));
+      const sameWorkspace = await f.submit();
+      expect(sameWorkspace.statusCode, sameWorkspace.body).toBe(202);
+      expect(await f.runOnce()).toBe("retry_scheduled");
+      expect((await f.job(sameWorkspace.json<RoundBriefJob>().id)).json().status).toBe("pending");
+      const elsewhere = await f.submit(payload, second);
+      expect(elsewhere.statusCode, elsewhere.body).toBe(202);
+      secondWorker = f.runOnce();
       await vi.waitFor(() => expect(f.provider).toHaveBeenCalledTimes(2));
-      expect((await f.generate()).statusCode).toBe(429);
-      expect((await f.generate(payload, third)).statusCode).toBe(429);
-      expect(f.provider).toHaveBeenCalledTimes(2);
     } finally {
       release();
-      await pending;
+      await Promise.all([firstWorker, secondWorker]);
     }
-    expect((await f.generate(payload, third)).statusCode).toBe(200);
   });
 });

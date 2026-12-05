@@ -1,6 +1,13 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
 import { localOllamaPreset, localOllamaRequestOptions } from "./local-ollama.js";
 
+const shortDraftTransportLimits = {
+  requestBytes: 128 * 1_024,
+  responseBytes: 64 * 1_024,
+  maxOutputTokens: 2_048,
+  timeoutMs: 45_000,
+} as const;
+
 export const authoringAiTransportLimits = {
   round_source: {
     requestBytes: 384 * 1_024,
@@ -20,12 +27,8 @@ export const authoringAiTransportLimits = {
     maxOutputTokens: 2_048,
     timeoutMs: 45_000,
   },
-  presentation_questions: {
-    requestBytes: 128 * 1_024,
-    responseBytes: 64 * 1_024,
-    maxOutputTokens: 2_048,
-    timeoutMs: 45_000,
-  },
+  presentation_questions: shortDraftTransportLimits,
+  round_brief: shortDraftTransportLimits,
 } as const satisfies Record<
   AuthoringAiOperation,
   { requestBytes: number; responseBytes: number; maxOutputTokens: number; timeoutMs: number }
@@ -177,6 +180,7 @@ export async function requestAuthoringAiOutput(
     messages: { role: "system" | "user"; content: string }[];
     responseSchema?: { name: string; schema: Record<string, unknown> };
     ollamaContextTokens?: number;
+    beforeFetch?: () => void;
   } & Partial<AuthoringAiUsageContext>,
 ): Promise<unknown> {
   const {
@@ -190,6 +194,7 @@ export async function requestAuthoringAiOutput(
     ollamaContextTokens,
     observeUsage,
     clientRequestId,
+    beforeFetch,
   } = input;
   const limits = authoringAiTransportLimits[operation];
   const signal = AbortSignal.timeout(limits.timeoutMs);
@@ -237,6 +242,7 @@ export async function requestAuthoringAiOutput(
     if (Buffer.byteLength(body, "utf8") > limits.requestBytes) {
       throw new AuthoringAiProviderError("provider_unavailable", false);
     }
+    beforeFetch?.();
     const response = await fetch(useNativeOllama ? "http://127.0.0.1:11434/api/chat" : endpoint, {
       method: "POST",
       redirect: "error",
@@ -262,7 +268,17 @@ export async function requestAuthoringAiOutput(
     const bytes = await readBoundedResponse(response, limits.responseBytes);
     const envelope = parseJson(bytes);
     if (useNativeOllama) {
-      const message = isObject(envelope) && envelope.done === true ? envelope.message : undefined;
+      if (!isObject(envelope) || envelope.done !== true) {
+        throw new AuthoringAiProviderError("invalid_response");
+      }
+      const { message, prompt_eval_count: inputTokens, eval_count: outputTokens } = envelope;
+      if (isProviderTokenCount(inputTokens) && isProviderTokenCount(outputTokens)) {
+        reportUsage(observeUsage, {
+          inputTokens,
+          outputTokens,
+          providerRequestId: headerRequestId,
+        });
+      }
       if (!isObject(message) || typeof message.content !== "string") {
         throw new AuthoringAiProviderError("invalid_response");
       }

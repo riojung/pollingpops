@@ -7,6 +7,8 @@ import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
 const generationPath = "/v1/authoring/round-brief/generation";
+const retentionNotice =
+  "Polling Pops stores the approved inputs and generated result in a private job for up to 10 minutes.";
 const brief: RoundBrief = {
   title: "Inspecting urban trees",
   audience: "Park volunteers",
@@ -18,10 +20,23 @@ const brief: RoundBrief = {
 };
 
 type GenerationFailure = { status: number; error: { code: string } };
-type GenerationStubResponse = RoundBriefGenerationResponse | GenerationFailure;
-const generationFailure: GenerationFailure = {
-  status: 502,
-  error: { code: "ROUND_BRIEF_GENERATION_FAILED" },
+type JobStep =
+  | { status: "pending" | "processing" | "expired" | "canceled" }
+  | { status: "failed"; errorCode: string }
+  | { status: "ready"; result: RoundBriefGenerationResponse };
+type GenerationJobFixture = {
+  steps: [JobStep, ...JobStep[]];
+  admissionResponse?: "lost" | "pending" | GenerationFailure;
+  firstStatusError?: GenerationFailure;
+};
+type GenerationStubResponse =
+  RoundBriefGenerationResponse | GenerationFailure | GenerationJobFixture;
+const generationFailure: GenerationJobFixture = {
+  steps: [{ status: "failed", errorCode: "ROUND_BRIEF_GENERATION_FAILED" }],
+};
+const serviceUnavailable = {
+  status: 503,
+  error: { code: "ROUND_BRIEF_GENERATION_UNAVAILABLE" },
 };
 
 async function stubGeneration(
@@ -29,10 +44,17 @@ async function stubGeneration(
   ...responses: [GenerationStubResponse, ...GenerationStubResponse[]]
 ) {
   const posts: { body: unknown; query: Record<string, string> }[] = [];
+  const requestIds: string[] = [];
+  const statusChecks: string[] = [];
+  const cancellations: string[] = [];
+  const jobs = new Map<string, GenerationJobFixture>();
+  const expiresAt = new Date(Date.now() + 300_000).toISOString();
   await page.route(
-    (url) => url.pathname === generationPath,
+    (url) => url.pathname === generationPath || url.pathname.startsWith(`${generationPath}/`),
     async (route) => {
       const request = route.request();
+      const url = new URL(request.url());
+      const query = Object.fromEntries(url.searchParams);
       const headers = {
         "access-control-allow-credentials": "true",
         "access-control-allow-headers": "content-type",
@@ -41,34 +63,81 @@ async function stubGeneration(
       };
       if (request.method() === "OPTIONS") {
         await route.fulfill({ status: 204, headers });
-      } else if (request.method() === "GET") {
+      } else if (url.pathname === generationPath && request.method() === "GET") {
         await route.fulfill({ headers, json: { enabled: true } });
-      } else {
-        posts.push({
-          body: request.postDataJSON(),
-          query: Object.fromEntries(new URL(request.url()).searchParams),
-        });
-        const result = responses[posts.length - 1] ?? responses.at(-1) ?? responses[0];
-        if ("status" in result) {
-          await route.fulfill({ status: result.status, headers, json: { error: result.error } });
-        } else {
-          await route.fulfill({ headers, json: result });
+      } else if (url.pathname === generationPath && request.method() === "POST") {
+        const { requestId, ...body } = request.postDataJSON() as { requestId: string };
+        expect(requestId).toMatch(
+          /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
+        );
+        posts.push({ body, query });
+        requestIds.push(requestId);
+        if (!jobs.has(requestId)) {
+          const result = responses[posts.length - 1] ?? responses.at(-1) ?? responses[0];
+          if ("status" in result) {
+            await route.fulfill({ status: result.status, headers, json: { error: result.error } });
+            return;
+          }
+          const fixture: GenerationJobFixture =
+            "steps" in result
+              ? { ...result, steps: [...result.steps] }
+              : { steps: [{ status: "ready", result }] };
+          jobs.set(requestId, fixture);
+          if (fixture.admissionResponse === "lost") {
+            await route.abort();
+            return;
+          }
+          if (fixture.admissionResponse === "pending") return;
+          if (fixture.admissionResponse) {
+            const { status, error } = fixture.admissionResponse;
+            await route.fulfill({ status, headers, json: { error } });
+            return;
+          }
         }
+        await route.fulfill({
+          status: 202,
+          headers,
+          json: { id: requestId, status: "pending", expiresAt },
+        });
+      } else {
+        const [id, action] = url.pathname.slice(generationPath.length + 1).split("/");
+        const fixture = jobs.get(id);
+        if (!fixture) {
+          await route.fulfill({ status: 404, headers });
+          return;
+        }
+        expect(query).toEqual(posts[requestIds.indexOf(id)].query);
+        if (request.method() === "POST" && action === "cancel") {
+          cancellations.push(id);
+          fixture.steps = [{ status: "canceled" }];
+        } else {
+          statusChecks.push(id);
+          if (fixture.firstStatusError) {
+            const { status, error } = fixture.firstStatusError;
+            fixture.firstStatusError = undefined;
+            await route.fulfill({ status, headers, json: { error } });
+            return;
+          }
+        }
+        const [step, next, ...remaining] = fixture.steps;
+        if (next) fixture.steps = [next, ...remaining];
+        await route.fulfill({ headers, json: { id, expiresAt, ...step } });
       }
     },
   );
-  return posts;
+  return { posts, requestIds, statusChecks, cancellations };
 }
 
-test("an author can review the turn without AbortSignal.any or AbortSignal.timeout", async ({
-  page,
-}) => {
+test("an author can generate through the queue without optional browser APIs", async ({ page }) => {
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
-  await stubGeneration(page, { brief, summary: [] });
+  const { requestIds, statusChecks } = await stubGeneration(page, {
+    steps: [{ status: "processing" }, { status: "ready", result: { brief, summary: [] } }],
+  });
   await page.addInitScript(() => {
     Reflect.deleteProperty(AbortSignal, "any");
     Reflect.deleteProperty(AbortSignal, "timeout");
+    Object.defineProperty(Crypto.prototype, "randomUUID", { value: undefined });
   });
 
   await page.goto("/create/ai");
@@ -76,9 +145,186 @@ test("an author can review the turn without AbortSignal.any or AbortSignal.timeo
     .getByRole("textbox", { name: "Describe your Round", exact: true })
     .fill("Plan a Round on caring for urban trees.");
   await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  expect(requestIds).toEqual([]);
+  expect(statusChecks).toEqual([]);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Round brief queued…" })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Approve and generate", exact: true }),
+    page.getByRole("status").filter({ hasText: "Generating the Round brief…" }),
   ).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  expect(requestIds).toHaveLength(1);
+  expect(statusChecks).toEqual([requestIds[0], requestIds[0]]);
+});
+
+test("a lost admission response is recovered with the original request ID", async ({ page }) => {
+  const { requestIds, statusChecks } = await stubGeneration(page, {
+    steps: [{ status: "ready", result: { brief, summary: [] } }],
+    admissionResponse: "lost",
+  });
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.goto("/create/ai");
+  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn’t confirm that generation started." }),
+  ).toHaveText("Couldn’t confirm that generation started. Check the status or cancel generation.");
+  await expect(page.getByRole("button", { name: "Back to inputs", exact: true })).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Preview in this browser", exact: true }),
+  ).toBeHidden();
+  await expect(page.getByRole("button", { name: "Cancel generation", exact: true })).toBeEnabled();
+  expect(requestIds).toHaveLength(1);
+  expect(statusChecks).toEqual([]);
+
+  await page.getByRole("button", { name: "Check generation status", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  expect(requestIds).toHaveLength(1);
+  expect(statusChecks).toEqual([requestIds[0]]);
+});
+
+test("an author can cancel uncertain admission after a status request returns unavailable", async ({
+  page,
+}) => {
+  const { requestIds, statusChecks, cancellations } = await stubGeneration(page, {
+    steps: [{ status: "pending" }],
+    admissionResponse: serviceUnavailable,
+    firstStatusError: { ...serviceUnavailable, status: 404 },
+  });
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.goto("/create/ai");
+  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await page.getByRole("button", { name: "Check generation status", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn’t confirm the generation status." }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to inputs", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel generation", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Generation canceled." })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to inputs", exact: true })).toBeEnabled();
+  expect(requestIds).toHaveLength(1);
+  expect(statusChecks).toEqual([requestIds[0]]);
+  expect(cancellations).toEqual([requestIds[0]]);
+});
+
+test("an author can recover a paused ready result without another approval", async ({ page }) => {
+  const { requestIds, statusChecks } = await stubGeneration(page, {
+    steps: [{ status: "ready", result: { brief, summary: [] } }],
+    firstStatusError: { status: 503, error: { code: "ROUND_BRIEF_RESULT_PAUSED" } },
+  });
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.goto("/create/ai");
+  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Your Round brief is ready." }),
+  ).toHaveText("Your Round brief is ready. Check the status again when AI access resumes.");
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeHidden();
+  await page.getByRole("button", { name: "Check generation status", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  expect(requestIds).toHaveLength(1);
+  expect(statusChecks).toEqual([requestIds[0], requestIds[0]]);
+});
+
+test("a lost status response is recovered with a read and expiration needs a new approval", async ({
+  page,
+}) => {
+  const { requestIds, statusChecks } = await stubGeneration(
+    page,
+    { steps: [{ status: "expired" }], firstStatusError: serviceUnavailable },
+    { brief, summary: [] },
+  );
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.goto("/create/ai");
+  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn’t confirm the generation status." }),
+  ).toHaveText("Couldn’t confirm the generation status. Check again or cancel generation.");
+  await page.getByRole("button", { name: "Check generation status", exact: true }).click();
+  await expect(
+    page.getByText("The Round brief request expired. Try again.", { exact: true }),
+  ).toBeVisible();
+  expect(requestIds).toHaveLength(1);
+  expect(statusChecks).toEqual([requestIds[0], requestIds[0]]);
+
+  await page.getByRole("button", { name: "Retry generation", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  expect(requestIds).toHaveLength(2);
+  expect(requestIds[1]).not.toBe(requestIds[0]);
+});
+
+test("automatic polling stops after the wait limit and leaves cancellation available", async ({
+  page,
+}) => {
+  const { requestIds, statusChecks, cancellations } = await stubGeneration(page, {
+    steps: [{ status: "pending" }],
+  });
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.clock.install();
+  await page.goto("/create/ai");
+  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Round brief queued…" })).toBeVisible();
+
+  await page.clock.fastForward(60_000);
+  await expect(
+    page.getByRole("button", { name: "Check generation status", exact: true }),
+  ).toBeEnabled();
+  const readsAfterTimeout = statusChecks.length;
+  await page.clock.fastForward(5_000);
+  expect(statusChecks).toHaveLength(readsAfterTimeout);
+  expect(requestIds).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Cancel generation", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Generation canceled." })).toBeVisible();
+  expect(cancellations).toEqual([requestIds[0]]);
+});
+
+test("an author retains revision recovery if the approval times out before a response", async ({
+  page,
+}) => {
+  const { requestIds, statusChecks, cancellations } = await stubGeneration(page, firstGeneration, {
+    steps: [{ status: "pending" }],
+    admissionResponse: "pending",
+  });
+  await generateBriefWithSource(page);
+  await page.clock.install();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  const localTitle = "Facilitator's working title";
+  await title.fill(localTitle);
+  await page.getByRole("button", { name: "Revise brief", exact: true }).click();
+  await page.getByRole("textbox", { name: "Revision prompt", exact: true }).fill(revisionPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate revision", exact: true }).click();
+  await expect.poll(() => requestIds.length).toBe(2);
+  await page.clock.fastForward(60_000);
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn’t confirm that generation started." }),
+  ).toHaveText("Couldn’t confirm that generation started. Check the status or cancel generation.");
+  await expect(
+    page.getByRole("button", { name: "Check generation status", exact: true }),
+  ).toBeEnabled();
+  const cancelRevision = page.getByRole("button", { name: "Cancel revision", exact: true });
+  await expect(cancelRevision).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel generation", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Generation canceled." })).toBeVisible();
+  await cancelRevision.click();
+  await expect(title).toHaveValue(localTitle);
+  expect(requestIds).toHaveLength(2);
+  expect(statusChecks).toEqual([requestIds[0]]);
+  expect(cancellations).toEqual([requestIds[1]]);
 });
 
 test("an author can preview locally when the availability check times out", async ({ page }) => {
@@ -120,7 +366,7 @@ test("an author approves only selected document excerpts and sees the exact cita
   const selectedText = "Wilting leaves can indicate drought stress in young trees.";
   const quote = "Wilting leaves can indicate drought stress";
   const summaryText = "Volunteers can look for wilting leaves during an inspection.";
-  const posts = await stubGeneration(page, {
+  const { posts } = await stubGeneration(page, {
     brief,
     summary: [{ text: summaryText, citations: [{ sourceId: "page-2", quote }] }],
   });
@@ -173,6 +419,7 @@ test("an author approves only selected document excerpts and sees the exact cita
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   await reviewButton.click();
   await expect(review.getByText(/local Ollama model/)).toBeVisible();
+  await expect(review.getByText(retentionNotice, { exact: true })).toBeVisible();
   await expect(review.getByText(prompt, { exact: true })).toBeVisible();
   await expect(review.getByText("English (Canada)", { exact: true })).toBeVisible();
   await expect(review.getByText(selectedText, { exact: true })).toBeVisible();
@@ -213,7 +460,7 @@ test("an author reviews a French prompt before generation and explicitly retries
 }) => {
   const prompt = "Préparer un Round sur les arbres en ville.";
   const title = "Observer les arbres urbains";
-  const posts = await stubGeneration(page, generationFailure, {
+  const { posts, requestIds } = await stubGeneration(page, generationFailure, {
     brief: { ...brief, title, language: "fr-FR" },
     summary: [],
   });
@@ -244,6 +491,7 @@ test("an author reviews a French prompt before generation and explicitly retries
   await expect(titleField).toHaveValue(title);
   await expect(failure).toBeHidden();
   await expect(page.getByRole("region", { name: "Résumé des sources", exact: true })).toBeHidden();
+  expect(requestIds[1]).not.toBe(requestIds[0]);
   expect(posts.map(({ body }) => body)).toEqual([
     { prompt, language: "fr-FR", excerpts: [] },
     { prompt, language: "fr-FR", excerpts: [] },
@@ -252,7 +500,7 @@ test("an author reviews a French prompt before generation and explicitly retries
 
 test("an author can choose a browser preview after a generation failure", async ({ page }) => {
   const prompt = "Plan a Round on caring for urban trees.";
-  const posts = await stubGeneration(page, generationFailure, { brief, summary: [] });
+  const { posts } = await stubGeneration(page, generationFailure, { brief, summary: [] });
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
   await page.goto("/create/ai");
@@ -277,7 +525,7 @@ test("an author can choose a browser preview after a generation failure", async 
 test("a built-in starter still uses only the browser preview when generation is available", async ({
   page,
 }) => {
-  const posts = await stubGeneration(page, { brief, summary: [] });
+  const { posts } = await stubGeneration(page, { brief, summary: [] });
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
   await page.goto("/create/ai");
@@ -356,7 +604,12 @@ async function generateBriefWithSource(page: Page) {
 test("a follow-up approves exact history and preserves local edits after failure and cancel", async ({
   page,
 }) => {
-  const posts = await stubGeneration(page, firstGeneration, generationFailure, revisedGeneration);
+  const { posts } = await stubGeneration(
+    page,
+    firstGeneration,
+    generationFailure,
+    revisedGeneration,
+  );
   await generateBriefWithSource(page);
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   const objective = page.getByRole("textbox", { name: "Learning objective", exact: true });
@@ -382,6 +635,7 @@ test("a follow-up approves exact history and preserves local edits after failure
   await prompt.fill(revisionPrompt);
   await reviewButton.press("Enter");
   await expect(review.getByText(revisionPrompt, { exact: true })).toBeVisible();
+  await expect(review.getByText(retentionNotice, { exact: true })).toBeVisible();
   await expect(review.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
   await expect(review.getByText(secondExcerpt.text, { exact: true })).toBeHidden();
   await expect(includePrevious).not.toBeChecked();
@@ -453,7 +707,7 @@ test("a follow-up with changed excerpts sends no previous prompt, brief or citat
   page,
 }) => {
   const currentSummary = "Have volunteers look for mulch around the trees.";
-  const posts = await stubGeneration(page, firstGeneration, {
+  const { posts } = await stubGeneration(page, firstGeneration, {
     brief: revisedBrief,
     summary: [
       { text: currentSummary, citations: [{ sourceId: secondExcerpt.id, quote: "mulch" }] },
@@ -501,11 +755,44 @@ test("a follow-up with changed excerpts sends no previous prompt, brief or citat
   ]);
 });
 
+test("an author explicitly cancels a running revision and keeps local edits", async ({ page }) => {
+  const { requestIds, statusChecks, cancellations } = await stubGeneration(page, firstGeneration, {
+    steps: [{ status: "processing" }],
+  });
+  await generateBriefWithSource(page);
+  const localTitle = "Facilitator's working title";
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill(localTitle);
+  await page.getByRole("button", { name: "Revise brief", exact: true }).click();
+  await page.getByRole("textbox", { name: "Revision prompt", exact: true }).fill(revisionPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  const approve = page.getByRole("button", { name: "Approve and generate revision", exact: true });
+  await approve.click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Generating the Round brief…" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to inputs", exact: true })).toBeDisabled();
+  expect(cancellations).toEqual([]);
+  await page.getByRole("button", { name: "Cancel generation", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Generation canceled." })).toBeVisible();
+  await expect(approve).toBeFocused();
+  await expect(title).toHaveValue(localTitle);
+  expect(cancellations).toEqual([requestIds[1]]);
+
+  await page.clock.install();
+  const readsAfterCancellation = statusChecks.length;
+  await page.clock.fastForward(5_000);
+  expect(statusChecks).toHaveLength(readsAfterCancellation);
+  expect(requestIds).toHaveLength(2);
+  await page.getByRole("button", { name: "Cancel revision", exact: true }).click();
+  await expect(title).toHaveValue(localTitle);
+});
+
 test("a stale previous turn requires explicit approval again without it", async ({ page }) => {
-  const posts = await stubGeneration(
+  const { posts } = await stubGeneration(
     page,
     firstGeneration,
-    { status: 422, error: { code: "ROUND_BRIEF_HISTORY_STALE" } },
+    { steps: [{ status: "failed", errorCode: "ROUND_BRIEF_HISTORY_STALE" }] },
     revisedGeneration,
   );
   await generateBriefWithSource(page);
@@ -549,7 +836,7 @@ test("an oversized previous turn requires explicit reapproval and stays availabl
   page,
 }) => {
   const oversizedHistory = { status: 422, error: { code: "ROUND_BRIEF_HISTORY_TOO_LARGE" } };
-  const posts = await stubGeneration(
+  const { posts } = await stubGeneration(
     page,
     firstGeneration,
     oversizedHistory,
@@ -617,7 +904,7 @@ test("an oversized previous turn requires explicit reapproval and stays availabl
 });
 
 test("oversized current inputs can be edited or previewed in the browser", async ({ page }) => {
-  const posts = await stubGeneration(page, {
+  const { posts } = await stubGeneration(page, {
     status: 422,
     error: { code: "ROUND_BRIEF_INPUT_TOO_LARGE" },
   });

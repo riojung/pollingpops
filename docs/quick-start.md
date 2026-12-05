@@ -560,10 +560,17 @@ and `AUTHORING_AI_PROVIDER_NAME=ollama` in both processes' environments.
 Run the API directly on the same development machine as Ollama. Use the host Ollama settings
 above with `NODE_ENV=development`, `OPENROUND_DEPLOYMENT_ENVIRONMENT=development`, and
 `ROUND_BRIEF_LOCAL_GENERATION=true` on the API.
+For a separate jobs process, use the same configuration on both processes with one PostgreSQL
+database. Apply migration 135 and use matching web and API versions for the queued workflow.
+In-memory development uses the in-process worker.
 The beta Round builder must be available for your workspace. Sign in as a workspace owner or
 editor and open **Create → Create with AI**. Describe a Round and optionally select up to six
 pasted or scanned document excerpts. Check the displayed inputs and choose **Approve and
-generate**. You can edit the planning brief and compare each summary point to its quoted excerpt.
+generate**. The work is queued. While it is pending or running, you can cancel it. You can edit the
+generated brief and compare each summary point to its quoted excerpt.
+If the submission response is lost, use **Check generation status** or **Cancel generation**
+to act on that same request. If the operator pauses access to a ready result, use
+**Check generation status** after the pause ends.
 If generation fails, retry the reviewed turn or choose **Preview in this browser**.
 
 Choose **Revise brief**, enter a follow-up instruction, and review the current excerpts. You can
@@ -575,20 +582,24 @@ browser. The previous turn's receipt expires after 30 minutes or when the API re
 receipt expires, you can explicitly approve the turn without that context.
 
 Round briefs request a 16,384-token context from local Ollama. Polling Pops checks a conservative
-bound for the reviewed text and reserves space for the reply before using a workspace attempt.
+bound for the reviewed text and reserves space for the reply before admitting the job.
 If the previous turn pushes the request over this limit, review and approve again without it.
 If the current inputs also exceed the limit, shorten the instruction or select fewer excerpts,
 then review the inputs again.
 
-The pilot uses direct loopback on port 11434 and the credential-free `qwen3:8b` model. Leave
-Node's environment proxy mode, provider profiles, registry enforcement, and token and cost
-budgets disabled for this pilot. The workspace's Round source AI setting and operator outbound
-pause also control availability. Use synthetic
-material for testing. Library Round and starter selections use the browser preview. Generation
-creates no saved job or draft. Each development API process permits one concurrent generation
-per workspace and two in total, with up to 25 attempts per workspace per UTC month, subject to
-lower limits from the plan or API configuration. The submission rate limit is ten requests per
-IP every five minutes. Restarting the API resets the generation counters.
+The pilot uses direct loopback on port 11434 and the credential-free `qwen3:8b` model. Run it with
+Node's environment proxy mode, provider routing profiles, registry enforcement, and USD budgets
+disabled. Use synthetic material for testing. The workspace's **Generate Round briefs** and
+Round source AI settings and the operator outbound pause control availability.
+
+Round briefs use the plan's shared monthly authoring job allowance and the server's shared
+execution-attempt budget. The worker permits one Round brief attempt per workspace at a time.
+Local Ollama token counts appear in the operator's **Round brief generation** usage row. To set
+`AUTHORING_AI_MONTHLY_TOKEN_LIMIT`, configure a matching `AUTHORING_AI_PRIMARY_USAGE_PROFILE`.
+Canceling a job clears its private input and result. Usage remains counted for requests that
+reached Ollama. The job
+expires ten minutes after admission. Library Round and starter selections use the browser
+preview. A generated brief remains a preview until a later artifact creation step.
 
 ### Configure other source-grounded authoring
 

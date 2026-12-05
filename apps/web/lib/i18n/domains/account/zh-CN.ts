@@ -4,6 +4,7 @@ const messages = {
   "account.ai.title": "AI 创作",
   "account.ai.description": "选择此工作区中哪些 AI 创作工具可以发起新请求。",
   "account.ai.sourceDrafting": "根据来源资料起草互动测验、演示文稿和 Recovery Pack",
+  "account.ai.roundBrief": "生成轮次计划",
   "account.ai.presentationOutline": "起草演示文稿大纲",
   "account.ai.presentationText": "编辑演示文稿文本",
   "account.ai.presentationQuestions": "起草演示文稿问题",

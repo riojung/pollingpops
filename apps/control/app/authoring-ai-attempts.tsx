@@ -2,6 +2,7 @@ import type { AuthoringAiAttemptSummary } from "@openround/control-plane";
 
 const operationNames: Record<AuthoringAiAttemptSummary["operation"], string> = {
   round_source: "Round source drafting",
+  round_brief: "Round brief generation",
   presentation_outline: "Presentation outline",
   presentation_text: "Presentation text",
   presentation_questions: "Presentation questions",

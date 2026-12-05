@@ -106,6 +106,7 @@ import { registerFeedbackRoutes } from "./feedback-routes.js";
 import { registerQuestionHealthRoutes } from "./question-health-routes.js";
 import { registerRoundBriefDocumentRoutes } from "./round-brief-document-routes.js";
 import { registerRoundBriefGenerationRoutes } from "./round-brief-generation-routes.js";
+import { createRoundBriefWorker } from "./round-brief-worker.js";
 import { registerRecoveryPackRoutes } from "./recovery-pack-routes.js";
 import { registerRecoveryPackPortabilityRoutes } from "./recovery-pack-portability-routes.js";
 import { registerRecoveryPackSourceRoutes } from "./recovery-pack-source-routes.js";
@@ -418,6 +419,12 @@ export async function buildApp(
   const presentationTextAssistanceProvider = aiProviders.text.primary;
   const presentationQuestionSuggestionsProvider = aiProviders.questions.primary;
   const canGenerateRound = authoringAi.canGenerate("round_source");
+  const roundBrief = createRoundBriefWorker({
+    repository,
+    config,
+    generationDecision: authoringAi.generationDecision("round_brief"),
+    executionBudget: aiProviders.roundBriefExecutionBudget,
+  });
   const canGenerateOutline = authoringAi.canGenerate("presentation_outline");
   const canGenerateText = authoringAi.canGenerate("presentation_text");
   const canGenerateQuestions = authoringAi.canGenerate("presentation_questions");
@@ -601,7 +608,12 @@ export async function buildApp(
     scanner,
     consumeRateLimitBudget: cache.consumeRateLimitBudget.bind(cache),
   });
-  registerRoundBriefGenerationRoutes(app, { config, repository, auth, canGenerateRound });
+  registerRoundBriefGenerationRoutes(app, {
+    config,
+    repository,
+    auth,
+    generationDecision: authoringAi.generationDecision("round_brief"),
+  });
   await registerQuestionHealthRoutes(app, { config, repository, auth });
   const { platformBillingWorker } = await registerPlatformRoutes(app, {
     config,
@@ -897,6 +909,7 @@ export async function buildApp(
     oidc,
     lti,
     authoringWorker,
+    roundBrief,
     presentationAssistance,
     presentationAssistanceWorker,
     presentationTextAssistance,

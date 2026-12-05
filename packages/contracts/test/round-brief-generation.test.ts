@@ -3,6 +3,8 @@ import {
   RoundBriefGenerationRequestSchema,
   RoundBriefGenerationResponseSchema,
   RoundBriefGenerationSchema,
+  CreateRoundBriefJobSchema,
+  RoundBriefJobSchema,
   roundBriefExcerptLimits,
 } from "../src/index";
 
@@ -18,6 +20,7 @@ const brief = {
   assumptions: ["Participants have read the handout."],
 };
 const receipt = `1796400000000.${"a".repeat(64)}`;
+const jobId = "b7563102-dbe4-4262-88c2-83d29c984472";
 
 describe("Round brief generation contracts", () => {
   it("preserves approved excerpt bytes and permits turns without excerpts", () => {
@@ -72,6 +75,38 @@ describe("Round brief generation contracts", () => {
     expect(RoundBriefGenerationSchema.safeParse(response).success).toBe(false);
     expect(RoundBriefGenerationResponseSchema.parse(response)).toEqual(response);
     expect(RoundBriefGenerationResponseSchema.parse(modelOutput)).toEqual(modelOutput);
+  });
+
+  it("accepts a keyed job admission and keeps private inputs out of status responses", () => {
+    const admission = {
+      ...request,
+      requestId: jobId,
+      history: { prompt: "Prior prompt", brief, receipt },
+    };
+    expect(CreateRoundBriefJobSchema.parse(admission)).toEqual(admission);
+    expect(CreateRoundBriefJobSchema.safeParse(request).success).toBe(false);
+    expect(RoundBriefGenerationRequestSchema.safeParse(admission).success).toBe(false);
+    const pending = { id: jobId, status: "pending", expiresAt: "2026-12-04T20:00:00.000Z" };
+    const result = { brief, summary: [], historyReceipt: receipt };
+    expect(RoundBriefJobSchema.parse(pending)).toEqual(pending);
+    expect(RoundBriefJobSchema.safeParse({ ...pending, prompt: request.prompt }).success).toBe(
+      false,
+    );
+    expect(RoundBriefJobSchema.safeParse({ ...pending, result }).success).toBe(false);
+    expect(RoundBriefJobSchema.safeParse({ ...pending, status: "ready" }).success).toBe(false);
+    expect(RoundBriefJobSchema.parse({ ...pending, status: "ready", result }).result).toEqual(
+      result,
+    );
+    expect(
+      RoundBriefJobSchema.safeParse({
+        ...pending,
+        status: "failed",
+        errorCode: "ROUND_BRIEF_HISTORY_STALE",
+      }).success,
+    ).toBe(true);
+    expect(RoundBriefJobSchema.safeParse({ ...pending, status: "canceled", result }).success).toBe(
+      false,
+    );
   });
 
   it("requires a nonempty exact quote for every cited summary point", () => {

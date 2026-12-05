@@ -1,0 +1,165 @@
+import {
+  createRoundBriefJobRepository,
+  readRoundBriefDispatchState,
+  type Repository,
+  type RoundBriefJobClaim,
+} from "@openround/db";
+import type { RoundBriefGeneration, RoundBriefJobErrorCode } from "@openround/contracts";
+import { roundBriefSessionAccess } from "./round-brief-access.js";
+import {
+  executeAuthoringAiAttempt,
+  type AuthoringAiExecutionBudget,
+} from "./authoring-ai-execution.js";
+import {
+  AUTHORING_AI_PAUSE_RETRY_MS,
+  type AuthoringAiGenerationDecision,
+} from "./authoring-ai-policy.js";
+import { AuthoringAiProviderError } from "./authoring-ai-transport.js";
+import type { AppConfig } from "./config.js";
+import {
+  localRoundBriefProvider,
+  requestRoundBriefOutput,
+  roundBriefContextViolation,
+  validateRoundBriefOutput,
+} from "./round-brief-generation.js";
+
+type WorkerResult = "idle" | "completed" | "retry_scheduled" | "failed" | "superseded";
+
+export function createRoundBriefWorker({
+  repository,
+  config,
+  generationDecision,
+  executionBudget,
+}: {
+  repository: Repository;
+  config: AppConfig;
+  generationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
+  executionBudget: AuthoringAiExecutionBudget;
+}) {
+  const jobs = createRoundBriefJobRepository(repository);
+
+  async function execute(job: RoundBriefJobClaim, currentTime: () => Date): Promise<WorkerResult> {
+    const unavailable = "ROUND_BRIEF_GENERATION_UNAVAILABLE";
+    const stale = "ROUND_BRIEF_HISTORY_STALE";
+    const failed = "ROUND_BRIEF_GENERATION_FAILED";
+    const fail = async (code: RoundBriefJobErrorCode) =>
+      (await jobs.fail(job, code, currentTime())) ? ("failed" as const) : ("superseded" as const);
+    const defer = async (availableAt: Date) =>
+      (await jobs.requeueUnsent(job, availableAt, currentTime()))
+        ? ("retry_scheduled" as const)
+        : ("superseded" as const);
+    const hasExpiredHistory = () => job.historyExpiresAt && job.historyExpiresAt <= currentTime();
+    const dispatchIdentity = {
+      sessionId: job.sessionId,
+      actorId: job.actorId,
+      workspaceId: job.workspaceId,
+    };
+    const sessionAccess = () =>
+      roundBriefSessionAccess(repository, config, { ...dispatchIdentity, now: currentTime() });
+    const beforeSend = async () => {
+      if (!(await jobs.isClaimCurrent(job, currentTime()))) return "superseded" as const;
+      if (hasExpiredHistory()) return fail(stale);
+      if (!localRoundBriefProvider(config) || (await sessionAccess()) !== "allowed")
+        return fail(unavailable);
+      const decision = await generationDecision(job.workspaceId);
+      if (decision === "paused")
+        return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
+      if (decision !== "allowed") return fail(unavailable);
+      return null;
+    };
+
+    if (
+      roundBriefContextViolation(
+        job.payload,
+        config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
+      )
+    )
+      return fail(unavailable);
+
+    let dispatchRejected = false;
+    let unsentFailure: RoundBriefJobErrorCode | undefined;
+    const execution = await executeAuthoringAiAttempt<RoundBriefGeneration, WorkerResult>({
+      budget: executionBudget,
+      claim: {
+        jobId: job.id,
+        workspaceId: job.workspaceId,
+        operation: "round_brief",
+        expiresAt: job.leaseUntil,
+      },
+      currentTime,
+      beforeSend,
+      defer,
+      route: () => executionBudget.primaryRoute,
+      send: async (usage) => {
+        const provider = localRoundBriefProvider(config);
+        const grant =
+          provider && !hasExpiredHistory()
+            ? await jobs.beginDispatch(job, currentTime).catch(() => null)
+            : null;
+        if (!provider || !grant) {
+          dispatchRejected = true;
+          throw new AuthoringAiProviderError("provider_unavailable", false);
+        }
+        return requestRoundBriefOutput(provider, job.payload, usage, () => {
+          // Bound the storage clock with the elapsed time from before the marker query.
+          const now = Math.max(
+            currentTime().getTime(),
+            grant.checkedAt.getTime() + (performance.now() - grant.checkStartedAt),
+          );
+          if (now >= grant.expiresAt.getTime() || !localRoundBriefProvider(config)) {
+            unsentFailure =
+              job.historyExpiresAt && job.historyExpiresAt.getTime() <= now ? stale : unavailable;
+            throw new AuthoringAiProviderError("provider_unavailable", false);
+          }
+        });
+      },
+      validate: (result) => validateRoundBriefOutput(result, job.payload),
+    });
+
+    if (execution.kind === "blocked") return execution.result;
+    if (execution.kind === "provider_error" || execution.kind === "invalid_response") {
+      if (dispatchRejected) return (await beforeSend()) ?? fail(unavailable);
+      return fail(unsentFailure ?? failed);
+    }
+    if (
+      !localRoundBriefProvider(config) ||
+      (await sessionAccess()) !== "allowed" ||
+      (await generationDecision(job.workspaceId)) !== "allowed" ||
+      (await readRoundBriefDispatchState(repository, {
+        ...dispatchIdentity,
+        now: currentTime(),
+      })) !== "allowed"
+    )
+      return fail(unavailable);
+    return (await jobs.complete(job, execution.proposal, currentTime()))
+      ? "completed"
+      : fail(unavailable);
+  }
+
+  async function runOnce(now = new Date()): Promise<WorkerResult> {
+    const started = performance.now();
+    const currentTime = () => new Date(now.getTime() + Math.max(0, performance.now() - started));
+    try {
+      await jobs.expire(now);
+      if (!localRoundBriefProvider(config)) return "idle";
+      const job = await jobs.claim(now, new Date(now.getTime() + config.AUTHORING_WORKER_LEASE_MS));
+      return job ? await execute(job, currentTime) : "idle";
+    } catch {
+      // The runner can report a worker failure without logging reviewed inputs or provider output.
+      throw new Error("Round brief worker failed");
+    }
+  }
+
+  return {
+    runOnce,
+    async runUntilIdle(limit = 1) {
+      const results: WorkerResult[] = [];
+      for (let index = 0; index < limit; index++) {
+        const result = await runOnce();
+        results.push(result);
+        if (result === "idle") break;
+      }
+      return results;
+    },
+  };
+}

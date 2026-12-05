@@ -208,3 +208,12 @@ An earlier run using generic JSON omitted the required brief assumptions and add
 top-level field. The Round brief adapter now sends the existing output contract as a JSON schema
 and continues to validate citations against the current excerpts.
 [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+### AI-05 shared job and usage smoke
+
+On December 4, 2026, two signed-in turns using the synthetic French gardening excerpts
+returned pending jobs. The in-process worker ran both against local Qwen3 8B, and the signed-in
+status route returned the generated briefs. The revision requested a six-minute activity and
+returned two exact citations. Ollama reported a 16,384-token context. The shared Round brief
+ledger recorded two attempts, 1,126 input tokens and 726 output tokens. A stale-history request
+and an oversized request were rejected before admission during the same smoke test.

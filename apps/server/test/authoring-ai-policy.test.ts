@@ -52,12 +52,33 @@ const configInput = {
 };
 const providers = {
   round_source: true,
+  round_brief: true,
   presentation_outline: true,
   presentation_text: true,
   presentation_questions: true,
 };
 
 describe("deployment-managed authoring AI", () => {
+  it("checks Round brief policy separately from Presentation rollout and respects both Round preferences", async () => {
+    const config = ConfigSchema.parse({
+      FEATURE_UX_BETA: "true",
+      FEATURE_BUILDER_V2: "true",
+      UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
+    });
+    const repository = new MemoryRepository();
+    const policy = createAuthoringAiPolicy(repository, config, providers);
+    const disabled = vi.spyOn(repository, "getWorkspaceAuthoringAiDisabledOperations");
+    const decision = policy.generationDecision("round_brief");
+    expect(await decision(workspaceId)).toBe("allowed");
+    const outsideBeta = createAuthoringAiPolicy(repository, ConfigSchema.parse({}), providers);
+    expect(await outsideBeta.generationDecision("round_brief")(workspaceId)).toBe("denied");
+    disabled.mockResolvedValue(["round_source"]);
+    expect(await decision(workspaceId)).toBe("denied");
+    disabled.mockResolvedValue(["round_brief"]);
+    expect(await decision(workspaceId)).toBe("denied");
+    expect(await policy.generationDecision("round_source")(workspaceId)).toBe("allowed");
+  });
+
   it("passes the configured model version to each Presentation adapter", () => {
     const config = ConfigSchema.parse({
       ...configInput,
@@ -428,7 +449,7 @@ describe("versioned provider routing", () => {
 
   it("reuses each revision approval within settings and checks again for a worker send", async () => {
     const repository = new MemoryRepository();
-    const operations = [...authoringAiOperations];
+    const operations = authoringAiOperations.filter((operation) => operation !== "round_brief");
     const primaryRoute = { ...primary, operations };
     const standbyRoute = { ...standby, operations };
     const revokePrimary = await approve(repository, primaryRoute);
@@ -447,12 +468,13 @@ describe("versioned provider routing", () => {
       const policy = createAuthoringAiPolicy(
         repository,
         config({}, { primary: primaryRoute, standby: standbyRoute }),
-        providers,
+        { ...providers, round_brief: false },
       );
       const settings = await policy.settings(workspaceId);
       for (const operation of operations) {
         expect(settings.operations[operation]).toEqual({ enabled: true, available: true });
       }
+      expect(settings.operations.round_brief?.available).toBe(false);
       expect(registryReads()).toEqual([primaryKey, standbyKey]);
 
       await revokeStandby();

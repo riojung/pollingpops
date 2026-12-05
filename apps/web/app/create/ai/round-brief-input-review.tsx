@@ -83,6 +83,7 @@ export function RoundBriefInputReview({
               ? generationCopy.consent
               : copy.reviewDescription}
       </p>
+      {!approved && generate ? <p className="muted">{generationCopy.retention}</p> : null}
       <div className={styles.inputCard}>
         <h4>{copy.prompt}</h4>
         <p dir="auto">{prompt}</p>

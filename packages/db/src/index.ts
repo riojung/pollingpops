@@ -32,6 +32,7 @@ export * from "./platform-types.js";
 export * from "./platform.js";
 export * from "./authoring-ai-registry.js";
 export * from "./authoring-ai-attempts.js";
+export * from "./round-brief-jobs.js";
 export * from "./session-summaries.js";
 export * from "./operator-founder.js";
 export * from "./idea-boards.js";

@@ -3,6 +3,7 @@ import { PresentationTextLanguageSchema } from "./presentation-languages";
 
 export const authoringAiOperations = [
   "round_source",
+  "round_brief",
   "presentation_outline",
   "presentation_text",
   "presentation_questions",
@@ -171,21 +172,27 @@ export const WorkspaceAuthoringAiPreferenceUpdateSchema = z.strictObject({
   enabled: z.boolean(),
 });
 
+const WorkspaceAuthoringAiOperationSettingsSchema = z.strictObject({
+  enabled: z.boolean(),
+  available: z.boolean(),
+  reason: z
+    .enum([
+      "workspace_disabled",
+      "provider_unavailable",
+      "operation_unavailable",
+      "operator_paused",
+    ])
+    .optional(),
+});
+
 export const WorkspaceAuthoringAiSettingsSchema = z.strictObject({
-  operations: z.record(
-    AuthoringAiOperationSchema,
-    z.strictObject({
-      enabled: z.boolean(),
-      available: z.boolean(),
-      reason: z
-        .enum([
-          "workspace_disabled",
-          "provider_unavailable",
-          "operation_unavailable",
-          "operator_paused",
-        ])
-        .optional(),
-    }),
-  ),
+  operations: z.strictObject({
+    round_source: WorkspaceAuthoringAiOperationSettingsSchema,
+    // Allow the new client to read workspace settings during an API rollout.
+    round_brief: WorkspaceAuthoringAiOperationSettingsSchema.optional(),
+    presentation_outline: WorkspaceAuthoringAiOperationSettingsSchema,
+    presentation_text: WorkspaceAuthoringAiOperationSettingsSchema,
+    presentation_questions: WorkspaceAuthoringAiOperationSettingsSchema,
+  }),
 });
 export type WorkspaceAuthoringAiSettings = z.infer<typeof WorkspaceAuthoringAiSettingsSchema>;

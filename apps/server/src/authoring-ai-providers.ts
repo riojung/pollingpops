@@ -25,6 +25,7 @@ import {
   presentationTextAssistanceProviderAvailable,
   type PresentationTextAssistanceProvider,
 } from "./presentation-text-assistance-provider.js";
+import { localRoundBriefProvider, roundBriefMaxInputTokens } from "./round-brief-generation.js";
 
 type Overrides = {
   authoringAssistant?: AuthoringAssistant | null;
@@ -70,17 +71,44 @@ export function configureAuthoringAiProviders(
     overrides.presentationQuestionSuggestionsProvider,
     presentationQuestionSuggestionsProviderAvailable,
   );
+  const brief = localRoundBriefProvider(config);
+  const executionBudget = createAuthoringAiExecutionBudget(repository, config);
+  // The local model reports token usage even when the operator has no billing profile.
+  const meteredRoundBriefBudget =
+    brief && !executionBudget.usage
+      ? {
+          ...executionBudget,
+          usage: {
+            primary: {
+              endpoint: brief.endpoint,
+              provider: brief.providerName,
+              model: brief.modelName,
+              billingAccount: "local-ollama",
+              inputTokenLimit: roundBriefMaxInputTokens,
+            },
+            fallback: undefined,
+            monthlyTokenLimit: null,
+            monthlyUsdMicrosLimit: null,
+          },
+        }
+      : executionBudget;
+  const roundBriefExecutionBudget = {
+    ...meteredRoundBriefBudget,
+    concurrentLimit: Math.min(1, executionBudget.concurrentLimit),
+  };
   const policy = createAuthoringAiPolicy(
     repository,
     config,
     {
       round_source: Boolean(round.primary),
+      round_brief: Boolean(brief),
       presentation_outline: Boolean(outline.primary),
       presentation_text: Boolean(text.primary),
       presentation_questions: Boolean(questions.primary),
     },
     {
       round_source: Boolean(round.fallback),
+      round_brief: false,
       presentation_outline: Boolean(outline.fallback),
       presentation_text: Boolean(text.fallback),
       presentation_questions: Boolean(questions.fallback),
@@ -92,6 +120,7 @@ export function configureAuthoringAiProviders(
     text,
     questions,
     policy,
-    executionBudget: createAuthoringAiExecutionBudget(repository, config),
+    executionBudget,
+    roundBriefExecutionBudget,
   };
 }

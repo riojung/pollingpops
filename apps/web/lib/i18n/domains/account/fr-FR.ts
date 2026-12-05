@@ -6,6 +6,7 @@ const messages = {
     "Choisissez les outils de création avec l’IA qui peuvent lancer de nouvelles demandes dans cet espace de travail.",
   "account.ai.sourceDrafting":
     "Créer des brouillons de Rounds, de présentations et de Recovery Packs à partir de documents sources",
+  "account.ai.roundBrief": "Générer des plans de Round",
   "account.ai.presentationOutline": "Préparer le plan d’une présentation",
   "account.ai.presentationText": "Modifier le texte d’une présentation",
   "account.ai.presentationQuestions": "Préparer des questions pour une présentation",

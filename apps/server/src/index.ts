@@ -22,6 +22,7 @@ const {
   reportWorker,
   presentationReportWorker,
   authoringWorker,
+  roundBrief,
   presentationAssistanceWorker,
   presentationTextAssistanceWorker,
   presentationQuestionSuggestionsWorker,
@@ -114,6 +115,11 @@ const jobs =
             run: () => presentationQuestionSuggestionsWorker.runUntilIdle(1),
           },
           {
+            name: "round-brief",
+            intervalMs: config.AUTHORING_WORKER_INTERVAL_MS,
+            run: () => roundBrief.runUntilIdle(),
+          },
+          {
             name: "billing",
             intervalMs: config.BUSINESS_BILLING_WORKER_INTERVAL_MS,
             run: () => platformBillingWorker.runUntilIdle(),
@@ -160,6 +166,8 @@ const jobs =
             "background job failed",
           ),
         async (name) => {
+          // Keep expiry cleanup running. The worker checks the shared pause before sending.
+          if (name === "round-brief") return true;
           const controlId =
             name === "visual-imports" ||
             name === "presentation-assistance" ||

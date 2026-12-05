@@ -342,6 +342,11 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
+export const CreateRoundBriefJobSchema = RoundBriefGenerationRequestSchema.extend({
+  requestId: AuthoringRequestIdSchema,
+});
+export type CreateRoundBriefJob = z.infer<typeof CreateRoundBriefJobSchema>;
+
 export const roundBriefSummaryLimits = {
   points: 5,
   citationsPerPoint: 3,
@@ -374,6 +379,29 @@ export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.ext
   historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
 });
 export type RoundBriefGenerationResponse = z.infer<typeof RoundBriefGenerationResponseSchema>;
+
+export const RoundBriefJobErrorCodeSchema = z.enum([
+  "ROUND_BRIEF_GENERATION_FAILED",
+  "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+  "ROUND_BRIEF_HISTORY_STALE",
+]);
+export type RoundBriefJobErrorCode = z.infer<typeof RoundBriefJobErrorCodeSchema>;
+
+export const RoundBriefJobSchema = z
+  .strictObject({
+    id: AuthoringRequestIdSchema,
+    status: z.enum(["pending", "processing", "ready", "failed", "expired", "canceled"]),
+    expiresAt: z.iso.datetime(),
+    result: RoundBriefGenerationResponseSchema.optional(),
+    errorCode: RoundBriefJobErrorCodeSchema.optional(),
+  })
+  .refine((job) => (job.status === "ready") === (job.result !== undefined), {
+    message: "Only a ready job carries a result",
+  })
+  .refine((job) => (job.status === "failed") === (job.errorCode !== undefined), {
+    message: "A failed job carries an error code",
+  });
+export type RoundBriefJob = z.infer<typeof RoundBriefJobSchema>;
 
 /** Verify citation membership and spelling against this turn's approved text. */
 export function roundBriefGenerationMatchesInput(

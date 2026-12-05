@@ -13,10 +13,13 @@ import { useOwnerSettingsSection, type SettingsAuthority } from "./use-owner-set
 import { isWorkspaceSettingsConflict, workspaceSettingsPath } from "./workspace-settings-request";
 import styles from "./account.module.css";
 
-type OperationSettings = WorkspaceAuthoringAiSettings["operations"][AuthoringAiOperation];
+type OperationSettings = NonNullable<
+  WorkspaceAuthoringAiSettings["operations"][AuthoringAiOperation]
+>;
 
 const operationLabels = {
   round_source: "account.ai.sourceDrafting",
+  round_brief: "account.ai.roundBrief",
   presentation_outline: "account.ai.presentationOutline",
   presentation_text: "account.ai.presentationText",
   presentation_questions: "account.ai.presentationQuestions",
@@ -131,7 +134,9 @@ export function WorkspaceAiSettings({
         {state.status === "ready" ? (
           <ul className={styles.aiOperations} role="list">
             {authoringAiOperations.map((operation) => {
-              const { enabled, available, reason } = state.data.operations[operation];
+              const settings = state.data.operations[operation];
+              if (!settings) return null;
+              const { enabled, available, reason } = settings;
               const availabilityId = `account-ai-availability-${operation}`;
               const availability = available
                 ? "account.ai.available"

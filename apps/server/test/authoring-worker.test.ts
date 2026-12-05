@@ -408,6 +408,7 @@ describe("authoring jobs", () => {
       );
       const policy = createAuthoringAiPolicy(repository, config, {
         round_source: true,
+        round_brief: false,
         presentation_outline: false,
         presentation_text: false,
         presentation_questions: false,

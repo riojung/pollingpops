@@ -5,11 +5,7 @@ import {
   LocalReturnPathSchema,
   type AuthSessionState,
 } from "@openround/contracts";
-import {
-  createPlatformRepository,
-  PlatformError,
-  readRoundBriefDispatchState,
-} from "@openround/db";
+import { createPlatformRepository, PlatformError } from "@openround/db";
 import type {
   CreatorContext,
   CreatorSessionRecord,
@@ -28,26 +24,28 @@ export class AuthEmailDeliveryError extends Error {
   }
 }
 
+export async function resolveEffectiveCreator(
+  repository: Repository,
+  config: AppConfig,
+  creator: CreatorContext,
+): Promise<CreatorContext> {
+  if (config.COMMUNITY_MODE) return { ...creator, plan: "team" };
+  const platform = createPlatformRepository(repository);
+  const { workspaceId } = creator;
+  const organization = await platform.getOrganizationForWorkspace(workspaceId);
+  if (organization?.licenseUnit === "user" && !(await platform.workspaceHasLicense(workspaceId)))
+    return { ...creator, role: "viewer", plan: "free" };
+  return config.BUSINESS_PLATFORM_ENABLED
+    ? { ...creator, plan: await repository.getPlan(workspaceId) }
+    : creator;
+}
+
 export class AuthService {
   constructor(
     private readonly repository: Repository,
     private readonly mailer: Mailer,
     private readonly config: AppConfig,
   ) {}
-
-  private async effectiveCreator(creator: CreatorContext): Promise<CreatorContext> {
-    if (this.config.COMMUNITY_MODE) return { ...creator, plan: "team" };
-    const platform = createPlatformRepository(this.repository);
-    const organization = await platform.getOrganizationForWorkspace(creator.workspaceId);
-    if (
-      organization?.licenseUnit === "user" &&
-      !(await platform.workspaceHasLicense(creator.workspaceId))
-    )
-      return { ...creator, role: "viewer", plan: "free" };
-    return this.config.BUSINESS_PLATFORM_ENABLED
-      ? { ...creator, plan: await this.repository.getPlan(creator.workspaceId) }
-      : creator;
-  }
 
   async requestMagicLink(email: string, segment: Segment, returnTo?: string) {
     return this.requestAccountVerification(email, segment, returnTo);
@@ -168,7 +166,10 @@ export class AuthService {
 
   async issueCreatorSession(creator: CreatorContext) {
     const sessionToken = await this.issueIdentitySession(creator, creator.workspaceId);
-    return { creator: await this.effectiveCreator(creator), sessionToken };
+    return {
+      creator: await resolveEffectiveCreator(this.repository, this.config, creator),
+      sessionToken,
+    };
   }
 
   async inviteWorkspace(creator: CreatorContext, email: string, role: "editor" | "viewer") {
@@ -221,7 +222,7 @@ export class AuthService {
       this.config.POLICY_VERSION,
     );
     if (!creator) return null;
-    return this.effectiveCreator(creator);
+    return resolveEffectiveCreator(this.repository, this.config, creator);
   }
 
   async switchWorkspace(
@@ -288,18 +289,7 @@ export class AuthService {
     const creator = token
       ? await this.repository.getCreatorBySession(hashToken(token), new Date())
       : null;
-    return creator ? this.effectiveCreator(creator) : null;
-  }
-
-  roundBriefDispatchState(request: FastifyRequest, creator: CreatorContext) {
-    const token = request.cookies[this.config.COOKIE_NAME];
-    if (!token) return "identity_changed" as const;
-    return readRoundBriefDispatchState(this.repository, {
-      tokenHash: hashToken(token),
-      actorId: creator.userId,
-      workspaceId: creator.workspaceId,
-      now: new Date(),
-    });
+    return creator ? resolveEffectiveCreator(this.repository, this.config, creator) : null;
   }
 
   private sessionState(session: CreatorSessionRecord, now: Date): AuthSessionState {

@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  RoundBriefGenerationSchema,
+  RoundBriefGenerationResponseSchema,
   RoundBriefInputsSchema,
   roundBriefGenerationMatchesInput,
   roundBriefLimits,
   type RoundBrief,
-  type RoundBriefGeneration,
   type RoundBriefGenerationRequest,
+  type RoundBriefGenerationResponse,
   type RoundBriefInputRequest,
   type RoundBriefInputs,
   type SupportedLocale,
@@ -24,10 +24,12 @@ import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
+import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
-import { RoundBriefInputReview } from "./round-brief-input-review";
+import { RoundBriefExcerptReview, RoundBriefInputReview } from "./round-brief-input-review";
+import { RoundBriefRevisionHistory, type RevisionHistory } from "./round-brief-revision-history";
 import { RoundBriefSourceSummary } from "./round-brief-source-summary";
 import {
   RoundBriefSourcePicker,
@@ -35,13 +37,51 @@ import {
 } from "./round-brief-source-picker";
 import styles from "./round-brief.module.css";
 
-type TurnReview = {
+type TurnInputs = {
   prompt: string;
   locale: SupportedLocale;
   inputs?: RoundBriefInputs;
   excerpts: RoundBriefExcerptSelection | null;
   generate: boolean;
 };
+
+type TurnReview = { turn: TurnInputs; history?: RevisionHistory };
+
+type AcceptedTurn = {
+  key: number;
+  turn: TurnInputs;
+  result: RoundBriefGenerationResponse;
+  reviewed: boolean;
+};
+
+type RevisionDraft = {
+  prompt: string;
+  excerpts: RoundBriefExcerptSelection | null;
+  needsExcerptSelection: boolean;
+};
+
+function generationExcerpts(selection: RoundBriefExcerptSelection | null) {
+  return selection?.sections.map(({ id, locator, text }) => ({ id, locator, text })) ?? [];
+}
+
+function reviewRevisionHistory(accepted: AcceptedTurn, turn: TurnInputs): RevisionHistory {
+  if (
+    JSON.stringify(generationExcerpts(accepted.turn.excerpts)) !==
+    JSON.stringify(generationExcerpts(turn.excerpts))
+  ) {
+    return { state: "excerptsChanged" };
+  }
+  if (!accepted.result.historyReceipt) return { state: "historyUnavailable" };
+  return {
+    state: "available",
+    selected: false,
+    previous: {
+      prompt: accepted.turn.prompt,
+      brief: accepted.result.brief,
+      receipt: accepted.result.historyReceipt,
+    },
+  };
+}
 
 function generationIdentityChanged(error: unknown) {
   return error instanceof ApiClientError && [401, 409].includes(error.status);
@@ -152,8 +192,10 @@ function RoundBriefPreview({
   const copy = roundBriefCopy(locale);
   const generationCopy = roundBriefGenerationCopy(locale);
   const inputCopy = roundBriefInputCopy(locale);
+  const revisionCopy = roundBriefRevisionCopy(locale);
   const [prompt, setPrompt] = useState("");
-  const [result, setResult] = useState<RoundBriefGeneration | null>(null);
+  const [accepted, setAccepted] = useState<AcceptedTurn | null>(null);
+  const [revisionDraft, setRevisionDraft] = useState<RevisionDraft | null>(null);
   const [selection, setSelection] = useState<RoundBriefSourceSelection>({
     roundId: "",
     starterId: "",
@@ -162,15 +204,24 @@ function RoundBriefPreview({
   const [excerpts, setExcerpts] = useState<RoundBriefExcerptSelection | null>(null);
   const [needsExcerptSelection, setNeedsExcerptSelection] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<"changed" | "inputsError" | "generation" | null>(null);
+  const [error, setError] = useState<
+    "changed" | "inputsError" | "generation" | "inputTooLarge" | null
+  >(null);
   const [generationEnabled, setGenerationEnabled] = useState<boolean | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
   const restorePromptFocus = useRef(false);
-  const brief = result?.brief;
-  const composerVisible = !review && !brief;
-  const hasCatalogSelection = Boolean(selection.roundId || selection.starterId);
+  const restoreReviseButtonFocus = useRef(false);
+  const displayedReview =
+    review?.turn ?? (!revisionDraft && accepted?.reviewed ? accepted.turn : null);
+  const composerVisible = !review && (!accepted || Boolean(revisionDraft));
+  const composerPrompt = revisionDraft?.prompt ?? prompt;
+  const composerExcerpts = revisionDraft ? revisionDraft.excerpts : excerpts;
+  const composerNeedsExcerpts = revisionDraft?.needsExcerptSelection ?? needsExcerptSelection;
+  const retainedExcerpts =
+    revisionDraft?.excerpts === accepted?.turn.excerpts ? revisionDraft?.excerpts : null;
+  const hasCatalogSelection = !revisionDraft && Boolean(selection.roundId || selection.starterId);
   const checkingAvailability = generationEnabled === null && !hasCatalogSelection;
   const generationParams = new URLSearchParams({
     expectedActorId: actorId,
@@ -181,11 +232,25 @@ function RoundBriefPreview({
   const focusReviewHeading = useCallback((heading: HTMLHeadingElement | null) => {
     heading?.focus();
   }, []);
+  const focusReviseButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button && restoreReviseButtonFocus.current) {
+      restoreReviseButtonFocus.current = false;
+      button.focus();
+    }
+  }, []);
   const updateExcerpts = useCallback(
     (selected: RoundBriefExcerptSelection | null, needsSelection: boolean) => {
       setExcerpts(selected);
       setNeedsExcerptSelection(needsSelection);
       setError(null);
+    },
+    [],
+  );
+  const updateRevisionExcerpts = useCallback(
+    (selected: RoundBriefExcerptSelection | null, needsSelection: boolean) => {
+      setRevisionDraft((draft) =>
+        draft ? { ...draft, excerpts: selected, needsExcerptSelection: needsSelection } : draft,
+      );
     },
     [],
   );
@@ -223,44 +288,47 @@ function RoundBriefPreview({
     };
   }, [generationPath, onIdentityChanged]);
 
-  function showResult(nextResult: RoundBriefGeneration) {
-    setResult(nextResult);
+  function showResult(turn: TurnInputs, result: RoundBriefGenerationResponse, reviewed: boolean) {
+    setAccepted((previous) => ({ key: (previous?.key ?? 0) + 1, turn, result, reviewed }));
+    setReview(null);
+    setRevisionDraft(null);
     previewHeading.current?.focus();
   }
 
-  function showLocalBrief(
-    turnPrompt: string,
-    turnLocale: SupportedLocale,
-    starter?: RoundBriefInputs["starter"],
-  ) {
-    const defaults = roundBriefCopy(turnLocale);
-    const nextBrief = previewRoundBrief(turnPrompt, {
+  function showLocalBrief(turn: TurnInputs, reviewed: boolean) {
+    const defaults = roundBriefCopy(turn.locale);
+    const starter = turn.inputs?.starter;
+    const nextBrief = previewRoundBrief(turn.prompt, {
       audience: starter?.audience ?? defaults.defaultAudience,
       durationMinutes: starter?.durationMinutes,
-      language: turnLocale,
+      language: turn.locale,
       style: defaults.defaultStyle,
       assumptions: [defaults.reviewDefaults, defaults.checkFacts],
     });
     if (!nextBrief) return;
-    showResult({ brief: nextBrief, summary: [] });
+    showResult(turn, { brief: nextBrief, summary: [] }, reviewed);
   }
 
   function buildPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const turnPrompt = prompt.trim();
+    const turnPrompt = composerPrompt.trim();
     if (
       !turnPrompt ||
-      needsExcerptSelection ||
+      composerNeedsExcerpts ||
       !composerVisible ||
       checkingAvailability ||
       activeRequest.current
     )
       return;
-    const generate = !hasCatalogSelection && generationEnabled === true;
-    const turn = { prompt: turnPrompt, locale, excerpts, generate };
+    const generate = Boolean(revisionDraft) || (!hasCatalogSelection && generationEnabled === true);
+    const turn = { prompt: turnPrompt, locale, excerpts: composerExcerpts, generate };
+    if (revisionDraft && accepted) {
+      setReview({ turn, history: reviewRevisionHistory(accepted, turn) });
+      return;
+    }
     if (!hasCatalogSelection) {
-      if (excerpts || generate) setReview(turn);
-      else showLocalBrief(turnPrompt, locale);
+      if (excerpts || generate) setReview({ turn });
+      else showLocalBrief(turn, false);
       return;
     }
     const { roundId, starterId } = selection;
@@ -281,7 +349,7 @@ function RoundBriefPreview({
           inputsChanged();
           return;
         }
-        setReview({ ...turn, inputs });
+        setReview({ turn: { ...turn, inputs } });
       },
     );
   }
@@ -326,12 +394,12 @@ function RoundBriefPreview({
     );
   }
 
-  function generateBrief(turn: TurnReview) {
+  function generateBrief({ turn, history }: TurnReview) {
     const input: RoundBriefGenerationRequest = {
       prompt: turn.prompt,
       language: turn.locale,
-      excerpts:
-        turn.excerpts?.sections.map(({ id, locator, text }) => ({ id, locator, text })) ?? [],
+      excerpts: generationExcerpts(turn.excerpts),
+      ...(history?.state === "available" && history.selected ? { history: history.previous } : {}),
     };
     return runRequest(
       async (signal) => {
@@ -342,29 +410,52 @@ function RoundBriefPreview({
           signal,
         });
         if (signal.aborted) return;
-        const generated = RoundBriefGenerationSchema.safeParse(response);
+        const generated = RoundBriefGenerationResponseSchema.safeParse(response);
         if (generated.success && roundBriefGenerationMatchesInput(generated.data, input)) {
-          showResult(generated.data);
+          showResult(turn, generated.data, true);
         } else {
           setError("generation");
         }
       },
       (error) => {
-        if (generationIdentityChanged(error)) onIdentityChanged();
-        else setError("generation");
+        if (generationIdentityChanged(error)) {
+          onIdentityChanged();
+          return;
+        }
+        if (error instanceof ApiClientError && error.status === 422) {
+          if (error.code === "ROUND_BRIEF_INPUT_TOO_LARGE") {
+            setError("inputTooLarge");
+            return;
+          }
+          if (input.history && error.code === "ROUND_BRIEF_HISTORY_TOO_LARGE") {
+            setReview({ turn, history: { state: "reapprove", reason: "historyTooLarge" } });
+            return;
+          }
+          if (input.history && error.code === "ROUND_BRIEF_HISTORY_STALE") {
+            setAccepted((previous) =>
+              previous
+                ? { ...previous, result: { ...previous.result, historyReceipt: undefined } }
+                : previous,
+            );
+            setReview({ turn, history: { state: "reapprove", reason: "historyStale" } });
+            return;
+          }
+        }
+        setError("generation");
       },
     );
   }
 
   function approveInputs() {
     if (!review) return;
-    if (review.generate) {
+    const { turn } = review;
+    if (turn.generate) {
       void generateBrief(review);
       return;
     }
-    const reviewedInputs = review.inputs;
+    const reviewedInputs = turn.inputs;
     if (!reviewedInputs) {
-      showLocalBrief(review.prompt, review.locale);
+      showLocalBrief(turn, true);
       return;
     }
     void fetchInputs(
@@ -381,16 +472,15 @@ function RoundBriefPreview({
           inputsChanged();
           return;
         }
-        showLocalBrief(review.prompt, review.locale, inputs.starter);
+        showLocalBrief(turn, true);
       },
     );
   }
 
   function continueWithPreview() {
     if (!review) return;
-    setReview({ ...review, generate: false });
     setError(null);
-    showLocalBrief(review.prompt, review.locale);
+    showLocalBrief({ ...review.turn, generate: false }, true);
   }
 
   function inputsChanged() {
@@ -399,15 +489,60 @@ function RoundBriefPreview({
     setError("changed");
   }
 
-  function discardBrief() {
+  function closeReview() {
     activeRequest.current?.abort();
     activeRequest.current = null;
-    restorePromptFocus.current = true;
     setPending(false);
     setError(null);
     setReview(null);
-    setResult(null);
   }
+
+  function backToInputs() {
+    restorePromptFocus.current = true;
+    closeReview();
+  }
+
+  function startRevision() {
+    if (!accepted?.turn.generate) return;
+    restorePromptFocus.current = true;
+    setRevisionDraft({
+      prompt: "",
+      excerpts: accepted.turn.excerpts,
+      needsExcerptSelection: false,
+    });
+  }
+
+  function cancelRevision() {
+    closeReview();
+    restorePromptFocus.current = false;
+    restoreReviseButtonFocus.current = true;
+    setRevisionDraft(null);
+  }
+
+  function discardBrief() {
+    backToInputs();
+    setAccepted(null);
+  }
+
+  function selectHistory(selected: boolean) {
+    setReview((current) =>
+      current?.history?.state === "available"
+        ? { ...current, history: { ...current.history, selected } }
+        : current,
+    );
+  }
+
+  const approvalLabel = review?.history
+    ? review.history.state === "reapprove"
+      ? revisionCopy.approveWithoutHistory
+      : revisionCopy.approve
+    : review?.turn.generate
+      ? error === "generation"
+        ? generationCopy.retry
+        : generationCopy.approve
+      : pending
+        ? inputCopy.checking
+        : inputCopy.approve;
 
   return (
     <div className={styles.workspace}>
@@ -417,51 +552,70 @@ function RoundBriefPreview({
         </header>
         {error ? (
           <p className="error" role="alert">
-            {error === "generation" ? generationCopy.failed : inputCopy[error]}
+            {error === "generation"
+              ? generationCopy.failed
+              : error === "inputTooLarge"
+                ? generationCopy.inputTooLarge
+                : inputCopy[error]}
           </p>
         ) : null}
-        {review ? (
+        {displayedReview ? (
           <RoundBriefInputReview
-            approved={Boolean(brief)}
-            briefLocale={review.locale}
-            excerpts={review.excerpts}
-            generate={review.generate}
-            headingRef={focusReviewHeading}
-            inputs={review.inputs}
+            approved={!review}
+            briefLocale={displayedReview.locale}
+            excerpts={displayedReview.excerpts}
+            generate={displayedReview.generate}
+            headingRef={review ? focusReviewHeading : undefined}
+            inputs={displayedReview.inputs}
             locale={locale}
-            prompt={review.prompt}
+            prompt={displayedReview.prompt}
+            revision={Boolean(review?.history)}
           >
-            {brief ? null : (
+            {review?.history ? (
+              <RoundBriefRevisionHistory
+                disabled={pending}
+                history={review.history}
+                locale={locale}
+                onSelect={selectHistory}
+              />
+            ) : null}
+            {review ? (
               <div className={styles.actions}>
-                <button className="button" disabled={pending} onClick={approveInputs} type="button">
-                  {review.generate
-                    ? error === "generation"
-                      ? generationCopy.retry
-                      : generationCopy.approve
-                    : pending
-                      ? inputCopy.checking
-                      : inputCopy.approve}
-                </button>
-                {error === "generation" ? (
+                {error !== "inputTooLarge" ? (
+                  <button
+                    className="button"
+                    disabled={pending}
+                    onClick={approveInputs}
+                    type="button"
+                  >
+                    {approvalLabel}
+                  </button>
+                ) : null}
+                {(error === "generation" || error === "inputTooLarge") && !revisionDraft ? (
                   <button className="button-quiet" onClick={continueWithPreview} type="button">
                     {generationCopy.browserPreview}
                   </button>
                 ) : null}
-                <button className="button-quiet" onClick={discardBrief} type="button">
+                <button className="button-quiet" onClick={backToInputs} type="button">
                   {inputCopy.back}
                 </button>
+                {revisionDraft ? (
+                  <button className="button-quiet" onClick={cancelRevision} type="button">
+                    {revisionCopy.cancel}
+                  </button>
+                ) : null}
               </div>
-            )}
-            {review.generate && pending ? (
+            ) : null}
+            {review?.turn.generate && pending ? (
               <p className={styles.status} role="status">
                 {generationCopy.generating}
               </p>
             ) : null}
           </RoundBriefInputReview>
-        ) : brief ? (
+        ) : accepted && !revisionDraft ? (
           <>
             <blockquote className={styles.promptMessage} dir="auto">
-              {prompt.trim()}
+              {accepted.turn.prompt}
             </blockquote>
             <p className={styles.status} role="status">
               {copy.ready}
@@ -472,51 +626,90 @@ function RoundBriefPreview({
           {composerVisible ? (
             <>
               <label className="field">
-                <span>{copy.prompt}</span>
+                <span>{revisionDraft ? revisionCopy.prompt : copy.prompt}</span>
                 <textarea
                   className="textarea"
                   dir="auto"
                   disabled={pending}
                   maxLength={roundBriefLimits.prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (revisionDraft) {
+                      setRevisionDraft((draft) => (draft ? { ...draft, prompt: value } : draft));
+                    } else setPrompt(value);
+                  }}
                   ref={promptField}
                   required
                   rows={4}
                   spellCheck={false}
-                  value={prompt}
+                  value={composerPrompt}
                 />
               </label>
-              <RoundBriefSourcePicker
-                disabled={pending}
-                locale={locale}
-                onChange={(value) => {
-                  setSelection(value);
-                  setError(null);
-                }}
-                selection={selection}
-              />
+              {revisionDraft ? null : (
+                <RoundBriefSourcePicker
+                  disabled={pending}
+                  locale={locale}
+                  onChange={(value) => {
+                    setSelection(value);
+                    setError(null);
+                  }}
+                  selection={selection}
+                />
+              )}
+              {retainedExcerpts ? (
+                <RoundBriefExcerptReview excerpts={retainedExcerpts} locale={locale}>
+                  <div className={styles.actions}>
+                    <button
+                      className="button-quiet"
+                      onClick={() => updateRevisionExcerpts(null, false)}
+                      type="button"
+                    >
+                      {revisionCopy.removeExcerpts}
+                    </button>
+                  </div>
+                </RoundBriefExcerptReview>
+              ) : null}
             </>
           ) : null}
-          <RoundBriefExcerptPicker
-            actorId={actorId}
-            disabled={!composerVisible || pending}
-            locale={locale}
-            needsSelection={needsExcerptSelection}
-            onChange={updateExcerpts}
-            workspaceId={workspaceId}
-          />
+          <div hidden={Boolean(revisionDraft)}>
+            <RoundBriefExcerptPicker
+              actorId={actorId}
+              disabled={!composerVisible || Boolean(revisionDraft) || pending}
+              locale={locale}
+              needsSelection={needsExcerptSelection}
+              onChange={updateExcerpts}
+              workspaceId={workspaceId}
+            />
+          </div>
+          {revisionDraft ? (
+            <RoundBriefExcerptPicker
+              actorId={actorId}
+              disabled={!composerVisible || pending}
+              locale={locale}
+              needsSelection={revisionDraft.needsExcerptSelection}
+              onChange={updateRevisionExcerpts}
+              workspaceId={workspaceId}
+            />
+          ) : null}
           <div className={styles.actions}>
             <button
               className="button"
-              disabled={pending || checkingAvailability || needsExcerptSelection || !prompt.trim()}
+              disabled={
+                pending || checkingAvailability || composerNeedsExcerpts || !composerPrompt.trim()
+              }
               type="submit"
             >
               {pending || checkingAvailability
                 ? inputCopy.checking
-                : hasCatalogSelection || excerpts || generationEnabled
+                : revisionDraft || hasCatalogSelection || excerpts || generationEnabled
                   ? inputCopy.review
                   : copy.previewAction}
             </button>
+            {revisionDraft ? (
+              <button className="button-quiet" onClick={cancelRevision} type="button">
+                {revisionCopy.cancel}
+              </button>
+            ) : null}
           </div>
         </form>
       </section>
@@ -525,29 +718,43 @@ function RoundBriefPreview({
           <h2 id="round-brief-preview" ref={previewHeading} tabIndex={-1}>
             {copy.previewTitle}
           </h2>
+          {revisionDraft ? <p>{revisionCopy.currentBrief}</p> : null}
         </header>
-        {brief ? (
+        {accepted ? (
           <>
             <BriefFields
-              brief={brief}
+              key={accepted.key}
+              brief={accepted.result.brief}
               copy={copy}
               objectiveIsExcerpt={
-                !review?.generate && brief.objective !== (review?.prompt ?? prompt.trim())
+                !accepted.turn.generate && accepted.result.brief.objective !== accepted.turn.prompt
               }
             />
-            {result.summary.length && review?.excerpts ? (
+            {accepted.result.summary.length && accepted.turn.excerpts ? (
               <RoundBriefSourceSummary
-                briefLanguage={brief.language}
-                excerpts={review.excerpts.sections}
+                briefLanguage={accepted.result.brief.language}
+                excerpts={accepted.turn.excerpts.sections}
                 locale={locale}
-                summary={result.summary}
+                summary={accepted.result.summary}
               />
             ) : null}
-            <div className={styles.actions}>
-              <button className="button-quiet" onClick={discardBrief} type="button">
-                {copy.discard}
-              </button>
-            </div>
+            {!revisionDraft ? (
+              <div className={styles.actions}>
+                {accepted.turn.generate ? (
+                  <button
+                    className="button"
+                    onClick={startRevision}
+                    ref={focusReviseButton}
+                    type="button"
+                  >
+                    {revisionCopy.revise}
+                  </button>
+                ) : null}
+                <button className="button-quiet" onClick={discardBrief} type="button">
+                  {copy.discard}
+                </button>
+              </div>
+            ) : null}
           </>
         ) : (
           <div className={styles.emptyState}>

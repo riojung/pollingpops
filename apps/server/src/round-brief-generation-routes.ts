@@ -1,5 +1,11 @@
+import { createHmac, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { AuthoringRequestIdSchema, RoundBriefGenerationRequestSchema } from "@openround/contracts";
+import {
+  AuthoringRequestIdSchema,
+  RoundBriefGenerationRequestSchema,
+  type RoundBriefGenerationRequest,
+  type RoundBriefHistory,
+} from "@openround/contracts";
 import type { CreatorContext, Repository } from "@openround/db";
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
@@ -7,13 +13,19 @@ import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
 import { workspaceFeatureEnabled } from "./feature-policy.js";
 import { localOllamaPreset } from "./local-ollama.js";
-import { generateRoundBrief, type AuthoringAiProviderConfig } from "./round-brief-generation.js";
+import {
+  generateRoundBrief,
+  roundBriefContextViolation,
+  type AuthoringAiProviderConfig,
+} from "./round-brief-generation.js";
+import { safeHashEqual } from "./security.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 const path = "/v1/authoring/round-brief/generation";
 const loopbackEndpoint = "http://127.0.0.1:11434/v1/chat/completions";
 const maxMonthlyTurns = 25;
 const maxActiveWorkspaces = 2;
+const historyLifetimeMs = 30 * 60 * 1_000;
 const expectedIdentity = z.object({
   expectedActorId: AuthoringRequestIdSchema,
   expectedWorkspaceId: AuthoringRequestIdSchema,
@@ -90,6 +102,37 @@ function identityChanged(reply: FastifyReply) {
   );
 }
 
+function historyStale(reply: FastifyReply) {
+  return generationError(
+    reply,
+    422,
+    "ROUND_BRIEF_HISTORY_STALE",
+    "The previous Round brief is no longer available for revision",
+  );
+}
+
+function historyMac(
+  key: Buffer,
+  expiresAt: number,
+  { userId, workspaceId }: CreatorContext,
+  { prompt, brief }: RoundBriefHistory,
+  excerpts: RoundBriefGenerationRequest["excerpts"],
+) {
+  return createHmac("sha256", key)
+    .update(
+      JSON.stringify([
+        "round-brief-history:v1",
+        expiresAt,
+        userId,
+        workspaceId,
+        prompt,
+        brief,
+        excerpts,
+      ]),
+    )
+    .digest("hex");
+}
+
 export function registerRoundBriefGenerationRoutes(
   app: FastifyInstance,
   {
@@ -105,6 +148,8 @@ export function registerRoundBriefGenerationRoutes(
   },
 ) {
   // This pilot keeps no admitted payloads or provider results beyond the HTTP request.
+  // Receipts live for 30 minutes and become stale when this route is restarted.
+  const historyKey = randomBytes(32);
   const activeWorkspaces = new Set<string>();
   const workspaceTurns = new Map<string, number>();
   let usageMonth = "";
@@ -151,7 +196,8 @@ export function registerRoundBriefGenerationRoutes(
   app.post(
     path,
     {
-      bodyLimit: 64 * 1024,
+      // Both prompts, the prior brief and the excerpt selection can require JSON escaping.
+      bodyLimit: 96 * 1024,
       config: { rateLimit: false },
       onRequest: [noStore, limitSubmissions],
       errorHandler: (error, _request, reply) => {
@@ -176,6 +222,21 @@ export function registerRoundBriefGenerationRoutes(
       const input = RoundBriefGenerationRequestSchema.safeParse(request.body);
       if (!input.success)
         return generationError(reply, 400, "VALIDATION_ERROR", invalidRequestMessage);
+      const { history, ...turn } = input.data;
+      let historyExpiresAt: number | undefined;
+      if (history) {
+        const [expiry, digest] = history.receipt.split(".");
+        historyExpiresAt = Number(expiry);
+        if (
+          !digest ||
+          historyExpiresAt <= Date.now() ||
+          !safeHashEqual(
+            digest,
+            historyMac(historyKey, historyExpiresAt, creator, history, turn.excerpts),
+          )
+        )
+          return historyStale(reply);
+      }
       const allowed = await monthlyLimit(creator);
       if (allowed === 0) return unavailable(reply);
 
@@ -193,8 +254,29 @@ export function registerRoundBriefGenerationRoutes(
       const dispatch = await auth.roundBriefDispatchState(request, current);
       if (dispatch === "identity_changed") return identityChanged(reply);
       if (dispatch !== "allowed") return unavailable(reply);
+      if (historyExpiresAt !== undefined && historyExpiresAt <= Date.now())
+        return historyStale(reply);
       const provider = localProvider(config);
       if (!provider || request.raw.aborted || reply.raw.destroyed) return unavailable(reply);
+      const generationInput = {
+        ...turn,
+        history: history ? { prompt: history.prompt, brief: history.brief } : undefined,
+      };
+      const contextViolation = roundBriefContextViolation(generationInput);
+      if (contextViolation === "history")
+        return generationError(
+          reply,
+          422,
+          "ROUND_BRIEF_HISTORY_TOO_LARGE",
+          "The revision exceeds the local model context with the previous turn included",
+        );
+      if (contextViolation === "input")
+        return generationError(
+          reply,
+          422,
+          "ROUND_BRIEF_INPUT_TOO_LARGE",
+          "Shorten the prompt or select fewer excerpts to fit the local model context",
+        );
       if (activeWorkspaces.has(workspaceId) || activeWorkspaces.size >= maxActiveWorkspaces) {
         reply.header("retry-after", "5");
         return generationError(
@@ -221,7 +303,16 @@ export function registerRoundBriefGenerationRoutes(
       workspaceTurns.set(workspaceId, used + 1);
       activeWorkspaces.add(workspaceId);
       try {
-        return await generateRoundBrief(provider, input.data);
+        const result = await generateRoundBrief(provider, generationInput);
+        const expiry = Date.now() + historyLifetimeMs;
+        const digest = historyMac(
+          historyKey,
+          expiry,
+          current,
+          { prompt: turn.prompt, brief: result.brief },
+          turn.excerpts,
+        );
+        return { ...result, historyReceipt: `${expiry}.${digest}` };
       } catch {
         return generationError(
           reply,

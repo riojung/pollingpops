@@ -1,8 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { SupportedLocale } from "../../packages/contracts/src/index.ts";
 import { e01ApiUrl } from "./presentation-e01-support";
 
-export async function specialistLocale(page: Page, locale: "en-CA" | "ko-KR" | "de-DE") {
+export async function specialistLocale(page: Page, locale: SupportedLocale) {
   expect(
     (await page.request.put(`${e01ApiUrl}/v1/account/locale`, { data: { locale } })).status(),
   ).toBe(200);

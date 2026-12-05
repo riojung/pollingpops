@@ -319,7 +319,16 @@ export const RoundBriefSchema = z.strictObject({
 });
 export type RoundBrief = z.infer<typeof RoundBriefSchema>;
 
-/** Only the prompt, locale, and excerpts approved for this turn may reach the provider. */
+/** Only the immediately preceding prompt and generated brief are eligible as history. */
+export const RoundBriefHistorySchema = z.strictObject({
+  prompt: RoundBriefPromptSchema,
+  brief: RoundBriefSchema,
+});
+export type RoundBriefHistory = z.infer<typeof RoundBriefHistorySchema>;
+
+const RoundBriefHistoryReceiptSchema = z.string().regex(/^\d{13}\.[a-f0-9]{64}$/u);
+
+/** The prompt, locale, excerpts, and optional history are reviewed for each turn. */
 export const RoundBriefGenerationRequestSchema = z.strictObject({
   prompt: RoundBriefPromptSchema,
   language: SupportedLocaleSchema,
@@ -329,6 +338,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
     .refine((excerpts) => new Set(excerpts.map(({ id }) => id)).size === excerpts.length, {
       message: "Duplicate excerpt identifier",
     }),
+  history: RoundBriefHistorySchema.extend({ receipt: RoundBriefHistoryReceiptSchema }).optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
@@ -359,10 +369,16 @@ export const RoundBriefGenerationSchema = z.strictObject({
 });
 export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
+/** The API attaches the receipt after validating the model's response. */
+export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.extend({
+  historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
+});
+export type RoundBriefGenerationResponse = z.infer<typeof RoundBriefGenerationResponseSchema>;
+
 /** Verify citation membership and spelling against this turn's approved text. */
 export function roundBriefGenerationMatchesInput(
   result: RoundBriefGeneration,
-  input: RoundBriefGenerationRequest,
+  input: Pick<RoundBriefGenerationRequest, "language" | "excerpts">,
 ): boolean {
   if (result.brief.language !== input.language) return false;
   if ((input.excerpts.length === 0) !== (result.summary.length === 0)) return false;

@@ -566,6 +566,20 @@ pasted or scanned document excerpts. Check the displayed inputs and choose **App
 generate**. You can edit the planning brief and compare each summary point to its quoted excerpt.
 If generation fails, retry the reviewed turn or choose **Preview in this browser**.
 
+Choose **Revise brief**, enter a follow-up instruction, and review the current excerpts. You can
+select **Include previous turn** to review the previous prompt and generated brief when the
+excerpt selection still matches. If you change the excerpts or omit the previous turn, write
+a self-contained instruction for the new turn. **Approve and generate revision** replaces the
+current brief when generation succeeds. Manual edits and previous source summaries stay in the
+browser. The previous turn's receipt expires after 30 minutes or when the API restarts. If the
+receipt expires, you can explicitly approve the turn without that context.
+
+Round briefs request a 16,384-token context from local Ollama. Polling Pops checks a conservative
+bound for the reviewed text and reserves space for the reply before using a workspace attempt.
+If the previous turn pushes the request over this limit, review and approve again without it.
+If the current inputs also exceed the limit, shorten the instruction or select fewer excerpts,
+then review the inputs again.
+
 The pilot uses direct loopback on port 11434 and the credential-free `qwen3:8b` model. Leave
 Node's environment proxy mode, provider profiles, registry enforcement, and token and cost
 budgets disabled for this pilot. The workspace's Round source AI setting and operator outbound

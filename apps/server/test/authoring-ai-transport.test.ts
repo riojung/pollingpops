@@ -16,6 +16,22 @@ const input = {
 const limits = authoringAiTransportLimits.presentation_text;
 const privateDetail = "private provider response";
 const requestId = "req_correlation-123";
+const localInput = {
+  operation: "presentation_questions" as const,
+  endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+  apiKey: undefined,
+  modelName: "qwen3:8b",
+  providerName: "ollama",
+  messages: [
+    { role: "system" as const, content: "Return a JSON object with a title." },
+    { role: "user" as const, content: "Selected source text" },
+  ],
+  responseSchema: {
+    name: "round_brief_generation",
+    schema: { type: "object", properties: { title: { type: "string" } }, required: ["title"] },
+  },
+};
+const ollamaContextTokens = 16_384;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -23,6 +39,131 @@ afterEach(() => {
 });
 
 describe("authoring AI transport", () => {
+  it("requests the explicit context and structured output on native local Ollama", async () => {
+    const output = { title: "Reviewed Round brief" };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        Response.json({ done: true, message: { content: JSON.stringify(output) } }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(requestAuthoringAiOutput({ ...localInput, ollamaContextTokens })).resolves.toEqual(
+      output,
+    );
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [endpoint, options] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe("http://127.0.0.1:11434/api/chat");
+    expect(options).toMatchObject({
+      method: "POST",
+      redirect: "error",
+      signal: expect.any(AbortSignal),
+    });
+    expect(options?.headers).toEqual({ "content-type": "application/json" });
+    expect(JSON.parse(String(options?.body))).toEqual({
+      model: localInput.modelName,
+      messages: localInput.messages,
+      format: localInput.responseSchema.schema,
+      options: {
+        num_ctx: ollamaContextTokens,
+        num_predict: authoringAiTransportLimits.presentation_questions.maxOutputTokens,
+        temperature: 0.2,
+      },
+      stream: false,
+      think: false,
+      truncate: false,
+      shift: false,
+    });
+  });
+
+  it.each([
+    { endpoint: "http://localhost:11434/v1/chat/completions" },
+    { endpoint: "http://host.docker.internal:11434/v1/chat/completions" },
+    { endpoint: "http://127.0.0.1:11434/v1/chat/completions?other=1" },
+    { endpoint: "http://user:password@127.0.0.1:11434/v1/chat/completions" },
+    { endpoint: "https://127.0.0.1:11434/v1/chat/completions" },
+    { endpoint: "http://127.0.0.1:11434/api/chat" },
+    { modelName: "qwen3:14b" },
+    { providerName: "operator" },
+    { apiKey: "private-credential" },
+    { responseSchema: undefined },
+    { ollamaContextTokens: 0 },
+    { ollamaContextTokens: 0.5 },
+    { ollamaContextTokens: Infinity },
+  ])(
+    "rejects an unsupported explicit-context configuration before sending %j",
+    async (overrides) => {
+      const fetcher = vi.fn();
+      vi.stubGlobal("fetch", fetcher);
+
+      await expect(
+        requestAuthoringAiOutput({ ...localInput, ollamaContextTokens, ...overrides }),
+      ).rejects.toMatchObject({ failure: "provider_unavailable", sent: false });
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not follow a redirect from the native local Ollama endpoint", async () => {
+    const fetcher = vi.fn().mockResolvedValue(Response.redirect("https://external.example", 302));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(
+      requestAuthoringAiOutput({ ...localInput, ollamaContextTokens }),
+    ).rejects.toMatchObject({ failure: "provider_unavailable", sent: true });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      "http://127.0.0.1:11434/api/chat",
+      expect.objectContaining({ redirect: "error" }),
+    );
+  });
+
+  it.each([
+    { done: false, message: { content: "{}" } },
+    { message: { content: "{}" } },
+    { done: "true", message: { content: "{}" } },
+    { done: true, choices: [{ message: { content: "{}" } }] },
+    { done: true, message: { content: ["{}"] } },
+    { done: true, message: { content: privateDetail } },
+  ])("rejects a malformed or incomplete native Ollama response %j", async (envelope) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(envelope)));
+
+    await expect(
+      requestAuthoringAiOutput({ ...localInput, ollamaContextTokens }),
+    ).rejects.toMatchObject({ failure: "invalid_response", sent: true });
+  });
+
+  it.each([
+    { provider: localInput, options: { reasoning_effort: "none" }, authorization: {} },
+    { provider: input, options: {}, authorization: { authorization: `Bearer ${input.apiKey}` } },
+  ])(
+    "uses the compatible transport by default for $provider.providerName",
+    async ({ provider, options, authorization }) => {
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json({ choices: [{ message: { content: "{}" } }] }));
+      vi.stubGlobal("fetch", fetcher);
+
+      await expect(
+        requestAuthoringAiOutput({ ...provider, responseSchema: localInput.responseSchema }),
+      ).resolves.toEqual({});
+
+      const [endpoint, request] = fetcher.mock.calls[0]!;
+      expect(endpoint).toBe(provider.endpoint);
+      expect(request?.headers).toEqual({ "content-type": "application/json", ...authorization });
+      expect(JSON.parse(String(request?.body))).toEqual({
+        ...options,
+        model: provider.modelName,
+        temperature: 0.2,
+        max_tokens: authoringAiTransportLimits[provider.operation].maxOutputTokens,
+        response_format: {
+          type: "json_schema",
+          json_schema: { ...localInput.responseSchema, strict: true },
+        },
+        messages: provider.messages,
+      });
+    },
+  );
+
   it.each([
     { status: 429, failure: "rate_limited" },
     { status: 503, failure: "provider_unavailable" },

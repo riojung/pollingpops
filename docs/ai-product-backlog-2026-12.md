@@ -12,7 +12,7 @@ The chat and visual creation checkpoints were updated December 4, 2026.
 | Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. Beta browser preview supports revision-bound Round and starter inputs plus selected text and document excerpts. Provider-backed generation and the Round adapter are pending.         |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The browser preview and a local Ollama pilot are implemented. Shared job integration, follow-up revision, and the Round adapter remain pending.                                       |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
@@ -204,9 +204,8 @@ scan failure, long-source coverage, and untrusted instructions embedded in a doc
 **Current progress.** Authors with the beta Round builder can open **Create with AI** from
 **Create** and try a prompt about a fictional topic. The browser turns the prompt into an editable
 Round brief with audience, duration, language, and style defaults, an objective, and assumptions
-to verify. Discard returns to the prompt. Prompt text and edits stay in the tab. Provider-backed
-generation and Library draft creation require later checkpoints. A separate synthetic Qwen3 8B
-evaluation uses the same brief contract. [Prompt-only evaluation](evidence/ai-01-evaluation.md#ai-05-prompt-only-round-brief)
+to verify. Discard returns to the prompt. In browser preview mode, prompt text and edits stay in
+the tab. The preview creates no Library draft. [Prompt-only evaluation](evidence/ai-01-evaluation.md#ai-05-prompt-only-round-brief)
 
 Beta authors can also select one named, active Round in My workspace and one built-in Round
 starter. Each turn displays the prompt, selected titles and descriptions, and the starter’s
@@ -221,12 +220,22 @@ paragraphs in the browser. A document is sent to the workspace server only when 
 chooses to scan and inspect it. The server scans the file, extracts readable text in an isolated
 worker, and returns a bounded preview by page, paragraph, or slide. Authors select up to six
 excerpts and see their text and any omission notices before approving. The file and extracted
-text have no persistent authoring record. The approved preview stays in the browser. Documents
-with image-only pages need a text-based copy or pasted text. [Document inspection](../apps/server/src/round-brief-document-routes.ts)
+text have no persistent authoring record. Documents with image-only pages need a text-based
+copy or pasted text. [Document inspection](../apps/server/src/round-brief-document-routes.ts)
 
-**Pending.** Qualify the provider operation with the shared job lifecycle, per-turn approval,
-and dispatch-time authorization. Add cited summaries and follow-up brief revision. Qualify OCR
-under AI-14. AI-06 owns proposal-to-Round creation, rehearsal, and reviewed Apply.
+An opt-in development pilot runs prompt-only turns and selected pasted or scanned excerpts
+through Qwen3 8B on the same host. The review shows the full prompt, output language, and selected
+excerpts before the creator authorizes generation. The provider receives those inputs for the
+current turn. Each summary point shows the cited locator and exact quote, checked against the
+submitted excerpt. Facilitators still review whether the quote supports the summary. Library
+Round and starter turns continue using the revision-bound browser preview. The pilot uses
+temporary request limits and creates no saved job or artifact. [Local setup](quick-start.md#try-local-round-brief-generation)
+
+**Pending.** Add the distinct Round brief operation to the shared job lifecycle and metering.
+Qualify provider-bound catalog inputs with dispatch-time revision and access checks. Add
+follow-up revision with per-turn source and history review. Complete multilingual quality,
+source entailment, and hosted provider qualification before rollout. Qualify OCR under AI-14.
+AI-06 owns proposal-to-Round creation, rehearsal, and reviewed Apply.
 
 ### AI-06 Create a Round and Recovery Loop
 
@@ -467,8 +476,8 @@ trusted-source insertion into existing Presentations. It also covers explicit ca
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints. In-deck locale expansion, multilingual quality evaluation, and cross-queue lifecycle
 qualification remain pending.
-AI-05 has a prompt-only beta preview, a synthetic local model fixture, revision-bound Round and
-starter review, and editable brief previews with selected text and scanned document excerpts.
-Cited summaries, brief revision, and a qualified provider path remain pending. AI-06–AI-20 cover
-artifact creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model
+AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
+Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
+Shared job integration, provider-bound catalog inputs, and brief revision remain pending.
+AI-06–AI-20 cover artifact creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model
 approval, independent review, and measured facilitator outcomes remain pending.

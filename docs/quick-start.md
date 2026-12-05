@@ -555,6 +555,29 @@ running directly on the host, set `AUTHORING_AI_MODE=openai_compatible`,
 `AUTHORING_AI_ENDPOINT=http://127.0.0.1:11434/v1/chat/completions`, `AUTHORING_AI_MODEL=qwen3:8b`
 and `AUTHORING_AI_PROVIDER_NAME=ollama` in both processes' environments.
 
+### Try local Round brief generation
+
+Run the API directly on the same development machine as Ollama. Use the host Ollama settings
+above with `NODE_ENV=development`, `OPENROUND_DEPLOYMENT_ENVIRONMENT=development`, and
+`ROUND_BRIEF_LOCAL_GENERATION=true` on the API.
+The beta Round builder must be available for your workspace. Sign in as a workspace owner or
+editor and open **Create → Create with AI**. Describe a Round and optionally select up to six
+pasted or scanned document excerpts. Check the displayed inputs and choose **Approve and
+generate**. You can edit the planning brief and compare each summary point to its quoted excerpt.
+If generation fails, retry the reviewed turn or choose **Preview in this browser**.
+
+The pilot uses direct loopback on port 11434 and the credential-free `qwen3:8b` model. Leave
+Node's environment proxy mode, provider profiles, registry enforcement, and token and cost
+budgets disabled for this pilot. The workspace's Round source AI setting and operator outbound
+pause also control availability. Use synthetic
+material for testing. Library Round and starter selections use the browser preview. Generation
+creates no saved job or draft. Each development API process permits one concurrent generation
+per workspace and two in total, with up to 25 attempts per workspace per UTC month, subject to
+lower limits from the plan or API configuration. The submission rate limit is ten requests per
+IP every five minutes. Restarting the API resets the generation counters.
+
+### Configure other source-grounded authoring
+
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit
 the local Ollama settings. Saved provider settings require explicit activation with
 `AUTHORING_AI_MODE=openai_compatible`. Rebuild the shared API and jobs image with

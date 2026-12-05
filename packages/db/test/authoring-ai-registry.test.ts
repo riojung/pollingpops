@@ -6,6 +6,7 @@ import {
   createPlatformRepository,
   MemoryRepository,
   PostgresRepository,
+  readRoundBriefDispatchState,
   type AuthoringAiRegistryRepository,
   type AuthoringAiRegistryRegistration,
   type Repository,
@@ -89,6 +90,54 @@ for (const backend of ["memory", "postgres"] as const) {
         } finally {
           await cluster.close();
         }
+      });
+
+      it("reads the live Round brief session, workspace, and outbound policy together", async () => {
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 60_000);
+        const magicToken = randomUUID();
+        await repository.createMagicToken({
+          id: randomUUID(),
+          email: `brief-dispatch-${randomUUID()}@example.com`,
+          segment: "workplace",
+          tokenHash: magicToken,
+          policyVersion: "test-v1",
+          expiresAt,
+          consumedAt: null,
+        });
+        const creator = (await repository.consumeMagicToken(magicToken, now))!;
+        const { workspaceId, userId } = creator;
+        const tokenHash = randomUUID();
+        await repository.createCreatorSession({
+          id: randomUUID(),
+          userId,
+          tokenHash,
+          activeWorkspaceId: workspaceId,
+          expiresAt,
+        });
+        const session = { tokenHash, actorId: userId, workspaceId, now };
+        const read = () => readRoundBriefDispatchState(repository, session);
+        await expect(read()).resolves.toBe("allowed");
+        await expect(
+          readRoundBriefDispatchState(repository, { ...session, workspaceId: randomUUID() }),
+        ).resolves.toBe("identity_changed");
+
+        const platform = createPlatformRepository(repository);
+        await platform.setWorkerControl("authoring-ai", true);
+        try {
+          await expect(read()).resolves.toBe("unavailable");
+        } finally {
+          await platform.setWorkerControl("authoring-ai", false);
+        }
+        await repository.setWorkspaceAuthoringAiOperation({
+          workspaceId,
+          actorId: userId,
+          operation: "round_source",
+          enabled: false,
+        });
+        await expect(read()).resolves.toBe("unavailable");
+        await repository.revokeCreatorSession(tokenHash);
+        await expect(read()).resolves.toBe("identity_changed");
       });
 
       it("stores immutable revisions and applies versioned qualification, approval and revocation", async () => {

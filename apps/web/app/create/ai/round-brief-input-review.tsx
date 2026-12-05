@@ -4,6 +4,7 @@ import { localeOptions } from "../../../lib/i18n/config";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
+import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import styles from "./round-brief.module.css";
 
@@ -14,6 +15,7 @@ export function RoundBriefInputReview({
   locale,
   briefLocale,
   approved,
+  generate,
   headingRef,
   children,
 }: {
@@ -23,12 +25,14 @@ export function RoundBriefInputReview({
   locale: SupportedLocale;
   briefLocale: SupportedLocale;
   approved: boolean;
+  generate: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   children?: ReactNode;
 }) {
   const copy = roundBriefInputCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const excerptCopy = roundBriefExcerptCopy(locale);
+  const generationCopy = roundBriefGenerationCopy(locale);
   const round = inputs?.round;
   const starter = inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
@@ -38,7 +42,9 @@ export function RoundBriefInputReview({
       <h3 id="round-brief-review-title" ref={headingRef} tabIndex={-1}>
         {copy.review}
       </h3>
-      <p className="muted">{approved ? copy.approved : copy.reviewDescription}</p>
+      <p className="muted">
+        {approved ? copy.approved : generate ? generationCopy.consent : copy.reviewDescription}
+      </p>
       <div className={styles.inputCard}>
         <h4>{copy.prompt}</h4>
         <p dir="auto">{prompt}</p>

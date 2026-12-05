@@ -5,7 +5,11 @@ import {
   LocalReturnPathSchema,
   type AuthSessionState,
 } from "@openround/contracts";
-import { createPlatformRepository, PlatformError } from "@openround/db";
+import {
+  createPlatformRepository,
+  PlatformError,
+  readRoundBriefDispatchState,
+} from "@openround/db";
 import type {
   CreatorContext,
   CreatorSessionRecord,
@@ -285,6 +289,17 @@ export class AuthService {
       ? await this.repository.getCreatorBySession(hashToken(token), new Date())
       : null;
     return creator ? this.effectiveCreator(creator) : null;
+  }
+
+  roundBriefDispatchState(request: FastifyRequest, creator: CreatorContext) {
+    const token = request.cookies[this.config.COOKIE_NAME];
+    if (!token) return "identity_changed" as const;
+    return readRoundBriefDispatchState(this.repository, {
+      tokenHash: hashToken(token),
+      actorId: creator.userId,
+      workspaceId: creator.workspaceId,
+      now: new Date(),
+    });
   }
 
   private sessionState(session: CreatorSessionRecord, now: Date): AuthSessionState {

@@ -3,8 +3,10 @@ import {
   RoundBriefGenerationRequestSchema,
   RoundBriefGenerationResponseSchema,
   RoundBriefGenerationSchema,
+  RoundBriefInputsSchema,
   CreateRoundBriefJobSchema,
   RoundBriefJobSchema,
+  roundBriefCatalogRefs,
   roundBriefExcerptLimits,
 } from "../src/index";
 
@@ -49,6 +51,47 @@ describe("Round brief generation contracts", () => {
       },
     ]) {
       expect(RoundBriefGenerationRequestSchema.safeParse(candidate).success).toBe(false);
+    }
+  });
+
+  it("submits only reviewed Library Round and starter references", () => {
+    const round = { id: jobId, revision: 2, digest: "a".repeat(64) };
+    const starter = {
+      id: "feedback-skills",
+      locale: "fr-FR",
+      contentVersion: "launch-collection-v3",
+      digest: "b".repeat(64),
+    };
+    const inputs = RoundBriefInputsSchema.parse({
+      round: { ref: round, title: "Round title", description: "Source notes" },
+      starter: { ref: starter, title: "Starter title", description: "Planning notes" },
+    });
+    const catalog = { round, starter };
+    expect(roundBriefCatalogRefs()).toBeUndefined();
+    expect(roundBriefCatalogRefs(inputs)).toEqual(catalog);
+    expect(roundBriefCatalogRefs({ starter: inputs.starter })).toStrictEqual({ starter });
+    expect(roundBriefCatalogRefs({ round: inputs.round })).toStrictEqual({ round });
+    expect(RoundBriefGenerationRequestSchema.parse({ ...request, catalog })).toEqual({
+      ...request,
+      catalog,
+    });
+    expect(CreateRoundBriefJobSchema.parse({ ...request, catalog, requestId: jobId })).toEqual({
+      ...request,
+      catalog,
+      requestId: jobId,
+    });
+    for (const invalid of [
+      {},
+      inputs,
+      { round: { ...round, title: inputs.round?.title } },
+      { round: { ...round, digest: "short" } },
+      { starter: { ...starter, locale: "unknown" } },
+      { starter: { ...starter, audience: "Private planning notes" } },
+      { ...catalog, workspaceId: jobId },
+    ]) {
+      expect(
+        RoundBriefGenerationRequestSchema.safeParse({ ...request, catalog: invalid }).success,
+      ).toBe(false);
     }
   });
 
@@ -104,6 +147,13 @@ describe("Round brief generation contracts", () => {
         errorCode: "ROUND_BRIEF_HISTORY_STALE",
       }).success,
     ).toBe(true);
+    expect(
+      RoundBriefJobSchema.parse({
+        ...pending,
+        status: "failed",
+        errorCode: "ROUND_BRIEF_CATALOG_STALE",
+      }).errorCode,
+    ).toBe("ROUND_BRIEF_CATALOG_STALE");
     expect(RoundBriefJobSchema.safeParse({ ...pending, status: "canceled", result }).success).toBe(
       false,
     );

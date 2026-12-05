@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { authoringAiOperations, type AuthoringAiOperation } from "@openround/contracts";
+import {
+  authoringAiOperations,
+  type AuthoringAiOperation,
+  type RoundBriefInputs,
+} from "@openround/contracts";
 import {
   assertRestrictedRuntimeDatabasePrincipal,
   AuthoringJobRequestConflictError,
@@ -169,15 +173,66 @@ for (const backend of ["memory", "postgres"] as const) {
           },
           summary: [],
         };
+        const policy = await createPlatformRepository(repository).getFeaturePolicy();
         return {
           ...f,
           input,
           output,
           tokenHash,
+          approval: { featurePolicyRevision: policy?.revision ?? 0 },
           jobs: createRoundBriefJobRepository(repository),
           peerJobs: createRoundBriefJobRepository(peer),
           at: (ms: number) => new Date(f.now.getTime() + ms),
         };
+      }
+
+      async function catalogBriefFixture(sourceWorkspaceId?: string) {
+        const f = await briefFixture();
+        const draft = {
+          title: "Fictional Library Round",
+          description: "Workshop discussion prompts",
+          questions: [],
+        };
+        const quiz = await repository.createQuiz({
+          id: randomUUID(),
+          workspaceId: sourceWorkspaceId ?? f.input.workspaceId,
+          title: draft.title,
+          description: draft.description,
+          draft,
+          status: "draft",
+          currentVersionId: null,
+          createdAt: f.now,
+          updatedAt: f.now,
+        });
+        const catalog = {
+          round: {
+            ref: { id: quiz.id, revision: quiz.draftRevision ?? 0, digest: "c".repeat(64) },
+            title: draft.title,
+            description: draft.description,
+          },
+          starter: {
+            ref: {
+              id: "exit-ticket" as const,
+              locale: "en-CA" as const,
+              contentVersion: "fixture-v1",
+              digest: "d".repeat(64),
+            },
+            title: "Fictional starter",
+            description: "Workshop feedback prompts",
+            audience: "Workshop participants",
+            durationMinutes: 5,
+          },
+        };
+        const input = {
+          ...f.input,
+          payload: {
+            ...f.input.payload,
+            catalog: { round: catalog.round.ref, starter: catalog.starter.ref },
+          },
+        };
+        await f.jobs.admit(input, f.since, 2);
+        const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        return { ...f, input, claim, quiz, catalog, approval: { ...f.approval, catalog } };
       }
 
       it("fences an unadmitted Round brief request only for the editor who canceled it", async () => {
@@ -247,7 +302,7 @@ for (const backend of ["memory", "postgres"] as const) {
         const attempt = reservation(f.input.workspaceId, claim.id, f.at(1), "round_brief");
         expect(await peerAttempts.reserve(attempt)).toBe("reserved");
         expect(await attempts.finish({ ...finishInput(attempt), outcome: "succeeded" })).toBe(true);
-        expect(await f.jobs.beginDispatch(claim, () => f.at(2))).toMatchObject({
+        expect(await f.jobs.beginDispatch(claim, () => f.at(2), f.approval)).toMatchObject({
           expiresAt: claim.leaseUntil,
         });
         expect(await f.peerJobs.complete(claim, f.output, f.at(3))).toBe(true);
@@ -282,17 +337,17 @@ for (const backend of ["memory", "postgres"] as const) {
         for (const operation of ["round_source", "round_brief"] as const) {
           const update = { workspaceId: input.workspaceId, actorId: input.actorId, operation };
           await repository.setWorkspaceAuthoringAiOperation({ ...update, enabled: false });
-          expect(await f.jobs.beginDispatch(claim, () => f.at(2))).toBeNull();
+          expect(await f.jobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeNull();
           await repository.setWorkspaceAuthoringAiOperation({ ...update, enabled: true });
         }
         await platform.setWorkerControl("authoring-ai", true);
         try {
-          expect(await f.jobs.beginDispatch(claim, () => f.at(3))).toBeNull();
+          expect(await f.jobs.beginDispatch(claim, () => f.at(3), f.approval)).toBeNull();
         } finally {
           await platform.setWorkerControl("authoring-ai", false);
         }
-        expect(await f.jobs.beginDispatch(claim, () => f.at(60_000))).toBeNull();
-        expect(await f.jobs.beginDispatch(claim, () => f.at(59_999))).toMatchObject({
+        expect(await f.jobs.beginDispatch(claim, () => f.at(60_000), f.approval)).toBeNull();
+        expect(await f.jobs.beginDispatch(claim, () => f.at(59_999), f.approval)).toMatchObject({
           expiresAt: input.historyExpiresAt,
         });
         await repository.revokeCreatorSession(f.tokenHash);
@@ -308,6 +363,166 @@ for (const backend of ["memory", "postgres"] as const) {
         });
       });
 
+      it("requires only the approved catalog references and current Round projection at dispatch", async () => {
+        const f = await catalogBriefFixture();
+        const dispatch = (catalog?: RoundBriefInputs) =>
+          f.jobs.beginDispatch(f.claim, () => f.at(2), { ...f.approval, catalog });
+        expect(f.claim.payload).toEqual(f.input.payload);
+        expect(await dispatch()).toBeNull();
+        expect(
+          await dispatch({
+            ...f.catalog,
+            starter: {
+              ...f.catalog.starter,
+              ref: { ...f.catalog.starter.ref, locale: "fr-FR" },
+            },
+          }),
+        ).toBeNull();
+        expect(
+          await dispatch({
+            ...f.catalog,
+            round: { ...f.catalog.round, description: "Unapproved description" },
+          }),
+        ).toBeNull();
+        expect(await dispatch({ round: f.catalog.round })).toBeNull();
+        expect(await dispatch(f.catalog)).toMatchObject({ expiresAt: f.claim.leaseUntil });
+      });
+
+      it("fences a Round brief catalog reference in another workspace", async () => {
+        const source = await fixture();
+        const f = await catalogBriefFixture(source.actor.workspaceId);
+        expect(await f.jobs.beginDispatch(f.claim, () => f.at(2), f.approval)).toBeNull();
+      });
+
+      it.each(["edit", "archive", "delete"] as const)(
+        "fences a queued catalog Round after a Library %s",
+        async (change) => {
+          const f = await catalogBriefFixture();
+          if (change === "edit") {
+            await repository.updateQuiz(f.quiz.workspaceId, f.quiz.id, {
+              ...f.quiz.draft,
+              category: "education",
+            });
+          } else {
+            await repository.archiveQuiz(f.quiz.workspaceId, f.quiz.id, true);
+            if (change === "delete")
+              expect(await repository.deleteQuiz(f.quiz.workspaceId, f.quiz.id)).toBe("deleted");
+          }
+          expect(await f.jobs.beginDispatch(f.claim, () => f.at(2), f.approval)).toBeNull();
+          expect(await f.jobs.fail(f.claim, "ROUND_BRIEF_CATALOG_STALE", f.at(3))).toBe(true);
+          expect(await f.peerJobs.get(f.input, f.at(4))).toMatchObject({
+            status: "failed",
+            errorCode: "ROUND_BRIEF_CATALOG_STALE",
+            payload: null,
+          });
+        },
+      );
+
+      it.skipIf(backend !== "postgres").each(["job", "Round"] as const)(
+        "fences a catalog Round archived while dispatch waits on the %s row",
+        async (lockedRow) => {
+          const f = await catalogBriefFixture();
+          const postgres = repository as PostgresRepository;
+          let dispatch!: ReturnType<typeof f.jobs.beginDispatch>;
+          await postgres.systemTransaction(async (client) => {
+            if (lockedRow === "Round") {
+              await client.query(
+                "UPDATE quizzes SET status = 'archived', archived_at = now() WHERE id = $1",
+                [f.quiz.id],
+              );
+            } else {
+              await client.query("SELECT id FROM round_brief_jobs WHERE id = $1 FOR UPDATE", [
+                f.claim.id,
+              ]);
+            }
+            dispatch = f.peerJobs.beginDispatch(f.claim, () => f.at(2), f.approval);
+            await vi.waitFor(async () => {
+              const { rows } = await client.query(
+                `SELECT 1 FROM pg_stat_activity
+                 WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))`,
+              );
+              expect(rows).toHaveLength(1);
+            });
+            if (lockedRow === "job")
+              await repository.archiveQuiz(f.quiz.workspaceId, f.quiz.id, true);
+          });
+          expect(await dispatch).toBeNull();
+          expect(await f.jobs.requeueUnsent(f.claim, f.at(2), f.at(2))).toBe(true);
+        },
+      );
+
+      it("requires a fresh feature policy revision even after the rules are restored", async () => {
+        const f = await briefFixture();
+        const platform = createPlatformRepository(repository);
+        const previous = await platform.getFeaturePolicy();
+        await f.jobs.admit(f.input, f.since, 2);
+        const claim = (await f.jobs.claim(f.at(1), f.at(300_000)))!;
+        const disabled = await platform.saveFeaturePolicy({
+          expectedRevision: f.approval.featurePolicyRevision,
+          features: { ...previous?.features, builderV2: { enabled: false, plans: [] } },
+        });
+        const restored = await platform.saveFeaturePolicy({
+          expectedRevision: disabled.revision,
+          features: previous?.features ?? {},
+        });
+        expect(await f.jobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeNull();
+        expect(
+          await f.jobs.beginDispatch(claim, () => f.at(2), {
+            featurePolicyRevision: restored.revision,
+          }),
+        ).toMatchObject({ expiresAt: claim.leaseUntil });
+      });
+
+      it.skipIf(backend !== "postgres").each(["builderV2", "uxBeta"] as const)(
+        "fences dispatch when %s is disabled while waiting on the Round row",
+        async (feature) => {
+          const f = await catalogBriefFixture();
+          const postgres = repository as PostgresRepository;
+          const platform = createPlatformRepository(repository);
+          const previous = await platform.getFeaturePolicy();
+          const enabled = await platform.saveFeaturePolicy({
+            expectedRevision: f.approval.featurePolicyRevision,
+            features: {
+              ...previous?.features,
+              builderV2: { enabled: true, plans: ["free"] },
+              uxBeta: { enabled: true, plans: ["free"] },
+            },
+          });
+          let dispatch!: ReturnType<typeof f.jobs.beginDispatch>;
+          try {
+            await postgres.systemTransaction(async (client) => {
+              await client.query("UPDATE quizzes SET tags = $2 WHERE id = $1", [
+                f.quiz.id,
+                ["workshop"],
+              ]);
+              dispatch = f.peerJobs.beginDispatch(f.claim, () => f.at(2), {
+                ...f.approval,
+                featurePolicyRevision: enabled.revision,
+              });
+              await vi.waitFor(async () => {
+                const { rows } = await client.query(
+                  `SELECT 1 FROM pg_stat_activity
+                   WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))`,
+                );
+                expect(rows).toHaveLength(1);
+              });
+              await platform.saveFeaturePolicy({
+                expectedRevision: enabled.revision,
+                features: { ...enabled.features, [feature]: { enabled: false, plans: [] } },
+              });
+            });
+            expect(await dispatch).toBeNull();
+            expect(await f.jobs.requeueUnsent(f.claim, f.at(2), f.at(2))).toBe(true);
+          } finally {
+            const policy = await platform.getFeaturePolicy();
+            await platform.saveFeaturePolicy({
+              expectedRevision: policy!.revision,
+              features: previous?.features ?? {},
+            });
+          }
+        },
+      );
+
       it.each([2 * 60_000, 15 * 60_000])(
         "uses the earliest session deadline for a session with a %i ms lifetime",
         async (sessionLifetimeMs) => {
@@ -318,8 +533,8 @@ for (const backend of ["memory", "postgres"] as const) {
           );
           await f.jobs.admit(f.input, f.since, 2);
           const claim = (await f.peerJobs.claim(f.at(1), f.at(9 * 60_000)))!;
-          expect(await f.jobs.beginDispatch(claim, () => deadline)).toBeNull();
-          expect(await f.jobs.beginDispatch(claim, () => f.at(2))).toMatchObject({
+          expect(await f.jobs.beginDispatch(claim, () => deadline, f.approval)).toBeNull();
+          expect(await f.jobs.beginDispatch(claim, () => f.at(2), f.approval)).toMatchObject({
             expiresAt: deadline,
           });
         },
@@ -340,7 +555,7 @@ for (const backend of ["memory", "postgres"] as const) {
             ]);
             const requestedAt = new Date();
             expect(requestedAt < leaseEnd).toBe(true);
-            dispatch = f.peerJobs.beginDispatch(claim, () => requestedAt);
+            dispatch = f.peerJobs.beginDispatch(claim, () => requestedAt, f.approval);
             await vi.waitFor(async () => {
               const { rows } = await client.query(
                 `SELECT 1 FROM pg_stat_activity
@@ -400,14 +615,14 @@ for (const backend of ["memory", "postgres"] as const) {
         const stale = (await f.jobs.claim(f.at(1), f.at(2_000)))!;
         const renewed = (await f.peerJobs.claim(f.at(2_000), f.at(4_000)))!;
         expect(stale.leaseToken).not.toBe(renewed.leaseToken);
-        expect(await f.jobs.beginDispatch(stale, () => f.at(2_000))).toBeNull();
+        expect(await f.jobs.beginDispatch(stale, () => f.at(2_000), f.approval)).toBeNull();
         expect(await f.jobs.requeueUnsent(renewed, f.at(4_000), f.at(3_000))).toBe(true);
         expect(await f.jobs.claim(f.at(3_000), f.at(10_000))).toBeNull();
         const sent = (await f.peerJobs.claim(f.at(4_000), f.at(6_000)))!;
-        expect(await f.jobs.beginDispatch(sent, () => f.at(5_000))).toMatchObject({
+        expect(await f.jobs.beginDispatch(sent, () => f.at(5_000), f.approval)).toMatchObject({
           expiresAt: sent.leaseUntil,
         });
-        expect(await f.peerJobs.beginDispatch(sent, () => f.at(5_000))).toBeNull();
+        expect(await f.peerJobs.beginDispatch(sent, () => f.at(5_000), f.approval)).toBeNull();
         expect(await f.jobs.requeueUnsent(sent, f.at(5_000), f.at(5_000))).toBe(false);
         expect(await f.peerJobs.claim(f.at(6_000), f.at(8_000))).toBeNull();
         expect(await f.jobs.complete(sent, f.output, f.at(6_000))).toBe(false);

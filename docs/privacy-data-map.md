@@ -25,14 +25,17 @@ Deployment operators must assign an owner and monitored triage process before pu
 ## AI Round brief generation and draft creation
 
 An approved turn creates a private job with the new prompt, output locale, selected excerpts,
-and optional reviewed previous prompt and generated brief. The queue binds the job to its
-workspace, actor, and internal session ID. It stores request and turn digests for retries and
-history verification. Uploaded files, unselected text, manual edits, prior summaries, and
-reusable session credentials are outside the job payload.
+optional catalog revision references, and optional reviewed previous prompt and generated brief.
+The queue binds the job to its workspace, actor, and internal session ID. It stores request and
+turn digests for retries and history verification. Uploaded files, unselected text, manual edits,
+prior summaries, and reusable session credentials are outside the job payload.
 
-The worker checks the creating session and workspace policy before sending the approved fields
-to local Ollama. Terminal processing clears the queued text. A ready result is available
-through the creating session until job expiry ten minutes after admission. An operator pause
+The worker checks the creating session, workspace policy, and current catalog revisions before
+sending approved fields to local Ollama. The catalog projection contains the selected titles and
+descriptions and available starter audience and duration. Round questions, answer keys, and
+revision references stay inside Polling Pops. A previous turn can be sent only when the approved
+catalog revisions and excerpts still match. Terminal processing clears the queued text. A ready
+result is available through the creating session until job expiry ten minutes after admission. An operator pause
 holds the result until the pause lifts or the job expires. Cancellation before admission records
 the request, actor, and workspace IDs and a ten-minute expiry. Cancellation and workspace or
 account erasure remove private content. Shared admission receipts and provider usage carry

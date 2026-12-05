@@ -10,7 +10,7 @@ export type RevisionHistory =
       selected: boolean;
       previous: NonNullable<RoundBriefGenerationRequest["history"]>;
     }
-  | { state: "excerptsChanged" | "historyUnavailable" }
+  | { state: "catalogChanged" | "excerptsChanged" | "historyUnavailable" }
   | { state: "reapprove"; reason: "historyStale" | "historyTooLarge" };
 
 export function RoundBriefRevisionHistory({

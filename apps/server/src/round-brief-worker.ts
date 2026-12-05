@@ -4,8 +4,12 @@ import {
   type Repository,
   type RoundBriefJobClaim,
 } from "@openround/db";
-import type { RoundBriefGeneration, RoundBriefJobErrorCode } from "@openround/contracts";
-import { roundBriefSessionAccess } from "./round-brief-access.js";
+import type {
+  RoundBriefGeneration,
+  RoundBriefInputs,
+  RoundBriefJobErrorCode,
+} from "@openround/contracts";
+import { roundBriefSessionAuthorization } from "./round-brief-access.js";
 import {
   executeAuthoringAiAttempt,
   type AuthoringAiExecutionBudget,
@@ -16,10 +20,12 @@ import {
 } from "./authoring-ai-policy.js";
 import { AuthoringAiProviderError } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
+import { resolveRoundBriefCatalog, RoundBriefCatalogStaleError } from "./round-brief-catalog.js";
 import {
   localRoundBriefProvider,
   requestRoundBriefOutput,
   roundBriefContextViolation,
+  roundBriefProviderInput,
   validateRoundBriefOutput,
 } from "./round-brief-generation.js";
 
@@ -41,6 +47,7 @@ export function createRoundBriefWorker({
   async function execute(job: RoundBriefJobClaim, currentTime: () => Date): Promise<WorkerResult> {
     const unavailable = "ROUND_BRIEF_GENERATION_UNAVAILABLE";
     const stale = "ROUND_BRIEF_HISTORY_STALE";
+    const catalogStale = "ROUND_BRIEF_CATALOG_STALE";
     const failed = "ROUND_BRIEF_GENERATION_FAILED";
     const fail = async (code: RoundBriefJobErrorCode) =>
       (await jobs.fail(job, code, currentTime())) ? ("failed" as const) : ("superseded" as const);
@@ -54,26 +61,44 @@ export function createRoundBriefWorker({
       actorId: job.actorId,
       workspaceId: job.workspaceId,
     };
-    const sessionAccess = () =>
-      roundBriefSessionAccess(repository, config, { ...dispatchIdentity, now: currentTime() });
+    const sessionAuthorization = () =>
+      roundBriefSessionAuthorization(repository, config, {
+        ...dispatchIdentity,
+        now: currentTime(),
+      });
+    const inputTokenLimit = config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit;
+    let featurePolicyRevision: number | undefined;
+    let catalog: RoundBriefInputs | undefined;
+    let providerInput = roundBriefProviderInput(job.payload);
     const beforeSend = async () => {
       if (!(await jobs.isClaimCurrent(job, currentTime()))) return "superseded" as const;
       if (hasExpiredHistory()) return fail(stale);
-      if (!localRoundBriefProvider(config) || (await sessionAccess()) !== "allowed")
-        return fail(unavailable);
+      if (!localRoundBriefProvider(config)) return fail(unavailable);
+      const authorization = await sessionAuthorization();
+      if (!authorization) return fail(unavailable);
+      featurePolicyRevision = authorization.featurePolicyRevision;
       const decision = await generationDecision(job.workspaceId);
       if (decision === "paused")
         return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
       if (decision !== "allowed") return fail(unavailable);
+      if (job.payload.catalog) {
+        try {
+          catalog = await resolveRoundBriefCatalog(
+            repository,
+            job.workspaceId,
+            job.payload.catalog,
+          );
+        } catch (error) {
+          if (error instanceof RoundBriefCatalogStaleError) return fail(catalogStale);
+          throw error;
+        }
+        providerInput = roundBriefProviderInput(job.payload, catalog);
+        if (roundBriefContextViolation(providerInput, inputTokenLimit)) return fail(unavailable);
+      }
       return null;
     };
 
-    if (
-      roundBriefContextViolation(
-        job.payload,
-        config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
-      )
-    )
+    if (!job.payload.catalog && roundBriefContextViolation(providerInput, inputTokenLimit))
       return fail(unavailable);
 
     let dispatchRejected = false;
@@ -93,14 +118,16 @@ export function createRoundBriefWorker({
       send: async (usage) => {
         const provider = localRoundBriefProvider(config);
         const grant =
-          provider && !hasExpiredHistory()
-            ? await jobs.beginDispatch(job, currentTime).catch(() => null)
+          provider && featurePolicyRevision !== undefined && !hasExpiredHistory()
+            ? await jobs
+                .beginDispatch(job, currentTime, { featurePolicyRevision, catalog })
+                .catch(() => null)
             : null;
         if (!provider || !grant) {
           dispatchRejected = true;
           throw new AuthoringAiProviderError("provider_unavailable", false);
         }
-        return requestRoundBriefOutput(provider, job.payload, usage, () => {
+        return requestRoundBriefOutput(provider, providerInput, usage, () => {
           // Bound the storage clock with the elapsed time from before the marker query.
           const now = Math.max(
             currentTime().getTime(),
@@ -113,17 +140,25 @@ export function createRoundBriefWorker({
           }
         });
       },
-      validate: (result) => validateRoundBriefOutput(result, job.payload),
+      validate: (result) => validateRoundBriefOutput(result, providerInput),
     });
 
     if (execution.kind === "blocked") return execution.result;
     if (execution.kind === "provider_error" || execution.kind === "invalid_response") {
-      if (dispatchRejected) return (await beforeSend()) ?? fail(unavailable);
+      if (dispatchRejected) {
+        const checkedRevision = featurePolicyRevision;
+        const blocked = await beforeSend();
+        if (blocked) return blocked;
+        // A policy edit can leave this workspace eligible under a new revision.
+        if (featurePolicyRevision !== checkedRevision)
+          return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
+        return fail(unavailable);
+      }
       return fail(unsentFailure ?? failed);
     }
     if (
       !localRoundBriefProvider(config) ||
-      (await sessionAccess()) !== "allowed" ||
+      !(await sessionAuthorization()) ||
       (await generationDecision(job.workspaceId)) !== "allowed" ||
       (await readRoundBriefDispatchState(repository, {
         ...dispatchIdentity,

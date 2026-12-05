@@ -217,3 +217,11 @@ status route returned the generated briefs. The revision requested a six-minute 
 returned two exact citations. Ollama reported a 16,384-token context. The shared Round brief
 ledger recorded two attempts, 1,126 input tokens and 726 output tokens. A stale-history request
 and an oversized request were rejected before admission during the same smoke test.
+
+### AI-05 catalog-backed generation smoke
+
+On December 5, 2026, local Qwen3 8B returned a valid brief from a synthetic Library Round
+about classroom gardening and an English retrospective starter. The outbound request contained
+the exact reviewed metadata. A follow-up with the same selections included the approved
+previous prompt and brief and returned the requested eight-minute duration. A third job
+remained unsent after the selected Round was archived while queued.

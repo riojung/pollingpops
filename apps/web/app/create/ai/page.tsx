@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   RoundBriefInputsSchema,
   RoundBriefJobSchema,
+  roundBriefCatalogRefs,
   roundBriefGenerationMatchesInput,
   roundBriefLimits,
   type CreateRoundBriefJob,
@@ -57,6 +58,7 @@ type GenerationAttempt = {
 };
 type GenerationStatus =
   "submitting" | "unconfirmed" | "pending" | "processing" | "paused" | "canceled";
+type CatalogInputError = "catalogStale" | "changed" | "missingSource";
 type GenerationError =
   | "approvalUnconfirmed"
   | "cancelUnconfirmed"
@@ -77,12 +79,14 @@ type AcceptedTurn = {
 
 type RevisionDraft = {
   prompt: string;
+  selection: RoundBriefSourceSelection;
   excerpts: RoundBriefExcerptSelection | null;
   needsExcerptSelection: boolean;
 };
 
 const generationPath = "/v1/authoring/round-brief/generation";
 const generationWaitMs = 60_000;
+const inputVerificationWaitMs = 8_000;
 
 function waitForGenerationPoll(signal: AbortSignal) {
   return new Promise<void>((resolve) => {
@@ -101,6 +105,12 @@ function generationExcerpts(selection: RoundBriefExcerptSelection | null) {
 }
 
 function reviewRevisionHistory(accepted: AcceptedTurn, turn: TurnInputs): RevisionHistory {
+  if (
+    JSON.stringify(roundBriefCatalogRefs(accepted.turn.inputs)) !==
+    JSON.stringify(roundBriefCatalogRefs(turn.inputs))
+  ) {
+    return { state: "catalogChanged" };
+  }
   if (
     JSON.stringify(generationExcerpts(accepted.turn.excerpts)) !==
     JSON.stringify(generationExcerpts(turn.excerpts))
@@ -152,7 +162,9 @@ function RoundBriefPreview({
   const [excerpts, setExcerpts] = useState<RoundBriefExcerptSelection | null>(null);
   const [needsExcerptSelection, setNeedsExcerptSelection] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<"changed" | "inputsError" | GenerationError | null>(null);
+  const [error, setError] = useState<CatalogInputError | "inputsError" | GenerationError | null>(
+    null,
+  );
   const [generationEnabled, setGenerationEnabled] = useState<boolean | null>(null);
   const [generationStatus, setGenerationStatus] = useState<GenerationStatus | null>(null);
   const [canceling, setCanceling] = useState(false);
@@ -167,12 +179,13 @@ function RoundBriefPreview({
     review?.turn ?? (!revisionDraft && accepted?.reviewed ? accepted.turn : null);
   const composerVisible = !review && (!accepted || Boolean(revisionDraft));
   const composerPrompt = revisionDraft?.prompt ?? prompt;
+  const composerSelection = revisionDraft?.selection ?? selection;
   const composerExcerpts = revisionDraft ? revisionDraft.excerpts : excerpts;
   const composerNeedsExcerpts = revisionDraft?.needsExcerptSelection ?? needsExcerptSelection;
   const retainedExcerpts =
     revisionDraft?.excerpts === accepted?.turn.excerpts ? revisionDraft?.excerpts : null;
-  const hasCatalogSelection = !revisionDraft && Boolean(selection.roundId || selection.starterId);
-  const checkingAvailability = generationEnabled === null && !hasCatalogSelection;
+  const hasCatalogSelection = Boolean(composerSelection.roundId || composerSelection.starterId);
+  const checkingAvailability = generationEnabled === null;
   const generationParams = new URLSearchParams({
     expectedActorId: actorId,
     expectedWorkspaceId: workspaceId,
@@ -203,6 +216,7 @@ function RoundBriefPreview({
       setRevisionDraft((draft) =>
         draft ? { ...draft, excerpts: selected, needsExcerptSelection: needsSelection } : draft,
       );
+      setError(null);
     },
     [],
   );
@@ -281,18 +295,21 @@ function RoundBriefPreview({
       activeRequest.current
     )
       return;
-    const generate = Boolean(revisionDraft) || (!hasCatalogSelection && generationEnabled === true);
+    const generate = Boolean(revisionDraft) || generationEnabled === true;
     const turn = { prompt: turnPrompt, locale, excerpts: composerExcerpts, generate };
-    if (revisionDraft && accepted) {
-      setReview({ turn, history: reviewRevisionHistory(accepted, turn) });
-      return;
+    function reviewTurn(inputs?: RoundBriefInputs) {
+      const reviewed = { ...turn, inputs };
+      setReview({
+        turn: reviewed,
+        history: revisionDraft && accepted ? reviewRevisionHistory(accepted, reviewed) : undefined,
+      });
     }
     if (!hasCatalogSelection) {
-      if (excerpts || generate) setReview({ turn });
+      if (composerExcerpts || generate) reviewTurn();
       else showLocalBrief(turn, false);
       return;
     }
-    const { roundId, starterId } = selection;
+    const { roundId, starterId } = composerSelection;
     void fetchInputs(
       {
         mode: "resolve",
@@ -310,7 +327,7 @@ function RoundBriefPreview({
           inputsChanged();
           return;
         }
-        setReview({ turn: { ...turn, inputs } });
+        reviewTurn(inputs);
       },
     );
   }
@@ -358,10 +375,12 @@ function RoundBriefPreview({
         if (!signal.aborted) accept(RoundBriefInputsSchema.parse(result));
       },
       (error) => {
-        if (error instanceof ApiClientError && [401, 403, 404, 409].includes(error.status))
+        if (error instanceof ApiClientError && error.status === 404) inputsChanged("missingSource");
+        else if (error instanceof ApiClientError && [401, 403, 409].includes(error.status))
           inputsChanged();
         else setError("inputsError");
       },
+      body.mode === "verify" ? inputVerificationWaitMs : undefined,
     );
   }
 
@@ -375,7 +394,8 @@ function RoundBriefPreview({
   }
 
   function showGenerationFailure({ input, turn }: GenerationAttempt, code?: string) {
-    if (code === "ROUND_BRIEF_INPUT_TOO_LARGE") setError("inputTooLarge");
+    if (code === "ROUND_BRIEF_CATALOG_STALE") inputsChanged("catalogStale");
+    else if (code === "ROUND_BRIEF_INPUT_TOO_LARGE") setError("inputTooLarge");
     else if (code === "ROUND_BRIEF_GENERATION_LIMIT") setError("limit");
     else if (code === "ROUND_BRIEF_GENERATION_UNAVAILABLE") setError("unavailable");
     else if (input.history && code === "ROUND_BRIEF_HISTORY_TOO_LARGE") {
@@ -450,6 +470,7 @@ function RoundBriefPreview({
 
   function generateBrief({ turn, history }: TurnReview) {
     if (activeRequest.current || generationAttempt.current) return;
+    const catalog = roundBriefCatalogRefs(turn.inputs);
     const attempt: GenerationAttempt = {
       id: clientUuid(),
       admitted: false,
@@ -458,6 +479,7 @@ function RoundBriefPreview({
         prompt: turn.prompt,
         language: turn.locale,
         excerpts: generationExcerpts(turn.excerpts),
+        ...(catalog ? { catalog } : {}),
         ...(history?.state === "available" && history.selected
           ? { history: history.previous }
           : {}),
@@ -539,11 +561,11 @@ function RoundBriefPreview({
 
   function approveInputs() {
     if (!review) return;
-    const { turn } = review;
-    if (turn.generate) {
-      void generateBrief(review);
-      return;
-    }
+    if (review.turn.generate) generateBrief(review);
+    else previewReviewedTurn(review.turn);
+  }
+
+  function previewReviewedTurn(turn: TurnInputs) {
     const reviewedInputs = turn.inputs;
     if (!reviewedInputs) {
       showLocalBrief(turn, true);
@@ -569,16 +591,18 @@ function RoundBriefPreview({
   }
 
   function continueWithPreview() {
-    if (!review || generationAttempt.current) return;
+    if (!review || generationAttempt.current || activeRequest.current) return;
     setError(null);
     clearGenerationAttempt();
-    showLocalBrief({ ...review.turn, generate: false }, true);
+    const turn = { ...review.turn, generate: false };
+    setReview({ ...review, turn });
+    previewReviewedTurn(turn);
   }
 
-  function inputsChanged() {
+  function inputsChanged(reason: CatalogInputError = "changed") {
     restorePromptFocus.current = true;
     setReview(null);
-    setError("changed");
+    setError(reason);
   }
 
   function closeReview() {
@@ -601,6 +625,10 @@ function RoundBriefPreview({
     restorePromptFocus.current = true;
     setRevisionDraft({
       prompt: "",
+      selection: {
+        roundId: accepted.turn.inputs?.round?.ref.id ?? "",
+        starterId: accepted.turn.inputs?.starter?.ref.id ?? "",
+      },
       excerpts: accepted.turn.excerpts,
       needsExcerptSelection: false,
     });
@@ -666,7 +694,10 @@ function RoundBriefPreview({
         </header>
         {error ? (
           <p className="error" role="alert">
-            {error === "changed" || error === "inputsError"
+            {error === "catalogStale" ||
+            error === "changed" ||
+            error === "missingSource" ||
+            error === "inputsError"
               ? inputCopy[error]
               : generationCopy[error]}
           </p>
@@ -783,17 +814,17 @@ function RoundBriefPreview({
                   value={composerPrompt}
                 />
               </label>
-              {revisionDraft ? null : (
-                <RoundBriefSourcePicker
-                  disabled={pending}
-                  locale={locale}
-                  onChange={(value) => {
-                    setSelection(value);
-                    setError(null);
-                  }}
-                  selection={selection}
-                />
-              )}
+              <RoundBriefSourcePicker
+                disabled={pending}
+                locale={locale}
+                onChange={(value) => {
+                  if (revisionDraft)
+                    setRevisionDraft((draft) => (draft ? { ...draft, selection: value } : draft));
+                  else setSelection(value);
+                  setError(null);
+                }}
+                selection={composerSelection}
+              />
               {retainedExcerpts ? (
                 <RoundBriefExcerptReview excerpts={retainedExcerpts} locale={locale}>
                   <div className={styles.actions}>
@@ -839,7 +870,7 @@ function RoundBriefPreview({
             >
               {pending || checkingAvailability
                 ? inputCopy.checking
-                : revisionDraft || hasCatalogSelection || excerpts || generationEnabled
+                : revisionDraft || hasCatalogSelection || composerExcerpts || generationEnabled
                   ? inputCopy.review
                   : copy.previewAction}
             </button>

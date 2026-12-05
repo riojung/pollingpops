@@ -1,16 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   RoundBriefGenerationRequestSchema,
   RoundBriefGenerationSchema,
   RoundBriefHistorySchema,
+  RoundBriefInputsSchema,
   RoundBriefJobErrorCodeSchema,
   roundBriefGenerationMatchesInput,
+  type ProductFeaturePolicy,
   type RoundBriefGeneration,
   type RoundBriefGenerationRequest,
   type RoundBriefHistory,
+  type RoundBriefInputs,
   type RoundBriefJobErrorCode,
 } from "@openround/contracts";
 import type { PoolClient } from "pg";
+import { upcastRoundDraft } from "./artifact-schemas.js";
 import {
   readMemoryRoundBriefDispatchState,
   readPostgresRoundBriefDispatchState,
@@ -84,6 +89,10 @@ type RoundBriefDispatchGrant = {
   checkedAt: Date;
   checkStartedAt: number;
 };
+type RoundBriefDispatchApproval = {
+  featurePolicyRevision: number;
+  catalog?: RoundBriefInputs;
+};
 
 export interface RoundBriefJobRepository {
   admit(
@@ -99,6 +108,7 @@ export interface RoundBriefJobRepository {
   beginDispatch(
     claim: RoundBriefJobClaim,
     currentTime: () => Date,
+    approval: RoundBriefDispatchApproval,
   ): Promise<RoundBriefDispatchGrant | null>;
   complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date): Promise<boolean>;
   fail(claim: RoundBriefJobClaim, errorCode: RoundBriefJobErrorCode, now: Date): Promise<boolean>;
@@ -138,6 +148,24 @@ function validateResult(claim: RoundBriefJobClaim, output: RoundBriefGeneration)
   if (!roundBriefGenerationMatchesInput(parsed, claim.payload))
     throw new AuthoringJobRequestConflictError();
   return parsed;
+}
+
+function matchesCatalogRefs(pins: RoundBriefJobPayload["catalog"], catalog?: RoundBriefInputs) {
+  if (!pins || !catalog) return pins === catalog;
+  return (
+    isDeepStrictEqual(pins.round, catalog.round?.ref) &&
+    isDeepStrictEqual(pins.starter, catalog.starter?.ref) &&
+    RoundBriefInputsSchema.safeParse(catalog).success
+  );
+}
+
+function matchesCatalogRoundText(
+  round: NonNullable<RoundBriefInputs["round"]>,
+  draft: unknown,
+  schemaVersion: unknown,
+) {
+  const { title, description } = upcastRoundDraft(draft, schemaVersion);
+  return title === round.title && description === round.description;
 }
 
 type JobRow = RoundBriefJob & { dispatchStarted: boolean };
@@ -357,7 +385,11 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     return Boolean(this.current(claim, now));
   }
 
-  async beginDispatch(claim: RoundBriefJobClaim, currentTime: () => Date) {
+  async beginDispatch(
+    claim: RoundBriefJobClaim,
+    currentTime: () => Date,
+    { featurePolicyRevision, catalog }: RoundBriefDispatchApproval,
+  ) {
     return this.memoryStore.read(() => {
       const checkStartedAt = performance.now();
       const now = currentTime();
@@ -371,6 +403,21 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
           "allowed"
       )
         return null;
+      const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+      if ((policy?.revision ?? 0) !== featurePolicyRevision) return null;
+      if (!job.payload || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
+      const round = catalog?.round;
+      if (round) {
+        const quiz = this.repository.quizzes.get(round.ref.id);
+        if (
+          !quiz ||
+          quiz.workspaceId !== job.workspaceId ||
+          quiz.status === "archived" ||
+          (quiz.draftRevision ?? 0) !== round.ref.revision ||
+          !matchesCatalogRoundText(round, quiz.draft, quiz.draftSchemaVersion)
+        )
+          return null;
+      }
       const expiresAt = new Date(
         Math.min(
           job.expiresAt.getTime(),
@@ -724,16 +771,38 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     return rowCount === 1;
   }
 
-  async beginDispatch(claim: RoundBriefJobClaim, currentTime: () => Date) {
+  async beginDispatch(
+    claim: RoundBriefJobClaim,
+    currentTime: () => Date,
+    { featurePolicyRevision, catalog }: RoundBriefDispatchApproval,
+  ) {
     return this.repository.systemTransaction(
       async (client) => {
-        // Wait for the claim row before taking the final authorization snapshot and clock sample.
-        const { rowCount } = await client.query(
-          `SELECT 1 FROM round_brief_jobs job WHERE ${leaseClaim} AND NOT job.dispatch_started
+        // Field extraction in PostgreSQL would decode unrelated prompt escapes.
+        const {
+          rows: [job],
+        } = await client.query<{ payload: RoundBriefJobPayload }>(
+          `SELECT job.payload FROM round_brief_jobs job WHERE ${leaseClaim} AND NOT job.dispatch_started
            FOR NO KEY UPDATE`,
           [...identityValues(claim), claim.leaseToken],
         );
-        if (!rowCount) return null;
+        if (!job || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
+        const round = catalog?.round;
+        if (round) {
+          // Hold the approved Round through the final authorization snapshot and dispatch marker.
+          const {
+            rows: [quiz],
+          } = await client.query<{ draft: unknown; draftSchemaVersion: number }>(
+            `SELECT draft, draft_schema_version AS "draftSchemaVersion" FROM quizzes
+             WHERE workspace_id = $1 AND id = $2 AND draft_revision = $3
+               AND status IN ('draft', 'published') AND archived_at IS NULL
+             FOR SHARE`,
+            [claim.workspaceId, round.ref.id, round.ref.revision],
+          );
+          if (!quiz || !matchesCatalogRoundText(round, quiz.draft, quiz.draftSchemaVersion))
+            return null;
+        }
+        // Take the authorization snapshot and clock sample after all row lock waits.
         const checkStartedAt = performance.now();
         const {
           rows: [grant],
@@ -753,9 +822,11 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
              AND (job.history_expires_at IS NULL OR job.history_expires_at > dispatch_clock.sampled_at)
              AND job.session_id = dispatch_session.id
              AND dispatch_session.expires_at > dispatch_clock.sampled_at
+             AND coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
+               WHERE kind = 'feature_policy' AND id = 'global'), 0) = $7::bigint
            RETURNING least(job.expires_at, job.lease_until, job.history_expires_at,
              dispatch_session.expires_at) AS "expiresAt", dispatch_clock.sampled_at AS "checkedAt"`,
-          [...this.fenceValues(claim, currentTime()), claim.sessionId],
+          [...this.fenceValues(claim, currentTime()), claim.sessionId, featurePolicyRevision],
         );
         return grant ? { ...grant, checkStartedAt } : null;
       },

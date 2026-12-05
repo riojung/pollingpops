@@ -12,7 +12,7 @@ The chat and visual creation checkpoints were updated December 5, 2026.
 | Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. Beta authors can carry an approved brief into a Library draft. Provider-backed catalog inputs, checkpoint proposals, and rehearsal remain pending.                                    |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports reviewed catalog inputs and brief-to-draft creation. Checkpoint proposals and rehearsal remain pending.                                                       |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
@@ -212,9 +212,8 @@ Beta authors can also select one named, active Round in My workspace and one bui
 starter. Each turn displays the prompt, selected titles and descriptions, and the starter’s
 available audience and duration defaults. The review pins the current Round draft revision, the
 starter catalog version and locale, and the exact projected content of each selection. Approval
-rechecks workspace and role access and both pins. A changed or unavailable input requires a new
-review. The API receives the references, while the browser keeps the prompt and builds the preview.
-This projection covers Round and starter metadata. [Source review endpoint](../apps/server/src/round-brief-input-routes.ts)
+rechecks workspace and role access and both pins. Browser preview stays available when the local
+provider is disabled. [Source review endpoint](../apps/server/src/round-brief-input-routes.ts)
 
 The same turn can include pasted text or one PDF, DOCX, or PPTX. Pasted text is split into
 paragraphs in the browser. A document is sent to the workspace server only when the author
@@ -224,21 +223,24 @@ excerpts and see their text and any omission notices before approving. The file 
 text have no persistent authoring record. Documents with image-only pages need a text-based
 copy or pasted text. [Document inspection](../apps/server/src/round-brief-document-routes.ts)
 
-An opt-in development pilot runs prompt-only turns and selected pasted or scanned excerpts
-through Qwen3 8B on the same host. The review shows the full prompt, output language, and selected
-excerpts before the creator authorizes generation. The provider receives those inputs for the
-current turn. Each summary point shows the cited locator and exact quote, checked against the
-submitted excerpt. Facilitators still review whether the quote supports the summary. Library
-Round and starter turns continue using the revision-bound browser preview. Generation creates
-a short-lived authoring job with a private result. It creates no Library artifact.
+An opt-in development pilot runs brief generation through Qwen3 8B on the same host. The
+review shows the full prompt, output language, selected excerpts, and the exact Library Round
+and starter metadata the provider will receive. The queue stores references for those catalog
+selections. The worker resolves them again and fences the Library revision, workspace, access,
+and session at dispatch. A changed, archived, deleted, or unavailable source requires a new
+review before another generation. Catalog metadata is planning context. Summary citations point
+to exact quotes in the selected pasted or scanned excerpts. Facilitators still review whether
+the quote supports the summary. Generation creates a short-lived private job result before any
+explicit Library save.
 [Local setup](quick-start.md#try-local-round-brief-generation)
 
 Follow-up revisions keep the current brief visible while the facilitator writes the next
 instruction and reviews the selected excerpts again. The previous prompt and generated brief
 are optional. When included, the review shows their exact contents before approval. A
-short-lived receipt binds that context to the same actor, workspace, and exact excerpt
-selection. Changing the selection leaves the previous turn out of the new request. An expired
-receipt requires another approval before generation can continue without the previous turn.
+short-lived receipt binds that context to the same actor, workspace, and exact excerpt and
+catalog selections. Changing or removing a source leaves the previous turn out of the new
+request. An expired receipt requires another approval before generation can continue without the
+previous turn.
 The tab keeps the revision composer and manual edits. Only the approved inputs for the
 current turn enter its private job.
 
@@ -256,9 +258,9 @@ draft starts with zero questions. The authoring action sends those two fields an
 and uses no AI jobs or provider calls. Retrying an unconfirmed save reuses the same request ID
 and recovers the same draft.
 
-**Pending.** Qualify provider-bound catalog inputs and their follow-up context with dispatch-time
-revision and access checks. Complete multilingual quality, source entailment, and hosted provider
-qualification before rollout. Qualify OCR under AI-14.
+**Pending.** Complete multilingual quality, source entailment, and hosted provider qualification
+before rollout. Organization library and Shared with me inputs need separate qualification.
+Qualify OCR under AI-14.
 AI-06 owns the checkpoint proposal, rehearsal, and reviewed Apply workflow.
 
 ### AI-06 Create a Round and Recovery Loop
@@ -503,7 +505,8 @@ qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.
-Beta authors can save the reviewed title and learning objective to an editable Library Round draft.
-Provider-bound catalog inputs remain pending.
+My workspace Round and built-in starter metadata can inform either turn after per-turn review
+and dispatch-time reauthorization. Beta authors can save the reviewed title and learning
+objective to an editable Library Round draft.
 AI-06–AI-20 cover artifact creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model
 approval, independent review, and measured facilitator outcomes remain pending.

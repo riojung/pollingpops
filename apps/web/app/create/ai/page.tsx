@@ -8,7 +8,6 @@ import {
   roundBriefGenerationMatchesInput,
   roundBriefLimits,
   type CreateRoundBriefJob,
-  type RoundBrief,
   type RoundBriefGenerationRequest,
   type RoundBriefGenerationResponse,
   type RoundBriefInputRequest,
@@ -21,7 +20,6 @@ import { useWorkspace, WorkspaceProvider } from "../../../components/workspace/w
 import { WorkspaceShell } from "../../../components/workspace/workspace-shell";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
-import { localeOptions } from "../../../lib/i18n/config";
 import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
@@ -30,6 +28,7 @@ import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-c
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { clientUuid } from "../../../lib/uuid";
+import { RoundBriefDraftEditor } from "./round-brief-draft-editor";
 import { RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefExcerptReview, RoundBriefInputReview } from "./round-brief-input-review";
 import { RoundBriefRevisionHistory, type RevisionHistory } from "./round-brief-revision-history";
@@ -124,97 +123,6 @@ function generationIdentityChanged(error: unknown) {
   return (
     error instanceof ApiClientError &&
     (error.status === 401 || (error.status === 409 && error.code === "CONFLICT"))
-  );
-}
-
-function BriefFields({
-  brief,
-  copy,
-  objectiveIsExcerpt,
-}: {
-  brief: RoundBrief;
-  copy: ReturnType<typeof roundBriefCopy>;
-  objectiveIsExcerpt: boolean;
-}) {
-  return (
-    <>
-      <div className={styles.briefFields}>
-        <label className="field">
-          <span>{copy.title}</span>
-          <input
-            className="input"
-            defaultValue={brief.title}
-            maxLength={roundBriefLimits.title}
-            spellCheck={false}
-          />
-        </label>
-        <div className={styles.fieldPair}>
-          <label className="field">
-            <span>{copy.audience}</span>
-            <input
-              className="input"
-              defaultValue={brief.audience}
-              maxLength={roundBriefLimits.audience}
-              spellCheck={false}
-            />
-          </label>
-          <label className="field">
-            <span>{copy.duration}</span>
-            <input
-              className="input"
-              defaultValue={brief.durationMinutes}
-              max={roundBriefLimits.durationMinutes}
-              min={1}
-              step={1}
-              type="number"
-            />
-          </label>
-          <label className="field">
-            <span>{copy.language}</span>
-            <select className="select" defaultValue={brief.language}>
-              {localeOptions.map((option) => (
-                <option key={option.value} lang={option.value} value={option.value}>
-                  {option.nativeLabel}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>{copy.style}</span>
-            <input
-              className="input"
-              defaultValue={brief.style}
-              maxLength={roundBriefLimits.style}
-              spellCheck={false}
-            />
-          </label>
-        </div>
-        <label className="field">
-          <span>{copy.objective}</span>
-          <textarea
-            aria-describedby={objectiveIsExcerpt ? "round-brief-objective-excerpt" : undefined}
-            className="textarea"
-            defaultValue={brief.objective}
-            maxLength={roundBriefLimits.objective}
-            rows={3}
-            spellCheck={false}
-          />
-        </label>
-        {objectiveIsExcerpt ? (
-          <p className={`${styles.status} muted`} id="round-brief-objective-excerpt">
-            {copy.objectiveExcerpt}
-          </p>
-        ) : null}
-      </div>
-      <aside className={styles.assumptions} aria-labelledby="round-brief-assumptions">
-        <h3 id="round-brief-assumptions">{copy.assumptions}</h3>
-        <ul>
-          {brief.assumptions.map((assumption) => (
-            <li key={assumption}>{assumption}</li>
-          ))}
-        </ul>
-      </aside>
-    </>
   );
 }
 
@@ -951,15 +859,21 @@ function RoundBriefPreview({
           {revisionDraft ? <p>{revisionCopy.currentBrief}</p> : null}
         </header>
         {accepted ? (
-          <>
-            <BriefFields
-              key={accepted.key}
-              brief={accepted.result.brief}
-              copy={copy}
-              objectiveIsExcerpt={
-                !accepted.turn.generate && accepted.result.brief.objective !== accepted.turn.prompt
-              }
-            />
+          <RoundBriefDraftEditor
+            actorId={actorId}
+            brief={accepted.result.brief}
+            key={accepted.key}
+            locale={locale}
+            objectiveIsExcerpt={
+              !accepted.turn.generate && accepted.result.brief.objective !== accepted.turn.prompt
+            }
+            onDiscard={discardBrief}
+            onIdentityChanged={onIdentityChanged}
+            onRevise={accepted.turn.generate ? startRevision : undefined}
+            reviseButtonRef={focusReviseButton}
+            revising={Boolean(revisionDraft)}
+            workspaceId={workspaceId}
+          >
             {accepted.result.summary.length && accepted.turn.excerpts ? (
               <RoundBriefSourceSummary
                 briefLanguage={accepted.result.brief.language}
@@ -968,24 +882,7 @@ function RoundBriefPreview({
                 summary={accepted.result.summary}
               />
             ) : null}
-            {!revisionDraft ? (
-              <div className={styles.actions}>
-                {accepted.turn.generate ? (
-                  <button
-                    className="button"
-                    onClick={startRevision}
-                    ref={focusReviseButton}
-                    type="button"
-                  >
-                    {revisionCopy.revise}
-                  </button>
-                ) : null}
-                <button className="button-quiet" onClick={discardBrief} type="button">
-                  {copy.discard}
-                </button>
-              </div>
-            ) : null}
-          </>
+          </RoundBriefDraftEditor>
         ) : (
           <div className={styles.emptyState}>
             <p>{copy.empty}</p>
@@ -1037,7 +934,7 @@ export default function CreateAiPage() {
           </Link>
         }
         description={copy.description}
-        eyebrow={copy.previewOnly}
+        eyebrow={copy.beta}
         title={copy.create}
         translationLevel="full"
       >

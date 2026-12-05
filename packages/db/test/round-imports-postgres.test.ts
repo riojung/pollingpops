@@ -8,9 +8,11 @@ import {
 } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
+  expectActiveRoundImport,
   expectRoundImportAuthority,
   expectRoundImportDeletion,
   expectRoundImportRecovery,
+  roundImportAudit,
   roundImportFixture,
 } from "./support/round-import-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
@@ -68,6 +70,8 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Round import PostgreSQL receipts", (
   it("serializes concurrent confirmation and recovers current content", async () => {
     await expectRoundImportRecovery(repository);
   });
+  it("requires an active organization and workspace for qualified creation and receipt reads", async () =>
+    expectActiveRoundImport(repository));
   it("isolates actors/workspaces and retains only opaque identity after actor erasure", async () => {
     const f = await expectRoundImportAuthority(repository);
     expect(
@@ -233,6 +237,47 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Round import PostgreSQL receipts", (
       await administrator.pool.query("DROP FUNCTION reject_round_import_probe()");
     }
     expect((await repository.createImportedQuiz(record, f.identity())).status).toBe("created");
+  });
+  it("rolls back the draft and receipt after an audit failure and audits the successful retry once", async () => {
+    const f = await roundImportFixture(repository);
+    const record = f.record();
+    const { workspaceId } = record;
+    const options = { requireActiveOrganization: true };
+    await administrator.pool.query(
+      "CREATE FUNCTION reject_round_import_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'import audit probe failure'; END $$",
+    );
+    try {
+      await administrator.pool.query(
+        "CREATE TRIGGER reject_round_import_audit BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.request_id='failed-import') EXECUTE FUNCTION reject_round_import_audit()",
+      );
+      await expect(
+        repository.createImportedQuiz(record, f.identity(), {
+          ...options,
+          audit: roundImportAudit(record, "failed-import"),
+        }),
+      ).rejects.toThrow("import audit probe failure");
+      expect(await repository.listAuditEvents(workspaceId, null, 20)).toEqual([]);
+      expect(await repository.listQuizzes(workspaceId)).toEqual([]);
+      expect(await repository.listQuizDraftHistory(workspaceId, record.id, 20)).toEqual([]);
+      expect(await repository.getImportedQuiz(f.identity(), options)).toBeNull();
+
+      const audit = roundImportAudit(record, "retried-import");
+      const results = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          repository.createImportedQuiz(record, f.identity(), { ...options, audit }),
+        ),
+      );
+      expect(results.filter(({ status }) => status === "created")).toHaveLength(1);
+      expect(results.every(({ quiz }) => quiz.id === record.id)).toBe(true);
+      expect(await repository.listAuditEvents(workspaceId, null, 20)).toEqual([
+        expect.objectContaining(audit),
+      ]);
+    } finally {
+      await administrator.pool.query(
+        "DROP TRIGGER IF EXISTS reject_round_import_audit ON audit_events",
+      );
+      await administrator.pool.query("DROP FUNCTION reject_round_import_audit()");
+    }
   });
   it("rechecks creator authority inside the creation transaction", async () => {
     const f = await roundImportFixture(repository),

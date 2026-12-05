@@ -3484,6 +3484,22 @@ export const CreateQuizSchema = z.object({
   description: z.string().trim().max(1_000).default(""),
 });
 
+const roundBriefDraftText = (value: string) =>
+  !value.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(value);
+
+/** Only the approved title and objective cross into the ordinary Round draft. */
+export const CreateRoundBriefDraftSchema = CreateQuizSchema.extend({
+  requestId: AuthoringRequestIdSchema,
+  title: CreateQuizSchema.shape.title.refine(roundBriefDraftText),
+  description: z.string().trim().max(roundBriefLimits.objective).refine(roundBriefDraftText),
+}).strict();
+export type CreateRoundBriefDraft = z.infer<typeof CreateRoundBriefDraftSchema>;
+
+export const CreateRoundBriefDraftResponseSchema = z.object({
+  quiz: z.object({ id: AuthoringRequestIdSchema }),
+});
+export type CreateRoundBriefDraftResponse = z.infer<typeof CreateRoundBriefDraftResponseSchema>;
+
 export const UpdateQuizSchema = QuizDraftSchema;
 
 export const DraftRevisionSchema = z.number().int().nonnegative();

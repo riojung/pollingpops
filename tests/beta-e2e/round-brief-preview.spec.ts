@@ -26,7 +26,7 @@ test("a creator can review, edit, discard, and retry a Round brief @mobile", asy
   await expect(createWithAi).toBeVisible();
   await createWithAi.click();
   await expect(page).toHaveURL(/\/create\/ai$/);
-  await expect(page.getByText("Preview only", { exact: true })).toBeVisible();
+  await expect(page.getByText("Beta", { exact: true })).toBeVisible();
 
   const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
   await expect(prompt).toHaveAttribute("spellcheck", "false");

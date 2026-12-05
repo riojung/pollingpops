@@ -5,14 +5,14 @@ The current source-grounded and Presentation capabilities are the baseline for r
 local evaluation slice is implemented. The [release ledger](release-readiness.json) remains the source for hosted
 qualification. The [product delivery plan](product-market-delivery-plan-2026-12.md) records the
 decisions for Recovery Loop research, disclosure, and commercial rollout.
-The chat and visual creation checkpoints were updated December 4, 2026.
+The chat and visual creation checkpoints were updated December 5, 2026.
 
 ## Delivery order
 
 | Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local Ollama pilot supports queued, metered briefs and reviewed follow-up revisions. Provider-backed catalog inputs and the Round adapter remain pending.                         |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. Beta authors can carry an approved brief into a Library draft. Provider-backed catalog inputs, checkpoint proposals, and rehearsal remain pending.                                    |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
@@ -187,7 +187,8 @@ synthetic fixtures while production approvals are pending.
 
 **Checkpoints.** (1) Prompt and editable Round brief preview. (2) Revision-bound sources and
 eligible starter references with per-turn provider input review. (3) Follow-up revision of the
-same brief. Artifact-level revision and undo belong to the AI-06 Round adapter.
+same brief. (4) Explicit handoff to a new editable Round in My workspace. Checkpoint proposals,
+artifact-level revision and undo belong to the AI-06 Round adapter.
 
 **Acceptance.** The provider receives only the displayed, approved inputs for the turn. At
 dispatch, reauthorize pinned sources and any history derived from them for the current selection
@@ -248,10 +249,17 @@ AI policy, and history expiry before dispatch. Canceling a job clears its privat
 context-size check runs before admission, so oversized inputs can be corrected without using a
 workspace job or attempt.
 
+After reviewing either a browser preview or an Ollama result, a beta author can select **Create
+Round draft**. It saves the edited title and learning objective as the Round title and description,
+opens the normal Round editor, and lists the draft in **Library → My workspace → Rounds**. The
+draft starts with zero questions. The authoring action sends those two fields and a request ID
+and uses no AI jobs or provider calls. Retrying an unconfirmed save reuses the same request ID
+and recovers the same draft.
+
 **Pending.** Qualify provider-bound catalog inputs and their follow-up context with dispatch-time
 revision and access checks. Complete multilingual quality, source entailment, and hosted provider
 qualification before rollout. Qualify OCR under AI-14.
-AI-06 owns proposal-to-Round creation, rehearsal, and reviewed Apply.
+AI-06 owns the checkpoint proposal, rehearsal, and reviewed Apply workflow.
 
 ### AI-06 Create a Round and Recovery Loop
 
@@ -495,6 +503,7 @@ qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.
+Beta authors can save the reviewed title and learning objective to an editable Library Round draft.
 Provider-bound catalog inputs remain pending.
 AI-06–AI-20 cover artifact creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model
 approval, independent review, and measured facilitator outcomes remain pending.

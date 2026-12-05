@@ -2710,26 +2710,60 @@ export class PostgresRepository implements Repository {
     return mapQuiz(current.rows[0]);
   }
 
-  async getImportedQuiz(identity: RoundImportIdentity) {
+  private async assertRoundImportAuthority(
+    client: PoolClient,
+    identity: RoundImportIdentity,
+    requireActiveOrganization: boolean,
+  ) {
+    await this.assertRoundImportActor(client, identity, requireActiveOrganization);
+    if (!requireActiveOrganization) return;
+    // The workspace row is already locked. Hold the organization's status through
+    // receipt recovery or draft insertion, then restore ordinary content RLS.
+    await client.query("SELECT set_config('app.system_access','on',true)");
+    const active = await client.query(
+      `SELECT 1 FROM workspaces workspace
+       JOIN organizations organization ON organization.id = workspace.organization_id
+       WHERE workspace.id = $1 AND workspace.platform_status = 'active'
+         AND organization.status = 'active' FOR SHARE OF organization`,
+      [identity.workspaceId],
+    );
+    await client.query("SELECT set_config('app.system_access','',true)");
+    if (active.rowCount !== 1) throw new RoundImportError("ROUND_CREATION_UNAVAILABLE");
+  }
+
+  async getImportedQuiz(
+    identity: RoundImportIdentity,
+    { requireActiveOrganization = false }: { requireActiveOrganization?: boolean } = {},
+  ) {
     return this.transaction(
       async (client) => {
-        await this.assertRoundImportActor(client, identity);
+        await this.assertRoundImportAuthority(client, identity, requireActiveOrganization);
         return this.importedQuizForTransaction(client, identity);
       },
       { workspaceId: identity.workspaceId },
     );
   }
 
-  async createImportedQuiz(input: QuizRecord, identity: RoundImportIdentity) {
+  async createImportedQuiz(
+    input: QuizRecord,
+    identity: RoundImportIdentity,
+    {
+      requireActiveOrganization = false,
+      audit,
+    }: {
+      requireActiveOrganization?: boolean;
+      audit?: AuditInput;
+    } = {},
+  ) {
     return this.transaction(
       async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           `round-import:${roundImportKey(identity)}`,
         ]);
-        await this.assertRoundImportActor(client, identity);
+        await this.assertRoundImportAuthority(client, identity, requireActiveOrganization);
         const prior = await this.importedQuizForTransaction(client, identity);
         if (prior) return { status: "duplicate" as const, quiz: prior };
-        await this.assertRoundImportActor(client, identity, true);
+        if (!requireActiveOrganization) await this.assertRoundImportActor(client, identity, true);
         if (
           input.workspaceId !== identity.workspaceId ||
           input.lastEditedBy !== identity.actorId ||
@@ -2750,6 +2784,12 @@ export class PostgresRepository implements Repository {
             input.createdAt,
           ],
         );
+        if (audit)
+          await this.insertAuditEvent(client, {
+            id: randomUUID(),
+            ...audit,
+            createdAt: new Date(),
+          });
         return { status: "created" as const, quiz };
       },
       { workspaceId: identity.workspaceId },

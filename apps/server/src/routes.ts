@@ -136,6 +136,7 @@ import { AuthEmailDeliveryError, type AuthService } from "./auth.js";
 import { identityOnlyAuthReturnPath } from "./auth-return-path.js";
 import type { EmailAuthBudget, RateLimitBudget } from "./cache.js";
 import { cleanPlainText, hashToken } from "./security.js";
+import { blankRoundDraft } from "./blank-round-draft.js";
 import type { SessionService } from "./session-service.js";
 import { SessionError } from "./session-service.js";
 import type { RetentionService } from "./retention.js";
@@ -2224,28 +2225,7 @@ export async function registerRoutes(
     if (!creator) return;
     if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
     const input = CreateQuizSchema.parse(request.body);
-    const now = new Date();
-    const quiz = await repository.createQuiz({
-      id: randomUUID(),
-      workspaceId: creator.workspaceId,
-      title: cleanPlainText(input.title, 160),
-      description: cleanPlainText(input.description, 1_000),
-      status: "draft",
-      draft: {
-        title: input.title,
-        description: input.description,
-        questions: [],
-        category: "general",
-        experiencePreset: { id: "pops", version: 1 },
-      },
-      draftSchemaVersion: 1,
-      lastEditedBy: creator.userId,
-      currentVersionId: null,
-      folderId: null,
-      tags: [],
-      createdAt: now,
-      updatedAt: now,
-    });
+    const quiz = await repository.createQuiz(blankRoundDraft(creator, input));
     await repository.recordAudit({
       workspaceId: creator.workspaceId,
       actorId: creator.userId,

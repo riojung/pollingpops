@@ -18,6 +18,7 @@ import {
   persistStyledPresentation,
   styledContentHash,
   styledPresentationContent,
+  styledPresentationFixture,
 } from "./support/presentation-styled-scene-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
@@ -61,23 +62,52 @@ function setDataFrames(content: PresentationContent, frame: PresentationSceneFra
     if (node.type === "table" || node.type === "chart") node.frame = { ...frame };
 }
 
-describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic PostgreSQL", () => {
-  const database = `frame_arithmetic_${randomUUID().replaceAll("-", "")}`;
+async function createDatabase(database: string) {
+  await preparePostgresTestRuntime(adminUrl!, runtimeUrl!);
+  const cluster = new PostgresRepository(adminUrl!);
+  try {
+    await cluster.pool.query(`CREATE DATABASE "${database}"`);
+  } finally {
+    await cluster.close();
+  }
+  const admin = new URL(adminUrl!);
+  const runtime = new URL(runtimeUrl!);
+  admin.pathname = runtime.pathname = `/${database}`;
+  return {
+    administrator: new PostgresRepository(admin.toString()),
+    repository: new PostgresRepository(runtime.toString()),
+  };
+}
+
+async function dropDatabase(database: string) {
+  const cluster = new PostgresRepository(adminUrl!);
+  try {
+    await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+  } finally {
+    await cluster.close();
+  }
+}
+
+async function advancedValid(
+  administrator: PostgresRepository,
+  content: PresentationContent,
+  published = true,
+) {
+  return (
+    await administrator.pool.query<{ valid: boolean }>(
+      "SELECT openround_presentation_advanced_interactions_valid($1::jsonb,$2,$3) AS valid",
+      [JSON.stringify(content), content.schemaVersion, published],
+    )
+  ).rows[0]!.valid;
+}
+
+describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic migration", () => {
+  const database = `frame_arithmetic_upgrade_${randomUUID().replaceAll("-", "")}`;
   let administrator: PostgresRepository;
   let repository: PostgresRepository;
 
   beforeAll(async () => {
-    await preparePostgresTestRuntime(adminUrl!, runtimeUrl!);
-    const cluster = new PostgresRepository(adminUrl!);
-    try {
-      await cluster.pool.query(`CREATE DATABASE "${database}"`);
-    } finally {
-      await cluster.close();
-    }
-    const admin = new URL(adminUrl!);
-    const runtime = new URL(runtimeUrl!);
-    admin.pathname = runtime.pathname = `/${database}`;
-    administrator = new PostgresRepository(admin.toString());
+    ({ administrator, repository } = await createDatabase(database));
     const baseline = await mkdtemp(join(tmpdir(), "openround-frame-baseline-"));
     try {
       for (const migration of await discoverMigrations(migrationsDirectory))
@@ -87,7 +117,137 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic Postgr
     } finally {
       await rm(baseline, { recursive: true, force: true });
     }
-    repository = new PostgresRepository(runtime.toString());
+  }, 60_000);
+
+  afterAll(async () => {
+    await repository?.close();
+    await administrator?.close();
+    await dropDatabase(database);
+  });
+
+  it("repairs migration 108 edge-frame saves without rewriting drafts, history or frozen versions", async () => {
+    const original = dataContent();
+    const {
+      actor,
+      presentations,
+      presentation: fixture,
+      version: fixtureVersion,
+    } = await styledPresentationFixture(repository, original);
+    const presentation = await presentations.createPresentation({
+      ...fixture,
+      id: randomUUID(),
+      draft: original,
+      draftSchemaVersion: original.schemaVersion,
+    });
+    const version = await presentations.publishPresentation(
+      {
+        ...fixtureVersion,
+        id: randomUUID(),
+        presentationId: presentation.id,
+        content: original,
+        contentSchemaVersion: original.schemaVersion,
+        contentHash: styledContentHash(original),
+      },
+      0,
+    );
+    const content = structuredClone(original);
+    const origin = 0.1 + 0.2;
+    const extent = 100 - origin;
+    setDataFrames(content, { x: origin, y: origin, width: extent, height: extent });
+    expect(PresentationContentSchema.safeParse(content).success).toBe(true);
+    expect(origin + extent).toBe(100);
+    expect(await advancedValid(administrator, content, false)).toBe(false);
+
+    const save = {
+      workspaceId: actor.workspaceId,
+      presentationId: presentation.id,
+      draft: content,
+      expectedRevision: 0,
+      mutationId: randomUUID(),
+      editorId: actor.userId,
+      draftHash: styledContentHash(content),
+    };
+    const client = await repository.pool.connect();
+    try {
+      // Write through the migration 108 schema with the receipt fields it supported.
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [save.workspaceId]);
+      await client.query(
+        `INSERT INTO presentation_draft_mutations
+           (workspace_id, presentation_id, mutation_id, expected_revision, resulting_revision, draft_hash)
+         VALUES ($1,$2,$3,0,1,$4)`,
+        [save.workspaceId, save.presentationId, save.mutationId, save.draftHash],
+      );
+      await expect(
+        client.query(
+          "UPDATE presentations SET draft=$3, draft_revision=1 WHERE workspace_id=$1 AND id=$2",
+          [save.workspaceId, save.presentationId, JSON.stringify(content)],
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "presentations_advanced_interactions_check",
+      });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    const snapshot = async () => ({
+      draft: await presentations.getPresentation(save.workspaceId, save.presentationId),
+      history: await presentations.listPresentationHistory(save.workspaceId, save.presentationId),
+      version: await presentations.getPresentationVersion(save.workspaceId, version.id),
+    });
+    const before = await snapshot();
+    await administrator.migrate();
+    await administrator.migrate();
+    expect(
+      (await administrator.pool.query("SELECT name FROM _openround_migrations WHERE version=109"))
+        .rows,
+    ).toEqual([{ name: "presentation_frame_arithmetic" }]);
+    expect(await snapshot()).toEqual(before);
+    expect(await advancedValid(administrator, content)).toBe(true);
+
+    // The rejected mutation wrote no receipt; its exact retry now persists every original byte.
+    expect(await presentations.updatePresentationDraft(save)).toMatchObject({
+      draftRevision: 1,
+      draftSchemaVersion: 18,
+      draft: content,
+    });
+    const history = (
+      await presentations.listPresentationHistory(save.workspaceId, save.presentationId)
+    )[0]!;
+    expect(history).toMatchObject({ draft: content, draftSchemaVersion: 18 });
+    expect(styledContentHash(history.draft)).toBe(styledContentHash(content));
+    const published = await presentations.publishPresentation(
+      {
+        ...version,
+        id: randomUUID(),
+        version: 2,
+        sourceDraftRevision: 1,
+        content,
+        contentHash: styledContentHash(content),
+      },
+      1,
+    );
+    expect(
+      await presentations.getPresentationVersion(save.workspaceId, published.id),
+    ).toMatchObject({
+      content,
+      contentHash: styledContentHash(content),
+    });
+    expect(await presentations.getPresentationVersion(save.workspaceId, version.id)).toEqual(
+      before.version,
+    );
+  });
+});
+
+describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic PostgreSQL", () => {
+  const database = `frame_arithmetic_${randomUUID().replaceAll("-", "")}`;
+  let administrator: PostgresRepository;
+  let repository: PostgresRepository;
+
+  beforeAll(async () => {
+    ({ administrator, repository } = await createDatabase(database));
+    await administrator.migrate();
     await repository.initialize();
     expect(
       (
@@ -101,98 +261,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic Postgr
   afterAll(async () => {
     await repository?.close();
     await administrator?.close();
-    const cluster = new PostgresRepository(adminUrl!);
-    try {
-      await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
-    } finally {
-      await cluster.close();
-    }
-  });
-
-  async function advancedValid(content: PresentationContent, published = true) {
-    return (
-      await administrator.pool.query<{ valid: boolean }>(
-        "SELECT openround_presentation_advanced_interactions_valid($1::jsonb,18,$2) AS valid",
-        [JSON.stringify(content), published],
-      )
-    ).rows[0]!.valid;
-  }
-
-  it("repairs migration108 edge-frame saves without rewriting drafts, history or frozen versions", async () => {
-    const f = await persistStyledPresentation(repository, dataContent());
-    const content = structuredClone(f.content);
-    const origin = 0.1 + 0.2;
-    const extent = 100 - origin;
-    setDataFrames(content, { x: origin, y: origin, width: extent, height: extent });
-    expect(PresentationContentSchema.safeParse(content).success).toBe(true);
-    expect(origin + extent).toBe(100);
-    expect(await advancedValid(content, false)).toBe(false);
-
-    const save = {
-      workspaceId: f.actor.workspaceId,
-      presentationId: f.presentation.id,
-      draft: content,
-      expectedRevision: 1,
-      mutationId: randomUUID(),
-      editorId: f.actor.userId,
-      draftHash: styledContentHash(content),
-    };
-    await expect(f.presentations.updatePresentationDraft(save)).rejects.toMatchObject({
-      code: "23514",
-      constraint: "presentations_advanced_interactions_check",
-    });
-    const before = {
-      draft: await f.presentations.getPresentation(f.actor.workspaceId, f.presentation.id),
-      history: await f.presentations.listPresentationHistory(
-        f.actor.workspaceId,
-        f.presentation.id,
-      ),
-      version: await f.presentations.getPresentationVersion(f.actor.workspaceId, f.version.id),
-    };
-    await administrator.migrate();
-    await administrator.migrate();
-    expect(
-      (await administrator.pool.query("SELECT name FROM _openround_migrations WHERE version=109"))
-        .rows,
-    ).toEqual([{ name: "presentation_frame_arithmetic" }]);
-    expect({
-      draft: await f.presentations.getPresentation(f.actor.workspaceId, f.presentation.id),
-      history: await f.presentations.listPresentationHistory(
-        f.actor.workspaceId,
-        f.presentation.id,
-      ),
-      version: await f.presentations.getPresentationVersion(f.actor.workspaceId, f.version.id),
-    }).toEqual(before);
-    expect(await advancedValid(content)).toBe(true);
-
-    // The rejected mutation wrote no receipt; its exact retry now persists every original byte.
-    expect(await f.presentations.updatePresentationDraft(save)).toMatchObject({
-      draftRevision: 2,
-      draftSchemaVersion: 18,
-      draft: content,
-    });
-    const history = (
-      await f.presentations.listPresentationHistory(f.actor.workspaceId, f.presentation.id)
-    )[0]!;
-    expect(history).toMatchObject({ draft: content, draftSchemaVersion: 18 });
-    expect(styledContentHash(history.draft)).toBe(styledContentHash(content));
-    const published = await f.presentations.publishPresentation(
-      {
-        ...f.version,
-        id: randomUUID(),
-        version: 3,
-        sourceDraftRevision: 2,
-        content,
-        contentHash: styledContentHash(content),
-      },
-      2,
-    );
-    expect(
-      await f.presentations.getPresentationVersion(f.actor.workspaceId, published.id),
-    ).toMatchObject({ content, contentHash: styledContentHash(content) });
-    expect(await f.presentations.getPresentationVersion(f.actor.workspaceId, f.version.id)).toEqual(
-      before.version,
-    );
+    await dropDatabase(database);
   });
 
   it("persists table and chart moves/resizes at binary64 right and bottom edges", async () => {
@@ -208,7 +277,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic Postgr
       const content = structuredClone(f.content);
       setDataFrames(content, frame);
       expect(PresentationContentSchema.safeParse(content).success).toBe(true);
-      expect(await advancedValid(content)).toBe(true);
+      expect(await advancedValid(administrator, content)).toBe(true);
       expect(
         await f.presentations.updatePresentationDraft({
           workspaceId: f.actor.workspaceId,
@@ -232,7 +301,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic Postgr
     if (hotspot.type !== "hotspot") throw new Error("Expected hotspot");
     hotspot.frame = { x: 10.300000000000004, y: 20.300000000000004, width: 59.7, height: 69.7 };
     expect(PresentationContentSchema.safeParse(content).success).toBe(true);
-    expect(await advancedValid(content)).toBe(true);
+    expect(await advancedValid(administrator, content)).toBe(true);
 
     const corruptions: Array<(value: PresentationContent) => void> = [
       (value) => setDataFrames(value, { x: 90, y: 20, width: 10.000000000001, height: 30 }),
@@ -268,7 +337,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation frame arithmetic Postgr
       const invalid = structuredClone(content);
       corrupt(invalid);
       expect(PresentationContentSchema.safeParse(invalid).success).toBe(false);
-      expect(await advancedValid(invalid)).toBe(false);
+      expect(await advancedValid(administrator, invalid)).toBe(false);
     }
   });
 

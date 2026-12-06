@@ -149,6 +149,7 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     test.setTimeout(180_000);
     const phone = suffix.includes("mobile");
     await page.setViewportSize({ width: phone ? 320 : 1440, height: 1000 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
     const summary = populatedSummary();
     const mutations: string[] = [];
     const detailReads: string[] = [];

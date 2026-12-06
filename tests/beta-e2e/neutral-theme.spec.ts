@@ -30,12 +30,18 @@ for (const surface of ["desktop", "phone @mobile"]) {
   test(`neutral brand theme keeps templates usable in light and dark on ${surface}`, async ({
     page,
   }, testInfo) => {
-    if (surface === "desktop") await page.setViewportSize({ width: 1512, height: 982 });
+    const desktop = surface === "desktop";
+    if (desktop) await page.setViewportSize({ width: 1512, height: 982 });
     await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
     await signInBeta(page);
     await page.goto("/templates");
     await expect(page.getByRole("heading", { name: "Templates", exact: true })).toBeVisible();
-    await expect(page.getByRole("article")).toHaveCount(36);
+    const chooser = page.getByRole("combobox", { name: "Choose a template" });
+    const templates = desktop
+      ? page.getByRole("article")
+      : chooser.locator("option:not([disabled])");
+    const preview = page.getByRole("button", { name: "Preview questions" });
+    await expect(templates).toHaveCount(36);
 
     for (const mode of ["light", "dark"] as const) {
       // Filtering replaces cards beneath the pointer; do not assert a hover color
@@ -43,24 +49,33 @@ for (const surface of ["desktop", "phone @mobile"]) {
       await page.mouse.move(0, 0);
       await page.emulateMedia({ colorScheme: mode });
       await expect(page.locator("html")).toHaveAttribute("data-color-mode", mode);
-      await expect(page.getByRole("button", { name: "Preview questions" }).first()).toHaveCSS(
-        "background-color",
-        mode === "light" ? "rgb(241, 243, 245)" : "rgb(38, 43, 51)",
-      );
+      if (desktop) {
+        await expect(preview.first()).toHaveCSS(
+          "background-color",
+          mode === "light" ? "rgb(241, 243, 245)" : "rgb(38, 43, 51)",
+        );
+      } else {
+        await expect(chooser).toBeVisible();
+      }
       await expect(page.getByRole("button", { name: "Use this starter" }).first()).toHaveCSS(
         "background-color",
         mode === "light" ? "rgb(38, 43, 51)" : "rgb(237, 240, 244)",
       );
       await expect(page.getByLabel("Search templates").locator("..").locator("span")).toHaveCSS(
         "color",
-        mode === "light" ? "rgb(48, 54, 64)" : "rgb(232, 235, 240)",
+        mode === "light" ? "rgb(88, 97, 110)" : "rgb(184, 192, 203)",
       );
-      // Check inherited copy too; the label above has its own foreground token.
+      // Check inherited copy as well as the label's explicit foreground.
       await expect(
-        page.getByText("Template content is in English and can be edited.", { exact: true }),
+        page.getByText(
+          "New template content uses your current language. Existing drafts keep their text.",
+          {
+            exact: true,
+          },
+        ),
       ).toHaveCSS("color", mode === "light" ? "rgb(88, 97, 110)" : "rgb(184, 192, 203)");
       await expect(page.locator("body")).toHaveCSS("background-image", "none");
-      const brandSurface = page.getByRole(surface === "desktop" ? "complementary" : "banner");
+      const brandSurface = page.getByRole(desktop ? "complementary" : "banner");
       await expect(brandSurface).toHaveCSS("background-image", /radial-gradient/);
       await expect(brandSurface).toHaveCSS(
         "background-image",
@@ -73,7 +88,7 @@ for (const surface of ["desktop", "phone @mobile"]) {
       await page.getByRole("heading", { name: "Templates", exact: true }).click();
       await page.mouse.move(0, 0);
       await page.screenshot({ path: testInfo.outputPath(`templates-${mode}.png`), scale: "css" });
-      if (surface === "desktop") {
+      if (desktop) {
         await page.screenshot({
           path: testInfo.outputPath(`logo-glow-${mode}.png`),
           clip: { x: 0, y: 0, width: 244, height: 240 },
@@ -86,19 +101,33 @@ for (const surface of ["desktop", "phone @mobile"]) {
       await expect(search).toBeFocused();
       await expect(search).toHaveCSS("outline-style", "solid");
       await search.fill("api retries");
-      await expect(page.getByRole("article")).toHaveCount(1);
-      const preview = page.getByRole("button", { name: "Preview questions" });
-      await preview.focus();
-      await expect(preview).toHaveCSS("outline-width", "3px");
-      await page.keyboard.press("Enter");
-      await expect(
-        page.getByText("A client times out after submitting a payment.", {
-          exact: false,
-        }),
-      ).toBeVisible();
-      await page.getByRole("button", { name: "Close preview" }).click();
+      await expect(templates).toHaveCount(1);
+      const previewQuestion = page.getByText("A client times out after submitting a payment.");
+      if (desktop) {
+        await preview.focus();
+        await expect(preview).toHaveCSS("outline-width", "3px");
+        await page.keyboard.press("Enter");
+        await expect(previewQuestion).toBeVisible();
+        await expect(preview).toHaveAttribute("aria-pressed", "true");
+      } else {
+        await chooser.focus();
+        await expect(chooser).toBeFocused();
+        await expect(chooser).toHaveCSS("outline-style", "solid");
+        await expect(previewQuestion).toBeVisible();
+      }
       await search.fill("");
-      await expect(page.getByRole("article")).toHaveCount(36);
+      await expect(templates).toHaveCount(36);
+      if (desktop) {
+        const exitTicket = templates.filter({
+          has: page.getByRole("heading", { name: "Exit ticket", exact: true }),
+        });
+        const exitTicketPreview = exitTicket.getByRole("button", { name: "Preview questions" });
+        await exitTicketPreview.press("Enter");
+        await expect(exitTicketPreview).toHaveAttribute("aria-pressed", "true");
+      } else {
+        await chooser.selectOption({ label: "Exit ticket" });
+      }
+      await expect(previewQuestion).toBeHidden();
       await page.evaluate(() => window.scrollTo(0, 0));
     }
   });

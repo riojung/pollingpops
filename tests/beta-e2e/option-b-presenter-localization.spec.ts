@@ -86,7 +86,8 @@ for (const locale of ["de-DE", "ko-KR"] as const) {
         await heldSave;
         await route.continue();
       });
-      await page.locator('header summary[role="button"]').click();
+      const languageToggle = page.locator('header summary[role="button"]');
+      await languageToggle.click();
       await page.getByRole("radio", { name: /English/ }).press("ArrowDown");
       await saving;
       try {
@@ -103,7 +104,7 @@ for (const locale of ["de-DE", "ko-KR"] as const) {
       // Arrow-key selection keeps the menu open; choose the target language explicitly.
       await page.getByRole("radio", { name: locale === "de-DE" ? /Deutsch/ : /한국어/ }).click();
       await expect(page.locator("html")).toHaveAttribute("lang", locale);
-      await expect(page.locator("header details")).not.toHaveAttribute("open", "");
+      await expect(languageToggle.locator("..")).not.toHaveAttribute("open", "");
       const copy = presentationWorkspaceCopy(locale);
       const messages = locale === "de-DE" ? germanDelivery : koreanDelivery;
       const timer = page.getByRole("region", { name: copy("Presentation timer"), exact: true });
@@ -180,7 +181,7 @@ for (const locale of ["de-DE", "ko-KR"] as const) {
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: info.outputPath(`presenter-${locale}.png`), fullPage: true });
 
-      await page.locator('header summary[role="button"]').click();
+      await languageToggle.click();
       await page.getByRole("radio", { name: /English/ }).click();
       await expect(page.locator("html")).toHaveAttribute("lang", "en-CA");
       await expect(englishTimer.getByRole("status")).toHaveText("Paused");

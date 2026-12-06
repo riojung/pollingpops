@@ -11,6 +11,7 @@ import {
   closeE01Overlays,
   enterE01Editor,
   openE01Inspector,
+  openNativeInspectorGroup,
   readE01Record,
   type E01Record,
 } from "./presentation-e01-support";
@@ -58,7 +59,7 @@ async function expectAbove(control: Locator, canvas: Locator) {
 async function expectReadyDesign(page: Page, narrow: boolean) {
   const canvas = page.locator("[data-native-scene]");
   const inspector = await openE01Inspector(page, "Layout");
-  const panel = inspector.getByRole("group", { name: "Design", exact: true });
+  const panel = await openNativeInspectorGroup(inspector, "design");
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("combobox", { name: "Base color theme", exact: true })).toHaveValue(
     "paper",
@@ -192,9 +193,9 @@ for (const suffix of ["", " @mobile"]) {
     await expect(
       page.getByRole("button", { name: "Convert to native slide", exact: true }),
     ).toHaveCount(0);
-    const inspector = await openE01Inspector(page, "Layout");
+    const design = await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "design");
     await expect(
-      inspector.getByRole("button", { name: "Enable slide design", exact: true }),
+      design.getByRole("button", { name: "Enable slide design", exact: true }),
     ).toBeVisible();
     if (narrow) await closeE01Overlays(page);
     await expectSlideActionsAbove(page);

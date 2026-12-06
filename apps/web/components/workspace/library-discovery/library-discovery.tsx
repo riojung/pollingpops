@@ -382,6 +382,7 @@ export function LibraryDiscovery({
             ))}
           </nav>
           <form
+            aria-labelledby="library-discovery-search-label"
             className={styles.search}
             onSubmit={(event) => {
               event.preventDefault();
@@ -389,7 +390,11 @@ export function LibraryDiscovery({
             }}
             role="search"
           >
-            <label htmlFor="library-discovery-search" className="sr-only">
+            <label
+              htmlFor="library-discovery-search"
+              className="sr-only"
+              id="library-discovery-search-label"
+            >
               {shared ? sharing.search : copy.search}
             </label>
             <div className={styles.searchField}>

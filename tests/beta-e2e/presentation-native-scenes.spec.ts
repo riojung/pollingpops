@@ -1,6 +1,7 @@
 import {
   openE01Navigator,
   openE01Inspector,
+  openNativeInspectorGroup,
   selectE01Object,
   clickNativeInsert,
   clickNavigatorAction,
@@ -135,11 +136,14 @@ test("retains a scanned native image when history fills its original slide durin
     await page.getByLabel("Shape label", { exact: true }).fill("Capacity marker");
     await page.getByRole("button", { name: "Delete object", exact: true }).click();
     await expect.poll(() => targetNodes().length).toBe(49);
-    await openE01Inspector(page, "Media");
-    await page
+    const media = await openNativeInspectorGroup(
+      await openE01Inspector(page, "Media"),
+      "add-image",
+    );
+    await media
       .getByLabel("New image description", { exact: true })
       .fill("Uploaded reference image");
-    await page.getByLabel("Add native image", { exact: true }).setInputFiles({
+    await media.getByLabel("Add native image", { exact: true }).setInputFiles({
       name: "reference.png",
       mimeType: "image/png",
       buffer: imageBytes,
@@ -162,8 +166,8 @@ test("retains a scanned native image when history fills its original slide durin
     expect(targetNodes().filter((node) => node.type === "image")).toEqual([]);
     await openE01Inspector(page, "Content");
     await expect(page.getByLabel("Native slide title", { exact: true })).toBeEnabled();
-    await openE01Inspector(page, "Media");
-    await expect(page.getByLabel("Add native image", { exact: true })).toBeDisabled();
+    await openNativeInspectorGroup(await openE01Inspector(page, "Media"), "add-image");
+    await expect(media.getByLabel("Add native image", { exact: true })).toBeDisabled();
     // Redo the removal while viewing a different slide. Reuse the completed scan.
     await page.getByRole("button", { name: "Redo", exact: true }).click();
     await expect.poll(() => targetNodes().filter((node) => node.type === "image").length).toBe(1);
@@ -339,10 +343,7 @@ for (const suffix of ["", " @mobile"]) {
     await page.getByLabel("Object x (%)", { exact: true }).fill("64");
     await page.getByLabel("Object y (%)", { exact: true }).fill("60");
     if (narrow) await closeE01Overlays(page);
-    await page
-      .getByRole("group", { name: "Selected object controls", exact: true })
-      .getByRole("button", { name: "Move Decision owner. Use arrow keys to nudge.", exact: true })
-      .press("ArrowRight");
+    await page.getByRole("group", { name: "Slide canvas", exact: true }).press("ArrowRight");
     await openE01Inspector(page, "Layout");
     await expect(page.getByLabel("Object x (%)", { exact: true })).toHaveValue("65");
     await clickNativeInsert(page, "Add native connector");

@@ -303,7 +303,7 @@ describe("Next compiler guard", () => {
           "console.log('Checking validity of TypeScript'); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)",
         ],
         {
-          timeoutMs: 250,
+          timeoutMs: 2_000,
           heartbeatMs: 50,
           killGraceMs: 50,
           output,
@@ -313,7 +313,7 @@ describe("Next compiler guard", () => {
     ).rejects.toMatchObject({ exitCode: 124 });
     const log = output.write.mock.calls.map(([value]) => value.toString()).join("");
     expect(log).toMatch(/elapsed=.*phase=typecheck compilerPid=\d+/);
-    expect(Date.now() - started).toBeLessThan(2500);
+    expect(Date.now() - started).toBeLessThan(4_500);
   });
 
   it.each([

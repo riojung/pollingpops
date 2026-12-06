@@ -86,9 +86,15 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(
       page.getByText("Rank 2 of 3 choices. First is the highest priority.", { exact: true }),
     ).toBeVisible();
+    await page.getByRole("button", { name: "Add Examples to ranking", exact: true }).click();
+    await page.getByRole("button", { name: "Add Practice to ranking", exact: true }).click();
+    const movePreviewChoice = page.getByRole("button", { name: "Move up: Practice", exact: true });
+    await expect(movePreviewChoice).toBeEnabled();
+    await page.getByRole("button", { name: "Test this answer", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "Add Examples to ranking", exact: true }),
-    ).toBeDisabled();
+      page.getByText("Test answer recorded on this device only.", { exact: true }),
+    ).toBeVisible();
+    await expect(movePreviewChoice).toBeDisabled();
     await page.goto(`/quiz/${quizId}`);
     const publication = page.waitForResponse(
       (response) =>

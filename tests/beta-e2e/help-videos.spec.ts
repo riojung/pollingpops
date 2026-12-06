@@ -43,6 +43,12 @@ for (const role of ["owner", "viewer"] as const) {
       }),
     );
     await page.goto("/home");
+    if (role === "owner") {
+      await page
+        .getByRole("region", { name: "Finish your first session", exact: true })
+        .locator("summary")
+        .click();
+    }
     const watch = page.getByRole("link", { name: /Watch.*quick start/ });
     await expect(watch).toHaveAttribute("href", "/help#quick-start");
     await expect(page.getByRole("link", { name: "Create your first artifact" })).toHaveCount(
@@ -101,7 +107,7 @@ test("Help videos load on demand and chapters seek without autoplay", async ({ p
     .toBeGreaterThan(0);
   await expect(quickStart.getByRole("link", { name: "Create your first Round" })).toHaveAttribute(
     "href",
-    "/create?start=blank",
+    "/create?type=custom&start=blank",
   );
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });

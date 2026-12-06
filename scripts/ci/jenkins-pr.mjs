@@ -135,14 +135,29 @@ function outcomePath(home, buildNumber) {
   return join(home, "jobs", ciJob, "builds", String(buildNumber), "pollingpops-outcome.json");
 }
 
-function matchesAttempt(entry, number, key) {
-  const parameters = entry.actions?.flatMap((action) => action.parameters ?? []) ?? [];
-  const value = (name) => parameters.find((parameter) => parameter.name === name)?.value;
-  return (
-    value("PR_NUMBER") === String(number) &&
-    value("PR_REVISION") === key &&
-    value("CI_MODE") === "full"
+function attemptParameters(entry) {
+  return Object.fromEntries(
+    (entry.actions ?? []).flatMap((action) =>
+      (action.parameters ?? []).map(({ name, value }) => [name, value]),
+    ),
   );
+}
+
+function matchesAttempt(entry, number, key) {
+  const { PR_NUMBER, PR_REVISION, CI_MODE } = attemptParameters(entry);
+  return PR_NUMBER === String(number) && PR_REVISION === key && CI_MODE === "full";
+}
+
+export function queuedAttemptIsStale(entry, openPulls, refs) {
+  if (entry.task?.name !== ciJob) return false;
+  const { PR_NUMBER, PR_REVISION, CI_MODE } = attemptParameters(entry);
+  if (CI_MODE !== "full" || !/^[1-9][0-9]*$/.test(PR_NUMBER)) return false;
+  const shas = PR_REVISION?.split(":");
+  if (shas?.length !== 3 || !shas.every((sha) => shaPattern.test(sha))) return false;
+  const pr = openPulls.get(Number(PR_NUMBER));
+  if (!pr || pr.head.sha !== shas[0]) return true;
+  const base = refs.get(`refs/heads/${pr.base.ref}`);
+  return Boolean(base && base !== shas[1]);
 }
 
 export function planRevision(revision, saved, active, outcome) {
@@ -178,6 +193,7 @@ async function scan(home) {
   const statePath = join(home, "scheduled-prs.json");
   const scheduled = readJsonFile(statePath) ?? {};
   const pulls = github("pulls?state=open&per_page=100", "--paginate", "--slurp").flat();
+  const openPulls = new Map(pulls.map((pr) => [pr.number, pr]));
   const refs = readRefs(pulls);
   const open = Object.fromEntries(pulls.map(({ number }) => [number, scheduled[number]]));
   const parameters = "actions[parameters[name,value]]";
@@ -191,6 +207,19 @@ async function scan(home) {
     `/job/${ciJob}/api/json?tree=builds[number,queueId,building,result,${parameters}]`,
   );
   let failures = 0;
+  for (const item of items) {
+    if (!queuedAttemptIsStale(item, openPulls, refs)) continue;
+    try {
+      const response = await jenkinsRequest(home, "/queue/cancelItem", { id: String(item.id) });
+      if (![204, 302, 404].includes(response.status)) {
+        throw new Error(`Jenkins returned HTTP ${response.status}`);
+      }
+      console.log(`Dropped stale Jenkins queue item #${item.id}.`);
+    } catch (error) {
+      console.error(`Could not drop stale queue item #${item.id}: ${error.message}`);
+      failures++;
+    }
+  }
   for (const pr of pulls) {
     try {
       const number = pr.number;

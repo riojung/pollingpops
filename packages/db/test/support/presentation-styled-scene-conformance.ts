@@ -3,6 +3,7 @@ import { expect } from "vitest";
 import {
   PRESENTATION_TEXT_ASSISTANCE_REVIEW_WARNING,
   PresentationContentSchema,
+  type PresentationContent,
   type PresentationDesignPalette,
 } from "@openround/contracts";
 import { createPresentationSessionRepository, type Repository } from "../../src/index.js";
@@ -89,9 +90,9 @@ export function styledPresentationContent(palette: PresentationDesignPalette = "
   });
 }
 
-export async function persistStyledPresentation(
+export async function styledPresentationFixture(
   repository: Repository,
-  content = styledPresentationContent(),
+  content: PresentationContent,
 ) {
   const source = await presentationSharingFixture(repository, "styled");
   for (const block of content.blocks)
@@ -108,6 +109,14 @@ export async function persistStyledPresentation(
             altText: node.altText ?? "Example diagram",
             createdAt: source.now,
           });
+  return source;
+}
+
+export async function persistStyledPresentation(
+  repository: Repository,
+  content = styledPresentationContent(),
+) {
+  const source = await styledPresentationFixture(repository, content);
   const saved = await source.presentations.updatePresentationDraft({
     workspaceId: source.actor.workspaceId,
     presentationId: source.presentation.id,

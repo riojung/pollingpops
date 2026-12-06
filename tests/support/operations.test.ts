@@ -1284,8 +1284,24 @@ describe("operations environment contract", () => {
     });
   });
 
-  it("rejects unrelated gate changes and artifact drift in a release acceptance", async () => {
-    await withSignedReleaseAcceptance({ changeOtherGate: true }, async (fixture) => {
+  it.each([
+    {
+      name: "an unrelated gate change",
+      overrides: { changeOtherGate: true },
+      error: "descendant may not change gate source-ci",
+    },
+    {
+      name: "a different manifest digest",
+      overrides: { manifestDigestOverride: `sha256:${"f".repeat(64)}` },
+      error: "manifestDigest does not match the selected release artifact",
+    },
+    {
+      name: "a different server digest",
+      overrides: { serverDigestOverride: `sha256:${"f".repeat(64)}` },
+      error: "server digest does not match the build manifest",
+    },
+  ])("rejects $name in a release acceptance", async ({ overrides, error }) => {
+    await withSignedReleaseAcceptance(overrides, async (fixture) => {
       await expect(
         assertProductionReleaseRevision({
           operationsRevision: fixture.operationsRevision,
@@ -1295,38 +1311,8 @@ describe("operations environment contract", () => {
           trustedRemoteUrls: fixture.trustedRemoteUrls,
           tagObjectLookup: fixture.tagObjectLookup,
         }),
-      ).rejects.toThrow("descendant may not change gate source-ci");
+      ).rejects.toThrow(error);
     });
-    await withSignedReleaseAcceptance(
-      { manifestDigestOverride: `sha256:${"f".repeat(64)}` },
-      async (fixture) => {
-        await expect(
-          assertProductionReleaseRevision({
-            operationsRevision: fixture.operationsRevision,
-            manifest: fixture.manifest,
-            manifestPath: fixture.manifestPath,
-            root: fixture.root,
-            trustedRemoteUrls: fixture.trustedRemoteUrls,
-            tagObjectLookup: fixture.tagObjectLookup,
-          }),
-        ).rejects.toThrow("manifestDigest does not match the selected release artifact");
-      },
-    );
-    await withSignedReleaseAcceptance(
-      { serverDigestOverride: `sha256:${"f".repeat(64)}` },
-      async (fixture) => {
-        await expect(
-          assertProductionReleaseRevision({
-            operationsRevision: fixture.operationsRevision,
-            manifest: fixture.manifest,
-            manifestPath: fixture.manifestPath,
-            root: fixture.root,
-            trustedRemoteUrls: fixture.trustedRemoteUrls,
-            tagObjectLookup: fixture.tagObjectLookup,
-          }),
-        ).rejects.toThrow("server digest does not match the build manifest");
-      },
-    );
   });
 
   it("normalizes the documented development alias and rejects unknown environments", () => {

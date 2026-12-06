@@ -416,7 +416,7 @@ test("Round Builder follows system appearance changes", async ({ page }) => {
   // must inspect the final dark surface, not a light/dark interpolation.
   await expect(page.getByRole("button", { name: "Preview", exact: true })).toHaveCSS(
     "background-color",
-    "rgb(38, 43, 51)",
+    "rgb(32, 36, 43)",
   );
   await expectNoAxeViolations(page);
 });
@@ -473,11 +473,13 @@ test("practice assignment and management surfaces pass automated accessibility c
   await expectNoAxeViolations(page);
 
   const { followupId } = await createPracticeAssignment(page, quizId);
-  await expect(page.getByRole("heading", { name: "Save and share these links now" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Save your private links" })).toBeVisible();
   await expectNoAxeViolations(page);
 
   await page.goto(`/practice/${followupId}`);
   await expect(page.getByRole("heading", { name: "Misconception check", level: 2 })).toBeVisible();
+  await expectNoAxeViolations(page);
+  await page.getByRole("tab", { name: /^Private access/ }).click();
   await expect(page.getByRole("heading", { name: "Private access", level: 2 })).toBeVisible();
   await expectNoAxeViolations(page);
 });
@@ -499,12 +501,14 @@ test("mobile practice assignment and management surfaces remain accessible @mobi
   expect(createTarget?.height).toBeGreaterThanOrEqual(44);
 
   const { followupId, genericUrl } = await createPracticeAssignment(page, quizId);
-  await expect(page.getByRole("heading", { name: "Save and share these links now" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Save your private links" })).toBeVisible();
   await expectNoAxeViolations(page);
   await expectNoHorizontalOverflow(page);
 
   await page.goto(`/practice/${followupId}`);
   await expect(page.getByRole("heading", { name: "Misconception check", level: 2 })).toBeVisible();
+  await expectNoAxeViolations(page);
+  await page.getByRole("tab", { name: /^Private access/ }).click();
   await expect(page.getByRole("heading", { name: "Private access", level: 2 })).toBeVisible();
   await expectNoAxeViolations(page);
   await expectNoHorizontalOverflow(page);

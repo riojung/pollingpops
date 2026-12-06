@@ -10,6 +10,7 @@ import type {
 import { signInBeta } from "./sign-in";
 import {
   openE01Inspector,
+  openNativeInspectorGroup,
   closeE01Overlays,
   createE01Deck,
   e01ApiUrl,
@@ -152,14 +153,13 @@ for (const suffix of ["", " @mobile"]) {
     const initial = record.draft;
     const narrow = (testInfo.project.use.viewport?.width ?? 1280) <= 700;
     await enterE01Editor(page, record.id, narrow);
-    // Unthemed slides retain the app's existing heading styles until explicit design opt-in.
+    // Unthemed slides keep the default canvas text colour and heading styles until design opt-in.
     const legacyHeading = await page.evaluate(() => {
       const probe = document.createElement("h1");
       probe.style.cssText = "position:fixed;visibility:hidden";
       document.body.append(probe);
       const computed = getComputedStyle(probe);
       const result = {
-        color: computed.color,
         font: computed.fontFamily,
         maxWidth: computed.maxWidth,
       };
@@ -167,10 +167,11 @@ for (const suffix of ["", " @mobile"]) {
       return result;
     });
     const originalHeading = page.locator("[data-native-scene]").getByRole("heading");
-    await expect(originalHeading).toHaveCSS("color", legacyHeading.color);
+    await expect(originalHeading).toHaveCSS("color", "rgb(16, 42, 67)");
     await expect(originalHeading).toHaveCSS("font-family", legacyHeading.font);
     await expect(originalHeading).toHaveCSS("max-width", legacyHeading.maxWidth);
-    await openE01Inspector(page, "Layout");
+    const inspector = await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(inspector, "design");
     await page.getByRole("button", { name: "Enable slide design", exact: true }).click();
     await page
       .getByRole("combobox", { name: "Base color theme", exact: true })
@@ -182,7 +183,8 @@ for (const suffix of ["", " @mobile"]) {
     await expect
       .poll(async () => nativeSlide((await readE01Record(page, record.id)).draft).scene.design)
       .toEqual(design);
-    await page.getByRole("button", { name: "Title and body", exact: true }).click();
+    const layouts = await openNativeInspectorGroup(inspector, "layouts");
+    await layouts.getByRole("button", { name: "Title and body", exact: true }).click();
     await expect
       .poll(async () => {
         const scene = nativeSlide((await readE01Record(page, record.id)).draft).scene;
@@ -265,7 +267,7 @@ for (const suffix of ["", " @mobile"]) {
     if (narrow) {
       await closeE01Overlays(page);
     }
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "design");
     await expect(page.getByRole("combobox", { name: "Base color theme", exact: true })).toHaveValue(
       "midnight",
     );
@@ -428,8 +430,9 @@ test("native arrangement aligns, distributes and layers without changing reading
       .filter({ hasText: /^3 objects selected$/ })
       .first(),
   ).toBeVisible();
-  await openE01Inspector(page, "Layout");
-  await page.getByRole("button", { name: "Align top", exact: true }).click();
+  const inspector = await openE01Inspector(page, "Layout");
+  const arrangement = await openNativeInspectorGroup(inspector, "arrangement");
+  await arrangement.getByRole("button", { name: "Align top", exact: true }).click();
   await expect
     .poll(async () => {
       const scene = nativeSlide((await readE01Record(page, record.id)).draft).scene;
@@ -437,7 +440,7 @@ test("native arrangement aligns, distributes and layers without changing reading
     })
     .toEqual([35, 35, 35]);
   const aligned = nativeSlide((await readE01Record(page, record.id)).draft).scene;
-  await page.getByRole("button", { name: "Distribute horizontally", exact: true }).click();
+  await arrangement.getByRole("button", { name: "Distribute horizontally", exact: true }).click();
   await expect
     .poll(
       async () =>
@@ -447,7 +450,7 @@ test("native arrangement aligns, distributes and layers without changing reading
   const distributed = nativeSlide((await readE01Record(page, record.id)).draft).scene;
   expect(frame(distributed, "arrange-first")).toEqual(frame(aligned, "arrange-first"));
   expect(frame(distributed, "arrange-last")).toEqual(frame(aligned, "arrange-last"));
-  await page.getByRole("button", { name: "Send object to back", exact: true }).click();
+  await arrangement.getByRole("button", { name: "Send object to back", exact: true }).click();
   await expect
     .poll(async () =>
       nativeSlide((await readE01Record(page, record.id)).draft).scene.nodes.map((node) => node.id),

@@ -62,6 +62,8 @@ worker="$run_name-worker"
 worker_wait_pid=''
 
 cleanup() {
+  # Jenkins can terminate the worker again while Docker is removing its containers.
+  trap '' INT TERM
   if [[ -n "$worker_wait_pid" ]]; then
     kill -TERM "$worker_wait_pid" 2>/dev/null || true
     wait "$worker_wait_pid" 2>/dev/null || true
@@ -149,6 +151,9 @@ docker_ci run -d --name "$gateway" --network "$network" --user 0:0 \
 wait_for_health "$gateway"
 
 checkout_command=$(cat <<'CHECKOUT_AND_TEST'
+# Docker uses empty overrides to prevent host proxy injection. WebKit treats those as proxies.
+unset HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY
+unset http_proxy https_proxy ftp_proxy all_proxy no_proxy
 git -c init.templateDir= init --quiet
 git -c credential.helper= -c http.followRedirects=false -c protocol.allow=never -c protocol.https.allow=always \
   fetch --quiet --no-tags --depth=2 https://github.com/riojung/pollingpops.git "$1"

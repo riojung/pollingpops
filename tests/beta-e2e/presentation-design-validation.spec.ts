@@ -12,6 +12,7 @@ import {
 import { signInBeta } from "./sign-in";
 import {
   openE01Inspector,
+  openNativeInspectorGroup,
   selectE01Object,
   createE01Deck,
   e01ApiUrl,
@@ -154,9 +155,9 @@ test("a slide design over the byte limit shows recovery guidance and preserves t
   expect(byteLength(scene(record))).toBe(131_071);
   await enterE01Editor(page, record.id, false);
   const observed = observeFailures(page, record.id);
+  const design = await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "design");
   const attemptedSave = observed.expectNoSave();
-  await openE01Inspector(page, "Layout");
-  await page.getByRole("button", { name: "Enable slide design", exact: true }).click();
+  await design.getByRole("button", { name: "Enable slide design", exact: true }).click();
   const alert = page.getByRole("alert").filter({ hasText: designError });
   await expect(alert).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Base color theme", exact: true })).toHaveCount(
@@ -174,8 +175,8 @@ test("a slide design over the byte limit shows recovery guidance and preserves t
   await expect.poll(async () => body(await readE01Record(page, record.id)).text).toBe(reducedText);
   const reduced = (await readE01Record(page, record.id)).draft;
   expect(reduced.schemaVersion).toBe(4);
-  await openE01Inspector(page, "Layout");
-  await page.getByRole("button", { name: "Enable slide design", exact: true }).click();
+  await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "design");
+  await design.getByRole("button", { name: "Enable slide design", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "Base color theme", exact: true })).toHaveValue(
     "paper",
   );

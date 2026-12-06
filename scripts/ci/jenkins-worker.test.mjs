@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import process from "node:process";
@@ -39,23 +39,35 @@ case "$1" in
   logs)
     printf 'logs\n' >> "$CALLS"
     printf 'Worker output\n'
-    if [[ $HANG_AT == logs ]]; then exec sleep 2; fi ;;
+    if [[ $HANG_AT == logs ]]; then exec sleep 30; fi ;;
   wait)
     printf 'wait\n' >> "$CALLS"
-    if [[ $HANG_AT == wait ]]; then exec sleep 2; fi
+    if [[ $HANG_AT == wait ]]; then exec sleep 30; fi
+    if [[ $HANG_AT == cleanup ]]; then
+      kill -TERM "$MOCK_WORKER_PID"
+      exec sleep 30
+    fi
     printf '%s\n' "$WORKER_STATUS" ;;
   kill) [[ $2 == --signal && $3 == KILL ]]; printf 'kill %s\n' "$4" >> "$CALLS" ;;
   cp) printf 'copy %s\n' "$2" >> "$CALLS"; printf 'Opaque worker report\n' ;;
-  rm) shift 3; printf 'remove %s\n' "$*" >> "$CALLS" ;;
+  rm)
+    shift 3
+    printf 'remove %s\n' "$*" >> "$CALLS"
+    if [[ $HANG_AT == cleanup ]]; then kill -TERM "$MOCK_WORKER_PID"; fi ;;
   *) exit 2 ;;
 esac
 `,
   );
-  stub("node", 'exec "$REAL_NODE" "$1" "$2" "$3" 250');
+  stub(
+    "node",
+    'if [[ -n "$HANG_AT" ]]; then exec "$REAL_NODE" "$1" "$2" "$3" 2000; fi\nexec "$REAL_NODE" "$@"',
+  );
 
   return {
     run(workerStatus, hangAt = "") {
-      return spawnSync("bash", [worker, "refs/heads/main", "a".repeat(40), "full", reports], {
+      const command = 'export MOCK_WORKER_PID=$$\nexec bash "$@"';
+      const args = [worker, "refs/heads/main", "a".repeat(40), "full", reports];
+      return spawnSync("bash", ["-c", command, "test-worker", ...args], {
         encoding: "utf8",
         env: {
           PATH: [tools, process.env.PATH].join(delimiter),
@@ -65,11 +77,12 @@ esac
           REAL_NODE: process.execPath,
           WORKER_STATUS: String(workerStatus),
         },
-        timeout: 5_000,
+        timeout: 30_000,
       });
     },
     calls: () => readFileSync(calls, "utf8"),
     archive: () => readFileSync(join(reports, "worker-reports.tar"), "utf8"),
+    reportFiles: () => readdirSync(reports),
   };
 }
 
@@ -93,6 +106,17 @@ for (const hangAt of ["logs", "wait"]) {
     );
   });
 }
+
+test("the host completes cleanup when TERM is repeated during container removal", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run(0, "cleanup");
+  assert.equal(outcome.status, 143, outcome.stderr);
+  assert.match(
+    runner.calls(),
+    /wait\nremove (pollingpops-ci-\w+)-worker \1-gateway \1-postgres \1-valkey\nnetwork rm \1-net\n$/,
+  );
+  assert.deepEqual(runner.reportFiles(), []);
+});
 
 for (const status of [0, 37, 124]) {
   test(`the host collects reports and preserves a worker exit code of ${status}`, (t) => {

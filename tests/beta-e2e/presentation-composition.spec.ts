@@ -9,6 +9,7 @@ import type {
 import { signInBeta } from "./sign-in";
 import {
   openE01Inspector,
+  openNativeInspectorGroup,
   selectE01Object,
   closeE01Overlays,
   createE01Deck,
@@ -93,8 +94,9 @@ for (const suffix of ["", " @mobile"]) {
     await objects
       .getByRole("checkbox", { name: "Include Review the plan in selection", exact: true })
       .check();
-    await openE01Inspector(page, "Layout");
-    await page.getByRole("button", { name: "Group selected objects", exact: true }).click();
+    const inspector = await openE01Inspector(page, "Layout");
+    const composition = await openNativeInspectorGroup(inspector, "composition");
+    await composition.getByRole("button", { name: "Group selected objects", exact: true }).click();
     await expect
       .poll(async () => {
         const draft = (await readE01Record(page, record.id)).draft;
@@ -109,7 +111,7 @@ for (const suffix of ["", " @mobile"]) {
     await expect(
       objects.getByRole("checkbox", { name: "Include Review the plan in selection", exact: true }),
     ).toBeChecked();
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "composition");
     await expect(
       page.getByRole("button", { name: "Group selected objects", exact: true }),
     ).toBeDisabled();
@@ -157,14 +159,14 @@ for (const suffix of ["", " @mobile"]) {
       .toEqual(rotated);
     await select(page, "1. Slide title");
     const beforeRefusal = await readE01Record(page, record.id);
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "composition");
     await page.getByLabel("Last selected angle (degrees)", { exact: true }).fill("90");
     await expect(
       page.getByRole("alert").filter({ hasText: /rotated selection would leave the slide/ }),
     ).toBeVisible();
     expect((await readE01Record(page, record.id)).draftRevision).toBe(beforeRefusal.draftRevision);
     await select(page, "2. Plan the launch");
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "composition");
     await page.getByLabel("Last selected angle (degrees)", { exact: true }).fill("30");
     await expect
       .poll(
@@ -178,7 +180,7 @@ for (const suffix of ["", " @mobile"]) {
     page.on("request", (request) => {
       if (request.url().startsWith("https://example.com/")) providerRequests.push(request.url());
     });
-    await openE01Inspector(page, "Media");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Media"), "video");
     await page.getByLabel("Video title", { exact: true }).fill("Launch walkthrough");
     await page
       .getByLabel("Video HTTPS link", { exact: true })
@@ -346,14 +348,15 @@ test("pointer snap guides are transient, Alt bypasses snapping and Escape cancel
   await controls
     .getByRole("combobox", { name: "Canvas object", exact: true })
     .selectOption(original.body.id);
-  const move = controls.getByRole("button", {
-    name: "Move Plan the launch. Use arrow keys to nudge.",
-    exact: true,
-  });
-  await move.scrollIntoViewIfNeeded();
+  const move = stage.locator('[data-native-move-border="n"]');
+  async function moveStart() {
+    await move.scrollIntoViewIfNeeded();
+    const border = (await move.boundingBox())!;
+    // Start away from the resize handle in the centre of the upper border.
+    return { x: border.x + border.width / 4, y: border.y + border.height / 2 };
+  }
+  const start = await moveStart();
   const bounds = (await stage.boundingBox())!;
-  const button = (await move.boundingBox())!;
-  const start = { x: button.x + button.width / 2, y: button.y + button.height / 2 };
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(start.x + bounds.width * 0.145, start.y);
@@ -370,15 +373,11 @@ test("pointer snap guides are transient, Alt bypasses snapping and Escape cancel
   await expect
     .poll(async () => scene((await readE01Record(page, record.id)).draft))
     .toEqual(original.slide.scene);
-  await move.scrollIntoViewIfNeeded();
-  const refreshed = (await move.boundingBox())!;
+  const refreshed = await moveStart();
   await page.keyboard.down("Alt");
-  await page.mouse.move(refreshed.x + refreshed.width / 2, refreshed.y + refreshed.height / 2);
+  await page.mouse.move(refreshed.x, refreshed.y);
   await page.mouse.down();
-  await page.mouse.move(
-    refreshed.x + refreshed.width / 2 + bounds.width * 0.145,
-    refreshed.y + refreshed.height / 2,
-  );
+  await page.mouse.move(refreshed.x + bounds.width * 0.145, refreshed.y);
   await expect(page.locator("[data-native-snap-guides]")).toHaveCount(0);
   await page.mouse.up();
   await page.keyboard.up("Alt");
@@ -398,13 +397,10 @@ test("pointer snap guides are transient, Alt bypasses snapping and Escape cancel
     Math.abs(unsnappedX - 35) * stagePixelsPerPercent,
     "Alt bypass remains more than one rendered pixel away from the snapped 35% position",
   ).toBeGreaterThan(1);
-  const cancelButton = (await move.boundingBox())!;
-  await page.mouse.move(
-    cancelButton.x + cancelButton.width / 2,
-    cancelButton.y + cancelButton.height / 2,
-  );
+  const cancelStart = await moveStart();
+  await page.mouse.move(cancelStart.x, cancelStart.y);
   await page.mouse.down();
-  await page.mouse.move(cancelButton.x + 30, cancelButton.y + 30);
+  await page.mouse.move(cancelStart.x + 30, cancelStart.y + 30);
   await page.keyboard.press("Escape");
   await page.mouse.up();
   await expect(page.locator("[data-native-snap-guides]")).toHaveCount(0);

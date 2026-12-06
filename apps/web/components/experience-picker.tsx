@@ -144,7 +144,7 @@ export function ExperiencePicker({
         </div>
         <p>{t(`live.experience.preset.${presetId}.description`)}</p>
         <div className={styles.question}>
-          <h3>{t("live.experience.previewQuestion")}</h3>
+          <p>{t("live.experience.previewQuestion")}</p>
           <div className={styles.answers}>
             <span>A · {t("live.experience.previewChoiceA")}</span>
             <span>B · {t("live.experience.previewChoiceB")}</span>

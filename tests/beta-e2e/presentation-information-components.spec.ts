@@ -12,6 +12,7 @@ import { signInBeta } from "./sign-in";
 import {
   selectE01Object,
   openE01Inspector,
+  openNativeInspectorGroup,
   closeE01Overlays,
   createE01Deck,
   e01ApiUrl,
@@ -169,7 +170,8 @@ for (const suffix of ["", " @mobile"]) {
     await page.getByRole("button", { name: "Redo", exact: true }).click();
     await expect(count).toHaveValue("12");
 
-    const paste = tableEditor.getByRole("textbox", { name: "Paste CSV or TSV data", exact: true });
+    const importData = await openNativeInspectorGroup(tableEditor, "data-paste");
+    const paste = importData.getByRole("textbox", { name: "Paste CSV or TSV data", exact: true });
     await paste.fill('Region,Count\n"Unfinished,18');
     await tableEditor.getByRole("button", { name: "Preview pasted data", exact: true }).click();
     await expect(tableEditor.getByRole("alert")).toContainText("unfinished");
@@ -257,7 +259,7 @@ for (const suffix of ["", " @mobile"]) {
     await expectInformation(stage);
     await expectNoHorizontalOverflow(page);
     await page.emulateMedia({ colorScheme: "dark" });
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "design");
     await page
       .getByRole("combobox", { name: "Base color theme", exact: true })
       .selectOption("midnight");

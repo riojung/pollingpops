@@ -1,0 +1,341 @@
+import { Buffer } from "node:buffer";
+import { execFileSync, spawn } from "node:child_process";
+import console from "node:console";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+import { fileURLToPath, pathToFileURL, URL, URLSearchParams } from "node:url";
+
+const repository = "riojung/pollingpops";
+const origin = `https://github.com/${repository}.git`;
+const ciJob = "polling-pops-ci";
+const maxAttempts = 3;
+const shaPattern = /^[0-9a-f]{40}$/;
+
+export function revisionForPullRequest(pr, refs, readParents) {
+  const ref = `refs/pull/${pr.number}/merge`;
+  const head = pr.head.sha;
+  const base = refs.get(`refs/heads/${pr.base.ref}`);
+  const merge = refs.get(ref);
+  if (pr.state !== "open" || ![head, base, merge].every((sha) => shaPattern.test(sha))) return null;
+  const parents = readParents(merge);
+  // GitHub updates synthetic merge refs asynchronously when either branch moves.
+  if (parents.length !== 2 || parents[0] !== base || parents[1] !== head) return null;
+  return { ref, head, merge, key: `${head}:${base}:${merge}` };
+}
+
+function github(path, ...arguments_) {
+  const output = execFileSync("gh", ["api", `repos/${repository}/${path}`, ...arguments_], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 45_000,
+  });
+  return JSON.parse(output);
+}
+
+function readRefs(prs) {
+  const refs = [
+    ...new Set(prs.map(({ base }) => `refs/heads/${base.ref}`)),
+    ...prs.flatMap(({ number }) => (Number.isInteger(number) ? [`refs/pull/${number}/merge`] : [])),
+  ];
+  if (refs.length === 0) return new Map();
+  const output = execFileSync("git", ["-c", "credential.helper=", "ls-remote", origin, ...refs], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    timeout: 45_000,
+  });
+  return new Map(
+    output
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((row) => {
+        const [sha, ref] = row.split("\t");
+        return [ref, sha];
+      }),
+  );
+}
+
+function readParents(sha) {
+  return github(`git/commits/${sha}`).parents.map((parent) => parent.sha);
+}
+
+export function statusContext(number) {
+  return `jenkins/polling-pops/pr-${number}`;
+}
+
+function publishStatus(number, head, state, description) {
+  github(
+    `statuses/${head}`,
+    "--method",
+    "POST",
+    "-f",
+    `state=${state}`,
+    "-f",
+    `context=${statusContext(number)}`,
+    "-f",
+    `description=${description}`,
+  );
+}
+
+function publishPending(number, head, description) {
+  try {
+    publishStatus(number, head, "pending", description);
+  } catch (error) {
+    console.error(`Could not publish the pending status for PR #${number}: ${error.message}`);
+  }
+}
+
+function jenkinsRequest(home, path, body) {
+  const url = new URL(path, process.env.POLLINGPOPS_JENKINS_URL);
+  const token = readFileSync(join(home, "api.token"), "utf8").trim();
+  const credentials = Buffer.from(`${process.env.POLLINGPOPS_JENKINS_USER}:${token}`);
+  return globalThis.fetch(url, {
+    headers: { Authorization: `Basic ${credentials.toString("base64")}` },
+    ...(body ? { method: "POST", body: new URLSearchParams(body) } : {}),
+    redirect: "manual",
+    signal: globalThis.AbortSignal.timeout(20_000),
+  });
+}
+
+async function jenkinsJson(home, path) {
+  const response = await jenkinsRequest(home, path);
+  if (!response.ok) throw new Error(`Jenkins API returned HTTP ${response.status} for ${path}`);
+  return response.json();
+}
+
+async function enqueue(number, revision, home) {
+  const response = await jenkinsRequest(home, `/job/${ciJob}/buildWithParameters`, {
+    PR_NUMBER: String(number),
+    PR_REVISION: revision.key,
+    CI_MODE: "full",
+  });
+  if (response.status !== 201) throw new Error(`Jenkins queue returned HTTP ${response.status}`);
+  const item = /\/queue\/item\/(\d+)\/?$/.exec(response.headers.get("location") ?? "");
+  if (!item) throw new Error("Jenkins did not return the queued build ID.");
+  return Number(item[1]);
+}
+
+function readJsonFile(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
+function writeJsonFile(path, value) {
+  const temporary = `${path}.tmp-${process.pid}`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+function outcomePath(home, buildNumber) {
+  return join(home, "jobs", ciJob, "builds", String(buildNumber), "pollingpops-outcome.json");
+}
+
+function matchesAttempt(entry, number, key) {
+  const parameters = entry.actions?.flatMap((action) => action.parameters ?? []) ?? [];
+  const value = (name) => parameters.find((parameter) => parameter.name === name)?.value;
+  return (
+    value("PR_NUMBER") === String(number) &&
+    value("PR_REVISION") === key &&
+    value("CI_MODE") === "full"
+  );
+}
+
+export function planRevision(revision, saved, active, outcome) {
+  const record = saved?.key === revision.key ? saved : null;
+  if (record?.complete) return { action: "keep", record };
+  const attempts = record?.attempts ?? 0;
+  if (active) {
+    return {
+      action: "keep",
+      record: { key: revision.key, queueId: active.queueId, attempts: Math.max(attempts, 1) },
+    };
+  }
+  if (outcome?.key === revision.key) {
+    const complete = { ...record, key: revision.key, complete: true };
+    return outcome.reported
+      ? { action: "keep", record: complete }
+      : { action: "report", record: complete, outcome };
+  }
+  if (attempts >= maxAttempts) {
+    return {
+      action: "report",
+      record: { ...record, complete: true },
+      outcome: {
+        state: "error",
+        description: `Local Jenkins ended without a result after ${attempts} attempts`,
+      },
+    };
+  }
+  return { action: "queue", attempts: attempts + 1 };
+}
+
+async function scan(home) {
+  const statePath = join(home, "scheduled-prs.json");
+  const scheduled = readJsonFile(statePath) ?? {};
+  const pulls = github("pulls?state=open&per_page=100", "--paginate", "--slurp").flat();
+  const refs = readRefs(pulls);
+  const open = Object.fromEntries(pulls.map(({ number }) => [number, scheduled[number]]));
+  const parameters = "actions[parameters[name,value]]";
+  // Read the queue first so a build moving from the queue to history stays visible.
+  const { items } = await jenkinsJson(
+    home,
+    `/queue/api/json?tree=items[id,task[name],${parameters}]`,
+  );
+  const { builds } = await jenkinsJson(
+    home,
+    `/job/${ciJob}/api/json?tree=builds[number,queueId,building,result,${parameters}]`,
+  );
+  let failures = 0;
+  for (const pr of pulls) {
+    try {
+      const number = pr.number;
+      const head = pr.head.sha;
+      const base = refs.get(`refs/heads/${pr.base.ref}`);
+      const merge = refs.get(`refs/pull/${number}/merge`);
+      const saved = scheduled[number];
+      if (saved?.key === `${head}:${base}:${merge}` && saved.complete) continue;
+      const revision = revisionForPullRequest(pr, refs, readParents);
+      if (!revision) {
+        // Reading the individual PR asks GitHub to refresh its mergeability.
+        github(`pulls/${number}`);
+        console.log(`PR #${number} is waiting for a current merge ref.`);
+        continue;
+      }
+      const matching = (entry) => matchesAttempt(entry, number, revision.key);
+      const queued = items.find((item) => item.task.name === ciJob && matching(item));
+      const active = queued
+        ? { queueId: queued.id }
+        : builds.find((build) => build.building && matching(build));
+      const finished = builds.find(
+        (build) =>
+          !build.building &&
+          matching(build) &&
+          (saved?.key !== revision.key || saved.queueId === build.queueId),
+      );
+      const outcome =
+        finished && ["SUCCESS", "FAILURE"].includes(finished.result)
+          ? readJsonFile(outcomePath(home, finished.number))
+          : null;
+      const plan = planRevision(revision, saved, active, outcome);
+      if (plan.action === "queue") {
+        publishPending(number, revision.head, "Waiting for a local Jenkins worker");
+        const queueId = await enqueue(number, revision, home);
+        open[number] = { key: revision.key, queueId, attempts: plan.attempts };
+        console.log(
+          `Queued PR #${number} at ${revision.head} (${revision.merge}), attempt ${plan.attempts}.`,
+        );
+      } else if (plan.action === "report") {
+        if (currentRevision(number)?.key !== revision.key) continue;
+        publishStatus(number, revision.head, plan.outcome.state, plan.outcome.description);
+        open[number] = plan.record;
+      } else {
+        open[number] = plan.record;
+      }
+    } catch (error) {
+      console.error(`Could not reconcile PR #${pr.number}: ${error.message}`);
+      failures++;
+    }
+  }
+  writeJsonFile(statePath, open);
+  console.log(`Scanned ${pulls.length} open pull requests.`);
+  return failures ? 1 : 0;
+}
+
+function currentRevision(number) {
+  if (!number) {
+    const ref = "refs/heads/main";
+    const merge = readRefs([{ base: { ref: "main" } }]).get(ref);
+    if (!shaPattern.test(merge)) throw new Error("Could not determine the current main revision.");
+    return { ref, merge, key: merge };
+  }
+  const pr = github(`pulls/${number}`);
+  return revisionForPullRequest(pr, readRefs([pr]), readParents);
+}
+
+async function runWorker(revision, mode) {
+  const reportDir = join(process.env.WORKSPACE ?? process.cwd(), "ci-artifacts");
+  mkdirSync(reportDir, { recursive: true, mode: 0o700 });
+  rmSync(join(reportDir, "worker-reports.tar"), { force: true });
+  const script = fileURLToPath(new URL("./jenkins-worker.sh", import.meta.url));
+  return new Promise((resolveWorker, reject) => {
+    const worker = spawn("bash", [script, revision.ref, revision.merge, mode, reportDir], {
+      stdio: "inherit",
+    });
+    const signals = ["SIGINT", "SIGTERM"];
+    const stop = () => worker.kill("SIGTERM");
+    for (const signal of signals) process.on(signal, stop);
+    worker.once("error", reject);
+    worker.once("close", (code) => {
+      for (const signal of signals) process.off(signal, stop);
+      resolveWorker(code ?? 1);
+    });
+  });
+}
+
+async function build() {
+  const number = process.env.PR_NUMBER?.trim();
+  const expected = process.env.PR_REVISION?.trim();
+  const mode = process.env.CI_MODE ?? "preflight";
+  if (number && !/^[1-9][0-9]*$/.test(number)) throw new Error("Invalid PR number.");
+  if (!["preflight", "full"].includes(mode)) throw new Error("Invalid CI mode.");
+  const revision = currentRevision(number);
+  if (!revision || (expected && revision.key !== expected)) {
+    console.log("The queued PR revision is no longer current.");
+    return 0;
+  }
+
+  const publish = number && mode === "full";
+  const buildNumber = process.env.BUILD_NUMBER;
+  const buildLabel = `Local Jenkins build #${buildNumber ?? "manual"}`;
+  console.log(`Testing ${revision.ref} at ${revision.merge} (${mode}).`);
+  if (publish) publishPending(number, revision.head, `${buildLabel} started`);
+  const exitCode = await runWorker(revision, mode);
+  if (publish) {
+    const home = process.env.POLLINGPOPS_CI_HOME;
+    const path = home && /^[1-9][0-9]*$/.test(buildNumber) ? outcomePath(home, buildNumber) : null;
+    const outcome = {
+      key: revision.key,
+      state: exitCode === 0 ? "success" : "failure",
+      description: `${buildLabel} ${exitCode === 0 ? "passed" : "failed"}`,
+    };
+    // Keep the worker result available even if GitHub is unavailable at completion.
+    if (path) writeJsonFile(path, outcome);
+    try {
+      if (currentRevision(number)?.key === revision.key) {
+        publishStatus(number, revision.head, outcome.state, outcome.description);
+        if (path) writeJsonFile(path, { ...outcome, reported: true });
+      }
+    } catch (error) {
+      console.error(`Could not publish the worker result: ${error.message}`);
+    }
+  }
+  return exitCode;
+}
+
+async function main() {
+  switch (process.argv[2]) {
+    case "scan": {
+      const home = process.env.POLLINGPOPS_CI_HOME;
+      if (!home) throw new Error("POLLINGPOPS_CI_HOME is required.");
+      return scan(home);
+    }
+    case "build":
+      return build();
+    default:
+      throw new Error("Use scan or build.");
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  try {
+    process.exitCode = await main();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

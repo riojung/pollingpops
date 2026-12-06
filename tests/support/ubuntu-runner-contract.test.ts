@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const cosignInstaller = "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab";
 
 async function repositoryFile(path: string) {
   return readFile(join(repositoryRoot, path), "utf8");
@@ -133,9 +134,7 @@ describe("GitHub-hosted runner migration contract", () => {
     );
     expect(trivySetup?.with?.version).toBe("v0.74.0");
     expect(
-      parsed.jobs["ubuntu26-image-toolchain"].steps?.some(
-        ({ uses }) => uses === "sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532",
-      ),
+      parsed.jobs["ubuntu26-image-toolchain"].steps?.some(({ uses }) => uses === cosignInstaller),
     ).toBe(true);
     expect(
       step(parsed.jobs["ubuntu26-image-toolchain"], "Sign and verify a local canary payload")?.run,
@@ -193,7 +192,7 @@ describe("GitHub-hosted runner migration contract", () => {
     }
   });
 
-  it("uses the Cosign 3 installer in every signed-image workflow", async () => {
+  it("uses the reviewed Cosign installer and CLI release in every signed-image workflow", async () => {
     for (const path of [
       ".github/workflows/release.yml",
       ".github/workflows/staging-images.yml",
@@ -206,9 +205,8 @@ describe("GitHub-hosted runner migration contract", () => {
 
       expect(installers, path).not.toHaveLength(0);
       for (const installer of installers) {
-        expect(installer.uses, path).toBe(
-          "sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532",
-        );
+        expect(installer.uses, path).toBe(cosignInstaller);
+        expect(installer.with?.["cosign-release"], path).toBe("v3.1.6");
       }
     }
   });

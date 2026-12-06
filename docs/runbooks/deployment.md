@@ -528,8 +528,9 @@ release asset inventory must match. The deployer fetches `origin/main` and the e
 Polling Pops GitHub remote, requires `HEAD` to equal the fetched main tip, and verifies the exact
 annotated tag object's valid signature and target through the GitHub API. It also requires the bound
 release to remain the exact accepted release and downloads its `SHA256SUMS` and preflight assets to
-verify the accepted bytes, complete checksum inventory, exercised candidate, and successful
-main-push CI, Security, and Production-path smoke provenance. The first deployment occurs while the
+verify the accepted bytes, complete checksum inventory, exercised candidate, and exact-commit
+provenance from dispatched CI and Production-path smoke and a Security push on `main`. The
+preflight binds the required successful job results to their workflow run attempts. The first deployment occurs while the
 release is a draft. A published release can never serve as the first production deployment. Later
 normal or replacement-host deployments may use that unchanged published release only with
 `--published-release-redeploy` and a reviewed, SHA-256-pinned receipt from its successful draft

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 4 ]]; then
-  echo 'Usage: jenkins-worker.sh <ref> <tested-merge-sha> <preflight|full> <report-dir>' >&2
+if [[ $# -lt 4 ]]; then
+  echo 'Usage: jenkins-worker.sh <ref> <tested-merge-sha> <preflight|pr|full> <report-dir> [pr-lanes...]' >&2
   exit 2
 fi
 
@@ -10,6 +10,7 @@ ref=$1
 tested_sha=$2
 mode=$3
 report_dir=$4
+shift 4
 
 if [[ "$ref" != refs/heads/main && ! "$ref" =~ ^refs/pull/[1-9][0-9]*/merge$ ]]; then
   echo 'The worker requires a main or pull-request merge ref.' >&2
@@ -19,10 +20,18 @@ if [[ ! "$tested_sha" =~ ^[0-9a-f]{40}$ ]]; then
   echo 'The worker requires a full lowercase Git commit SHA.' >&2
   exit 2
 fi
-if [[ "$mode" != preflight && "$mode" != full ]]; then
-  echo 'The worker mode must be preflight or full.' >&2
-  exit 2
-fi
+needs_services=false
+case "$mode" in
+  preflight) [[ $# -eq 0 ]] || exit 2 ;;
+  full) [[ $# -eq 0 ]] || exit 2; needs_services=true ;;
+  pr)
+    [[ "$ref" != refs/heads/main && $# -gt 0 ]] || exit 2
+    for lane in "$@"; do
+      [[ "$lane" =~ ^[a-z]+(-[a-z]+)*$ ]] || exit 2
+      if [[ "$lane" == server || "$lane" == db ]]; then needs_services=true; fi
+    done ;;
+  *) echo 'The worker mode must be preflight, pr, or full.' >&2; exit 2 ;;
+esac
 if [[ -z "$report_dir" ]]; then
   echo 'The worker requires a report directory.' >&2
   exit 2
@@ -94,9 +103,9 @@ wait_for_health() {
 docker_ci network create --driver bridge --ipv6=false "$network" >/dev/null
 
 postgres_ip='' valkey_ip=''
-if [[ "$mode" == full ]]; then
+if [[ "$needs_services" == true ]]; then
   docker_ci run -d --name "$postgres" --network "$network" --network-alias postgres \
-    --cpus 0.15 --memory 256m --memory-swap 256m --pids-limit 100 \
+    --cpus 0.50 --memory 384m --memory-swap 384m --pids-limit 100 \
     --security-opt no-new-privileges "${clear_proxies[@]}" \
     --env POSTGRES_DB=openround --env POSTGRES_USER=openround --env POSTGRES_PASSWORD=test-only \
     --health-cmd 'pg_isready -h 127.0.0.1 -U openround -d openround' \
@@ -163,7 +172,8 @@ if [[ "$observed_sha" != "$POLLINGPOPS_TESTED_SHA" ]]; then
   exit 1
 fi
 git -c core.hooksPath=/dev/null checkout --quiet --detach "$POLLINGPOPS_TESTED_SHA"
-exec /bin/bash /opt/pollingpops/jenkins-checks.sh "$2"
+shift
+exec /bin/bash /opt/pollingpops/jenkins-checks.sh "$@"
 CHECKOUT_AND_TEST
 )
 
@@ -174,13 +184,14 @@ docker_ci run -d --name "$worker" --init --network "container:$gateway" --user p
   --log-driver local --log-opt max-size=10m --log-opt max-file=2 \
   --env CI=true --env GIT_TERMINAL_PROMPT=0 --env GIT_CONFIG_NOSYSTEM=1 --env GIT_CONFIG_GLOBAL=/dev/null \
   --env "POLLINGPOPS_TESTED_SHA=$tested_sha" --env POLLINGPOPS_CI_REPORT_DIR=/reports \
-  --entrypoint /bin/bash "$image" -ceu "$checkout_command" -- "$ref" "$mode" >/dev/null
+  --entrypoint /bin/bash "$image" -ceu "$checkout_command" -- "$ref" "$mode" "$@" >/dev/null
 
 # Supervise the Docker client from the host so the checkout cannot change the deadline.
 worker_limit_minutes=10
-if [[ "$mode" == full ]]; then
-  worker_limit_minutes=180
-fi
+case "$mode" in
+  pr) worker_limit_minutes=90 ;;
+  full) worker_limit_minutes=180 ;;
+esac
 wait_for_worker() {
   exec node - "$docker_context" "$worker" "$((worker_limit_minutes * 60 * 1000))" <<'WAIT_FOR_WORKER'
 const { spawn } = require("node:child_process");

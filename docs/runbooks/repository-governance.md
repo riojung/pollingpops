@@ -47,23 +47,25 @@ the release gate complete.
 
 ## CI cost and failure handling
 
-Keep the seven required contexts above stable; do not use workflow-level path filters that leave
-them pending or remove checks to hide failures. CI and Security cancel superseded pull-request
-runs, but retain main-push runs used by the signed-release acceptance policy.
+The disabled ruleset documents the old hosted PR contexts. Before activating it, review those
+contexts against the [local Jenkins setup](local-jenkins-ci.md) and the current Security PR jobs.
+Security retains the main-push runs used by signed-release acceptance. The hosted CI main-push
+check installs dependencies and validates formatting, the Docker dependency context, lint,
+types, and the readiness ledger.
 
-The Ubuntu 26 canary keeps only its distinct production Compose and image-toolchain jobs on
-runner-sensitive PRs and weekly/manual runs. Format/build/unit, PostgreSQL, and browser checks run
-once in primary CI on the same runner. Source SBOM generation remains a short required check;
-digest-bound release image SBOMs cover different artifacts and must not be removed.
+The Ubuntu 26 canary keeps its distinct production Compose and image-toolchain jobs on
+runner-sensitive PRs and weekly/manual runs. Dispatch CI for the complete build, package tests,
+PostgreSQL and Valkey integration, and browser coverage. Source SBOM generation remains a
+Security check, and the release workflow retains a separate SBOM for each image digest.
 
 CodeQL scans the checked-in JavaScript/TypeScript sources with `build-mode: none`; a second full
 application install/build is unnecessary for this interpreted-language scan. See GitHub's
 [build-mode documentation](https://github.com/github/codeql-action/blob/2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2/init/action.yml).
-The primary CI job still validates the production build. Feature-off and administration browser
+Dispatched CI validates the production build. Feature-off and administration browser
 suites run once in the core browser job. Each of the four beta profiles runs on its own runner,
 with its own seeded workspace, application processes, production build, and failure artifacts.
 Beta remains serial within each runner because its seeded workspace includes shared mutable
-settings and evidence. The required `browser-smoke` context waits for core and every beta profile
+settings and evidence. The `browser-smoke` release check waits for core and every beta profile
 and fails unless all succeed, including when a dependency is skipped or cancelled. Feature-off
 and beta runs serve standalone production output, including public/static assets, rather than
 paying on-demand development compilation during every journey.
@@ -179,9 +181,14 @@ boundary.
    includes every single-VM beta gate except the signed-release artifact that the tag will create.
    Every reviewed gate must name one exercised commit, and the release preflight permits the tag
    commit to differ from it only by `docs/release-readiness.json`.
-2. Confirm the latest `CI`, `Security`, and `Production-path smoke` runs match the candidate
-   commit. The release preflight looks up successful runs for the exact tagged commit and rejects
-   stale ledger links; retain target-region readiness separately with the deployment evidence.
+2. When the intended tag commit is at the tip of `main`, dispatch `CI` and `Production-path smoke`
+   against `main`. In Actions, use **Run workflow** and select `main`, or run
+   `gh workflow run ci.yml --ref main` and `gh workflow run production-smoke.yml --ref main`.
+   Wait for the **Full CI qualification** run, the manual production smoke run, and the Security
+   main-push run. Confirm that all three show the exact intended tag commit and pass. If retrying,
+   use **Re-run all jobs** so the qualifying run attempt contains every required job result.
+   The release preflight verifies the latest matching runs and the required jobs from each run
+   attempt. Retain target-region readiness separately with the deployment evidence.
 3. Create a signed, protected, `v`-prefixed semantic-version tag from `main`. Do not add `+build`
    metadata because the release policy accepts semantic-version tag identities only; images receive
    the commit-derived `production-<full-commit>` tag and are promoted by immutable digest.

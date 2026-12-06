@@ -17,6 +17,26 @@ const TRUSTED_REPOSITORY = "riojung/pollingpops";
 const LEGACY_TRUSTED_REPOSITORY = "riojung/openround";
 const SHA256_SUMS_ASSET = "SHA256SUMS";
 const ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const RELEASE_CANDIDATE_WORKFLOWS = {
+  ci: {
+    name: "CI",
+    file: "ci.yml",
+    event: "workflow_dispatch",
+    jobs: ["browser-smoke", "check", "postgres-migration"],
+  },
+  security: {
+    name: "Security",
+    file: "security.yml",
+    event: "push",
+    jobs: ["codeql", "dependency-and-secret-review", "sbom"],
+  },
+  productionSmoke: {
+    name: "Production-path smoke",
+    file: "production-smoke.yml",
+    event: "workflow_dispatch",
+    jobs: ["compose"],
+  },
+};
 
 function fail(message) {
   throw new Error(`Signed release acceptance ${message}`);
@@ -433,6 +453,146 @@ export function validateReleaseChecksums(content, binding) {
   return entries;
 }
 
+function validateCandidateWorkflowRun(run, key, repository, commit, schemaVersion) {
+  const workflow = RELEASE_CANDIDATE_WORKFLOWS[key];
+  const label = `release preflight candidateWorkflows.${key}`;
+  const legacy = schemaVersion === 1;
+  const name = legacy && key === "productionSmoke" ? "Production-path-smoke" : workflow.name;
+  const event = legacy ? "push" : workflow.event;
+  assertExactKeys(
+    run,
+    [
+      "workflow",
+      "path",
+      "runId",
+      "runNumber",
+      "runAttempt",
+      "event",
+      "headBranch",
+      "status",
+      "conclusion",
+      "url",
+      "commit",
+      "startedAt",
+      "completedAt",
+      ...(legacy ? [] : ["jobs"]),
+    ],
+    label,
+  );
+  if (
+    run.workflow !== name ||
+    run.path !== `.github/workflows/${workflow.file}` ||
+    run.event !== event ||
+    run.headBranch !== "main" ||
+    run.status !== "completed" ||
+    run.conclusion !== "success" ||
+    run.commit !== commit
+  ) {
+    fail(`${label} is not a successful main ${event} run for commit ${commit}`);
+  }
+  assertPositiveSafeInteger(run.runId, `${label}.runId`);
+  assertPositiveSafeInteger(run.runNumber, `${label}.runNumber`);
+  assertPositiveSafeInteger(run.runAttempt, `${label}.runAttempt`);
+  if (run.url !== `https://github.com/${repository}/actions/runs/${run.runId}`) {
+    fail(`${label}.url is not the trusted workflow run`);
+  }
+  assertIsoUtcTimestamp(run.startedAt, `${label}.startedAt`);
+  assertIsoUtcTimestamp(run.completedAt, `${label}.completedAt`);
+  if (Date.parse(run.completedAt) < Date.parse(run.startedAt)) {
+    fail(`${label} completed before it started`);
+  }
+  if (legacy) return;
+
+  if (
+    !Array.isArray(run.jobs) ||
+    !isDeepStrictEqual(run.jobs.map((job) => job?.name).sort(), workflow.jobs) ||
+    new Set(run.jobs.map((job) => job.id)).size !== run.jobs.length
+  ) {
+    fail(`${label}.jobs must contain exactly one result for each of ${workflow.jobs.join(", ")}`);
+  }
+  for (const job of run.jobs) {
+    const jobLabel = `${label}.jobs.${job.name}`;
+    assertExactKeys(
+      job,
+      ["name", "id", "runId", "runAttempt", "commit", "status", "conclusion"],
+      jobLabel,
+    );
+    assertPositiveSafeInteger(job.id, `${jobLabel}.id`);
+    if (
+      job.runId !== run.runId ||
+      job.runAttempt !== run.runAttempt ||
+      job.commit !== commit ||
+      job.status !== "completed" ||
+      job.conclusion !== "success"
+    ) {
+      fail(`${jobLabel} did not succeed for the exact run attempt and commit`);
+    }
+  }
+}
+
+export function collectReleaseCandidateWorkflows(repository, commit, fetchPages) {
+  const actions = `repos/${repository}/actions`;
+  const evidence = {};
+  for (const [key, workflow] of Object.entries(RELEASE_CANDIDATE_WORKFLOWS)) {
+    const path = `.github/workflows/${workflow.file}`;
+    const runs = fetchPages(
+      `${actions}/workflows/${workflow.file}/runs?head_sha=${commit}&per_page=100`,
+    ).flatMap((page) => page.workflow_runs);
+    const latest = runs
+      .filter(
+        (run) =>
+          run.head_sha === commit &&
+          run.event === workflow.event &&
+          run.head_branch === "main" &&
+          run.path === path,
+      )
+      .sort(
+        (left, right) => left.run_number - right.run_number || left.run_attempt - right.run_attempt,
+      )
+      .at(-1);
+    const label = `${workflow.name} main ${workflow.event} run for commit ${commit}`;
+    if (!latest) fail(`has no ${label}`);
+    if (latest.status !== "completed") fail(`latest ${label} is not completed`);
+    if (latest.conclusion !== "success") fail(`latest ${label} did not succeed`);
+    assertPositiveSafeInteger(latest.id, `${label} ID`);
+    assertPositiveSafeInteger(latest.run_attempt, `${label} attempt`);
+
+    const jobs = fetchPages(
+      `${actions}/runs/${latest.id}/attempts/${latest.run_attempt}/jobs?per_page=100`,
+    ).flatMap((page) => page.jobs);
+    const run = {
+      workflow: latest.name,
+      path: latest.path,
+      runId: latest.id,
+      runNumber: latest.run_number,
+      runAttempt: latest.run_attempt,
+      event: latest.event,
+      headBranch: latest.head_branch,
+      status: latest.status,
+      conclusion: latest.conclusion,
+      url: latest.html_url,
+      commit: latest.head_sha,
+      startedAt: latest.run_started_at,
+      completedAt: latest.updated_at,
+      jobs: jobs
+        .filter((job) => workflow.jobs.includes(job.name))
+        .map((job) => ({
+          name: job.name,
+          id: job.id,
+          runId: job.run_id,
+          runAttempt: job.run_attempt,
+          commit: job.head_sha,
+          status: job.status,
+          conclusion: job.conclusion,
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name)),
+    };
+    validateCandidateWorkflowRun(run, key, repository, commit, 2);
+    evidence[key] = run;
+  }
+  return evidence;
+}
+
 export function validateReleasePreflightEvidence(preflight, binding, evidenceCandidateBuildId) {
   validateReleaseBinding(binding);
   const repository = releaseBindingRepository(binding);
@@ -452,7 +612,7 @@ export function validateReleasePreflightEvidence(preflight, binding, evidenceCan
     "release preflight",
   );
   if (
-    preflight.schemaVersion !== 1 ||
+    ![1, 2].includes(preflight.schemaVersion) ||
     preflight.tag !== binding.tag ||
     preflight.commit !== binding.buildId ||
     preflight.tagObject !== binding.tagObject ||
@@ -473,66 +633,11 @@ export function validateReleasePreflightEvidence(preflight, binding, evidenceCan
   assertIsoUtcTimestamp(preflight.verification.verifiedAt, "release preflight verification time");
   assertExactKeys(
     preflight.candidateWorkflows,
-    ["ci", "security", "productionSmoke"],
+    Object.keys(RELEASE_CANDIDATE_WORKFLOWS),
     "release preflight candidateWorkflows",
   );
-  const workflows = {
-    ci: ["CI", ".github/workflows/ci.yml"],
-    security: ["Security", ".github/workflows/security.yml"],
-    productionSmoke: ["Production-path-smoke", ".github/workflows/production-smoke.yml"],
-  };
-  for (const [key, [name, path]] of Object.entries(workflows)) {
-    const run = preflight.candidateWorkflows[key];
-    assertExactKeys(
-      run,
-      [
-        "workflow",
-        "path",
-        "runId",
-        "runNumber",
-        "runAttempt",
-        "event",
-        "headBranch",
-        "status",
-        "conclusion",
-        "url",
-        "commit",
-        "startedAt",
-        "completedAt",
-      ],
-      `release preflight candidateWorkflows.${key}`,
-    );
-    if (
-      run.workflow !== name ||
-      run.path !== path ||
-      run.event !== "push" ||
-      run.headBranch !== "main" ||
-      run.status !== "completed" ||
-      run.conclusion !== "success" ||
-      run.commit !== binding.buildId
-    ) {
-      fail(`release preflight candidateWorkflows.${key} is not a successful main push run`);
-    }
-    assertPositiveSafeInteger(run.runId, `release preflight candidateWorkflows.${key}.runId`);
-    assertPositiveSafeInteger(
-      run.runNumber,
-      `release preflight candidateWorkflows.${key}.runNumber`,
-    );
-    assertPositiveSafeInteger(
-      run.runAttempt,
-      `release preflight candidateWorkflows.${key}.runAttempt`,
-    );
-    if (run.url !== `https://github.com/${repository}/actions/runs/${run.runId}`) {
-      fail(`release preflight candidateWorkflows.${key}.url is not the trusted workflow run`);
-    }
-    assertIsoUtcTimestamp(run.startedAt, `release preflight candidateWorkflows.${key}.startedAt`);
-    assertIsoUtcTimestamp(
-      run.completedAt,
-      `release preflight candidateWorkflows.${key}.completedAt`,
-    );
-    if (Date.parse(run.completedAt) < Date.parse(run.startedAt)) {
-      fail(`release preflight candidateWorkflows.${key} completed before it started`);
-    }
+  for (const [key, run] of Object.entries(preflight.candidateWorkflows)) {
+    validateCandidateWorkflowRun(run, key, repository, binding.buildId, preflight.schemaVersion);
   }
   return preflight;
 }

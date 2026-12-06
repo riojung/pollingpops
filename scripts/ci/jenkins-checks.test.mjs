@@ -78,22 +78,24 @@ printf 'promtool %s\\n' "$*" >> "$CALLS"
   stub(tools, "timeout", 'shift 2; exec "$@"');
   const git = (...args) => execFileSync("git", args, { cwd: root });
   git("init", "--quiet");
-  git(
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "--quiet",
-    "--allow-empty",
-    "-m",
-    "Fixture",
-  );
+  for (const subject of ["Base", "Fixture"]) {
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      subject,
+    );
+  }
   const sha = git("rev-parse", "HEAD").toString().trim();
-  function run(mode, environment = {}) {
-    return spawnSync("bash", [checks, mode], {
+  function run(mode, environment = {}, lanes = []) {
+    return spawnSync("bash", [checks, mode, ...lanes], {
       cwd: root,
       encoding: "utf8",
       env: {
@@ -130,6 +132,44 @@ test("preflight validates the checkout and configuration without installing depe
   assert.doesNotMatch(runner.calls(), /pnpm/);
 });
 
+test("documentation changes validate readiness without installing packages", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", {}, ["docs"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  assert.match(runner.calls(), /node|check-release-readiness/);
+  assert.doesNotMatch(runner.calls(), /pnpm install|test:e2e|scripts\/build\/browser/);
+});
+
+test("backend checks run the API suite once with services and never start browsers", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", {}, ["server"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  const calls = runner.calls();
+  assert.match(
+    calls,
+    /db=postgresql:\/\/openround:test-only@postgres.*redis=redis:\/\/valkey:6379 .*pnpm --filter @openround\/server test/,
+  );
+  assert.equal(calls.match(/pnpm --filter @openround\/server test /g)?.length, 1);
+  assert.doesNotMatch(calls, /test:e2e|scripts\/build\/browser|@openround\/db test|pnpm build:web/);
+});
+
+test("a UI smoke plan builds one role and runs selected journeys without services", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", {}, ["web", "beta-smoke"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  const calls = runner.calls();
+  assert.match(calls, /pnpm exec turbo run lint typecheck .*--filter=@openround\/web/);
+  assert.match(calls, /scripts\/build\/browser.mjs build beta/);
+  assert.match(calls, /pnpm test:e2e:beta --project=chromium-beta .*workspace-navigation.spec.ts/);
+  assert.doesNotMatch(calls, /scripts\/build\/browser.mjs build core|postgresql:\/\/|firefox-beta/);
+});
+
+test("rejects unsupported PR lanes instead of reporting success", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", {}, ["unknown"]);
+  assert.equal(outcome.status, 2, outcome.stderr);
+});
+
 test("full checks retain failures and run every browser fixture separately", (t) => {
   const runner = fixture(t);
   const outcome = runner.run("full", { FAIL_CHECK: "audit --audit-level low" });
@@ -140,9 +180,13 @@ test("full checks retain failures and run every browser fixture separately", (t)
   assert.equal(calls.match(/pnpm --filter @openround\/db migrate/g)?.length, 2);
   assert.match(
     calls,
-    /v22.13.0 .*restricted=postgresql:\/\/openround_test_app:.*pnpm test:multi-writer/,
+    /v22.13.0 .*restricted=postgresql:\/\/openround_test_app:.*pnpm --filter @openround\/db test /,
   );
-  assert.match(calls, /redis=redis:\/\/valkey:6379 .*pnpm test:multi-writer/);
+  assert.match(calls, /redis=redis:\/\/valkey:6379 .*pnpm --filter @openround\/server test /);
+  assert.match(
+    calls,
+    /pnpm exec turbo run test --concurrency=2 --filter=!@openround\/db --filter=!@openround\/server/,
+  );
   assert.match(calls, /v22.13.0 scripts\/build\/browser.mjs build core/);
   assert.match(calls, /v26.10.0 scripts\/build\/browser.mjs build beta/);
   assert.equal(calls.match(/pnpm test:e2e --project=/g)?.length, 4);

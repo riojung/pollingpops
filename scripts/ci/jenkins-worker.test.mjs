@@ -64,9 +64,10 @@ esac
   );
 
   return {
-    run(workerStatus, hangAt = "") {
+    run(workerStatus, hangAt = "", mode = "full", lanes = []) {
       const command = 'export MOCK_WORKER_PID=$$\nexec bash "$@"';
-      const args = [worker, "refs/heads/main", "a".repeat(40), "full", reports];
+      const ref = mode === "pr" ? "refs/pull/42/merge" : "refs/heads/main";
+      const args = [worker, ref, "a".repeat(40), mode, reports, ...lanes];
       return spawnSync("bash", ["-c", command, "test-worker", ...args], {
         encoding: "utf8",
         env: {
@@ -90,6 +91,17 @@ test("the image makes the privately staged check script readable by its worker u
   const image = readFileSync(dockerfile, "utf8");
   assert.match(image, /^COPY --chown=0:0 --chmod=0444 jenkins-checks.sh /m);
   assert.match(image, /^RUN chmod 0755 \/opt\/pollingpops$/m);
+});
+
+test("selected PR checks provision services only for backend lanes", (t) => {
+  for (const lanes of [["web", "beta-smoke"], ["server"], ["db"]]) {
+    const runner = fixture(t);
+    const outcome = runner.run(0, "", "pr", lanes);
+    assert.equal(outcome.status, 0, outcome.stderr);
+    const needsServices = lanes.includes("server") || lanes.includes("db");
+    assert.equal(/^started .*?-postgres$/m.test(runner.calls()), needsServices);
+    assert.equal(/^started .*?-valkey$/m.test(runner.calls()), needsServices);
+  }
 });
 
 for (const hangAt of ["logs", "wait"]) {

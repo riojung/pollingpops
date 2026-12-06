@@ -16,7 +16,7 @@ details. Reference public workflow artifacts or access-controlled, redacted evid
 - Maintainer:
 - Independent reviewer:
 - `pnpm readiness:require:beta:preflight` output reference for the tagged commit:
-- Matching CI, Security, and Production-path smoke workflow URLs:
+- Exact-commit URLs for Full CI qualification, the Security main-push run, and the dispatched Production-path smoke run:
 
 ## Published artifact inventory
 
@@ -135,9 +135,10 @@ used for a first production deployment. The deployer also requires publication t
 and acceptance and every bound byte and identity to remain unchanged. It downloads the bound
 `SHA256SUMS` and preflight assets by asset ID,
 verifies their bytes, requires canonical checksums for every other required asset, and requires the
-preflight to name the accepted exercised candidate plus successful `push` runs on `main` from the
-exact CI, Security, and Production-path smoke workflow files. A local-only, unsigned, recreated,
-mutated, or substituted tag, release, or asset is never acceptable evidence.
+preflight to name the accepted exercised candidate and exact tagged commit. It checks the trusted
+workflow paths, dispatched CI and Production-path smoke runs on `main`, the Security main-push
+run, and the required successful jobs from each recorded attempt. It also requires the signed
+tag, release, and assets to preserve their bound identities.
 
 Cosign verification during deployment derives the exact release-workflow certificate identity from
 this bound tag; a signature issued for a different allowed release tag is rejected.

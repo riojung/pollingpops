@@ -4,7 +4,10 @@ import { expect, test } from "@playwright/test";
 import { testEmail } from "./test-email";
 
 test("Polling Pops identity, lollipop assets, and entry actions are usable", async ({ page }) => {
-  await page.goto("/");
+  const response = await page.goto("/");
+  expect(response?.headers()["content-security-policy"]).toMatch(
+    /script-src[^;]*'nonce-[^']+'[^;]*'strict-dynamic'/,
+  );
   await expect(page).toHaveTitle(/Polling Pops/);
   await expect(
     page.locator("header").getByRole("link", { name: "Polling Pops", exact: true }),
@@ -86,6 +89,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         `${path} fits the viewport`,
       ).toBe(true);
+      if (path === "/") await expect(page.locator("main h1")).toBeVisible();
       if (path === "/signin") {
         const joinLink = page.getByRole("link", { name: "Join a Round", exact: true });
         await expect(joinLink).toHaveClass(/button-quiet/);

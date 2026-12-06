@@ -29,14 +29,14 @@ const revision = { key: `${head}:${base}:${merge}` };
 const queued = { key: revision.key, queueId: 17, attempts: 1 };
 
 test("discards pinned jobs for closed PRs and older heads or bases", () => {
-  const entry = (key, job = "polling-pops-ci") => ({
+  const entry = (key, job = "polling-pops-ci", mode = "pr") => ({
     task: { name: job },
     actions: [
       {
         parameters: [
           { name: "PR_NUMBER", value: "42" },
           { name: "PR_REVISION", value: key },
-          { name: "CI_MODE", value: "full" },
+          { name: "CI_MODE", value: mode },
         ],
       },
     ],
@@ -50,6 +50,14 @@ test("discards pinned jobs for closed PRs and older heads or bases", () => {
   assert.equal(queuedAttemptIsStale(entry(revision.key), open, new Map()), false);
   assert.equal(queuedAttemptIsStale(entry(""), new Map(), refs), false);
   assert.equal(queuedAttemptIsStale(entry(revision.key, "other-job"), new Map(), refs), false);
+  assert.equal(
+    queuedAttemptIsStale(entry(revision.key, "polling-pops-ci", "full"), new Map(), refs),
+    true,
+  );
+  assert.equal(
+    queuedAttemptIsStale(entry(revision.key, "polling-pops-ci", "preflight"), new Map(), refs),
+    false,
+  );
 });
 
 test("uses the current base ref and exact merge parents for a PR revision", () => {
@@ -58,6 +66,7 @@ test("uses the current base ref and exact merge parents for a PR revision", () =
     {
       ref: "refs/pull/42/merge",
       head,
+      base,
       merge,
       key: `${head}:${base}:${merge}`,
     },
@@ -134,24 +143,13 @@ test("starts a fresh attempt when an already reported PR revision changes", () =
   );
 });
 
-test("the scanner publishes a saved result after GitHub recovers", async (t) => {
+async function localGitHub(t) {
   const home = await mkdtemp(join(tmpdir(), "pollingpops-jenkins-pr-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const buildDir = join(home, "jobs/polling-pops-ci/builds/9");
-  const statePath = join(home, "scheduled-prs.json");
   const callsPath = join(home, "status-calls");
   await mkdir(buildDir, { recursive: true });
   await Promise.all([
-    writeFile(join(home, "api.token"), "fixture-token"),
-    writeFile(statePath, JSON.stringify({ [pr.number]: queued })),
-    writeFile(
-      join(buildDir, "pollingpops-outcome.json"),
-      JSON.stringify({
-        key: revision.key,
-        state: "success",
-        description: "Local Jenkins build #9 passed",
-      }),
-    ),
     writeFile(
       join(home, "gh"),
       `#!/bin/sh
@@ -159,6 +157,9 @@ case "$2" in
   */pulls\\?*) printf '%s\\n' "$FIXTURE_PRS" ;;
   */pulls/42) printf '%s\\n' "$FIXTURE_PR" ;;
   */git/commits/*) printf '%s\\n' "$FIXTURE_PARENTS" ;;
+  */git/trees/*)
+    printf '%s\\n' "$2" >> "$FIXTURE_CALLS"
+    printf '%s\\n' '{"truncated":true,"tree":[]}' ;;
   */statuses/*)
     printf '%s\\n' "$*" >> "$FIXTURE_CALLS"
     [ "$FIXTURE_FAIL" = no ] || exit 1
@@ -170,11 +171,43 @@ esac
     ),
     writeFile(join(home, "git"), '#!/bin/sh\nprintf "%s\\n" "$FIXTURE_REFS"\n', { mode: 0o700 }),
   ]);
+  return {
+    home,
+    buildDir,
+    callsPath,
+    env: {
+      ...process.env,
+      PATH: [home, process.env.PATH].join(delimiter),
+      POLLINGPOPS_CI_HOME: home,
+      FIXTURE_PRS: JSON.stringify([[pr]]),
+      FIXTURE_PR: JSON.stringify(pr),
+      FIXTURE_PARENTS: JSON.stringify({ parents: [{ sha: base }, { sha: head }] }),
+      FIXTURE_REFS: [...refs].map(([ref, sha]) => `${sha}\t${ref}`).join("\n"),
+      FIXTURE_CALLS: callsPath,
+    },
+  };
+}
+
+test("the scanner publishes a saved result after GitHub recovers", async (t) => {
+  const { home, buildDir, callsPath, env } = await localGitHub(t);
+  const statePath = join(home, "scheduled-prs.json");
+  await Promise.all([
+    writeFile(join(home, "api.token"), "fixture-token"),
+    writeFile(statePath, JSON.stringify({ [pr.number]: queued })),
+    writeFile(
+      join(buildDir, "pollingpops-outcome.json"),
+      JSON.stringify({
+        key: revision.key,
+        state: "success",
+        description: "Local Jenkins build #9 passed",
+      }),
+    ),
+  ]);
 
   const parameters = Object.entries({
     PR_NUMBER: String(pr.number),
     PR_REVISION: revision.key,
-    CI_MODE: "full",
+    CI_MODE: "pr",
   }).map(([name, value]) => ({ name, value }));
   const build = {
     number: 9,
@@ -200,16 +233,9 @@ esac
   const scan = (fail) =>
     run(process.execPath, [scanner, "scan"], {
       env: {
-        ...process.env,
-        PATH: [home, process.env.PATH].join(delimiter),
-        POLLINGPOPS_CI_HOME: home,
+        ...env,
         POLLINGPOPS_JENKINS_URL: `http://127.0.0.1:${jenkins.address().port}`,
         POLLINGPOPS_JENKINS_USER: "fixture",
-        FIXTURE_PRS: JSON.stringify([[pr]]),
-        FIXTURE_PR: JSON.stringify(pr),
-        FIXTURE_PARENTS: JSON.stringify({ parents: [{ sha: base }, { sha: head }] }),
-        FIXTURE_REFS: [...refs].map(([ref, sha]) => `${sha}\t${ref}`).join("\n"),
-        FIXTURE_CALLS: callsPath,
         FIXTURE_FAIL: fail,
       },
     });
@@ -229,4 +255,36 @@ esac
     assert.match(post, /state=success/);
     assert.match(post, /context=jenkins\/polling-pops\/pr-42/);
   }
+});
+
+test("an unreadable PR tree records an error without starting a worker", async (t) => {
+  const { home, buildDir, callsPath, env } = await localGitHub(t);
+  await writeFile(
+    join(home, "bash"),
+    '#!/bin/sh\nprintf "worker started\\n" >> "$FIXTURE_CALLS"\n',
+    { mode: 0o700 },
+  );
+  await assert.rejects(
+    run(process.execPath, [scanner, "build"], {
+      cwd: home,
+      env: {
+        ...env,
+        BUILD_NUMBER: "9",
+        CI_MODE: "pr",
+        PR_NUMBER: String(pr.number),
+        PR_REVISION: revision.key,
+        WORKSPACE: home,
+        FIXTURE_FAIL: "no",
+      },
+    }),
+    { code: 1, stderr: /complete Git tree/ },
+  );
+  const outcome = JSON.parse(await readFile(join(buildDir, "pollingpops-outcome.json"), "utf8"));
+  assert.equal(outcome.key, revision.key);
+  assert.equal(outcome.state, "error");
+  assert.equal(outcome.reported, true);
+  const calls = await readFile(callsPath, "utf8");
+  assert.equal(calls.match(/\/git\/trees\//g)?.length, 2);
+  assert.match(calls, /state=error/);
+  assert.doesNotMatch(calls, /worker started|state=success/);
 });

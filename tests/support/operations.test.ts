@@ -650,7 +650,7 @@ async function withSignedReleaseAcceptance<T>(
     const releaseCreatedAt = "2026-09-26T12:00:00Z";
     const releaseAssetContent = new Map<string, Buffer>();
     const preflight = {
-      schemaVersion: 1,
+      schemaVersion: options.legacyRepository ? 1 : 2,
       tag: "v0.9.0",
       commit: candidateBuildId,
       tagObject,
@@ -663,28 +663,55 @@ async function withSignedReleaseAcceptance<T>(
         verifiedAt: "2026-09-26T11:59:00Z",
       },
       candidateWorkflows: Object.fromEntries(
-        [
-          ["ci", "CI", ".github/workflows/ci.yml"],
-          ["security", "Security", ".github/workflows/security.yml"],
-          ["productionSmoke", "Production-path-smoke", ".github/workflows/production-smoke.yml"],
-        ].map(([key, workflow, path], index) => [
-          key,
-          {
-            workflow,
-            path,
-            runId: 1_000 + index,
-            runNumber: 100 + index,
-            runAttempt: 1,
-            event: "push",
-            headBranch: "main",
-            status: "completed",
-            conclusion: "success",
-            url: `https://github.com/${releaseRepository}/actions/runs/${1_000 + index}`,
-            commit: candidateBuildId,
-            startedAt: "2026-09-26T10:00:00Z",
-            completedAt: "2026-09-26T11:00:00Z",
-          },
-        ]),
+        (
+          [
+            ["ci", "CI", "ci.yml", ["browser-smoke", "check", "postgres-migration"]],
+            [
+              "security",
+              "Security",
+              "security.yml",
+              ["codeql", "dependency-and-secret-review", "sbom"],
+            ],
+            ["productionSmoke", "Production-path smoke", "production-smoke.yml", ["compose"]],
+          ] as const
+        ).map(
+          ([key, workflow, file, jobNames], index) =>
+            [
+              key,
+              {
+                workflow:
+                  options.legacyRepository && key === "productionSmoke"
+                    ? "Production-path-smoke"
+                    : workflow,
+                path: `.github/workflows/${file}`,
+                runId: 1_000 + index,
+                runNumber: 100 + index,
+                runAttempt: 1,
+                event:
+                  options.legacyRepository || key === "security" ? "push" : "workflow_dispatch",
+                headBranch: "main",
+                status: "completed",
+                conclusion: "success",
+                url: `https://github.com/${releaseRepository}/actions/runs/${1_000 + index}`,
+                commit: candidateBuildId,
+                startedAt: "2026-09-26T10:00:00Z",
+                completedAt: "2026-09-26T11:00:00Z",
+                ...(options.legacyRepository
+                  ? {}
+                  : {
+                      jobs: jobNames.map((name, jobIndex) => ({
+                        name,
+                        id: 2_000 + index * 10 + jobIndex,
+                        runId: 1_000 + index,
+                        runAttempt: 1,
+                        commit: candidateBuildId,
+                        status: "completed",
+                        conclusion: "success",
+                      })),
+                    }),
+              },
+            ] as const,
+        ),
       ),
     };
     for (const name of requiredReleaseAssetNames("v0.9.0")) {

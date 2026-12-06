@@ -366,12 +366,11 @@ describe("production release target boundary", () => {
       'git diff --name-only --no-renames "$evidence_candidate_commit" "$tag_commit" --',
     );
     expect(workflow).toContain("evidenceOnlyDescendant: true");
-    expect(workflow).toContain('and .event == "push"');
-    expect(workflow).toContain('and .head_branch == "main"');
-    expect(workflow).toContain("and .path == $path");
-    expect(workflow).toContain('local workflow_path=".github/workflows/$workflow_file"');
-    expect(workflow).toContain("path: .path");
-    expect(workflow).toContain("headBranch: .head_branch");
+    expect(workflow).toContain("collectReleaseCandidateWorkflows(");
+    expect(workflow).toContain('TAG_COMMIT="$tag_commit"');
+    expect(workflow).toContain('execFileSync("gh", ["api", "--paginate", "--slurp", endpoint]');
+    expect(workflow).toContain("schemaVersion: 2");
+    expect(workflow).toContain("candidateWorkflows: $candidateWorkflows");
   });
 });
 

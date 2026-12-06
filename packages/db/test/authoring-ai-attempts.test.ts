@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   authoringAiOperations,
+  RoundBriefGenerationSchema,
   type AuthoringAiOperation,
   type RoundBriefGeneration,
   type RoundBriefInputs,
@@ -15,6 +16,7 @@ import {
   createRoundBriefJobRepository,
   MemoryRepository,
   PostgresRepository,
+  roundQuestionProposalRevision,
   type AuthoringAiAttemptRepository,
   type AuthoringAiUsageBasis,
   type AuthoringAiUsageBudget,
@@ -236,11 +238,13 @@ for (const backend of ["memory", "postgres"] as const) {
         return { ...f, input, claim, quiz, catalog, approval: { ...f.approval, catalog } };
       }
 
-      it("round trips a question proposal and clears its private queued inputs", async () => {
-        const f = await briefFixture();
+      async function questionProposalFixture(withCatalog: boolean) {
+        const source = withCatalog ? await catalogBriefFixture() : undefined;
+        const f = source ?? (await briefFixture());
         const questionBrief = f.output.brief;
         const input = {
           ...f.input,
+          ...(source ? { id: randomUUID() } : {}),
           payload: { ...f.input.payload, prompt: questionBrief.objective, questionBrief },
         };
         const questionIds = Array.from({ length: 4 }, () => randomUUID());
@@ -286,18 +290,225 @@ for (const backend of ["memory", "postgres"] as const) {
             citations: [],
           },
         };
+        if (source) await f.jobs.cancel(source.claim, f.at(2));
         expect(await f.jobs.admit(input, f.since, 2)).toMatchObject({ created: true });
         const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
         expect(claim.payload).toEqual(input.payload);
         expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
         expect(await f.peerJobs.complete(claim, output, f.at(3))).toBe(true);
-        expect(await f.jobs.get(input, f.at(4))).toMatchObject({
+        return { ...f, input, output, source };
+      }
+
+      it("round trips a question proposal and clears its private queued inputs", async () => {
+        const f = await questionProposalFixture(false);
+        expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
           status: "ready",
           payload: null,
-          output,
+          output: f.output,
+          proposalReview: {},
         });
         expect(await repository.listQuizzes(f.input.workspaceId)).toHaveLength(0);
       });
+
+      it.skipIf(backend !== "postgres").each(["canceled", "expired"] as const)(
+        "keeps stored output compatible and clears its private review when %s",
+        async (status) => {
+          const f = await questionProposalFixture(true);
+          const postgres = repository as PostgresRepository;
+          await postgres.systemTransaction(async (client) => {
+            const {
+              rows: [stored],
+            } = await client.query(
+              `SELECT output, proposal_review FROM round_brief_jobs
+               WHERE workspace_id = $1 AND id = $2`,
+              [f.input.workspaceId, f.input.id],
+            );
+            expect(RoundBriefGenerationSchema.parse(stored!.output)).toEqual(f.output);
+            expect(stored!.proposal_review).toEqual({ catalog: f.source!.input.payload.catalog });
+
+            if (status === "canceled") {
+              // Use the baseline handler's update, which only knows about the public output.
+              await client.query(
+                `UPDATE round_brief_jobs SET status = 'canceled', output = NULL
+                 WHERE workspace_id = $1 AND id = $2`,
+                [f.input.workspaceId, f.input.id],
+              );
+            }
+          });
+          if (status === "expired")
+            expect(await f.jobs.get(f.input, f.at(10 * 60_000))).toMatchObject({ status });
+          const result = await postgres.systemTransaction((client) =>
+            client.query(
+              `SELECT status, output, proposal_review FROM round_brief_jobs
+               WHERE workspace_id = $1 AND id = $2`,
+              [f.input.workspaceId, f.input.id],
+            ),
+          );
+          expect(result.rows).toEqual([{ status, output: null, proposal_review: null }]);
+        },
+      );
+
+      async function reviewedRoundImportFixture(withCatalog: boolean) {
+        const f = await questionProposalFixture(withCatalog);
+        const proposal = f.output.proposal!;
+        const proposalRevision = roundQuestionProposalRevision(proposal);
+        const identity = {
+          workspaceId: f.input.workspaceId,
+          actorId: f.input.actorId,
+          idempotencyKey: randomUUID(),
+          requestHash: "e".repeat(64),
+        };
+        const quiz = {
+          id: randomUUID(),
+          workspaceId: identity.workspaceId,
+          lastEditedBy: identity.actorId,
+          title: proposal.draft.title,
+          description: proposal.draft.description,
+          draft: proposal.draft,
+          status: "draft" as const,
+          draftRevision: 0,
+          currentVersionId: null,
+          createdAt: f.at(5),
+          updatedAt: f.at(5),
+        };
+        const options = {
+          requireActiveOrganization: true,
+          roundBriefProposal: {
+            jobId: f.input.id,
+            sessionId: f.input.sessionId,
+            proposalRevision,
+          },
+        };
+        const apply = (overrides = {}, id = identity, target = quiz) =>
+          peer.createImportedQuiz(target, id, {
+            ...options,
+            roundBriefProposal: { ...options.roundBriefProposal, ...overrides },
+          });
+        return { ...f, quiz, identity, apply };
+      }
+
+      it.skipIf(backend !== "postgres")(
+        "rechecks a worker pause while Apply waits for the catalog Round",
+        async () => {
+          const f = await reviewedRoundImportFixture(true);
+          const postgres = repository as PostgresRepository;
+          const platform = createPlatformRepository(repository);
+          let applying: ReturnType<typeof f.apply> | undefined;
+          try {
+            await postgres.systemTransaction(async (client) => {
+              await client.query("SELECT id FROM quizzes WHERE id = $1 FOR UPDATE", [
+                f.source!.quiz.id,
+              ]);
+              applying = f.apply();
+              await vi.waitFor(async () => {
+                const blocked = await client.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))",
+                );
+                expect(blocked.rowCount).toBe(1);
+              });
+              await platform.setWorkerControl("authoring-ai", true);
+            });
+            await expect(applying).rejects.toMatchObject({ code: "ROUND_PROPOSAL_PAUSED" });
+            expect(await repository.getImportedQuiz(f.identity)).toBeNull();
+          } finally {
+            await applying?.catch(() => undefined);
+            await platform.setWorkerControl("authoring-ai", false);
+          }
+        },
+      );
+
+      it.each([false, true])(
+        "commits an exact reviewed proposal only while its job is current (catalog: %s)",
+        async (withCatalog) => {
+          const f = await reviewedRoundImportFixture(withCatalog);
+          const { quiz, identity, apply } = f;
+
+          await expect(apply({ proposalRevision: "0".repeat(64) })).rejects.toMatchObject({
+            code: "ROUND_PROPOSAL_UNAVAILABLE",
+          });
+          await expect(apply({ sessionId: randomUUID() })).rejects.toMatchObject({
+            code: "ROUND_PROPOSAL_UNAVAILABLE",
+          });
+          expect(await repository.getImportedQuiz(identity)).toBeNull();
+          expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
+            status: "ready",
+            proposalReview: f.source ? { catalog: f.source.input.payload.catalog } : {},
+          });
+
+          if (f.source) {
+            const source = f.source.quiz;
+            if (repository instanceof PostgresRepository) {
+              let applying!: ReturnType<typeof apply>;
+              await repository.systemTransaction(async (client) => {
+                await client.query(
+                  "UPDATE quizzes SET draft_revision = draft_revision + 1 WHERE id = $1",
+                  [source.id],
+                );
+                applying = apply();
+                await vi.waitFor(async () => {
+                  const blocked = await client.query(
+                    "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))",
+                  );
+                  expect(blocked.rowCount).toBe(1);
+                });
+              });
+              await expect(applying).rejects.toMatchObject({ code: "ROUND_PROPOSAL_UNAVAILABLE" });
+            } else {
+              await repository.updateQuiz(source.workspaceId, source.id, {
+                ...source.draft,
+                description: "Edited after generation",
+              });
+              await expect(apply()).rejects.toMatchObject({ code: "ROUND_PROPOSAL_UNAVAILABLE" });
+            }
+            expect(await repository.getImportedQuiz(identity)).toBeNull();
+            expect(await repository.getQuiz(quiz.workspaceId, quiz.id)).toBeNull();
+            return;
+          }
+
+          const preference = {
+            workspaceId: identity.workspaceId,
+            actorId: identity.actorId,
+            operation: "round_brief" as const,
+          };
+          await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false });
+          try {
+            await expect(apply()).rejects.toMatchObject({ code: "ROUND_PROPOSAL_ACCESS_DENIED" });
+            expect(await repository.getImportedQuiz(identity)).toBeNull();
+          } finally {
+            await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true });
+          }
+
+          const platform = createPlatformRepository(repository);
+          await platform.setWorkerControl("authoring-ai", true);
+          try {
+            await expect(apply()).rejects.toMatchObject({ code: "ROUND_PROPOSAL_PAUSED" });
+            expect(await repository.getImportedQuiz(identity)).toBeNull();
+          } finally {
+            await platform.setWorkerControl("authoring-ai", false);
+          }
+
+          const accepted = await Promise.all([apply(), apply()]);
+          expect(accepted.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+          expect(accepted.map(({ quiz: saved }) => saved.id)).toEqual([quiz.id, quiz.id]);
+          await platform.setWorkerControl("authoring-ai", true);
+          try {
+            expect(await apply()).toMatchObject({ status: "duplicate", quiz: { id: quiz.id } });
+          } finally {
+            await platform.setWorkerControl("authoring-ai", false);
+          }
+          expect(await f.jobs.cancel(f.input, f.at(6))).toMatchObject({
+            status: "canceled",
+            output: null,
+          });
+          expect(await apply()).toMatchObject({ status: "duplicate", quiz: { id: quiz.id } });
+          await expect(
+            apply({}, { ...identity, idempotencyKey: randomUUID() }, { ...quiz, id: randomUUID() }),
+          ).rejects.toMatchObject({
+            code: "ROUND_PROPOSAL_UNAVAILABLE",
+          });
+          expect(await repository.listQuizzes(quiz.workspaceId)).toHaveLength(1);
+        },
+      );
 
       it("fences an unadmitted Round brief request only for the editor who canceled it", async () => {
         const f = await briefFixture();

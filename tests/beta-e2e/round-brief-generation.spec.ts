@@ -1425,6 +1425,238 @@ for (const tag of ["", " @mobile"]) {
   });
 }
 
+for (const tag of ["", " @mobile"]) {
+  test(`an author rehearses and applies a reviewed selection with an exact retry${tag}`, async ({
+    page,
+  }) => {
+    const result = questionProposalResult(brief, [firstExcerpt]);
+    const proposalRevision = "a".repeat(64);
+    const [first, second, diagnostic, recheck] = result.proposal.draft.questions;
+    const { posts, requestIds } = await stubGeneration(page, firstGeneration, {
+      ...result,
+      proposalRevision,
+    });
+    await generateBriefWithSource(page);
+    const created = await page.request.post(`${api}/v1/quizzes`, { data: { title: brief.title } });
+    expect(created.ok()).toBe(true);
+    const { quiz } = (await created.json()) as { quiz: { id: string } };
+    const accessErrors = [
+      { status: 404, code: "ROUND_BRIEF_DRAFT_UNAVAILABLE" },
+      { status: 403, code: "UNAUTHORIZED" },
+      { status: 401, code: "UNAUTHORIZED" },
+      { status: 403, code: "ROUND_BRIEF_RESULT_UNAVAILABLE" },
+      { status: 503, code: "ROUND_BRIEF_RESULT_PAUSED" },
+    ];
+    const writes: {
+      path: string;
+      query: Record<string, string>;
+      body: { requestId: string; proposalRevision: string; questionIds: string[] };
+    }[] = [];
+    await page.route(
+      (url) => url.pathname.startsWith(`${generationPath}/`) && url.pathname.endsWith("/apply"),
+      async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const headers = {
+          "access-control-allow-credentials": "true",
+          "access-control-allow-headers": "content-type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": new URL(page.url()).origin,
+        };
+        if (request.method() === "OPTIONS") {
+          await route.fulfill({ status: 204, headers });
+          return;
+        }
+        expect(request.method()).toBe("POST");
+        const body = request.postDataJSON() as (typeof writes)[number]["body"];
+        writes.push({
+          path: url.pathname,
+          query: Object.fromEntries(url.searchParams),
+          body,
+        });
+        if (writes.length === 1) {
+          await route.abort("failed");
+          return;
+        }
+        const error = accessErrors[writes.length - 2];
+        if (error) {
+          await route.fulfill({
+            status: error.status,
+            headers: error.status === 503 ? { ...headers, "retry-after": "5" } : headers,
+            json: { error: { code: error.code } },
+          });
+          return;
+        }
+        await route.fulfill({
+          headers,
+          json: {
+            quiz: { id: quiz.id },
+            receipt: {
+              schemaVersion: 1,
+              jobId: requestIds[1],
+              mutationId: body.requestId,
+              destination: "round",
+              artifactId: quiz.id,
+            },
+          },
+        });
+      },
+    );
+
+    await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+    const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+    const checkbox = (prompt: string) =>
+      proposal.getByRole("checkbox", { name: prompt, exact: true });
+    const firstSelection = checkbox(first.prompt);
+    const secondSelection = checkbox(second.prompt);
+    const diagnosticSelection = checkbox(diagnostic.prompt);
+    const recheckSelection = checkbox(recheck.prompt);
+    const rehearse = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
+    const apply = proposal.getByRole("button", { name: "Apply to new Round draft", exact: true });
+    for (const selection of [
+      firstSelection,
+      secondSelection,
+      diagnosticSelection,
+      recheckSelection,
+    ])
+      await expect(selection).toBeChecked();
+
+    await firstSelection.uncheck();
+    await diagnosticSelection.focus();
+    await diagnosticSelection.press("Space");
+    await expect(diagnosticSelection).not.toBeChecked();
+    await expect(recheckSelection).not.toBeChecked();
+    await expect(secondSelection).toBeChecked();
+    await secondSelection.uncheck();
+    await expect(rehearse).toBeDisabled();
+    await expect(apply).toBeDisabled();
+    await secondSelection.check();
+    await rehearse.click();
+    const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+    await expect(
+      rehearsal.getByRole("heading", { name: second.prompt, exact: true }),
+    ).toBeVisible();
+    await expect(rehearsal.getByRole("button", { name: "Next checkpoint" })).toBeDisabled();
+    await rehearsal.getByRole("button", { name: "Back to question proposals" }).click();
+    await expect(recheckSelection).not.toBeChecked();
+    await recheckSelection.check();
+    await expect(diagnosticSelection).toBeChecked();
+    await expect(firstSelection).not.toBeChecked();
+    await expect(
+      proposal.getByText(result.proposal.intervention.body, { exact: true }),
+    ).toBeVisible();
+    await expect(proposal.getByText(firstExcerpt.text, { exact: true })).toHaveCount(4);
+    expect(writes).toEqual([]);
+
+    await apply.press("Enter");
+    const retry = proposal.getByRole("button", { name: "Retry applying questions", exact: true });
+    await expect(retry).toBeEnabled();
+    await expect(retry).toBeFocused();
+    await expect(firstSelection).toBeDisabled();
+    await expect(rehearse).toBeDisabled();
+    await expect(
+      proposal.getByRole("button", { name: "Back to brief", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      proposal.getByRole("button", { name: "Discard question proposals", exact: true }),
+    ).toBeDisabled();
+    expect(writes).toEqual([
+      {
+        path: `${generationPath}/${requestIds[1]}/apply`,
+        query: posts[1].query,
+        body: {
+          requestId: expect.stringMatching(/^[\da-f-]{36}$/i),
+          proposalRevision,
+          questionIds: [second.id, diagnostic.id, recheck.id],
+        },
+      },
+    ]);
+
+    for (const [index, error] of accessErrors.entries()) {
+      await retry.press("Enter");
+      await expect.poll(() => writes.length).toBe(index + 2);
+      await expect(retry).toBeEnabled();
+      await expect(retry).toBeFocused();
+      await expect(firstSelection).toBeDisabled();
+      await expect(firstSelection).not.toBeChecked();
+      await expect(secondSelection).toBeChecked();
+      await expect(proposal.getByRole("alert")).toHaveText(
+        error.status === 503
+          ? /try again when AI access resumes/i
+          : /try again when access returns/i,
+      );
+    }
+    await retry.click();
+    await expect(page).toHaveURL(new RegExp(`/quiz/${quiz.id}$`));
+    await expect(page.getByRole("heading", { name: brief.title, exact: true })).toBeVisible();
+    expect(writes).toEqual(Array.from({ length: accessErrors.length + 2 }, () => writes[0]));
+  });
+}
+
+test("a fresh Apply denial and an expired proposal unlock question proposal review", async ({
+  page,
+}) => {
+  await stubGeneration(page, firstGeneration, {
+    ...questionProposalResult(brief, [firstExcerpt]),
+    proposalRevision: "a".repeat(64),
+  });
+  await generateBriefWithSource(page);
+  const writes: string[] = [];
+  await page.route(
+    (url) => url.pathname.startsWith(`${generationPath}/`) && url.pathname.endsWith("/apply"),
+    async (route) => {
+      const headers = {
+        "access-control-allow-credentials": "true",
+        "access-control-allow-headers": "content-type",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-origin": new URL(page.url()).origin,
+      };
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({ status: 204, headers });
+        return;
+      }
+      expect(route.request().method()).toBe("POST");
+      writes.push(route.request().postData() ?? "");
+      if (writes.length === 2) {
+        await route.abort("failed");
+        return;
+      }
+      await route.fulfill({
+        status: writes.length === 1 ? 403 : 404,
+        headers,
+        json: {
+          error: {
+            code: writes.length === 1 ? "UNAUTHORIZED" : "ROUND_BRIEF_PROPOSAL_UNAVAILABLE",
+          },
+        },
+      });
+    },
+  );
+  await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+  const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+  const apply = proposal.getByRole("button", { name: "Apply to new Round draft", exact: true });
+  await apply.click();
+  const retry = proposal.getByRole("button", { name: "Retry applying questions", exact: true });
+  const firstSelection = proposal.getByRole("checkbox").first();
+  await expect(proposal.getByRole("alert")).toHaveText(/try again when access returns/i);
+  await expect(retry).toBeHidden();
+  await expect(firstSelection).toBeEnabled();
+  await firstSelection.uncheck();
+  await apply.click();
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(proposal.getByRole("alert")).toHaveText(/proposal can no longer be applied/i);
+  await expect(retry).toBeHidden();
+  await expect(apply).toBeDisabled();
+  await expect(firstSelection).toBeEnabled();
+  expect(writes).toEqual([writes[0], writes[1], writes[1]]);
+  expect(JSON.parse(writes[1]).requestId).not.toBe(JSON.parse(writes[0]).requestId);
+  await proposal.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await expect(page.getByRole("button", { name: "View question proposals" })).toBeFocused();
+});
+
 test("an author reviews the edited brief and selected excerpt before proposing questions", async ({
   page,
 }) => {

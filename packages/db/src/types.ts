@@ -1,4 +1,4 @@
-import type { RoundImportIdentity } from "./round-imports.js";
+import type { RoundImportIdentity, RoundImportOptions } from "./round-imports.js";
 import type { StarterCopyIdentity } from "./starter-copies.js";
 import type {
   AudienceSignal,
@@ -1313,7 +1313,7 @@ export interface Repository {
   createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
-    options?: { requireActiveOrganization?: boolean; audit?: AuditInput },
+    options?: RoundImportOptions,
   ): Promise<{ status: "created" | "duplicate"; quiz: QuizRecord }>;
   getStarterCopy(identity: StarterCopyIdentity): Promise<QuizRecord | null>;
   createStarterCopy(

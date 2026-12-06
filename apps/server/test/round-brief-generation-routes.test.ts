@@ -5,6 +5,7 @@ import {
   QuizContentSchema,
   roundBriefExcerptLimits,
   roundBriefLimits,
+  roundQuestionProposalReviewAccept,
   type RoundBriefInputs,
   type RoundBriefJob,
 } from "@openround/contracts";
@@ -167,14 +168,21 @@ async function fixture(overrides: Record<string, string> = {}) {
     runtime.app.inject({
       method: "POST",
       url: actor.url,
-      headers: actor.headers,
+      headers: { ...actor.headers, accept: roundQuestionProposalReviewAccept },
       payload: { requestId: randomUUID(), ...payload },
     });
   const job = (id: string, actor = owner, cancel = false) =>
     runtime.app.inject({
       method: cancel ? "POST" : "GET",
       url: actor.url.replace(path, `${path}/${id}${cancel ? "/cancel" : ""}`),
+      headers: { ...actor.headers, accept: roundQuestionProposalReviewAccept },
+    });
+  const apply = (id: string, payload: Record<string, unknown>, actor = owner) =>
+    runtime.app.inject({
+      method: "POST",
+      url: actor.url.replace(path, `${path}/${id}/apply`),
       headers: actor.headers,
+      payload,
     });
   const runOnce = (now?: Date) => runtime.roundBrief.runOnce(now);
   const generate = async (payload?: Record<string, unknown>, actor = owner) => {
@@ -195,6 +203,7 @@ async function fixture(overrides: Record<string, string> = {}) {
     status,
     submit,
     job,
+    apply,
     runOnce,
     generate,
     restart,
@@ -299,6 +308,187 @@ function providerProposal(sources = excerpts) {
 }
 
 describe("Round question proposals", () => {
+  it("applies the reviewed selection in proposal order and recovers an exact retry after cancellation", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const response = await f.generate(proposalRequest);
+    expect(response.statusCode, response.body).toBe(200);
+    const job = response.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const [first, , diagnostic, recheck] = proposal!.draft.questions;
+    const legacyView = await f.server.inject({
+      url: f.owner.url.replace(path, `${path}/${job.id}`),
+      headers: f.owner.headers,
+    });
+    expect(legacyView.statusCode, legacyView.body).toBe(200);
+    expect(legacyView.json<RoundBriefJob>().result).not.toHaveProperty("proposalRevision");
+    const requestId = randomUUID();
+    const request = {
+      requestId,
+      proposalRevision: proposalRevision ?? "0".repeat(64),
+      questionIds: [recheck!.id, first!.id, diagnostic!.id],
+    };
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual([]);
+    const attempts = await Promise.all([f.apply(job.id, request), f.apply(job.id, request)]);
+    expect(
+      attempts.map(({ statusCode }) => statusCode).sort(),
+      attempts.map((r) => r.body).join("\n"),
+    ).toEqual([200, 201]);
+    const result = attempts[0]!.json();
+    expect(result).toEqual({
+      quiz: { id: expect.any(String) },
+      receipt: {
+        schemaVersion: 1,
+        mutationId: requestId,
+        jobId: job.id,
+        destination: "round",
+        artifactId: result.quiz.id,
+      },
+    });
+    expect(attempts[1]!.json()).toEqual(result);
+    expect(attempts[0]!.headers["cache-control"]).toBe("private, no-store");
+    const saved = await f.repository.getQuiz(f.owner.workspaceId, result.quiz.id);
+    expect(saved).toMatchObject({ status: "draft", currentVersionId: null, draftRevision: 0 });
+    expect(saved!.draft).toEqual({
+      ...proposal!.draft,
+      questions: [first, diagnostic, recheck],
+    });
+    expect(f.repository.sessions.size).toBe(0);
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect((await f.job(job.id, f.owner, true)).statusCode).toBe(200);
+    expect((await f.apply(job.id, request)).json()).toEqual(result);
+    const conflict = await f.apply(job.id, { ...request, questionIds: [first!.id] });
+    expect(conflict.statusCode, conflict.body).toBe(409);
+    expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    const canceled = await f.apply(job.id, { ...request, requestId: randomUUID() });
+    expect(canceled.statusCode, canceled.body).toBe(404);
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+  });
+
+  it("rejects unreviewed selections, changed catalog pins, and another session before writing", async () => {
+    const f = await fixture();
+    const { round, refs } = await reviewedCatalog(f);
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const response = await f.generate({ ...proposalRequest, catalog: refs });
+    const job = response.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const [first, , diagnostic] = proposal!.draft.questions;
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision: proposalRevision ?? "0".repeat(64),
+      questionIds: [first!.id],
+    };
+    for (const questionIds of [[], [diagnostic!.id], [first!.id, first!.id], [randomUUID()]]) {
+      const invalid = await f.apply(job.id, { ...request, questionIds });
+      expect(invalid.statusCode, invalid.body).toBe(400);
+    }
+    const forged = await f.apply(job.id, { ...request, proposalRevision: "e".repeat(64) });
+    expect(forged.statusCode, forged.body).toBe(409);
+    expect(forged.json().error.code).toBe("ROUND_BRIEF_PROPOSAL_STALE");
+    const otherSession = await f.apply(job.id, request, await f.newOwnerSession());
+    expect(otherSession.statusCode, otherSession.body).toBe(404);
+    await f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+      ...round.draft,
+      description: "Catalog changed after the creator reviewed the proposal.",
+    });
+    const stale = await f.apply(job.id, request);
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("ROUND_BRIEF_PROPOSAL_STALE");
+    expect((await f.repository.listQuizzes(f.owner.workspaceId)).map(({ id }) => id)).toEqual([
+      round.id,
+    ]);
+  });
+
+  it("recovers the committed draft when a concurrent Apply outlives the proposal", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const response = await f.generate(proposalRequest);
+    const job = response.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [proposal!.draft.questions[0]!.id],
+    };
+    let markReceiptRead!: () => void;
+    const receiptRead = new Promise<void>((resolve) => (markReceiptRead = resolve));
+    let resumeRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => (resumeRetry = resolve));
+    const getImportedQuiz = f.repository.getImportedQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "getImportedQuiz").mockImplementationOnce(async (...args) => {
+      const receipt = await getImportedQuiz(...args);
+      markReceiptRead();
+      await retryGate;
+      return receipt;
+    });
+
+    const retry = Promise.resolve(f.apply(job.id, request));
+    try {
+      await receiptRead;
+      const applied = await f.apply(job.id, request);
+      expect(applied.statusCode, applied.body).toBe(201);
+      expect((await f.job(job.id, f.owner, true)).statusCode).toBe(200);
+      resumeRetry();
+      const recovered = await retry;
+      expect(recovered.statusCode, recovered.body).toBe(200);
+      expect(recovered.json()).toEqual(applied.json());
+    } finally {
+      resumeRetry();
+      await retry;
+    }
+  });
+
+  it("holds fresh Apply under ready-result policy and still recovers prior receipts", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const ready = await f.generate(proposalRequest);
+    expect(ready.statusCode, ready.body).toBe(200);
+    const job = ready.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [proposal!.draft.questions[0]!.id],
+    };
+    const platform = createPlatformRepository(f.repository);
+    await platform.setWorkerControl("authoring-ai", true);
+
+    const held = await f.apply(job.id, request);
+    expect(held.statusCode, held.body).toBe(503);
+    expect(held.json().error.code).toBe("ROUND_BRIEF_RESULT_PAUSED");
+    expect(held.headers["retry-after"]).toBe(String(AUTHORING_AI_PAUSE_RETRY_MS / 1_000));
+    expect(held.headers["cache-control"]).toBe("private, no-store");
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(0);
+
+    await platform.setWorkerControl("authoring-ai", false);
+    const applied = await f.apply(job.id, request);
+    expect(applied.statusCode, applied.body).toBe(201);
+    await platform.setWorkerControl("authoring-ai", true);
+    const recovered = await f.apply(job.id, request);
+    expect(recovered.statusCode, recovered.body).toBe(200);
+    expect(recovered.json()).toEqual(applied.json());
+    await platform.setWorkerControl("authoring-ai", false);
+
+    for (const operation of ["round_brief", "round_source"] as const) {
+      const preference = {
+        workspaceId: f.owner.workspaceId,
+        actorId: f.owner.userId,
+        operation,
+      };
+      await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false });
+      expect((await f.job(job.id)).statusCode).toBe(404);
+      const rejected = await f.apply(job.id, { ...request, requestId: randomUUID() });
+      expect(rejected.statusCode, rejected.body).toBe(403);
+      expect(rejected.json().error.code).toBe("ROUND_BRIEF_RESULT_UNAVAILABLE");
+      const replay = await f.apply(job.id, request);
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toEqual(applied.json());
+      await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true });
+    }
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
   it("keeps superscripts and factorials distinct in a completed proposal", async () => {
     const f = await fixture();
     const brief = {
@@ -378,7 +568,12 @@ describe("Round question proposals", () => {
     expect(response.headers["cache-control"]).toBe("private, no-store");
     const job = response.json<RoundBriefJob>();
     expect(job).toMatchObject({ id: requestId, status: "ready" });
-    expect(job.result).toEqual({ brief: questionBrief, summary: [], proposal: expect.any(Object) });
+    expect(job.result).toEqual({
+      brief: questionBrief,
+      summary: [],
+      proposal: expect.any(Object),
+      proposalRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
     const proposal = job.result!.proposal!;
     const draft = QuizContentSchema.parse(proposal.draft);
     expect(draft).toMatchObject({

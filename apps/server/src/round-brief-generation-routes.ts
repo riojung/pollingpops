@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   AuthoringRequestIdSchema,
   CreateRoundBriefJobSchema,
+  roundQuestionProposalReviewAccept,
   type RoundBrief,
   type RoundBriefGenerationRequest,
   type RoundBriefJob,
@@ -13,22 +14,19 @@ import {
   AuthoringJobUnavailableError,
   createRoundBriefJobRepository,
   readRoundBriefDispatchState,
+  roundQuestionProposalRevision,
   type CreatorContext,
-  type Repository,
   type RoundBriefJobState,
 } from "@openround/db";
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
-import {
-  AUTHORING_AI_PAUSE_RETRY_MS,
-  type AuthoringAiGenerationDecision,
-} from "./authoring-ai-policy.js";
-import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
 import {
   canEditRoundBrief,
-  roundBriefSessionAuthorization,
+  readRoundBriefReadyResult,
   roundBriefWorkspaceEligible,
+  sendRoundBriefResultPaused,
+  type RoundBriefResultServices,
 } from "./round-brief-access.js";
 import { resolveRoundBriefCatalog, RoundBriefCatalogStaleError } from "./round-brief-catalog.js";
 import {
@@ -130,18 +128,9 @@ function historyMac(
 
 export function registerRoundBriefGenerationRoutes(
   app: FastifyInstance,
-  {
-    config,
-    repository,
-    auth,
-    generationDecision,
-  }: {
-    config: AppConfig;
-    repository: Repository;
-    auth: AuthService;
-    generationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
-  },
+  services: RoundBriefResultServices & { auth: AuthService },
 ) {
+  const { config, repository, auth, generationDecision } = services;
   const historyKey = randomBytes(32);
   const jobs = createRoundBriefJobRepository(repository);
   const limitSubmissions = app.rateLimit({ max: 10, timeWindow: "5 minutes" });
@@ -163,41 +152,10 @@ export function registerRoundBriefGenerationRoutes(
     if (!job) return unavailable(reply);
     if (job.status === "ready") {
       const session = await auth.sessionFromRequest(request);
-      const dispatchIdentity = {
-        sessionId: job.sessionId,
-        actorId: job.actorId,
-        workspaceId: job.workspaceId,
-      };
-      if (
-        session?.sessionId !== job.sessionId ||
-        session.workspaceId !== job.workspaceId ||
-        !localRoundBriefProvider(config) ||
-        !(await roundBriefSessionAuthorization(repository, config, {
-          ...dispatchIdentity,
-          now: new Date(),
-        }))
-      )
-        return unavailable(reply);
-
-      const decision = await generationDecision(job.workspaceId);
-      const current = await jobs.get(job, new Date());
-      if (!current) return unavailable(reply);
-      job = current;
-      const dispatch = await readRoundBriefDispatchState(repository, {
-        ...dispatchIdentity,
-        now: new Date(),
-      });
-      if (decision === "denied" || dispatch === "identity_changed" || dispatch === "unavailable")
-        return unavailable(reply);
-      if (job.status === "ready" && (decision === "paused" || dispatch === "paused")) {
-        reply.header("retry-after", String(AUTHORING_AI_PAUSE_RETRY_MS / 1_000));
-        return generationError(
-          reply,
-          503,
-          "ROUND_BRIEF_RESULT_PAUSED",
-          "The Round brief result is temporarily unavailable",
-        );
-      }
+      const access = await readRoundBriefReadyResult(services, jobs, job, session);
+      if (access.state === "paused") return sendRoundBriefResultPaused(reply);
+      if (access.state !== "readable") return unavailable(reply);
+      job = access.job;
     }
 
     const { id, status, expiresAt } = job;
@@ -207,7 +165,17 @@ export function registerRoundBriefGenerationRoutes(
       const { output } = job;
       if (!output) return unavailable(reply);
       view.result = output;
-      if (!output.proposal) {
+      if (
+        output.proposal &&
+        job.proposalReview &&
+        request.headers.accept === roundQuestionProposalReviewAccept
+      ) {
+        reply.type(roundQuestionProposalReviewAccept);
+        view.result = {
+          ...output,
+          proposalRevision: roundQuestionProposalRevision(output.proposal),
+        };
+      } else if (!output.proposal) {
         const expiry = job.updatedAt.getTime() + historyLifetimeMs;
         view.result = {
           ...output,

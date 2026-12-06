@@ -31,7 +31,14 @@ import {
   type OrganizationRecord,
   type OrganizationWorkspaceRecord,
 } from "./platform-types.js";
-import { RoundImportError, roundImportKey, type RoundImportIdentity } from "./round-imports.js";
+import {
+  RoundImportError,
+  roundImportKey,
+  type RoundBriefProposalImport,
+  type RoundImportIdentity,
+  type RoundImportOptions,
+} from "./round-imports.js";
+import { roundBriefJobExtension } from "./round-brief-proposal.js";
 import {
   StarterCopyError,
   starterCopyKey,
@@ -289,6 +296,10 @@ export interface MemoryRepositoryLifecycleContext {
 
 export interface MemoryRepositoryLifecycleExtension {
   authoringAiOperation?: AuthoringAiOperation;
+  assertRoundBriefProposal?(
+    identity: RoundImportIdentity,
+    proposal: RoundBriefProposalImport,
+  ): void;
   beginWorkspaceErasure?(workspaceId: string): void;
   hasAuthoringAiExecutionJob?(workspaceId: string, jobId: string, now: Date): boolean;
   authoringAiQueueSummary?(now: Date): AuthoringAiQueueSummary;
@@ -1677,27 +1688,28 @@ export class MemoryRepository implements Repository {
   async createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
-    {
-      requireActiveOrganization = false,
-      audit,
-    }: {
-      requireActiveOrganization?: boolean;
-      audit?: AuditInput;
-    } = {},
+    { requireActiveOrganization = false, audit, roundBriefProposal }: RoundImportOptions = {},
   ) {
+    const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
     return this.withPublicationLock(identity.workspaceId, async () => {
       const stagedAudit: AuditEventRecord[] = [];
       if (audit) {
-        const prior = await this.withRoundImportAuthority(identity, requireActiveOrganization, () =>
+        const prior = await this.withRoundImportAuthority(identity, activeOrganization, () =>
           this.checkRoundImportCreation(input, identity),
         );
         if (prior) return { status: "duplicate" as const, quiz: prior };
         await this.recordAudit(audit, stagedAudit);
       }
       // Authorization or another draft's ID may have changed while the audit was staged.
-      return this.withRoundImportAuthority(identity, requireActiveOrganization, () => {
+      return this.withRoundImportAuthority(identity, activeOrganization, () => {
         const prior = this.checkRoundImportCreation(input, identity);
         if (prior) return { status: "duplicate" as const, quiz: prior };
+        if (roundBriefProposal) {
+          const jobs = this.lifecycleExtensions.get(roundBriefJobExtension)?.lifecycle;
+          if (!jobs?.assertRoundBriefProposal)
+            throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
+          jobs.assertRoundBriefProposal(identity, roundBriefProposal);
+        }
         return this.saveImportedQuiz(input, identity, stagedAudit);
       });
     });

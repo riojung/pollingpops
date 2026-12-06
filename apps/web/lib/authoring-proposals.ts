@@ -35,7 +35,22 @@ export function toggleQuestionProposal(
 ): AuthoringProposalSelection {
   const current = selection ?? defaultAuthoringProposalSelection(job);
   const questions = job.output?.checkpointSet.questions ?? [];
-  const selected = new Set(current.selectedQuestionIds);
+  return {
+    ...current,
+    selectedQuestionIds: toggleLinkedQuestionSelection(
+      questions,
+      current.selectedQuestionIds,
+      questionId,
+    ),
+  };
+}
+
+export function toggleLinkedQuestionSelection(
+  questions: readonly { id: string; linkedRecheckQuestionId?: string | null }[],
+  selectedQuestionIds: readonly string[],
+  questionId: string,
+) {
+  const selected = new Set(selectedQuestionIds);
   const question = questions.find(({ id }) => id === questionId);
   const pairIds = new Set([questionId]);
   if (question?.linkedRecheckQuestionId) pairIds.add(question.linkedRecheckQuestionId);
@@ -47,10 +62,7 @@ export function toggleQuestionProposal(
     if (removePair) selected.delete(id);
     else selected.add(id);
   }
-  return {
-    ...current,
-    selectedQuestionIds: questions.flatMap(({ id }) => (selected.has(id) ? [id] : [])),
-  };
+  return questions.flatMap(({ id }) => (selected.has(id) ? [id] : []));
 }
 
 export function authoringProposalSelectionCount(selection: AuthoringProposalSelection) {

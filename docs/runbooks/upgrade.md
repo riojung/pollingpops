@@ -137,6 +137,18 @@ cannot serve the new preview/confirmation endpoints or honor their retry identit
 receipts or route interrupted confirmations through the legacy creation endpoint. Ordinary
 retained Round readers remain compatible; imported drafts still require explicit publication.
 
+## Reviewed Round question proposals
+
+Apply migration `137_round_brief_proposal_review.sql` with the owner migration connection
+before deploying the updated API or jobs image. It adds a nullable private review column.
+Older APIs can still read proposal output from updated jobs, and older cancellation and expiry
+writers clear the review metadata with the output. Keep the migration applied during rollback.
+
+Proposals completed by older jobs remain available for review until expiry. Generate a new
+proposal with updated jobs to enable Apply. Keep the updated API available to recover interrupted
+Apply requests, which use the retained Round creation receipt. Older APIs continue to open
+saved drafts through the ordinary Round editor.
+
 ## Library discovery compatibility
 
 WX-03 adds the metadata-only `GET /v1/library/items` reader and additive shared-list query filters

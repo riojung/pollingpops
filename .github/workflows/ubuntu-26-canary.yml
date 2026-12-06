@@ -9,6 +9,7 @@ on:
       - apps/web/Dockerfile
       - apps/control/Dockerfile
       - scripts/check-image-runtime.mjs
+      - scripts/ci/wait-for-clamav.sh
       - compose.yaml
       - compose.*.yaml
       - pnpm-lock.yaml
@@ -49,6 +50,9 @@ jobs:
         run: >-
           docker compose -f compose.yaml -f compose.media.yaml
           run --rm --no-deps server node dist/migrate.js
+      - name: Wait for fresh active ClamAV signatures
+        timeout-minutes: 2
+        run: bash scripts/ci/wait-for-clamav.sh
       - name: API and dependency smoke
         run: pnpm smoke:compose
       - name: Browser media smoke

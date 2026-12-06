@@ -47,6 +47,21 @@ function step(job: WorkflowJob, name: string) {
 }
 
 describe("GitHub-hosted runner migration contract", () => {
+  it("waits for fresh active signatures before either production media smoke", async () => {
+    for (const [file, job] of [
+      [".github/workflows/production-smoke.yml", "compose"],
+      [".github/workflows/ubuntu-26-canary.yml", "ubuntu26-production-compose"],
+    ] as const) {
+      const workflow = parseWorkflow(await repositoryFile(file));
+      const steps = workflow.jobs[job]?.steps ?? [];
+      const start = steps.findIndex(({ name }) => name === "Start production media profile");
+      const wait = steps.findIndex(({ run }) => run === "bash scripts/ci/wait-for-clamav.sh");
+      expect(start, file).toBeGreaterThanOrEqual(0);
+      expect(wait, file).toBeGreaterThan(start);
+      expect(wait, file).toBeLessThan(steps.findIndex(({ run }) => run === "pnpm smoke:compose"));
+    }
+  });
+
   it("exercises the runner-sensitive Ubuntu 26 paths without claiming capacity evidence", async () => {
     const [workflow, runbook, status] = await Promise.all([
       repositoryFile(".github/workflows/ubuntu-26-canary.yml"),

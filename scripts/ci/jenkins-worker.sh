@@ -62,6 +62,8 @@ worker="$run_name-worker"
 worker_wait_pid=''
 
 cleanup() {
+  # Jenkins can terminate the worker again while Docker is removing its containers.
+  trap '' INT TERM
   if [[ -n "$worker_wait_pid" ]]; then
     kill -TERM "$worker_wait_pid" 2>/dev/null || true
     wait "$worker_wait_pid" 2>/dev/null || true

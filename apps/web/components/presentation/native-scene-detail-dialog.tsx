@@ -41,6 +41,7 @@ export function NativeSceneDetailDialog({
       aria-modal="true"
       onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
+        event.stopPropagation();
         event.preventDefault();
         onClose();
       }}

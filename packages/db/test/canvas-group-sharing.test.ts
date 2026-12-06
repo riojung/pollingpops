@@ -248,7 +248,9 @@ for (const backend of ["memory", "postgres"] as const)
         expect((await canvases.get(editor, board.id)).id).toBe(board.id);
       });
 
-      it("counts and orders more than 1000 group-only Home shares before applying the recent limit", async () => {
+      it("counts and orders more than 1000 group-only Home shares before applying the recent limit", async ({
+        onTestFinished,
+      }) => {
         const original = await create(),
           selected = await group();
         await join(selected.id);
@@ -298,35 +300,42 @@ for (const backend of ["memory", "postgres"] as const)
           const target = new URL(adminUrl!);
           target.pathname = `/${database}`;
           const seed = new PostgresRepository(target.toString());
-          try {
-            await seed.pool.query(
-              `
+          onTestFinished(async () => {
+            // Keep the synthetic corpus out of later tests' row-level security queries.
+            try {
+              await seed.pool.query(
+                "DELETE FROM canvas_boards WHERE workspace_id=$1 AND creation_hash='metadata-fixture'",
+                [workspaceId],
+              );
+            } finally {
+              await seed.close();
+            }
+          });
+          await seed.pool.query(
+            `
               INSERT INTO canvas_boards(id,workspace_id,organization_id,owner_user_id,source_board_id,board_type,title,status,canvas_seq,creation_key,creation_hash,created_at,updated_at,expires_at)
               SELECT fixture.id,$2,$3,$4,NULL,'team',fixture.title,fixture.status,0,fixture.id,'metadata-fixture',$5,fixture.updated_at,fixture.expires_at
               FROM jsonb_to_recordset($1::jsonb) AS fixture(id uuid,title text,status text,updated_at timestamptz,expires_at timestamptz)
               ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at`,
-              [
-                JSON.stringify(
-                  fixtures.map(({ updatedAt, expiresAt, ...row }) => ({
-                    ...row,
-                    updated_at: updatedAt,
-                    expires_at: expiresAt,
-                  })),
-                ),
-                workspaceId,
-                organizationId,
-                owner.userId,
-                now,
-              ],
-            );
-            await seed.pool.query(
-              `INSERT INTO canvas_board_group_grants(workspace_id,board_id,group_id,role,created_at)
+            [
+              JSON.stringify(
+                fixtures.map(({ updatedAt, expiresAt, ...row }) => ({
+                  ...row,
+                  updated_at: updatedAt,
+                  expires_at: expiresAt,
+                })),
+              ),
+              workspaceId,
+              organizationId,
+              owner.userId,
+              now,
+            ],
+          );
+          await seed.pool.query(
+            `INSERT INTO canvas_board_group_grants(workspace_id,board_id,group_id,role,created_at)
               SELECT $1,id,$2,'viewer',$3 FROM canvas_boards WHERE id=ANY($4::uuid[]) ON CONFLICT DO NOTHING`,
-              [workspaceId, selected.id, now, fixtures.map((row) => row.id)],
-            );
-          } finally {
-            await seed.close();
-          }
+            [workspaceId, selected.id, now, fixtures.map((row) => row.id)],
+          );
         }
         const result = await canvases.recentMetadata(editor, { workspaceId, limit: 6 });
         const expected = fixtures

@@ -2,7 +2,13 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { PresentationScene } from "../../packages/contracts/src/index.ts";
 import { nativeEditorCopy } from "../../apps/web/components/presentation/native-editor-copy";
-import { createE01Deck, e01ApiUrl, e01Slide, readE01Record } from "./presentation-e01-support";
+import {
+  createE01Deck,
+  e01ApiUrl,
+  e01Slide,
+  openNativeInspectorGroup,
+  readE01Record,
+} from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
 
 test.use({ actionTimeout: 15_000 });
@@ -202,13 +208,16 @@ for (const suffix of ["desktop", "@mobile"]) {
       await qualify(page);
       await inspector.screenshot({ path: info.outputPath("korean-native-access.png") });
 
-      await inspect(page, "media");
+      const media = await openNativeInspectorGroup(await inspect(page, "media"), "add-image");
       const beforeDescription = writes.length;
-      await inspector
-        .getByRole("textbox", { name: copy("New image description"), exact: true })
-        .fill("Descripción original sin cargar");
-      await expect(inspector.getByLabel(copy("Add native image"), { exact: true })).toBeDisabled();
-      await expect(inspector).toContainText(
+      const description = media.getByRole("textbox", {
+        name: copy("New image description"),
+        exact: true,
+      });
+      await description.fill("Descripción original sin cargar");
+      await expect(description).toHaveValue("Descripción original sin cargar");
+      await expect(media.getByLabel(copy("Add native image"), { exact: true })).toBeDisabled();
+      await expect(media).toContainText(
         copy("Uploads are unavailable until malware scanning is configured."),
       );
       expect(writes.length).toBe(beforeDescription);
@@ -279,10 +288,8 @@ for (const suffix of ["desktop", "@mobile"]) {
       await expect(
         inspector.getByRole("button", { name: copy("Read object later"), exact: true }),
       ).toBeDisabled();
-      await inspect(page, "media");
-      await expect(
-        inspector.getByRole("textbox", { name: copy("New image description"), exact: true }),
-      ).toBeDisabled();
+      await openNativeInspectorGroup(await inspect(page, "media"), "add-image");
+      await expect(description).toBeDisabled();
       await qualify(page);
       expect(await saved()).toEqual(beforeLanguageSwitch);
       expect(writes.length).toBe(readOnlyWrites);

@@ -12,8 +12,10 @@ import {
   e01ApiUrl,
   e01Slide,
   enterE01Editor,
+  openE01Navigator,
   readE01Record,
 } from "./presentation-e01-support";
+import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
 test.use({ actionTimeout: 30_000 });
@@ -47,6 +49,7 @@ function question(prompt: string): InteractiveQuestionBlockDraft {
 async function fixture(page: Page, linked: boolean, info: TestInfo) {
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
   await signInBeta(page);
+  await specialistLocale(page, "en-CA");
   const suffix = randomUUID().slice(0, 8);
   const opening = e01Slide(`Navigation opening ${suffix}`);
   opening.speakerNotes = "PRIVATE E07 opening cue";
@@ -66,11 +69,9 @@ async function fixture(page: Page, linked: boolean, info: TestInfo) {
   if (narrow) await page.getByRole("button", { name: "Open map", exact: true }).click();
   await page.getByRole("button", { name: "Enable sections and navigation", exact: true }).click();
   await page.getByRole("button", { name: "Add section", exact: true }).click();
-  await page.getByLabel("Section 1 name", { exact: true }).fill("SECTION E07 facilitator path");
-  await page.getByRole("button", { name: "Rename", exact: true }).click();
-  await page
-    .getByRole("combobox", { name: "Selected block section", exact: true })
-    .selectOption({ label: "SECTION E07 facilitator path" });
+  const sectionTitle = "SECTION E07 facilitator path";
+  await page.getByLabel("Section name", { exact: true }).fill(sectionTitle);
+  await page.getByRole("button", { name: "Create section", exact: true }).click();
   await expect
     .poll(async () => {
       const draft = (await readE01Record(page, record.id)).draft;
@@ -82,13 +83,14 @@ async function fixture(page: Page, linked: boolean, info: TestInfo) {
     })
     .toMatchObject({
       version: 12,
-      sections: [{ title: "SECTION E07 facilitator path", blockIds: [opening.id] }],
+      sections: [{ title: sectionTitle, blockIds: blocks.map((block) => block.id) }],
       ids: blocks.map((block) => block.id),
     });
   await page.reload();
-  await expect(page.getByLabel("Section 1 name", { exact: true })).toHaveValue(
-    "SECTION E07 facilitator path",
-  );
+  await openE01Navigator(page);
+  await expect(
+    page.getByRole("button", { name: `Collapse section ${sectionTitle}`, exact: true }),
+  ).toBeVisible();
   const publishing = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&

@@ -139,7 +139,11 @@ for (const suffix of ["", " @mobile"]) {
       { id: sessionId, token: controlToken },
     );
     await page.goto(`/presentation-session/${sessionId}/host`);
-    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole("region", { name: "Facilitation controls", exact: true })
+        .getByRole("heading", { name: title, exact: true }),
+    ).toBeVisible();
 
     const { viewport, isMobile, hasTouch, userAgent, deviceScaleFactor } = testInfo.project.use;
     const guestContext = await browser.newContext({
@@ -213,8 +217,9 @@ for (const suffix of ["", " @mobile"]) {
           .getByText("2", { exact: true }),
       ).toBeVisible();
       await expect(page.getByRole("heading", { name: "Facilitation timeline" })).toBeVisible();
-      await expect(page.getByText("content presented", { exact: true })).toHaveCount(2);
-      await expect(page.getByText("presentation finished", { exact: true })).toBeVisible();
+      const timeline = page.getByRole("list", { name: "Facilitation timeline", exact: true });
+      await expect(timeline.getByText("Content presented", { exact: true })).toHaveCount(2);
+      await expect(timeline.getByText("Presentation finished", { exact: true })).toBeVisible();
       for (const label of ["Leaderboard", "Responses", "Accuracy", "Not assessed."]) {
         await expect(page.getByText(label, { exact: true })).toHaveCount(0);
       }

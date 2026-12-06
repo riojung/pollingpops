@@ -10,6 +10,7 @@ import {
   createE01Deck,
   e01ApiUrl,
   e01Slide,
+  openNativeInspectorGroup,
   readE01Record,
   type E01Record,
 } from "./presentation-e01-support";
@@ -166,12 +167,13 @@ async function inspectLayout(page: Page) {
   const inspector = page.locator('button[aria-controls="presentation-object-inspector"]');
   if ((await inspector.getAttribute("aria-expanded")) === "false") await inspector.click();
   await page.locator("#inspector-tab-layout").click();
+  return openNativeInspectorGroup(page.locator("#presentation-object-inspector"), "suggestions");
 }
 
 async function openLayouts(page: Page, locale: "ko-KR" | "de-DE") {
   const copy = layoutAssistanceCopy(locale);
-  await inspectLayout(page);
-  await page.getByRole("button", { name: copy("Suggest layouts"), exact: true }).click();
+  const suggestions = await inspectLayout(page);
+  await suggestions.getByRole("button", { name: copy("Suggest layouts"), exact: true }).click();
   const dialog = page.getByRole("dialog", { name: copy("Review layout suggestions"), exact: true });
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute("lang", locale);
@@ -399,9 +401,9 @@ for (const suffix of ["desktop", "@mobile"]) {
         await route.fulfill({ response, json: account });
       });
       await page.reload();
-      await inspectLayout(page);
+      const suggestions = await inspectLayout(page);
       await expect(
-        page.getByRole("button", { name: copy("Suggest layouts"), exact: true }),
+        suggestions.getByRole("button", { name: copy("Suggest layouts"), exact: true }),
       ).toBeDisabled();
       await expect(
         page.getByRole("dialog", { name: copy("Review layout suggestions"), exact: true }),

@@ -62,7 +62,7 @@ async function qualify(page: Page) {
 }
 
 for (const suffix of ["desktop", "@mobile"]) {
-  test(`Option B Korean question starters preserve English templates and private French source ${suffix}`, async ({
+  test(`Option B Korean question starters localize prompts and preserve private French source ${suffix}`, async ({
     page,
   }, info) => {
     test.setTimeout(150_000);
@@ -156,7 +156,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       ).toBeVisible();
       await expect(dialog).toContainText(
         copy(
-          "Created locally. No AI service or allowance is used. Prompts use English scaffolding and your slide’s wording. Other objects, images, tables, charts and closed interaction content are not interpreted.",
+          "Created locally. No AI service or allowance is used. Prompts use the language selected when you open this review and your slide’s exact wording. Other objects, images, tables, charts and closed interaction content are not interpreted.",
         ),
       );
       const privateSource = dialog.getByRole("region", {
@@ -178,11 +178,11 @@ for (const suffix of ["desktop", "@mobile"]) {
       await dialog.locator('input[value="clarity"]').check();
       const clarity = dialog.getByRole("region", { name: copy("Question preview"), exact: true });
       await expect(clarity).toContainText(copy("Clarity rating"));
-      await expect(clarity.locator("dd")).toHaveText(["1 — Not clear yet", "5 — Very clear"]);
+      await expect(clarity.locator("dd")).toHaveText(["1 — 아직 명확하지 않음", "5 — 매우 명확함"]);
       for (const bound of await clarity.locator("dd").all())
-        await expect(bound).toHaveAttribute("lang", "en-CA");
-      await expect(clarity.locator('p[lang="en-CA"]')).toHaveText(
-        `How clear is “${title}” to you?`,
+        await expect(bound).toHaveAttribute("lang", "ko-KR");
+      await expect(clarity.locator('p[lang="ko-KR"]')).toHaveText(
+        `“${title}”을 얼마나 명확하게 이해했나요?`,
       );
       await expect(clarity.locator('span[lang="fr"]')).toHaveText(title);
       await qualify(page);
@@ -205,8 +205,8 @@ for (const suffix of ["desktop", "@mobile"]) {
       await expect(preview.locator("ol li")).toHaveText(points);
       for (const option of await preview.locator("ol li").all())
         await expect(option).toHaveAttribute("lang", "fr");
-      const prompt = `Which point from “${title}” should we discuss next?`;
-      await expect(preview.locator('p[lang="en-CA"]')).toHaveText(prompt);
+      const prompt = `“${title}”의 어떤 내용을 다음에 논의할까요?`;
+      await expect(preview.locator('p[lang="ko-KR"]')).toHaveText(prompt);
       await expect(preview.locator('span[lang="fr"]')).toHaveText(title);
       await expect
         .poll(() => dialog.evaluate((node) => node.scrollWidth - node.clientWidth))
@@ -242,8 +242,9 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(question.question.choices.every((choice) => !choice.isCorrect)).toBe(true);
       expect(question.sourceDisclosure).toMatchObject({
         provider: "local",
-        model: "question-starters-v1",
+        model: "question-starters-v2",
       });
+      expect(question.sourceDisclosure?.conversionNotes?.[0]).toContain("creation locale: ko-KR");
       expect(question.citations?.map((citation) => citation.excerpt)).toEqual([title, body.text]);
       expect(JSON.stringify(question)).not.toMatch(/PRIVATE_|CLOSED_DETAIL/);
       expect(inserted.draft.sections![0]!.blockIds).toEqual([source.id, question.id, trailing.id]);

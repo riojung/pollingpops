@@ -150,7 +150,7 @@ postgres_checks() {
     test/presentation-frame-arithmetic-postgres.test.ts test/presentation-styled-scenes-postgres.test.ts \
     test/presentation-advanced-interactions-postgres.test.ts --maxWorkers=1 "${postgres_timeouts[@]}"
   run_step multi-writer node22 env TEST_REDIS_URL="${TEST_REDIS_URL:-redis://valkey:6379}" \
-    pnpm test:multi-writer
+    pnpm test:multi-writer "${postgres_timeouts[@]}"
 }
 
 run_browser() {

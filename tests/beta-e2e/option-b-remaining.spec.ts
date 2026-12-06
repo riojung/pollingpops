@@ -2,8 +2,12 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
+import frMessages from "../../apps/web/lib/i18n/messages/fr-FR";
+import { creationMessages } from "../../apps/web/lib/i18n/creation-messages";
 import { templateLoadError } from "../../apps/web/lib/i18n/presentation-template-copy";
 import { practiceManagementCopy } from "../../apps/web/lib/i18n/practice-management-copy";
+import { starterPreviewCopy } from "../../apps/web/lib/i18n/starter-preview-copy";
+import { templateGuideCopy } from "../../apps/web/lib/i18n/template-guide-copy";
 import { specialistLocale, specialistQuality } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
@@ -77,7 +81,10 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     await page.goto(`/practice/${record.id}`);
     let copy = practiceManagementCopy("ko-KR");
     await expect(page.getByRole("heading", { name: record.title, exact: true })).toBeVisible();
-    await page.locator("#personal-pass-label").fill("Original private label 日本語");
+    await page.getByRole("tab", { name: copy("Private access") }).click();
+    const privateLabel = "Original private label 日本語";
+    await page.locator("#personal-pass-label").fill(privateLabel);
+    await page.getByText(copy("Timing accommodation"), { exact: true }).click();
     await page.locator("#accommodation-label").fill("Original timing label");
     await page.locator("#accommodation-time").selectOption("2");
     const writes: string[] = [];
@@ -90,7 +97,7 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     });
     await language(page, "fr-FR");
     copy = practiceManagementCopy("fr-FR");
-    await expect(page.locator("#personal-pass-label")).toHaveValue("Original private label 日本語");
+    await expect(page.locator("#personal-pass-label")).toHaveValue(privateLabel);
     await expect(page.locator("#accommodation-label")).toHaveValue("Original timing label");
     await expect(page.locator("#accommodation-time")).toHaveValue("2");
     expect(writes).toEqual([]);
@@ -123,11 +130,14 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     });
     page.once("dialog", (dialog) => dialog.accept());
     await page
-      .getByRole("row")
-      .filter({ hasText: "Original private label 日本語" })
-      .getByRole("button", { name: copy("Revoke"), exact: true })
+      .getByRole("button", {
+        name: copy("Revoke private link: {label}", { label: privateLabel }),
+        exact: true,
+      })
       .click();
     await expect(page.locator("#latest-practice-link")).toHaveCount(0);
+    await page.getByRole("tab", { name: copy("Overview"), exact: true }).click();
+    await page.getByText(copy("Close practice"), { exact: true }).click();
     page.once("dialog", (dialog) => dialog.accept());
     await page
       .getByRole("button", { name: copy("Close practice for everyone"), exact: true })
@@ -234,57 +244,79 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     page,
   }) => {
     test.setTimeout(150_000);
-    await page.setViewportSize({ width: suffix === "desktop" ? 1366 : 320, height: 900 });
+    const mobile = suffix !== "desktop";
+    await page.setViewportSize({ width: mobile ? 320 : 1366, height: 900 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await signInBeta(page);
     await specialistLocale(page, "ko-KR");
     const starterId = "new-hire-knowledge-check";
-    const french = await (
-      await page.request.get(`${api}/v1/starters/${starterId}?locale=fr-FR`)
-    ).json();
-    const korean = await (
-      await page.request.get(`${api}/v1/starters/${starterId}?locale=ko-KR`)
-    ).json();
+    const surveyStarterId = "event-feedback";
+    const useLabel = frMessages["starter.use"];
+
+    async function openPreview(id: string, locale: "ko-KR" | "fr-FR", button: string) {
+      if (mobile) {
+        await page
+          .getByRole("combobox", { name: starterPreviewCopy(locale).choose, exact: true })
+          .selectOption(id);
+      } else {
+        const card = page.locator(`[data-template-id="${id}"]`);
+        await card.getByRole("button", { name: button, exact: true }).click();
+      }
+      return page.locator(`#starter-preview-${id}`);
+    }
+
+    const frenchRoundResponse = await page.request.get(
+      `${api}/v1/starters/${starterId}?locale=fr-FR`,
+    );
+    const koreanRoundResponse = await page.request.get(
+      `${api}/v1/starters/${starterId}?locale=ko-KR`,
+    );
+    expect(frenchRoundResponse.ok()).toBe(true);
+    expect(koreanRoundResponse.ok()).toBe(true);
+    const { draft: frenchRound } = await frenchRoundResponse.json();
+    const { draft: koreanRound } = await koreanRoundResponse.json();
     await page.goto("/templates");
-    let card = page
-      .getByRole("article")
-      .filter({ has: page.getByRole("heading", { name: korean.draft.title, exact: true }) });
-    await card.getByRole("button").first().click();
-    await expect(card.locator("ol > li").first()).toContainText(korean.draft.questions[0].prompt);
+    const roundPreview = await openPreview(
+      starterId,
+      "ko-KR",
+      creationMessages("ko-KR")["starter.preview"],
+    );
+    await expect(roundPreview.locator('ol[lang="ko-KR"] > li').first()).toContainText(
+      koreanRound.questions[0].prompt,
+    );
     await language(page, "fr-FR");
-    card = page
-      .getByRole("article")
-      .filter({ has: page.getByRole("heading", { name: french.draft.title, exact: true }) });
-    await expect(card.locator("ol").first()).toHaveAttribute("lang", "ko-KR");
-    await card.getByRole("button").last().click();
+    await expect(roundPreview.locator('ol[lang="ko-KR"]')).toHaveCount(0);
+    await openPreview(starterId, "fr-FR", creationMessages("fr-FR")["starter.preview"]);
+    await expect(roundPreview.locator('ol[lang="fr-FR"] > li').first()).toContainText(
+      frenchRound.questions[0].prompt,
+    );
+    await roundPreview.getByRole("button", { name: useLabel, exact: true }).click();
     await expect(page).toHaveURL(/\/quiz\/[^/]+$/);
     const roundId = new URL(page.url()).pathname.split("/").at(-1)!;
     const round = (await (await page.request.get(`${api}/v1/quizzes/${roundId}`)).json()).quiz;
-    expect(round.draft.title).toBe(french.draft.title);
-    expect(round.draft.questions[0].prompt).toBe(french.draft.questions[0].prompt);
+    expect(round.draft.title).toBe(frenchRound.title);
+    expect(round.draft.questions[0].prompt).toBe(frenchRound.questions[0].prompt);
     await specialistQuality(page);
 
-    const summaries = (await (await page.request.get(`${api}/v1/starters?locale=fr-FR`)).json())
-      .starters as { id: string; title: string; responseTypes: string[] }[];
-    const feedback = summaries.find((entry) =>
-      entry.responseTypes.every((type) => type === "poll" || type === "rating"),
-    )!;
-    const koSummaries = (await (await page.request.get(`${api}/v1/starters?locale=ko-KR`)).json())
-      .starters as typeof summaries;
+    const frenchSurveyResponse = await page.request.get(
+      `${api}/v1/surveys/templates/${surveyStarterId}?locale=fr-FR`,
+    );
+    expect(frenchSurveyResponse.ok()).toBe(true);
+    const { draft: frenchSurvey } = await frenchSurveyResponse.json();
     await page.goto("/templates");
     await page.locator("#template-tab-surveys").click();
-    card = page
-      .getByRole("article")
-      .filter({ has: page.getByRole("heading", { name: feedback.title, exact: true }) });
+    const surveyPreviewLabel = templateGuideCopy("fr-FR")("Preview questionnaire");
+    const surveyPreview = await openPreview(surveyStarterId, "fr-FR", surveyPreviewLabel);
+    await expect(surveyPreview).toContainText(frenchSurvey.description);
     const requests: string[] = [];
-    let loseAcknowledgement = true;
+    let acceptedSurveyId: string | undefined;
     await page.route("**/v1/surveys", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       requests.push(route.request().postData()!);
-      if (loseAcknowledgement) {
-        loseAcknowledgement = false;
+      if (requests.length === 1) {
         const response = await route.fetch();
         expect(response.status()).toBe(201);
+        acceptedSurveyId = (await response.json()).survey.id;
         return route.fulfill({
           status: 503,
           contentType: "application/json",
@@ -299,23 +331,25 @@ for (const suffix of ["desktop", "phone @mobile"]) {
       }
       return route.continue();
     });
-    await card.getByRole("button").last().click();
-    await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+    const useSurvey = surveyPreview.getByRole("button", { name: useLabel, exact: true });
+    await useSurvey.click();
+    await expect(surveyPreview.getByRole("alert")).toBeVisible();
     await language(page, "ko-KR");
-    card = page.getByRole("article").filter({
-      has: page.getByRole("heading", {
-        name: koSummaries.find((entry) => entry.id === feedback.id)!.title,
-        exact: true,
-      }),
-    });
-    await card.getByRole("button").last().click();
+    await expect(
+      surveyPreview.getByRole("heading", { name: frenchSurvey.title, exact: true }),
+    ).toHaveCount(0);
+    expect(requests).toHaveLength(1);
+    await language(page, "fr-FR");
+    await openPreview(surveyStarterId, "fr-FR", surveyPreviewLabel);
+    await useSurvey.click();
     await expect(page).toHaveURL(/\/surveys\/[^/]+$/);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toBe(requests[0]);
     expect(JSON.parse(requests[0]!).locale).toBe("fr-FR");
     const surveyId = new URL(page.url()).pathname.split("/").at(-1)!;
+    expect(surveyId).toBe(acceptedSurveyId);
     const survey = (await (await page.request.get(`${api}/v1/surveys/${surveyId}`)).json()).survey;
-    expect(survey.draft.title).toBe(feedback.title);
+    expect(survey.draft.title).toBe(frenchSurvey.title);
     await specialistQuality(page);
   });
 }

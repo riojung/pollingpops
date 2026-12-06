@@ -44,8 +44,12 @@ async function qualify(page: Page) {
   ).toEqual([]);
 }
 
+function moreOptions(page: Page) {
+  return page.locator(`summary[aria-label="${authoringWorkflowCopy("ko-KR").moreOptions}"]`);
+}
+
 async function arrange(page: Page) {
-  const more = page.locator(`summary[aria-label="${authoringWorkflowCopy("ko-KR").moreOptions}"]`);
+  const more = moreOptions(page);
   const disclosure = more.locator("..");
   if ((await disclosure.getAttribute("open")) === null) await more.click();
   await page.getByRole("button", { name: "공간 배치", exact: true }).click();
@@ -86,20 +90,19 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(writes).toHaveLength(0);
       await sections.getByRole("button", { name: "섹션 및 탐색 활성화", exact: true }).click();
       await sections.getByRole("button", { name: "섹션 추가", exact: true }).click();
-      const name = sections.getByRole("textbox", { name: "섹션 1 이름", exact: true });
+      const name = sections.getByRole("textbox", { name: "섹션 이름", exact: true });
       await expect(name).toHaveValue("새 섹션");
       await name.fill(sectionTitle);
-      await sections.getByRole("button", { name: "이름 바꾸기", exact: true }).click();
+      await sections.getByRole("button", { name: "섹션 만들기", exact: true }).click();
       await expect
         .poll(async () => (await readE01Record(page, record.id)).draft.sections?.[0]?.title)
         .toBe(sectionTitle);
       const sectionId = (await readE01Record(page, record.id)).draft.sections![0]!.id;
-      await sections
-        .getByRole("combobox", { name: "선택한 블록의 섹션", exact: true })
-        .selectOption(sectionId);
-      await expect
-        .poll(async () => (await readE01Record(page, record.id)).draft.sections?.[0]?.blockIds)
-        .toEqual([opening.id]);
+      const assignment = sections.getByRole("combobox", {
+        name: "선택한 슬라이드의 섹션",
+        exact: true,
+      });
+      await expect(assignment).toHaveValue(sectionId);
       await qualify(page);
       if (mobile) await closePanels(page);
       const dialog = await arrange(page);
@@ -127,6 +130,9 @@ for (const suffix of ["desktop", "@mobile"]) {
       await qualify(page);
       await dialog.screenshot({ path: info.outputPath("korean-arrange-space.png") });
       await dialog.getByRole("button", { name: "공간 배치 닫기", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      const more = moreOptions(page);
+      if ((await more.locator("..").getAttribute("open")) !== null) await more.click();
       await page.getByRole("button", { name: "실행 취소", exact: true }).click();
       await expect.poll(frame).toMatchObject({ x: 640, width: originalFrame.width });
       await page.getByRole("button", { name: "실행 취소", exact: true }).click();
@@ -153,7 +159,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(saved.draft.blocks).toEqual(record.draft.blocks);
       expect(saved.draft.sections![0]).toMatchObject({
         title: sectionTitle,
-        blockIds: [opening.id],
+        blockIds: [opening.id, hidden.id, closing.id],
       });
       const beforeLanguageChange = writes.length;
       await setLocale(page, "en-CA");
@@ -174,12 +180,14 @@ for (const suffix of ["desktop", "@mobile"]) {
       await page.reload();
       await openE01Navigator(page);
       await expect(sections).toBeVisible();
-      await expect(name).toHaveValue(sectionTitle);
+      await expect(assignment.getByRole("option", { name: sectionTitle })).toBeAttached();
+      await expect(assignment).toHaveValue(sectionId);
       const readOnlyWrites = writes.length;
       for (const button of await sections.getByRole("button").all())
         await expect(button).toBeDisabled();
-      await expect(name).toBeDisabled();
-      await expect(sections.getByRole("combobox")).toBeDisabled();
+      await expect(name).toHaveCount(0);
+      await expect(page.locator(`[data-section-header="${sectionId}"] summary`)).toHaveCount(0);
+      await expect(assignment).toBeDisabled();
       await qualify(page);
       expect((await readE01Record(page, record.id)).draft).toEqual(saved.draft);
       expect(writes.length).toBe(readOnlyWrites);

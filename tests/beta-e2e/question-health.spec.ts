@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
 const apiUrl = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
 async function signIn(page: Page) {
   await signInBeta(page);
+  await specialistLocale(page, "en-CA");
   await expect(page.getByRole("heading", { name: "Rounds", exact: true })).toBeVisible();
+}
+
+async function openRoundReview(page: Page) {
+  await page.getByRole("button", { name: "Review Round", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Review Round", exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 test("Question Health previews a draft diff, applies one revision, and undoes it", async ({
@@ -60,13 +69,6 @@ test("Question Health previews a draft diff, applies one revision, and undoes it
   expect(prepared.ok()).toBeTruthy();
 
   await page.goto(`/quiz/${quiz.id}`);
-  await page.getByText("Question review", { exact: true }).click();
-  const panel = page.getByText("Question Health · advisory", { exact: true }).locator("..");
-  await expect(panel).toBeVisible();
-  await panel.locator("summary").first().click();
-  const review = panel.getByRole("button", { name: "Review saved draft" });
-  await expect(review).toBeEnabled();
-
   // A local edit cannot be reviewed while its autosave is still pending.
   let releaseSave: (() => void) | undefined;
   const saveGate = new Promise<void>((resolve) => {
@@ -76,7 +78,11 @@ test("Question Health previews a draft diff, applies one revision, and undoes it
     await saveGate;
     await route.continue();
   });
-  await page.getByLabel("Title").fill(`${title} reviewed`);
+  await page.getByRole("textbox", { name: /^Round title/ }).fill(`${title} reviewed`);
+  const dialog = await openRoundReview(page);
+  const panel = dialog.getByText("Question Health · advisory", { exact: true }).locator("..");
+  await panel.locator("summary").first().click();
+  const review = panel.getByRole("button", { name: "Review saved draft" });
   await expect(review).toBeDisabled();
   releaseSave?.();
   await expect(review).toBeEnabled();
@@ -159,9 +165,7 @@ test("Question Health reviews the immutable published version after draft edits 
       .getByText("Question Health · published version (read-only)", { exact: true })
       .locator("..");
   async function reviewPublishedVersion() {
-    const reviewTools = page.getByText("Question review", { exact: true }).locator("..");
-    if (!(await reviewTools.evaluate((node) => (node as HTMLDetailsElement).open)))
-      await reviewTools.locator(":scope > summary").click();
+    await openRoundReview(page);
     await publishedPanel().locator("summary").first().click();
     await publishedPanel().getByRole("button", { name: "Review published version" }).click();
   }

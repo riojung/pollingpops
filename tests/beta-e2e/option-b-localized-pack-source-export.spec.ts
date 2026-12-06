@@ -160,6 +160,13 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(accepted.status()).toBe(202);
       const jobId = (await accepted.json()).job.id as string;
       const article = assistant.getByRole("article").filter({ hasText: sourceName });
+      const proposalStatus = (copy: typeof ko) =>
+        article
+          .getByRole("region", {
+            name: copy("Pack source proposal: {source}", { source: sourceName }),
+            exact: true,
+          })
+          .getByRole("status");
       const reviewProposal = article.getByRole("button", {
         name: ko("Review Pack source proposal"),
         exact: true,
@@ -178,9 +185,9 @@ for (const suffix of ["desktop", "@mobile"]) {
         await route.fulfill({ response });
       });
       await reviewProposal.click();
-      await expect(article.getByRole("status")).toHaveText(ko("Loading the source Pack proposal…"));
+      await expect(proposalStatus(ko)).toHaveText(ko("Loading the source Pack proposal…"));
       await liveLocale(page, "de-DE");
-      await expect(article.getByRole("status")).toHaveText(de("Loading the source Pack proposal…"));
+      await expect(proposalStatus(de)).toHaveText(de("Loading the source Pack proposal…"));
       proposalRelease.resolve();
       await expect(
         article.getByRole("heading", { name: de("Source Pack proposal"), exact: true }),
@@ -219,9 +226,7 @@ for (const suffix of ["desktop", "@mobile"]) {
         });
       await expect.poll(() => createdPackId).not.toBe("");
       await liveLocale(page, "ko-KR");
-      await expect(article.getByRole("status")).toHaveText(
-        ko("Creating an unpublished Pack draft…"),
-      );
+      await expect(proposalStatus(ko)).toHaveText(ko("Creating an unpublished Pack draft…"));
       expect(creationBodies).toHaveLength(1);
       creationRelease.resolve();
       await expect(article.getByRole("alert")).toBeFocused();

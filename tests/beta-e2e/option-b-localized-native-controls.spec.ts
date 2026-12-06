@@ -1,7 +1,13 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { PresentationScene } from "../../packages/contracts/src/index.ts";
-import { createE01Deck, e01ApiUrl, e01Slide, readE01Record } from "./presentation-e01-support";
+import {
+  createE01Deck,
+  e01ApiUrl,
+  e01Slide,
+  openNativeInspectorGroup,
+  readE01Record,
+} from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
 
 test.use({ actionTimeout: 15_000 });
@@ -92,26 +98,29 @@ for (const suffix of ["desktop", "@mobile"]) {
       await page.goto(`/presentation/${record.id}`);
       await expect(page.locator("html")).toHaveAttribute("lang", "ko-KR");
       await panels(page);
-      const controls = page.getByRole("group", { name: "선택한 개체 컨트롤", exact: true });
+      const canvas = page.getByRole("group", { name: "슬라이드 캔버스", exact: true });
+      const controls = canvas.getByRole("group", { name: "선택한 개체 컨트롤", exact: true });
       const picker = controls.getByRole("combobox", { name: "캔버스 개체", exact: true });
       await expect(picker).toBeVisible();
       await picker.selectOption("evidence");
       await expect(picker.locator('option[value="evidence"]')).toHaveAttribute("lang", "");
       expect(await savedScene()).toEqual(slide.scene);
       expect(writes).toHaveLength(0);
-      const move = controls.getByRole("button", {
-        name: "Evidence 이동. 화살표 키로 미세 조정하세요.",
-        exact: true,
-      });
-      const resize = controls.getByRole("button", {
-        name: "Evidence 크기 조절. 화살표 키로 크기를 변경하세요.",
-        exact: true,
-      });
-      await move.press("ArrowRight");
+      await expect(canvas).toHaveAccessibleDescription(
+        "슬라이드 캔버스. 화살표 키로 선택한 개체를 이동하세요. Shift 키를 누르면 더 크게 이동합니다.",
+      );
+      await canvas.press("ArrowRight");
       await expect.poll(frame).toMatchObject({ x: 13, width: 36 });
-      await expect(move).toBeFocused();
-      await resize.press("Shift+ArrowRight");
+      await expect(canvas).toBeFocused();
+      const arrange = controls.getByRole("button", { name: "개체 배치", exact: true });
+      const inspector = page.locator("#presentation-object-inspector");
+      const width = inspector.getByRole("spinbutton", { name: "개체 너비 (%)", exact: true });
+      await arrange.click();
+      await expect(width).toHaveValue("36");
+      await width.fill("41");
+      await width.blur();
       await expect.poll(frame).toMatchObject({ x: 13, width: 41 });
+      await panels(page);
       await page.getByRole("button", { name: "실행 취소", exact: true }).click();
       await expect.poll(frame).toMatchObject({ x: 13, width: 36 });
       await page.getByRole("button", { name: "실행 취소", exact: true }).click();
@@ -132,9 +141,10 @@ for (const suffix of ["desktop", "@mobile"]) {
       await qualify(page);
       await controls.screenshot({ path: info.outputPath("korean-object-controls.png") });
       await panels(page, true);
-      const font = page.getByRole("combobox", { name: "슬라이드 글꼴", exact: true });
+      const design = await openNativeInspectorGroup(inspector, "design");
+      const font = design.getByRole("combobox", { name: "슬라이드 글꼴", exact: true });
       await font.selectOption("serif");
-      const spacing = page.getByRole("combobox", { name: "슬라이드 간격", exact: true });
+      const spacing = design.getByRole("combobox", { name: "슬라이드 간격", exact: true });
       await spacing.selectOption("compact");
       await expect
         .poll(async () => (await savedScene()).design)
@@ -142,9 +152,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect((await savedScene()).nodes).toEqual(slide.scene!.nodes);
       expect((await savedScene()).readingOrder).toEqual(slide.scene!.readingOrder);
       await qualify(page);
-      await page.locator("#presentation-object-inspector").screenshot({
-        path: info.outputPath("korean-native-design.png"),
-      });
+      await inspector.screenshot({ path: info.outputPath("korean-native-design.png") });
       const saved = await readE01Record(page, record.id);
       await page.route(`${e01ApiUrl}/v1/auth/me`, async (route) => {
         const response = await route.fetch();
@@ -155,15 +163,20 @@ for (const suffix of ["desktop", "@mobile"]) {
       await page.reload();
       await panels(page);
       await expect(picker).toBeEnabled();
-      await expect(controls).toContainText(
-        "읽기 전용입니다. 개체를 선택하고 슬라이드를 미리 볼 수 있습니다.",
-      );
       const beforeInspection = writes.length;
+      await controls.locator('summary[aria-label="개체 조작 도움말"]').click();
+      await expect(
+        controls.getByText("읽기 전용입니다. 개체를 선택하고 슬라이드를 미리 볼 수 있습니다.", {
+          exact: true,
+        }),
+      ).toBeVisible();
       await picker.selectOption("original-shape");
       await expect(picker.locator("option:checked")).toContainText("Original decision");
-      for (const button of await controls.getByRole("button").all())
-        await expect(button).toBeDisabled();
+      await expect(arrange).toBeDisabled();
+      await canvas.press("ArrowRight");
       await panels(page, true);
+      await openNativeInspectorGroup(inspector, "design");
+      await expect(width).toBeDisabled();
       await expect(font).toBeDisabled();
       await expect(spacing).toBeDisabled();
       await qualify(page);

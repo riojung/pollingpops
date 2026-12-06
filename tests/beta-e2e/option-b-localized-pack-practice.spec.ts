@@ -8,6 +8,7 @@ import type { PublishedPracticePack } from "../../apps/web/lib/recovery-pack-pra
 import { packPracticeCopy } from "../../apps/web/lib/i18n/pack-practice-copy";
 import { packPracticeSetupCopy } from "../../apps/web/lib/i18n/pack-practice-setup-copy";
 import { packPracticeDetailCopy } from "../../apps/web/lib/i18n/pack-practice-detail-copy";
+import { assignmentSetupCopy } from "../../apps/web/lib/i18n/assignment-setup-copy";
 import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
@@ -440,11 +441,20 @@ for (const suffix of ["desktop", "phone @mobile"]) {
         expect(shares).toHaveLength(before + 1);
       };
       const clipboard: string[] = [];
+      const personalUrl = accepted.personalAccess[0]!.url!;
       let csvBaseline: Buffer | undefined;
       for (const locale of ["ko-KR", "de-DE", "en-CA"] as const) {
         const beforeLocale = shares.length;
         await liveLocale(page, locale);
         const copy = packPracticeDetailCopy(locale);
+        const setup = assignmentSetupCopy(locale);
+        const copyButton = (label: string, url: string) =>
+          receiptSection.getByRole("button", {
+            name: clipboard.includes(url)
+              ? `${setup("Copied")}: ${label}`
+              : setup("Copy link for {label}", { label }),
+            exact: true,
+          });
         await expect(receiptSection).toHaveAttribute("lang", locale);
         await expect(page.locator("#pack-practice-receipt-heading")).toHaveText(
           copy("Save your private links"),
@@ -463,20 +473,12 @@ for (const suffix of ["desktop", "phone @mobile"]) {
         await qualify(page);
         expect(shares).toHaveLength(beforeLocale);
         await sharedAction(() =>
-          receiptSection
-            .getByRole("button", { name: copy("Copy"), exact: true })
-            .first()
-            .click(),
+          copyButton(copy("Generic anonymous practice link"), accepted.genericUrl).click(),
         );
         clipboard.push(accepted.genericUrl);
         await expect(receiptStatus).toHaveText(copy("Generic link copied."));
-        await sharedAction(() =>
-          receiptSection
-            .getByRole("button", { name: copy("Copy"), exact: true })
-            .nth(1)
-            .click(),
-        );
-        clipboard.push(accepted.personalAccess[0]!.url!);
+        await sharedAction(() => copyButton(personalLabels[0]!, personalUrl).click());
+        clipboard.push(personalUrl);
         await expect(receiptStatus).toHaveText(
           copy("{label} copied.", { label: personalLabels[0]! }),
         );

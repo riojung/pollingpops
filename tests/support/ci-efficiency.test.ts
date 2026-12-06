@@ -26,7 +26,7 @@ type Job = {
 };
 type Workflow = {
   on: Record<string, unknown>;
-  concurrency: { group: string; "cancel-in-progress": string };
+  concurrency: { group: string; "cancel-in-progress"?: string };
   jobs: Record<string, Job>;
 };
 
@@ -49,7 +49,7 @@ function browserMatrixBudget(job: Job, project: string) {
 }
 
 describe("CI efficiency without coverage bypasses", () => {
-  it("retains every required context and runs CI/Security on all PRs and main pushes", async () => {
+  it("retains hosted CI for main and manual runs and Security for PRs and main", async () => {
     const ci = await workflow("ci");
     const security = await workflow("security");
     expect(Object.keys(ci.jobs).sort()).toEqual([
@@ -67,15 +67,35 @@ describe("CI efficiency without coverage bypasses", () => {
       "dependency-review",
       "sbom",
     ]);
-    for (const candidate of [ci, security]) {
-      expect(candidate.on).toHaveProperty("pull_request", null);
-      expect(candidate.on.push).toEqual({ branches: ["main"] });
-      expect(candidate.concurrency.group).toContain(
-        "github.event.pull_request.number || github.ref",
-      );
-      expect(candidate.concurrency["cancel-in-progress"]).toBe(
-        "${{ github.event_name == 'pull_request' }}",
-      );
+    expect(ci.on).toEqual({ workflow_dispatch: null, push: { branches: ["main"] } });
+    expect(ci.concurrency).toEqual({ group: "ci-${{ github.event_name }}-${{ github.ref }}" });
+    expect(security.on).toHaveProperty("pull_request", null);
+    expect(security.on.push).toEqual({ branches: ["main"] });
+    expect(security.on).toHaveProperty("schedule");
+    expect(security.concurrency.group).toContain("github.event.pull_request.number || github.ref");
+    expect(security.concurrency["cancel-in-progress"]).toBe(
+      "${{ github.event_name == 'pull_request' }}",
+    );
+  });
+
+  it("schedules open PRs for the full Jenkins CI checks", async () => {
+    const [controller, scanner, checks] = await Promise.all(
+      ["jenkins-init.groovy", "jenkins-pr.mjs", "jenkins-checks.sh"].map((file) =>
+        readFile(new URL(`../../scripts/ci/${file}`, import.meta.url), "utf8"),
+      ),
+    );
+    expect(controller).toContain("configureJob('polling-pops-pr-scan', scanCommand");
+    expect(controller).toContain("new TimerTrigger('H/5 * * * *')");
+    expect(scanner).toContain('github("pulls?state=open&per_page=100", "--paginate", "--slurp")');
+    expect(scanner).toContain('CI_MODE: "full"');
+    for (const command of [
+      "pnpm exec turbo run test --concurrency=2",
+      "pnpm test:smoke-support",
+      "pnpm --filter @openround/db test:postgres",
+      'pnpm test:e2e "--project=$project"',
+      'pnpm test:e2e:beta "--project=$project"',
+    ]) {
+      expect(checks).toContain(command);
     }
   });
 

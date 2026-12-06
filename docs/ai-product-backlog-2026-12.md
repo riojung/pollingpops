@@ -12,7 +12,7 @@ The chat and visual creation checkpoints were updated December 5, 2026.
 | Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports brief-to-draft creation and review of assessed questions and a linked recheck. Rehearsal and applying the proposal remain pending.                            |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports brief-to-draft creation, question review, and in-chat rehearsal. Applying the reviewed proposal remains pending.                                              |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Sequence formats against observed tasks and qualify each separately.                                                                                                                  |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
@@ -295,15 +295,15 @@ request two scored single-choice practice questions, a diagnostic, a facilitator
 and a distinct linked recheck. The proposal shows the suggested key, reasoning, distractor
 feedback, confidence policy, and exact quotes from selected excerpts where available. Existing
 Round validation checks the choices, ordering, and link. The facilitator checks the keys and
-whether the recheck measures the same concept in a different scenario. The proposal stays in
-the private authoring job and preview. Library drafts and sessions are created through separate
-actions.
+whether the recheck measures the same concept in a different scenario. In-chat rehearsal uses
+that proposal in the existing Round preview, with presenter notes for the intervention and a
+participant view for trying the diagnostic and linked recheck. Catalog pins are checked again
+before rehearsal. Test answers stay in the browser and are cleared when returning to review.
 
-**Pending.** Connect the reviewed proposal to presenter and participant rehearsal, then allow a
-selected set to be applied to a new Library draft. Keep the diagnostic and recheck together
-during selection. Add item-level revision and undo, then verify delivery and retained evidence
-against the manual baseline. Unscored polls, more scored formats, and editable visuals need
-their respective qualification.
+**Pending.** Apply selected questions to a new Library draft. Keep the diagnostic and recheck
+together during selection. Add item-level revision and undo, then verify delivery and retained
+evidence against the manual baseline. Unscored polls, more scored formats, and editable visuals
+need their respective qualification.
 
 ## Four-format creation and assistance
 
@@ -523,7 +523,7 @@ The pilot runs initial and follow-up turns through the shared authoring job and 
 My workspace Round and built-in starter metadata can inform either turn after per-turn review
 and dispatch-time reauthorization. Beta authors can save the reviewed title and learning
 objective to an editable Library Round draft.
-AI-06 now has a local review step for questions and a linked recheck. Rehearsal and reviewed
-proposal application are the next Round authoring checkpoints.
+AI-06 now has local review and in-chat rehearsal for proposed questions and the linked Recovery
+Loop. Applying selected proposals to a new Library draft is the next Round authoring checkpoint.
 AI-07–AI-20 cover further artifact creation, visuals, reusable templates, Help, reporting, and rollout. Hosted model
 approval, independent review, and measured facilitator outcomes remain pending.

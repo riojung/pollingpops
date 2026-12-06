@@ -8,6 +8,7 @@ import {
   type ExperienceThemeSnapshot,
   type QuestionDraft,
   type QuizDraft,
+  type SupportedLocale,
 } from "@openround/contracts";
 import { useLocale } from "../../../../components/locale-provider";
 import { OptionalConfidenceControl } from "../../../../components/optional-confidence-control";
@@ -77,17 +78,35 @@ export function RehearsalQuestion({
   question,
   revealed,
   resetKey,
+  language,
 }: {
   question: QuestionDraft;
   revealed: boolean;
   resetKey: number;
+  language?: SupportedLocale;
 }) {
-  return <TestAnswer key={`${question.id}:${resetKey}`} question={question} revealed={revealed} />;
+  return (
+    <TestAnswer
+      key={`${question.id}:${resetKey}`}
+      question={question}
+      revealed={revealed}
+      language={language}
+    />
+  );
 }
 
-function TestAnswer({ question, revealed }: { question: QuestionDraft; revealed: boolean }) {
+function TestAnswer({
+  question,
+  revealed,
+  language,
+}: {
+  question: QuestionDraft;
+  revealed: boolean;
+  language?: SupportedLocale;
+}) {
   const { locale, t } = useLocale();
   const copy = roundPreviewCopy[locale];
+  const authored = { lang: language ?? "", dir: language ? "auto" : undefined };
   const [response, setResponse] = useState(() => initialPreviewResponse(question));
   const opinion = questionPurpose(question) === "opinion";
   const disabled = response.submitted || revealed;
@@ -154,7 +173,7 @@ function TestAnswer({ question, revealed }: { question: QuestionDraft; revealed:
                     {String.fromCharCode(65 + index)}
                   </span>
                   <span className={styles.choiceText}>
-                    <span lang="">{choice.label}</span>
+                    <span {...authored}>{choice.label}</span>
                     {correct ? <small>{copy.correct} ✓</small> : null}
                   </span>
                 </label>
@@ -225,7 +244,7 @@ function TestAnswer({ question, revealed }: { question: QuestionDraft; revealed:
               })}
             </p>
           ) : null}
-          {question.explanation ? <p lang="">{question.explanation}</p> : null}
+          {question.explanation ? <p {...authored}>{question.explanation}</p> : null}
         </div>
       ) : (
         <div className={styles.submitRow}>
@@ -245,50 +264,85 @@ function TestAnswer({ question, revealed }: { question: QuestionDraft; revealed:
   );
 }
 
+interface RehearsalProposal {
+  intervention: { title: string; body: string };
+  language: SupportedLocale;
+  participantLabel: string;
+  interventionLabel: string;
+}
+
 export function RoundRehearsal({
   draft,
   experienceTheme,
+  proposal,
 }: {
   draft: QuizDraft;
   experienceTheme: ExperienceThemeSnapshot;
+  proposal?: RehearsalProposal;
 }) {
   const { locale, t } = useLocale();
   const copy = roundPreviewCopy[locale];
-  const [questionIndex, setQuestionIndex] = useState(0);
+  const [stepIndex, setStepIndex] = useState(0);
   const [presenter, setPresenter] = useState(true);
   const [width, setWidth] = useState<"desktop" | "phone">("desktop");
   const [revealed, setRevealed] = useState(false);
   const [resetKey, setResetKey] = useState(0);
-  const question = draft.questions[questionIndex];
-  if (!question) return null;
-  const opinion = questionPurpose(question) === "opinion";
+  const steps: { id: string; question: QuestionDraft | null }[] = draft.questions.map(
+    (question) => ({
+      id: question.id,
+      question,
+    }),
+  );
+  if (proposal) {
+    const linkedRecheckId = draft.questions.find(
+      (question) => question.linkedRecheckQuestionId,
+    )?.linkedRecheckQuestionId;
+    const recheckIndex = draft.questions.findIndex(
+      (question) => question.id === linkedRecheckId && question.delivery === "recheck",
+    );
+    if (recheckIndex >= 0) steps.splice(recheckIndex, 0, { id: "intervention", question: null });
+  }
+  const step = steps[stepIndex];
+  if (!step) return null;
+  const question = step.question;
+  const intervention = question ? null : proposal?.intervention;
+  const authored = { lang: proposal?.language ?? "", dir: proposal ? "auto" : undefined };
+  const participantLabel = proposal?.participantLabel ?? copy.audience;
+  const TitleHeading = proposal ? "h3" : "h1";
+  const PanelHeading = proposal ? "h4" : "h2";
+  const NotesHeading = proposal ? "h5" : "h3";
+  const opinion = question && questionPurpose(question) === "opinion";
   const progress = t("reportRound.preview.progress", {
-    current: questionIndex + 1,
-    total: draft.questions.length,
+    current: stepIndex + 1,
+    total: steps.length,
   });
-  const seconds = new Intl.NumberFormat(locale, {
-    style: "unit",
-    unit: "second",
-    unitDisplay: "narrow",
-  }).format(question.timeLimitSeconds);
-  function selectQuestion(index: number) {
-    setQuestionIndex(index);
+  const seconds = question
+    ? new Intl.NumberFormat(locale, {
+        style: "unit",
+        unit: "second",
+        unitDisplay: "narrow",
+      }).format(question.timeLimitSeconds)
+    : undefined;
+  function selectStep(index: number) {
+    setStepIndex(index);
     setRevealed(false);
     setResetKey((current) => current + 1);
   }
-  return (
+  const content = (
     <>
       <div className={styles.workspaceHeading}>
         <div className={styles.titleCopy}>
-          <p className={styles.eyebrow}>
-            {copy.rehearsal} <span aria-hidden="true">/</span> {copy.draft}
-          </p>
-          <h1 lang="">{draft.title}</h1>
-          <p>{copy.sourceHelp}</p>
+          {!proposal ? (
+            <p className={styles.eyebrow}>
+              {copy.rehearsal} <span aria-hidden="true">/</span> {copy.draft}
+            </p>
+          ) : null}
+          <TitleHeading {...authored}>{draft.title}</TitleHeading>
+          {!proposal ? <p>{copy.sourceHelp}</p> : null}
         </div>
         <div className={styles.viewSwitch} role="group" aria-label={copy.rehearsal}>
           <button aria-pressed={!presenter} onClick={() => setPresenter(false)} type="button">
-            {copy.audience}
+            {participantLabel}
           </button>
           <button aria-pressed={presenter} onClick={() => setPresenter(true)} type="button">
             {copy.presenter}
@@ -303,36 +357,42 @@ export function RoundRehearsal({
       <div className={styles.workspace} data-presenter={presenter}>
         <nav className={styles.outline} aria-label={t("reportRound.preview.checkpoints")}>
           <div className={styles.outlineHeading}>
-            <h2>{t("reportRound.preview.checkpoints")}</h2>
-            <span>{draft.questions.length}</span>
+            <PanelHeading>{t("reportRound.preview.checkpoints")}</PanelHeading>
+            <span>{steps.length}</span>
           </div>
           <ol>
-            {draft.questions.map((item, index) => (
-              <li key={item.id}>
+            {steps.map(({ id, question: item }, index) => (
+              <li key={id}>
                 <button
-                  aria-current={index === questionIndex ? "step" : undefined}
+                  aria-current={index === stepIndex ? "step" : undefined}
                   className={styles.outlineItem}
-                  onClick={() => selectQuestion(index)}
+                  onClick={() => selectStep(index)}
                   type="button"
                 >
                   <span className={styles.outlineNumber}>
                     {new Intl.NumberFormat(locale).format(index + 1)}
                   </span>
                   <span className={styles.outlineCopy}>
-                    <strong lang="">{item.prompt}</strong>
-                    <small>
-                      {t(`delivery.builder.type.${item.type}`)}
-                      {item.delivery === "recheck" ? ` · ${t("delivery.builder.recheck")}` : ""}
-                    </small>
+                    {item ? (
+                      <>
+                        <strong {...authored}>{item.prompt}</strong>
+                        <small>
+                          {t(`delivery.builder.type.${item.type}`)}
+                          {item.delivery === "recheck" ? ` · ${t("delivery.builder.recheck")}` : ""}
+                        </small>
+                      </>
+                    ) : (
+                      <strong>{proposal?.interventionLabel}</strong>
+                    )}
                   </span>
                 </button>
               </li>
             ))}
           </ol>
         </nav>
-        <section className={styles.previewColumn} aria-label={copy.audience}>
+        <section className={styles.previewColumn} aria-label={participantLabel}>
           <div className={styles.canvasToolbar}>
-            <span>{copy.audience}</span>
+            <span>{participantLabel}</span>
             <div className={styles.viewSwitch} role="group" aria-label={copy.device}>
               <button
                 aria-pressed={width === "desktop"}
@@ -363,122 +423,152 @@ export function RoundRehearsal({
               <article className={`live-card ${styles.questionCard}`}>
                 <div className={styles.questionMeta}>
                   <span role="status">{progress}</span>
-                  <span
-                    className={styles.timer}
-                    title={copy.timer}
-                    aria-label={`${copy.timer}: ${seconds}`}
-                  >
-                    {seconds} <span aria-hidden="true">Ⅱ</span>
-                  </span>
+                  {question ? (
+                    <span
+                      className={styles.timer}
+                      title={copy.timer}
+                      aria-label={`${copy.timer}: ${seconds}`}
+                    >
+                      {seconds} <span aria-hidden="true">Ⅱ</span>
+                    </span>
+                  ) : null}
                 </div>
-                <h2 lang="">{question.prompt}</h2>
-                <PreviewMedia key={question.id} question={question} />
-                <RehearsalQuestion question={question} revealed={revealed} resetKey={resetKey} />
+                {question ? (
+                  <>
+                    <PanelHeading {...authored}>{question.prompt}</PanelHeading>
+                    {!proposal ? <PreviewMedia key={question.id} question={question} /> : null}
+                    <RehearsalQuestion
+                      question={question}
+                      revealed={revealed}
+                      resetKey={resetKey}
+                      language={proposal?.language}
+                    />
+                  </>
+                ) : (
+                  <PanelHeading>{proposal?.interventionLabel}</PanelHeading>
+                )}
               </article>
             </div>
           </div>
           <div className={styles.controls}>
             <button
               className="button-quiet small-button"
-              disabled={questionIndex === 0}
-              onClick={() => selectQuestion(questionIndex - 1)}
+              disabled={stepIndex === 0}
+              onClick={() => selectStep(stepIndex - 1)}
               type="button"
             >
               {t("reportRound.preview.previous")}
             </button>
-            <div className={styles.revealControls}>
-              <button
-                className="button-quiet small-button"
-                onClick={() => {
-                  setResetKey((current) => current + 1);
-                  setRevealed(false);
-                }}
-                type="button"
-              >
-                {copy.reset}
-              </button>
-              <button
-                aria-pressed={revealed}
-                className="button-quiet small-button"
-                onClick={() => setRevealed((current) => !current)}
-                type="button"
-              >
-                {opinion
-                  ? revealed
-                    ? copy.hideExplanation
-                    : copy.showExplanation
-                  : revealed
-                    ? t("reportRound.preview.hideAnswer")
-                    : copy.reveal}
-              </button>
-            </div>
+            {question ? (
+              <div className={styles.revealControls}>
+                <button
+                  className="button-quiet small-button"
+                  onClick={() => {
+                    setResetKey((current) => current + 1);
+                    setRevealed(false);
+                  }}
+                  type="button"
+                >
+                  {copy.reset}
+                </button>
+                <button
+                  aria-pressed={revealed}
+                  className="button-quiet small-button"
+                  onClick={() => setRevealed((current) => !current)}
+                  type="button"
+                >
+                  {opinion
+                    ? revealed
+                      ? copy.hideExplanation
+                      : copy.showExplanation
+                    : revealed
+                      ? t("reportRound.preview.hideAnswer")
+                      : copy.reveal}
+                </button>
+              </div>
+            ) : null}
             <button
               className="button small-button"
-              disabled={questionIndex === draft.questions.length - 1}
-              onClick={() => selectQuestion(questionIndex + 1)}
+              disabled={stepIndex === steps.length - 1}
+              onClick={() => selectStep(stepIndex + 1)}
               type="button"
             >
               {t("reportRound.preview.next")}
             </button>
           </div>
-          {questionIndex === draft.questions.length - 1 ? (
-            <p className={styles.endNote}>{copy.end}</p>
-          ) : null}
+          {stepIndex === steps.length - 1 ? <p className={styles.endNote}>{copy.end}</p> : null}
         </section>
         {presenter ? (
           <aside className={styles.presenter} aria-label={copy.presenter}>
             <div className={styles.presenterHeading}>
               <span aria-hidden="true">◧</span>
-              <h2>{copy.presenter}</h2>
+              <PanelHeading>{copy.presenter}</PanelHeading>
             </div>
-            <section>
-              <h3>{copy.notes}</h3>
-              <p className={styles.notesLabel}>{t("delivery.builder.explanationAfterReveal")}</p>
-              <p
-                className={question.explanation ? styles.authoredNotes : styles.emptyNotes}
-                lang={question.explanation ? "" : undefined}
-              >
-                {question.explanation || copy.noNotes}
-              </p>
-            </section>
-            <section>
-              <h3>{copy.settings}</h3>
-              <dl className={styles.settings}>
-                <div>
-                  <dt>{t(`delivery.builder.type.${question.type}`)}</dt>
-                  <dd>
-                    {question.delivery === "recheck" ? t("delivery.builder.recheck") : progress}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{copy.timer}</dt>
-                  <dd>{seconds}</dd>
-                </div>
-                <div>
-                  <dt>{copy.scoring}</dt>
-                  <dd>
-                    {opinion
-                      ? copy.unscored
-                      : copy.points.replace(
-                          "{points}",
-                          new Intl.NumberFormat(locale).format(question.basePoints),
-                        )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{confidenceControlCopy[locale].shortLabel}</dt>
-                  <dd>
-                    {liveQuestionConfidence(question, {}) === "off"
-                      ? confidenceControlCopy[locale].off
-                      : confidenceControlCopy[locale].on}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-            <p className={styles.presenterHint}>{copy.testHelp}</p>
+            {question ? (
+              <>
+                <section>
+                  <NotesHeading>{copy.notes}</NotesHeading>
+                  <p className={styles.notesLabel}>
+                    {t("delivery.builder.explanationAfterReveal")}
+                  </p>
+                  <p
+                    className={question.explanation ? styles.authoredNotes : styles.emptyNotes}
+                    {...(question.explanation ? authored : {})}
+                  >
+                    {question.explanation || copy.noNotes}
+                  </p>
+                </section>
+                <section>
+                  <NotesHeading>{copy.settings}</NotesHeading>
+                  <dl className={styles.settings}>
+                    <div>
+                      <dt>{t(`delivery.builder.type.${question.type}`)}</dt>
+                      <dd>
+                        {question.delivery === "recheck" ? t("delivery.builder.recheck") : progress}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{copy.timer}</dt>
+                      <dd>{seconds}</dd>
+                    </div>
+                    <div>
+                      <dt>{copy.scoring}</dt>
+                      <dd>
+                        {opinion
+                          ? copy.unscored
+                          : copy.points.replace(
+                              "{points}",
+                              new Intl.NumberFormat(locale).format(question.basePoints),
+                            )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{confidenceControlCopy[locale].shortLabel}</dt>
+                      <dd>
+                        {liveQuestionConfidence(question, {}) === "off"
+                          ? confidenceControlCopy[locale].off
+                          : confidenceControlCopy[locale].on}
+                      </dd>
+                    </div>
+                  </dl>
+                </section>
+                <p className={styles.presenterHint}>{copy.testHelp}</p>
+              </>
+            ) : intervention ? (
+              <section>
+                <NotesHeading>{copy.notes}</NotesHeading>
+                <p className={styles.noteTitle} {...authored}>
+                  {intervention.title}
+                </p>
+                <p className={styles.authoredNotes} {...authored}>
+                  {intervention.body}
+                </p>
+              </section>
+            ) : null}
           </aside>
         ) : null}
       </div>
     </>
   );
+  return proposal ? <div className={styles.embedded}>{content}</div> : content;
 }

@@ -26,6 +26,10 @@ const keys = [
   "resultPaused",
   "expired",
   "unavailable",
+  "rehearse",
+  "rehearsal",
+  "participant",
+  "backToProposals",
 ] as const;
 
 type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
@@ -56,6 +60,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Your question proposals are ready. Check the status again when AI access resumes.",
     "The question proposal request expired. Try again.",
     "Question generation is currently unavailable.",
+    "Rehearse Round",
+    "Round rehearsal",
+    "Participant view",
+    "Back to question proposals",
   ],
   "fr-FR": [
     "Vérifier les données pour les questions",
@@ -83,6 +91,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vos propositions sont prêtes. Vérifiez de nouveau l’état lorsque l’accès à l’IA est rétabli.",
     "La demande de propositions de questions a expiré. Réessayez.",
     "La génération de questions est actuellement indisponible.",
+    "Répéter le Round",
+    "Répétition du Round",
+    "Vue du participant",
+    "Revenir aux propositions de questions",
   ],
   "de-DE": [
     "Eingaben für Fragen prüfen",
@@ -110,6 +122,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Deine Fragenvorschläge sind fertig. Prüfe den Status erneut, sobald der KI-Zugriff wieder verfügbar ist.",
     "Die Anfrage für Fragenvorschläge ist abgelaufen. Versuche es erneut.",
     "Die Fragengenerierung ist derzeit nicht verfügbar.",
+    "Runde proben",
+    "Probelauf der Runde",
+    "Teilnehmeransicht",
+    "Zurück zu den Fragenvorschlägen",
   ],
   "es-ES": [
     "Revisar los datos para las preguntas",
@@ -137,6 +153,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Tus propuestas están listas. Vuelve a comprobar el estado cuando se restablezca el acceso a la IA.",
     "La solicitud de propuestas de preguntas ha caducado. Inténtalo de nuevo.",
     "La generación de preguntas no está disponible en este momento.",
+    "Ensayar la ronda",
+    "Ensayo de la ronda",
+    "Vista del participante",
+    "Volver a las propuestas de preguntas",
   ],
   "it-IT": [
     "Rivedi i dati per le domande",
@@ -164,6 +184,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Le proposte sono pronte. Controlla di nuovo lo stato quando l’accesso all’IA sarà ripristinato.",
     "La richiesta di proposte di domande è scaduta. Riprova.",
     "La generazione di domande non è al momento disponibile.",
+    "Prova il Round",
+    "Prova del Round",
+    "Vista del partecipante",
+    "Torna alle proposte di domande",
   ],
   "pt-PT": [
     "Rever os dados para as perguntas",
@@ -191,6 +215,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "As propostas estão prontas. Verifique novamente o estado quando o acesso à IA for restabelecido.",
     "O pedido de propostas de perguntas expirou. Tente novamente.",
     "A geração de perguntas está atualmente indisponível.",
+    "Ensaiar a ronda",
+    "Ensaio da ronda",
+    "Vista do participante",
+    "Voltar às propostas de perguntas",
   ],
   "ja-JP": [
     "問題作成に使う入力を確認",
@@ -218,6 +246,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "問題案ができました。AI へのアクセスが再開したら、生成状況を再度確認してください。",
     "問題案の生成リクエストの有効期限が切れました。もう一度お試しください。",
     "現在、問題の生成は利用できません。",
+    "ラウンドをリハーサル",
+    "ラウンドのリハーサル",
+    "参加者ビュー",
+    "質問案に戻る",
   ],
   "ko-KR": [
     "문제 생성 입력 검토",
@@ -245,6 +277,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "문제 제안이 준비되었습니다. AI 액세스가 복구되면 상태를 다시 확인하세요.",
     "문제 제안 요청이 만료되었습니다. 다시 시도하세요.",
     "현재 문제를 생성할 수 없습니다.",
+    "라운드 리허설 시작",
+    "라운드 리허설",
+    "참가자 보기",
+    "질문 제안으로 돌아가기",
   ],
   "zh-CN": [
     "审核出题输入",
@@ -272,6 +308,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "题目建议已就绪。恢复 AI 访问后，请再次查看状态。",
     "题目建议请求已过期。请重试。",
     "目前无法生成题目。",
+    "演练轮次",
+    "轮次演练",
+    "参与者视图",
+    "返回问题建议",
   ],
   "zh-TW": [
     "審核出題輸入",
@@ -299,6 +339,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "題目建議已完成。恢復 AI 存取後，請再次查看狀態。",
     "題目建議要求已逾期。請再試一次。",
     "目前無法產生題目。",
+    "演練回合",
+    "回合演練",
+    "參與者檢視",
+    "返回題目建議",
   ],
 };
 

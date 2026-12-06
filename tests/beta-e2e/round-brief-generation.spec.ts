@@ -882,22 +882,33 @@ const revisedGeneration = {
     },
   ],
 };
+const secondParaphrase = "Have volunteers look for mulch around the trees.";
+const revisedGenerationWithChangedExcerpt = {
+  brief: revisedBrief,
+  summary: [
+    { text: secondParaphrase, citations: [{ sourceId: secondExcerpt.id, quote: "mulch" }] },
+  ],
+};
 
 async function generateBriefWithSource(page: Page) {
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
   await page.goto("/create/ai");
   await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
+  await selectTreeExcerpt(page, firstExcerpt.locator);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+}
+
+async function selectTreeExcerpt(page: Page, locator: string) {
   await page.getByRole("button", { name: "Add text or document", exact: true }).click();
   await page.getByRole("button", { name: "Pasted text", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Paste source text", exact: true })
     .fill(`${firstExcerpt.text}\n\n${secondExcerpt.text}`);
   await page.getByRole("button", { name: "Inspect text", exact: true }).click();
-  await page.getByRole("checkbox", { name: firstExcerpt.locator, exact: true }).check();
-  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
-  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  await page.getByRole("checkbox", { name: locator, exact: true }).check();
 }
 
 test("a follow-up approves exact history and preserves local edits after failure and cancel", async ({
@@ -1005,13 +1016,11 @@ test("a follow-up approves exact history and preserves local edits after failure
 test("a follow-up with changed excerpts sends no previous prompt, brief or citations @mobile", async ({
   page,
 }) => {
-  const currentSummary = "Have volunteers look for mulch around the trees.";
-  const { posts } = await stubGeneration(page, firstGeneration, {
-    brief: revisedBrief,
-    summary: [
-      { text: currentSummary, citations: [{ sourceId: secondExcerpt.id, quote: "mulch" }] },
-    ],
-  });
+  const { posts } = await stubGeneration(
+    page,
+    firstGeneration,
+    revisedGenerationWithChangedExcerpt,
+  );
   await generateBriefWithSource(page);
   const sourceSummary = page.getByRole("region", { name: "Source summary", exact: true });
   await expect(sourceSummary.getByText(firstQuote, { exact: true })).toBeVisible();
@@ -1022,13 +1031,7 @@ test("a follow-up with changed excerpts sends no previous prompt, brief or citat
   await revise.click();
   await page.getByRole("textbox", { name: "Revision prompt", exact: true }).fill(revisionPrompt);
   await page.getByRole("button", { name: "Remove selected excerpts", exact: true }).click();
-  await page.getByRole("button", { name: "Add text or document", exact: true }).click();
-  await page.getByRole("button", { name: "Pasted text", exact: true }).click();
-  await page
-    .getByRole("textbox", { name: "Paste source text", exact: true })
-    .fill(`${firstExcerpt.text}\n\n${secondExcerpt.text}`);
-  await page.getByRole("button", { name: "Inspect text", exact: true }).click();
-  await page.getByRole("checkbox", { name: secondExcerpt.locator, exact: true }).check();
+  await selectTreeExcerpt(page, secondExcerpt.locator);
   await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
   const review = page.getByRole("region", { name: "Review turn inputs", exact: true });
   await expect(review.getByText(revisionPrompt, { exact: true })).toBeVisible();
@@ -1045,7 +1048,7 @@ test("a follow-up with changed excerpts sends no previous prompt, brief or citat
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
     revisedBrief.title,
   );
-  await expect(sourceSummary.getByText(currentSummary, { exact: true })).toBeVisible();
+  await expect(sourceSummary.getByText(secondParaphrase, { exact: true })).toBeVisible();
   await expect(sourceSummary.getByText(firstQuote, { exact: true })).toBeHidden();
   await expect(sourceSummary.getByText(firstParaphrase, { exact: true })).toBeHidden();
   expect(posts.map(({ body }) => body)).toEqual([
@@ -1284,6 +1287,142 @@ function questionProposalResult(approvedBrief: RoundBrief, excerpts: (typeof fir
       ),
     }),
   } satisfies RoundBriefGenerationResponse;
+}
+
+for (const tag of ["", " @mobile"]) {
+  test(`an author can rehearse a Round from question proposals${tag}`, async ({ page }) => {
+    const approvedBrief = {
+      ...revisedBrief,
+      title: "Park walk for new volunteers",
+      language: "fr-FR" as const,
+    };
+    const proposalResult = questionProposalResult(approvedBrief, [secondExcerpt]);
+    const { draft, intervention } = proposalResult.proposal;
+    const [first, second, diagnostic, recheck] = draft.questions;
+    const { posts, statusChecks } = await stubGeneration(
+      page,
+      firstGeneration,
+      revisedGenerationWithChangedExcerpt,
+      proposalResult,
+    );
+    await generateBriefWithSource(page);
+    await page.getByRole("button", { name: "Revise brief", exact: true }).click();
+    await page.getByRole("textbox", { name: "Revision prompt", exact: true }).fill(revisionPrompt);
+    await page.getByRole("button", { name: "Remove selected excerpts", exact: true }).click();
+    await selectTreeExcerpt(page, secondExcerpt.locator);
+    await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Approve and generate revision", exact: true }).click();
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect(title).toHaveValue(revisedBrief.title);
+    await title.fill(approvedBrief.title);
+    const language = page.getByRole("combobox", { name: "Language", exact: true });
+    await language.selectOption(approvedBrief.language);
+    await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+
+    const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+    await expect(proposal.getByText(secondExcerpt.text, { exact: true })).toHaveCount(4);
+    expect(posts.at(-1)?.body).toEqual({
+      prompt: approvedBrief.objective,
+      language: approvedBrief.language,
+      excerpts: [secondExcerpt],
+      questionBrief: approvedBrief,
+    });
+    const sideEffects: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        /^(POST|PUT|PATCH|DELETE)$/.test(request.method()) &&
+        /^\/v1\/(?:authoring\/round-brief\/(?:drafts|generation)|quizzes|sessions)(?:\/|$)/.test(
+          pathname,
+        )
+      ) {
+        sideEffects.push(`${request.method()} ${pathname}`);
+      }
+    });
+    const previousStatusChecks = [...statusChecks];
+    const proposalUrl = page.url();
+    const start = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
+    await start.click();
+    const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+    const heading = rehearsal.getByRole("heading", { name: "Round rehearsal", exact: true });
+    await expect(heading).toBeFocused();
+    await expect(proposal).toBeHidden();
+    await expect(
+      rehearsal.getByText("Test only · No real responses", { exact: true }),
+    ).toBeVisible();
+
+    const presenter = rehearsal.getByRole("button", { name: "Presenter view", exact: true });
+    const participant = rehearsal.getByRole("button", { name: "Participant view", exact: true });
+    const next = rehearsal.getByRole("button", { name: "Next checkpoint", exact: true });
+    const firstQuestion = rehearsal.getByRole("heading", { name: first.prompt, exact: true });
+    const answer = rehearsal.getByRole("radio", { name: "Feuilles flétries", exact: true });
+    const submit = rehearsal.getByRole("button", { name: "Test this answer", exact: true });
+    const recorded = rehearsal.getByText("Test answer recorded on this device only.", {
+      exact: true,
+    });
+    const revealed = rehearsal.getByText("Correct answer revealed", { exact: true });
+    await expect(presenter).toHaveAttribute("aria-pressed", "true");
+    await expect(firstQuestion).toBeVisible();
+    await expect(firstQuestion).toHaveAttribute("lang", approvedBrief.language);
+    await participant.click();
+    await expect(participant).toHaveAttribute("aria-pressed", "true");
+    await expect(revealed).toBeHidden();
+    await answer.check();
+    await submit.click();
+    await expect(recorded).toBeVisible();
+    await presenter.click();
+    await rehearsal.getByRole("button", { name: "Reveal answer", exact: true }).click();
+    await expect(revealed).toBeVisible();
+
+    await next.click();
+    await expect(
+      rehearsal.getByRole("heading", { name: second.prompt, exact: true }),
+    ).toBeVisible();
+    await next.click();
+    await expect(
+      rehearsal.getByRole("heading", { name: diagnostic.prompt, exact: true }),
+    ).toBeVisible();
+    await next.click();
+    await expect(rehearsal.getByText(intervention.title, { exact: true })).toBeVisible();
+    await expect(rehearsal.getByText(intervention.body, { exact: true })).toBeVisible();
+    await participant.click();
+    await expect(
+      rehearsal.getByRole("heading", { name: "Intervention", exact: true }),
+    ).toBeVisible();
+    await expect(rehearsal.getByText(intervention.title, { exact: true })).toBeHidden();
+    await expect(rehearsal.getByText(intervention.body, { exact: true })).toBeHidden();
+    await next.click();
+    await expect(
+      rehearsal.getByRole("heading", { name: recheck.prompt, exact: true }),
+    ).toBeVisible();
+    await expect(next).toBeDisabled();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+      .toBeLessThanOrEqual(1);
+
+    const back = rehearsal.getByRole("button", { name: "Back to question proposals", exact: true });
+    await back.click();
+    await expect(rehearsal).toBeHidden();
+    await expect(
+      proposal.getByRole("heading", { name: "Question proposals", exact: true }),
+    ).toBeFocused();
+    await expect(proposal.getByText(secondExcerpt.text, { exact: true })).toHaveCount(4);
+    await expect(proposal.getByText(firstExcerpt.text, { exact: true })).toBeHidden();
+    await start.click();
+    await expect(presenter).toHaveAttribute("aria-pressed", "true");
+    await expect(firstQuestion).toBeVisible();
+    await expect(answer).not.toBeChecked();
+    await expect(recorded).toBeHidden();
+    await expect(revealed).toBeHidden();
+    await back.click();
+    await proposal.getByRole("button", { name: "Back to brief", exact: true }).click();
+    await expect(title).toHaveValue(approvedBrief.title);
+    await expect(language).toHaveValue(approvedBrief.language);
+    await expect(page).toHaveURL(proposalUrl);
+    expect(sideEffects).toEqual([]);
+    expect(statusChecks).toEqual(previousStatusChecks);
+  });
 }
 
 test("an author reviews the edited brief and selected excerpt before proposing questions", async ({
@@ -1532,9 +1671,7 @@ test("an updated catalog source blocks question review before a generation reque
   expect(posts).toHaveLength(1);
 });
 
-test("reopening question proposals verifies the same catalog pins and drops stale results", async ({
-  page,
-}) => {
+async function generateCatalogQuestionProposals(page: Page) {
   const approvedBrief = { ...brief, language: "fr-FR" as const };
   const proposals = questionProposalResult(approvedBrief);
   const { posts } = await stubGeneration(page, { brief, summary: [] }, proposals);
@@ -1548,10 +1685,7 @@ test("reopening question proposals verifies the same catalog pins and drops stal
   await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
   await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
   const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
-  const backToBrief = proposal.getByRole("button", { name: "Back to brief", exact: true });
-  const viewProposals = page.getByRole("button", { name: "View question proposals", exact: true });
-  await backToBrief.click();
-
+  await expect(proposal).toBeVisible();
   const pins = {
     mode: "verify",
     actorId: posts[0].query.expectedActorId,
@@ -1559,7 +1693,26 @@ test("reopening question proposals verifies the same catalog pins and drops stal
     round: approved.round?.ref,
     starter: approved.starter?.ref,
   };
-  const inputRoute = (url: URL) => url.pathname === inputsPath;
+  return { approvedBrief, language, pins, posts, proposal, proposals, quiz, title };
+}
+
+const inputRoute = (url: URL) => url.pathname === inputsPath;
+
+function verifyCatalog(page: Page) {
+  return page.waitForResponse(
+    (response) => response.request().method() === "POST" && inputRoute(new URL(response.url())),
+  );
+}
+
+test("reopening question proposals verifies the same catalog pins and drops stale results", async ({
+  page,
+}) => {
+  const { approvedBrief, language, pins, posts, proposal, proposals, quiz, title } =
+    await generateCatalogQuestionProposals(page);
+  const backToBrief = proposal.getByRole("button", { name: "Back to brief", exact: true });
+  const viewProposals = page.getByRole("button", { name: "View question proposals", exact: true });
+  await backToBrief.click();
+
   let failVerification = true;
   await page.route(inputRoute, async (route) => {
     const request = route.request();
@@ -1578,11 +1731,7 @@ test("reopening question proposals verifies the same catalog pins and drops stal
   await expect(proposal).toBeHidden();
   expect(posts).toHaveLength(2);
 
-  const verifyCatalog = () =>
-    page.waitForResponse(
-      (response) => response.request().method() === "POST" && inputRoute(new URL(response.url())),
-    );
-  const [verified] = await Promise.all([verifyCatalog(), viewProposals.click()]);
+  const [verified] = await Promise.all([verifyCatalog(page), viewProposals.click()]);
   expect(verified.status()).toBe(200);
   expect(verified.request().postDataJSON()).toEqual(pins);
   for (const { prompt } of proposals.proposal.draft.questions)
@@ -1596,7 +1745,7 @@ test("reopening question proposals verifies the same catalog pins and drops stal
     },
   });
   expect(updated.ok()).toBe(true);
-  const [stale] = await Promise.all([verifyCatalog(), viewProposals.click()]);
+  const [stale] = await Promise.all([verifyCatalog(page), viewProposals.click()]);
   expect(stale.status()).toBe(409);
   expect(stale.request().postDataJSON()).toEqual(pins);
   await expect(
@@ -1610,5 +1759,85 @@ test("reopening question proposals verifies the same catalog pins and drops stal
     page.getByRole("button", { name: "Review question inputs", exact: true }),
   ).toBeDisabled();
   await expect(page.getByRole("button", { name: "Revise brief", exact: true })).toBeEnabled();
+  expect(posts).toHaveLength(2);
+});
+
+test("Round rehearsal revalidates the visible proposal's catalog pins", async ({ page }) => {
+  const { approvedBrief, language, pins, posts, proposal, quiz, title } =
+    await generateCatalogQuestionProposals(page);
+  const start = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
+  const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+
+  const [verified] = await Promise.all([verifyCatalog(page), start.click()]);
+  expect(verified.status()).toBe(200);
+  expect(verified.request().postDataJSON()).toEqual(pins);
+  await expect(rehearsal).toBeVisible();
+  await rehearsal.getByRole("button", { name: "Back to question proposals", exact: true }).click();
+
+  const updated = await page.request.patch(`${api}/v1/quizzes/${quiz.id}`, {
+    data: {
+      draft: { ...quiz.draft, description: "Compare leaf wilt with seasonal changes." },
+      expectedDraftRevision: quiz.draftRevision,
+    },
+  });
+  expect(updated.ok()).toBe(true);
+  const [stale] = await Promise.all([verifyCatalog(page), start.click()]);
+  expect(stale.status()).toBe(409);
+  expect(stale.request().postDataJSON()).toEqual(pins);
+  await expect(
+    page.getByRole("alert").filter({ hasText: /revise or rebuild the brief/i }),
+  ).toBeVisible();
+  await expect(rehearsal).toBeHidden();
+  await expect(proposal).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "View question proposals", exact: true }),
+  ).toBeHidden();
+  await expect(title).toHaveValue(approvedBrief.title);
+  await expect(language).toHaveValue(approvedBrief.language);
+  expect(posts).toHaveLength(2);
+});
+
+test("a keyboard user can retry Round rehearsal after a failed source check", async ({ page }) => {
+  const { pins, posts, proposal } = await generateCatalogQuestionProposals(page);
+  const start = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
+  const failFirstCheck = Promise.withResolvers<void>();
+  const checks: unknown[] = [];
+  await page.route(inputRoute, async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      checks.push(request.postDataJSON());
+      if (checks.length === 1) {
+        await failFirstCheck.promise;
+        await route.abort();
+        return;
+      }
+    }
+    await route.fallback();
+  });
+
+  await expect(proposal.getByRole("heading", { name: "Question proposals" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(start).toBeFocused();
+  try {
+    await page.keyboard.press("Enter");
+    await expect(proposal.getByRole("status")).toHaveText("Checking current inputs…");
+    await expect(start).toBeDisabled();
+    await expect(start).toBeFocused();
+    await page.keyboard.press("Enter");
+  } finally {
+    failFirstCheck.resolve();
+  }
+
+  await expect(proposal.getByRole("alert")).toHaveText(
+    "Couldn’t check the turn inputs. Try again.",
+  );
+  await expect(start).toBeEnabled();
+  await expect(start).toBeFocused();
+  expect(checks).toEqual([pins]);
+
+  const [verified] = await Promise.all([verifyCatalog(page), page.keyboard.press("Enter")]);
+  expect(verified.status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Round rehearsal", exact: true })).toBeFocused();
+  expect(checks).toEqual([pins, pins]);
   expect(posts).toHaveLength(2);
 });

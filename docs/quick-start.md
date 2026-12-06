@@ -616,8 +616,12 @@ different scenario. When excerpts were approved, compare the questions with the 
 Use **Back to brief** to check the full inputs and **View question proposals** to reopen the
 same result in the current tab without using another AI job. Editing the brief or choosing
 **Discard question proposals** clears that result.
+After reviewing the questions, choose **Rehearse Round**. Use **Presenter view** to see the
+facilitator intervention between the diagnostic and linked recheck, and **Participant view** to
+try the question flow. Test answers stay in this browser and are cleared when you choose
+**Back to question proposals**. Rehearsal uses no additional AI job.
 If a catalog source has changed, revise or rebuild the brief with current inputs before reviewing
-another proposal. The proposal preview leaves Library drafts and live sessions untouched.
+another proposal.
 
 ### Create a Library draft from a Round brief
 

@@ -38,7 +38,7 @@
 .titleCopy {
   min-width: 0;
 }
-.titleCopy h1 {
+.titleCopy :is(h1, h3) {
   margin: 5px 0 7px;
   font-size: clamp(1.5rem, 2vw, 2rem);
   line-height: 1.2;
@@ -129,7 +129,7 @@
   padding: 4px 7px 12px;
   color: var(--ui-text-muted);
 }
-.outlineHeading h2 {
+.outlineHeading :is(h2, h4) {
   font-size: 0.77rem;
   margin: 0;
   font-weight: 700;
@@ -257,7 +257,7 @@
   box-shadow: none;
   text-align: start;
 }
-.audience .questionCard h2 {
+.audience .questionCard :is(h2, h4) {
   margin: 21px 0 22px;
   color: var(--experience-text);
   font-size: clamp(1.35rem, 2.1vw, 2.2rem);
@@ -449,7 +449,7 @@
   padding: 16px;
   border-bottom: 1px solid var(--ui-border);
 }
-.presenterHeading h2 {
+.presenterHeading :is(h2, h4) {
   margin: 0;
   font-size: 0.8rem;
 }
@@ -460,7 +460,7 @@
   padding: 18px 16px;
   border-bottom: 1px solid var(--ui-border);
 }
-.presenter h3 {
+.presenter :is(h3, h5) {
   font-size: 0.71rem;
   font-weight: 700;
   margin: 0 0 12px;
@@ -520,7 +520,7 @@
 .audience[data-width="phone"] .questionCard {
   padding: 20px 16px;
 }
-.audience[data-width="phone"] .questionCard h2 {
+.audience[data-width="phone"] .questionCard :is(h2, h4) {
   font-size: 1.5rem;
 }
 
@@ -608,7 +608,7 @@
   .audience .questionCard {
     padding: 20px 16px;
   }
-  .audience .questionCard h2 {
+  .audience .questionCard :is(h2, h4) {
     font-size: 1.5rem;
   }
   .canvasToolbar .viewSwitch button,
@@ -725,4 +725,89 @@
   font-size: 0.67rem;
   color: var(--ui-text-muted);
   margin: -4px 0 10px;
+}
+
+.embedded {
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+.embedded .workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
+.embedded .outline ol {
+  display: flex;
+  max-height: none;
+  overflow-x: auto;
+  padding-block-end: 4px;
+}
+.embedded .outline li {
+  flex: 1 0 124px;
+  min-inline-size: 0;
+}
+.embedded .outlineItem {
+  height: 100%;
+  border-color: var(--ui-border);
+}
+.embedded .outlineItem[aria-current="step"] {
+  border-color: var(--ui-accent-ink);
+}
+.embedded .audience {
+  min-height: 0;
+}
+.embedded .presenter {
+  grid-column: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.embedded .presenterHeading,
+.embedded .presenterHint,
+.embedded .presenter > section:only-of-type {
+  grid-column: 1 / -1;
+}
+.embedded .presenter > section:only-of-type {
+  border-bottom: 0;
+}
+.embedded .presenter > section + section {
+  border-inline-start: 1px solid var(--ui-border);
+}
+.noteTitle {
+  font-size: 0.88rem;
+  font-weight: 700;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+@container (min-width: 750px) {
+  .embedded .workspace {
+    grid-template-columns: 164px minmax(0, 1fr);
+  }
+  .embedded .outline ol {
+    display: grid;
+  }
+  .embedded .workspace[data-presenter="true"] .outline {
+    grid-row: span 2;
+  }
+}
+
+@container (max-width: 480px) {
+  .embedded .workspaceHeading {
+    flex-direction: column;
+    gap: 12px;
+  }
+  .embedded .canvasFrame,
+  .embedded .audience {
+    padding: 8px;
+  }
+  .embedded .questionCard {
+    padding: 18px 13px;
+  }
+  .embedded .answerGrid {
+    grid-template-columns: 1fr;
+  }
+  .embedded .presenter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .embedded .presenter > section + section {
+    border-inline-start: 0;
+  }
 }

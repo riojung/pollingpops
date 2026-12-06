@@ -337,6 +337,91 @@ describe("Round rehearsal workspace", () => {
     expect(html(view.render())).not.toContain("Presenter notes");
   });
 
+  it("rehearses a proposal's intervention between its diagnostic and linked recheck", () => {
+    const recheck: QuestionDraft = {
+      ...question,
+      id: "44444444-4444-4444-8444-444444444444",
+      prompt: "Quel modèle correspond au nouveau scénario ?",
+      delivery: "recheck",
+    };
+    const diagnostic: QuestionDraft = {
+      ...question,
+      id: "55555555-5555-4555-8555-555555555555",
+      purpose: "diagnostic",
+      linkedRecheckQuestionId: recheck.id,
+      prompt: "Quel modèle correspond aux données ?",
+    };
+    const proposal = {
+      language: "fr-FR",
+      intervention: {
+        title: "Comparer les hypothèses",
+        body: "Demandez à deux personnes de justifier leur méthode.",
+      },
+      participantLabel: "Participant view",
+      interventionLabel: "Intervention",
+    } as const;
+    const view = mount(() =>
+      RoundRehearsal({
+        draft: { ...draft, title: "Les données", questions: [question, diagnostic, recheck] },
+        experienceTheme: theme,
+        proposal,
+      }),
+    );
+    const button = (label: string) =>
+      find(
+        view.render(),
+        (element) => element.type === "button" && element.props.children === label,
+      );
+    const click = (label: string) => (button(label)!.props.onClick as () => void)();
+    const canvas = () =>
+      html(
+        find(
+          view.render(),
+          (element) =>
+            element.type === "section" && element.props["aria-label"] === "Participant view",
+        ),
+      );
+
+    const initial = html(view.render());
+    expect(initial).toContain('<h3 lang="fr-FR" dir="auto">Les données</h3>');
+    expect(initial).not.toContain("Saved draft preview");
+    expect(initial).not.toContain("including for published rounds");
+    expect(initial).toContain("Checkpoint 1 of 4");
+    expect(button("Participant view")).toBeDefined();
+
+    click("Next checkpoint");
+    expect(canvas()).toContain(`<h4 lang="fr-FR" dir="auto">${diagnostic.prompt}</h4>`);
+    expect(canvas()).toContain('<span lang="fr-FR" dir="auto">Model A</span>');
+    click("Reveal answer");
+    expect(canvas()).toContain("Correct answer revealed");
+    click("Next checkpoint");
+    expect(canvas()).toContain("Checkpoint 3 of 4");
+    expect(canvas()).toContain("<h4>Intervention</h4>");
+    expect(canvas()).not.toContain(proposal.intervention.title);
+    expect(canvas()).not.toContain(proposal.intervention.body);
+    expect(canvas()).not.toContain("<form");
+    expect(canvas()).not.toContain("Authored timer");
+    expect(button("Reset question")).toBeUndefined();
+    expect(button("Reveal answer")).toBeUndefined();
+    const notes = html(find(view.render(), (element) => element.type === "aside"));
+    expect(notes).toContain(proposal.intervention.title);
+    expect(notes).toContain(`lang="fr-FR" dir="auto">${proposal.intervention.body}`);
+    expect(notes).not.toContain("Question settings");
+
+    click("Participant view");
+    expect(html(view.render())).not.toContain(proposal.intervention.body);
+    expect(html(view.render())).not.toContain(proposal.intervention.title);
+    click("Next checkpoint");
+    expect(canvas()).toContain("Checkpoint 4 of 4");
+    expect(canvas()).toContain(recheck.prompt);
+    expect(canvas()).toContain("Test this answer");
+    expect(canvas()).not.toContain("Correct answer revealed");
+    expect(button("Next checkpoint")!.props.disabled).toBe(true);
+    click("Previous checkpoint");
+    expect(canvas()).toContain("<h4>Intervention</h4>");
+    expect(fixtures.api).not.toHaveBeenCalled();
+  });
+
   it("treats authored required confidence as optional in Rounds and reveals opinions without a score", () => {
     const answer = RehearsalQuestion({ question, revealed: false, resetKey: 0 });
     const content = answer.type as (props: typeof answer.props) => ReactModule.ReactNode;

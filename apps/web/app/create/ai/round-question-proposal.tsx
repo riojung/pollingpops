@@ -1,10 +1,13 @@
 import type { Ref } from "react";
 import type { RoundQuestionProposal, SupportedLocale } from "@openround/contracts";
+import { resolveExperienceTheme } from "@openround/experience";
 import { confidenceControlCopy } from "../../../lib/i18n/confidence-control-copy";
 import { importPreviewCopy } from "../../../lib/i18n/import-preview-copy";
 import { packSourceConfidence, packSourceDelivery } from "../../../lib/i18n/pack-source-copy";
+import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
+import { RoundRehearsal } from "../../quiz/[id]/preview/round-rehearsal";
 import styles from "./round-brief.module.css";
 
 export function RoundQuestionProposalPreview({
@@ -14,6 +17,9 @@ export function RoundQuestionProposalPreview({
   locale,
   onBack,
   onDiscard,
+  onRehearse,
+  pending,
+  error,
   headingRef,
 }: {
   proposal: RoundQuestionProposal;
@@ -22,6 +28,9 @@ export function RoundQuestionProposalPreview({
   locale: SupportedLocale;
   onBack: () => void;
   onDiscard: () => void;
+  onRehearse: () => void;
+  pending: boolean;
+  error: string | null;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const copy = roundQuestionProposalCopy(locale);
@@ -38,7 +47,23 @@ export function RoundQuestionProposalPreview({
         </h2>
         <p>{copy.verifyKeys}</p>
         <p>{copy.verifyRecheck}</p>
+        <div className={styles.actions}>
+          <button
+            aria-disabled={pending || undefined}
+            className={`button ${styles.rehearseButton}`}
+            onClick={pending ? undefined : onRehearse}
+            type="button"
+          >
+            {copy.rehearse}
+          </button>
+        </div>
+        {pending ? <p role="status">{roundBriefInputCopy(locale).checking}</p> : null}
       </header>
+      {error ? (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      ) : null}
       {proposal.draft.questions.map((question) => {
         const recheck = question.delivery === "recheck";
         const heading = recheck
@@ -126,10 +151,56 @@ export function RoundQuestionProposalPreview({
         <button className="button-quiet" onClick={onBack} type="button">
           {copy.back}
         </button>
-        <button className="button-quiet" onClick={onDiscard} type="button">
+        <button className="button-quiet" disabled={pending} onClick={onDiscard} type="button">
           {copy.discard}
         </button>
       </div>
+    </section>
+  );
+}
+
+export function RoundQuestionProposalRehearsal({
+  proposal,
+  language,
+  locale,
+  onBack,
+  headingRef,
+}: {
+  proposal: RoundQuestionProposal;
+  language: SupportedLocale;
+  locale: SupportedLocale;
+  onBack: () => void;
+  headingRef: Ref<HTMLHeadingElement>;
+}) {
+  const copy = roundQuestionProposalCopy(locale);
+  const { draft, intervention } = proposal;
+  const experienceTheme = resolveExperienceTheme({
+    category: draft.category ?? "general",
+    presetId: draft.experiencePreset?.id,
+  });
+
+  return (
+    <section aria-labelledby="round-question-rehearsal" className={styles.previewPanel}>
+      <header className={styles.panelHeader}>
+        <h2 id="round-question-rehearsal" ref={headingRef} tabIndex={-1}>
+          {copy.rehearsal}
+        </h2>
+        <div className={styles.actions}>
+          <button className="button-quiet small-button" onClick={onBack} type="button">
+            {copy.backToProposals}
+          </button>
+        </div>
+      </header>
+      <RoundRehearsal
+        draft={draft}
+        experienceTheme={experienceTheme}
+        proposal={{
+          intervention,
+          language,
+          participantLabel: copy.participant,
+          interventionLabel: copy.intervention,
+        }}
+      />
     </section>
   );
 }

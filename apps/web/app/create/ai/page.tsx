@@ -37,7 +37,10 @@ import { RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefExcerptReview, RoundBriefInputReview } from "./round-brief-input-review";
 import { RoundBriefRevisionHistory, type RevisionHistory } from "./round-brief-revision-history";
 import { RoundBriefSourceSummary } from "./round-brief-source-summary";
-import { RoundQuestionProposalPreview } from "./round-question-proposal";
+import {
+  RoundQuestionProposalPreview,
+  RoundQuestionProposalRehearsal,
+} from "./round-question-proposal";
 import {
   RoundBriefSourcePicker,
   type RoundBriefSourceSelection,
@@ -86,7 +89,7 @@ type QuestionProposalResult = {
   excerpts: TurnInputs["excerpts"];
   inputs: TurnInputs["inputs"];
   language: SupportedLocale;
-  visible: boolean;
+  view: "brief" | "review" | "rehearsal";
 };
 
 type RevisionDraft = {
@@ -193,7 +196,8 @@ function RoundBriefPreview({
   const restoreReviseButtonFocus = useRef(false);
   const restoreQuestionReviewFocus = useRef(false);
   const questionBrief = review?.questionBrief;
-  const visibleQuestionProposal = questionProposal?.visible ? questionProposal : null;
+  const visibleQuestionProposal =
+    questionProposal && questionProposal.view !== "brief" ? questionProposal : null;
   const displayedReview =
     review?.turn ?? (!revisionDraft && accepted?.reviewed ? accepted.turn : null);
   const composerVisible = !review && (!accepted || Boolean(revisionDraft));
@@ -461,7 +465,7 @@ function RoundBriefPreview({
           excerpts: attempt.turn.excerpts,
           inputs: attempt.turn.inputs,
           language: job.result.brief.language,
-          visible: true,
+          view: "review",
         });
       } else showResult(attempt.turn, job.result, true);
     } else if (job.status === "canceled") setGenerationStatus("canceled");
@@ -692,11 +696,11 @@ function RoundBriefPreview({
     verifyQuestionSources(turn.inputs, () => setReview({ turn, questionBrief: brief }));
   }
 
-  function viewQuestionProposals() {
+  function openQuestionProposal(view: "review" | "rehearsal") {
     if (!questionProposal) return;
     verifyQuestionSources(questionProposal.inputs, () => {
       setQuestionProposal((current) =>
-        current === questionProposal ? { ...current, visible: true } : current,
+        current === questionProposal ? { ...current, view } : current,
       );
     });
   }
@@ -719,7 +723,7 @@ function RoundBriefPreview({
   function backToBrief() {
     if (!closeReview()) return;
     restoreQuestionReviewFocus.current = true;
-    setQuestionProposal((current) => (current ? { ...current, visible: false } : null));
+    setQuestionProposal((current) => (current ? { ...current, view: "brief" } : null));
   }
 
   function clearQuestionProposals() {
@@ -1042,7 +1046,7 @@ function RoundBriefPreview({
             onIdentityChanged={onIdentityChanged}
             onReviewQuestions={generationEnabled ? startQuestionReview : undefined}
             onRevise={accepted.turn.generate ? startRevision : undefined}
-            onViewProposals={questionProposal ? viewQuestionProposals : undefined}
+            onViewProposals={questionProposal ? () => openQuestionProposal("review") : undefined}
             questionActionButtonRef={questionActionButton}
             questionReviewBlocked={questionSourcesStale}
             questionReviewPending={!revisionDraft && !review && pending && !visibleQuestionProposal}
@@ -1065,14 +1069,27 @@ function RoundBriefPreview({
           </div>
         )}
       </section>
-      {visibleQuestionProposal ? (
+      {visibleQuestionProposal?.view === "rehearsal" ? (
+        <RoundQuestionProposalRehearsal
+          headingRef={focusReviewHeading}
+          language={visibleQuestionProposal.language}
+          locale={locale}
+          onBack={() =>
+            setQuestionProposal((current) => (current ? { ...current, view: "review" } : null))
+          }
+          proposal={visibleQuestionProposal.proposal}
+        />
+      ) : visibleQuestionProposal ? (
         <RoundQuestionProposalPreview
+          error={error === "inputsError" ? inputCopy.inputsError : null}
           excerpts={visibleQuestionProposal.excerpts}
           headingRef={focusReviewHeading}
           language={visibleQuestionProposal.language}
           locale={locale}
           onBack={backToBrief}
           onDiscard={discardQuestionProposals}
+          onRehearse={() => openQuestionProposal("rehearsal")}
+          pending={pending}
           proposal={visibleQuestionProposal.proposal}
         />
       ) : null}

@@ -114,6 +114,8 @@ and safe Docker disk cleanup, use the [operations runbook](docs/runbooks/deploym
 Existing clones and hosts should also read the
 [repository rename guide](docs/runbooks/repository-rename.md) before changing deployment paths.
 
+For local pull-request CI, see the [Jenkins runbook](docs/runbooks/local-jenkins-ci.md).
+
 For a separate, disposable rehearsal using official AWS Emulator S3, run
 `pnpm aws:staging build`, `pnpm aws:staging start`, and `pnpm aws:staging verify`, then open
 `http://localhost:19180`. It uses synthetic data and leaves the existing development project

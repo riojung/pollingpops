@@ -193,7 +193,7 @@ function launchControls(page: Page) {
   return {
     credit: page.getByRole("checkbox", { name: /Use one credit for this room/ }),
     timing: page.getByRole("combobox", { name: /^Response timing/ }),
-    theme: page.getByRole("combobox", { name: /^Experience preset/ }),
+    theme: page.getByRole("group", { name: "Experience preset", exact: true }),
     sound: page.getByRole("checkbox", {
       name: "Enable optional presenter sound cues",
       exact: true,
@@ -245,7 +245,7 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(timing).toBeVisible();
     await expect(theme).toBeVisible();
     await timing.selectOption("flex");
-    await theme.selectOption("spark");
+    await theme.getByRole("radio", { name: "Spark", exact: true }).check();
     await sound.check();
 
     await credit.uncheck();
@@ -264,7 +264,7 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(timing).toBeVisible();
     await expect(theme).toBeVisible();
     await timing.selectOption("flex");
-    await theme.selectOption("spark");
+    await theme.getByRole("radio", { name: "Spark", exact: true }).check();
     await sound.check();
     expect(await launch.submit(create)).toMatchObject({
       useEventCredit: true,
@@ -341,7 +341,7 @@ test("Round launch respects restrictive funded feature flags even when workspace
   const create = page.getByRole("button", { name: "Create live session", exact: true });
 
   await timing.selectOption("flex");
-  await theme.selectOption("spark");
+  await theme.getByRole("radio", { name: "Spark", exact: true }).check();
   await sound.check();
   await credit.check();
   await expect(timing).toHaveCount(0);
@@ -359,7 +359,7 @@ test("Round launch respects restrictive funded feature flags even when workspace
   await expect(timing).toBeVisible();
   await expect(theme).toBeVisible();
   await timing.selectOption("flex");
-  await theme.selectOption("spark");
+  await theme.getByRole("radio", { name: "Spark", exact: true }).check();
   await sound.check();
   expect(await launch.submit(create)).toMatchObject({
     useEventCredit: false,

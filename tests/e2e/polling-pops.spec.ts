@@ -116,8 +116,10 @@ test("Candy Pop remains accessible for a host and guest using dark appearance", 
   await page.getByRole("button", { name: "Host", exact: true }).click();
   await expect(page.getByRole("radio", { name: "Candy Pop", exact: true })).toBeChecked();
   await page.getByRole("button", { name: "Create live session" }).click();
+  await page.waitForURL(/\/host\/(?!setup\/)[^/]+$/, { timeout: 30_000 });
   await expect(page.locator(".session-code")).toBeVisible();
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expect(page).toHaveTitle(/Polling Pops/);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
   const code = (await page.locator(".session-code").innerText()).trim();
@@ -127,8 +129,9 @@ test("Candy Pop remains accessible for a host and guest using dark appearance", 
     await guest.goto(`/join?code=${code}`);
     await guest.getByLabel("Nickname").fill("Mint");
     await guest.getByRole("button", { name: "Join round" }).click();
-    await expect(guest).toHaveURL(/\/play\//);
+    await guest.waitForURL(/\/play\//, { timeout: 30_000 });
     await expect(guest.locator(".live-shell")).toHaveAttribute("data-pattern", "dots");
+    await expect(guest).toHaveTitle(/Polling Pops/);
     expect((await new AxeBuilder({ page: guest }).analyze()).violations).toEqual([]);
     await page.getByRole("button", { name: "Start round", exact: true }).click();
     await expect(

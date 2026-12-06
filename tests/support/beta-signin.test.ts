@@ -72,7 +72,7 @@ describe("beta sign-in fixture contract", () => {
     for (const name of specs) {
       const source = await readFile(new URL(name, betaDirectory), "utf8");
       expect(source, name).toContain('from "./sign-in"');
-      expect(source, name).toContain("await signInBeta(page");
+      expect(source, name).toMatch(/\bawait signInBeta\(\w+/);
       expect(source, name).not.toContain("policyConsent");
     }
   });

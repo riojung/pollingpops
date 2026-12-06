@@ -39,10 +39,10 @@ case "$1" in
   logs)
     printf 'logs\n' >> "$CALLS"
     printf 'Worker output\n'
-    if [[ $HANG_AT == logs ]]; then exec sleep 2; fi ;;
+    if [[ $HANG_AT == logs ]]; then exec sleep 30; fi ;;
   wait)
     printf 'wait\n' >> "$CALLS"
-    if [[ $HANG_AT == wait ]]; then exec sleep 2; fi
+    if [[ $HANG_AT == wait ]]; then exec sleep 30; fi
     printf '%s\n' "$WORKER_STATUS" ;;
   kill) [[ $2 == --signal && $3 == KILL ]]; printf 'kill %s\n' "$4" >> "$CALLS" ;;
   cp) printf 'copy %s\n' "$2" >> "$CALLS"; printf 'Opaque worker report\n' ;;
@@ -51,7 +51,10 @@ case "$1" in
 esac
 `,
   );
-  stub("node", 'exec "$REAL_NODE" "$1" "$2" "$3" 250');
+  stub(
+    "node",
+    'if [[ -n "$HANG_AT" ]]; then exec "$REAL_NODE" "$1" "$2" "$3" 2000; fi\nexec "$REAL_NODE" "$@"',
+  );
 
   return {
     run(workerStatus, hangAt = "") {
@@ -65,7 +68,7 @@ esac
           REAL_NODE: process.execPath,
           WORKER_STATUS: String(workerStatus),
         },
-        timeout: 5_000,
+        timeout: 30_000,
       });
     },
     calls: () => readFileSync(calls, "utf8"),

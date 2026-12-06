@@ -27,10 +27,16 @@ test("creator uploads scanned media and a guest receives it privately", async ({
   const appearance = creator.getByRole("tab", { name: "Appearance", exact: true });
   await appearance.click();
   await expect(appearance).toHaveAttribute("aria-selected", "true");
-  await creator
+  const appearancePanel = creator.getByRole("tabpanel", { name: "Appearance", exact: true });
+  await appearancePanel
     .getByRole("textbox", { name: "Brand display name", exact: true })
     .fill("Compose Learning");
-  await creator.getByRole("button", { name: "Save theme" }).click();
+  const saveBrand = appearancePanel.getByRole("button", {
+    name: "Save workspace brand",
+    exact: true,
+  });
+  await expect(saveBrand).toBeEnabled();
+  await saveBrand.click();
   await expect(creator.getByRole("status")).toContainText("brand theme was saved");
   await creator
     .getByRole("navigation", { name: "Workspace", exact: true })

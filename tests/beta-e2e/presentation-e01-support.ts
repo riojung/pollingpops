@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import {
   type ContentSlideDraft,
   type PresentationDraft,
@@ -106,6 +106,15 @@ export async function openE01Inspector(
   await expect(inspector).toBeVisible();
   await inspector.getByRole("tab", { name: section, exact: true }).click();
   return inspector;
+}
+
+export async function openNativeInspectorGroup(scope: Locator, name: string) {
+  const group = scope.locator(`details[data-native-inspector-group="${name}"]`);
+  const summary = group.locator(":scope > summary");
+  await expect(summary).toBeVisible();
+  if ((await group.getAttribute("open")) === null) await summary.click();
+  await expect(group).toHaveJSProperty("open", true);
+  return group;
 }
 
 export async function openEditorActions(page: Page) {

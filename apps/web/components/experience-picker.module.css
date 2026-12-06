@@ -151,10 +151,11 @@
   padding: 15px;
 }
 
-.question h3 {
+.question > p {
   color: var(--experience-text);
   font-family: inherit;
   font-size: 1.1rem;
+  font-weight: 700;
   margin: 0 0 14px;
 }
 

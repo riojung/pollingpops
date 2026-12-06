@@ -163,7 +163,7 @@ test("personal Free settings provide named workspaces and accessible, selectable
   );
   await page.getByRole("button", { name: "Save workspace name", exact: true }).click();
   expect((await savedName).status()).toBe(200);
-  await expect(page.getByRole("status")).toContainText("Workspace name saved");
+  await expect(page.getByRole("status").filter({ hasText: "Workspace name saved" })).toBeVisible();
   await expect(
     page.locator('header a[href="/account"]').filter({ hasText: renamed }),
   ).toBeVisible();
@@ -354,15 +354,24 @@ test("a real invited viewer reads the timeout policy without administrative muta
     const account = await (await viewer.request.get(`${api}/v1/auth/me`)).json();
     expect(account.creator.role).toBe("viewer");
     expect(account.creator.workspaceId).toBe(ownerAccount.creator.workspaceId);
-    for (const fragment of ["people", "appearance"]) {
+    for (const [fragment, selected] of [
+      ["people", "Overview"],
+      ["appearance", "Appearance"],
+    ]) {
       await viewer.goto(`/account#${fragment}`);
-      await expect(viewer.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute(
+      await expect(viewer.getByRole("tab", { name: selected, exact: true })).toHaveAttribute(
         "aria-selected",
         "true",
       );
-      await expect(viewer.getByRole("tab")).toHaveCount(4);
+      await expect(viewer.getByRole("tab")).toHaveText(
+        categories.filter((name) => name !== "People"),
+      );
       await expect(viewer.getByRole("tab", { name: "People", exact: true })).toHaveCount(0);
-      await expect(viewer.getByRole("tab", { name: "Appearance", exact: true })).toHaveCount(0);
+      if (selected === "Appearance") {
+        await expect(
+          viewer.getByRole("button", { name: "Save workspace brand", exact: true }),
+        ).toBeDisabled();
+      }
       await expect(
         viewer.getByRole("tab", { name: "Security and integrations", exact: true }),
       ).toBeVisible();

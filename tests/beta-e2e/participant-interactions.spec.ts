@@ -185,8 +185,12 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(joined.status()).toBe(201);
       const { participantToken } = (await joined.json()) as { participantToken: string };
       await expect(guest).toHaveURL(/\/play\//);
-      await expect(guest.getByRole("heading", { name: "River Learner" })).toBeVisible();
-      await expect(guest.getByRole("img", { name: "Hedgehog avatar", exact: true })).toBeVisible();
+      const lobbyHeading = guest.getByRole("heading", { name: "River Learner", exact: true });
+      await expect(lobbyHeading).toBeVisible();
+      const lobbyCard = guest.locator("section").filter({ has: lobbyHeading });
+      await expect(
+        lobbyCard.getByRole("img", { name: "Hedgehog avatar", exact: true }),
+      ).toBeVisible();
       const unsaved = await context.newPage();
       await unsaved.goto(`/join?code=${session.code}`);
       await expect(unsaved.getByRole("radio")).toHaveCount(0);
@@ -364,7 +368,8 @@ for (const suffix of ["desktop", "@mobile"]) {
       await expect(second).toHaveAttribute("aria-pressed", "true");
       await expect(first).toHaveAttribute("aria-pressed", "false");
       await expect(second.locator(".answer-selection-check")).toBeVisible();
-      expect(await background(first)).not.toBe(await background(second));
+      await expect(first).toHaveCSS("box-shadow", "none");
+      await expect(second).not.toHaveCSS("box-shadow", "none");
       await expect(guest.getByRole("button", { name: "Submit response", exact: true })).toHaveCount(
         0,
       );
@@ -486,14 +491,29 @@ for (const suffix of ["desktop", "@mobile"]) {
           for (const surface of dashboards) {
             await surface.setViewportSize(viewport);
             await surface.evaluate(() => window.scrollTo(0, 0));
-            const box = await surface.getByTestId("competition-dashboard").boundingBox();
-            expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
-            if (surface === host) {
+            const scoreboard = surface.getByTestId("competition-dashboard");
+            await expect(scoreboard).toHaveAttribute("data-status", "final");
+            await expect(
+              scoreboard.getByRole("heading", { name: "Final standings", exact: true }),
+            ).toBeInViewport({ ratio: 1 });
+            await expect(scoreboard.getByTestId("competition-finale")).toBeInViewport({ ratio: 1 });
+            const hostView = surface === host;
+            if (hostView) {
+              const box = await scoreboard.boundingBox();
               const commands = await host.getByTestId("host-command-bar").boundingBox();
               const commandsBeforeDashboard = commands!.y + commands!.height <= box!.y;
               const commandsAfterDashboard = box!.y + box!.height <= commands!.y;
               expect(commandsBeforeDashboard || commandsAfterDashboard).toBe(true);
               expect(commands!.y + commands!.height).toBeLessThanOrEqual(viewport.height);
+            } else {
+              await expect(scoreboard.getByTestId("competition-display-options")).toBeInViewport({
+                ratio: 1,
+              });
+            }
+            for (const id of ["competition-podium", "competition-race"]) {
+              const result = scoreboard.getByTestId(id);
+              if (hostView) await result.scrollIntoViewIfNeeded();
+              await expect(result).toBeInViewport({ ratio: hostView ? 0.99 : 1 });
             }
             expect((await new AxeBuilder({ page: surface }).analyze()).violations).toEqual([]);
             await surface.screenshot({

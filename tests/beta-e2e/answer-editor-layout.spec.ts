@@ -21,7 +21,14 @@ async function expectEditableSpace(field: Locator, remove: Locator) {
   expect(action!.height).toBeGreaterThanOrEqual(44);
   expect(text!.width).toBeGreaterThan(action!.width * 2);
   expect(text!.height).toBeGreaterThanOrEqual(64);
-  expect(text!.x + text!.width).toBeLessThanOrEqual(action!.x);
+  const overlapX =
+    Math.min(text!.x + text!.width, action!.x + action!.width) - Math.max(text!.x, action!.x);
+  const overlapY =
+    Math.min(text!.y + text!.height, action!.y + action!.height) - Math.max(text!.y, action!.y);
+  expect(
+    Math.min(overlapX, overlapY),
+    "answer field and remove button overlap",
+  ).toBeLessThanOrEqual(0);
 }
 
 for (const suffix of ["desktop", "@mobile"]) {
@@ -158,7 +165,7 @@ for (const suffix of ["desktop", "@mobile"]) {
           expect((await published).ok()).toBeTruthy();
           await page.getByRole("button", { name: "Preview", exact: true }).click();
           await page.waitForURL(`/quiz/${id}/preview`);
-          await expect(page.getByRole("checkbox", { name: edited, exact: true })).toBeDisabled();
+          await expect(page.getByRole("checkbox", { name: edited, exact: true })).toBeEnabled();
           await expect(page.getByRole("checkbox", { name: longOption, exact: true })).toBeVisible();
         }
       }

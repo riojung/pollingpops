@@ -96,8 +96,8 @@ This file is not legal advice.
 
 | Package                         | Version | Project                                                    |
 | ------------------------------- | ------- | ---------------------------------------------------------- |
-| @isaacs/nonrecursive-glob-match | 1.0.3   | Not provided                                               |
-| minimatch                       | 11.0.3  | [Project page](https://github.com/isaacs/minimatch#readme) |
+| @isaacs/nonrecursive-glob-match | 1.1.0   | Not provided                                               |
+| minimatch                       | 11.0.10 | [Project page](https://github.com/isaacs/minimatch#readme) |
 
 ### BSD-2-Clause
 
@@ -204,7 +204,7 @@ This file is not legal advice.
 | base64-js                             | 0.0.8, 1.5.1        | [Project page](https://github.com/beatgammit/base64-js)                                             |
 | bintrees                              | 1.0.2               | [Project page](https://github.com/vadimg/js_bintrees#readme)                                        |
 | bowser                                | 2.14.1              | [Project page](https://github.com/bowser-js/bowser)                                                 |
-| brace-expansion                       | 5.0.12              | [Project page](https://github.com/juliangruber/brace-expansion#readme)                              |
+| brace-expansion                       | 5.1.2               | [Project page](https://github.com/juliangruber/brace-expansion#readme)                              |
 | brotli                                | 1.3.3               | [Project page](https://github.com/devongovett/brotli.js)                                            |
 | buffer-crc32                          | 1.0.0               | [Project page](https://github.com/brianloveswords/buffer-crc32)                                     |
 | bytes                                 | 3.1.2               | [Project page](https://github.com/visionmedia/bytes.js#readme)                                      |
@@ -222,7 +222,7 @@ This file is not legal advice.
 | dfa                                   | 1.2.0               | [Project page](https://github.com/devongovett/dfa#readme)                                           |
 | dom-serializer                        | 3.1.1               | [Project page](https://github.com/cheeriojs/dom-serializer#readme)                                  |
 | emoji-regex                           | 8.0.0               | [Project page](https://mths.be/emoji-regex)                                                         |
-| engine.io                             | 6.6.11              | [Project page](https://github.com/socketio/socket.io/tree/main/packages/engine.io#readme)           |
+| engine.io                             | 6.6.13              | [Project page](https://github.com/socketio/socket.io/tree/main/packages/engine.io#readme)           |
 | engine.io-client                      | 6.6.7               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/engine.io-client#readme)    |
 | engine.io-parser                      | 5.2.3               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/engine.io-parser#readme)    |
 | es-module-lexer                       | 3.0.3               | [Project page](https://github.com/guybedford/es-module-lexer#readme)                                |
@@ -232,8 +232,8 @@ This file is not legal advice.
 | fast-deep-equal                       | 3.1.3               | [Project page](https://github.com/epoberezkin/fast-deep-equal#readme)                               |
 | fast-json-stringify                   | 7.0.1               | [Project page](https://github.com/fastify/fast-json-stringify#readme)                               |
 | fast-querystring                      | 1.1.2               | [Project page](https://github.com/anonrig/fast-querystring#readme)                                  |
-| fast-xml-builder                      | 1.3.1               | [Project page](https://github.com/NaturalIntelligence/fast-xml-builder#readme)                      |
-| fast-xml-parser                       | 5.12.0              | [Project page](https://github.com/NaturalIntelligence/fast-xml-parser#readme)                       |
+| fast-xml-builder                      | 1.3.2               | [Project page](https://github.com/NaturalIntelligence/fast-xml-builder#readme)                      |
+| fast-xml-parser                       | 5.12.1              | [Project page](https://github.com/NaturalIntelligence/fast-xml-parser#readme)                       |
 | fastify                               | 5.12.8              | [Project page](https://fastify.dev/)                                                                |
 | fastify-plugin                        | 6.0.1               | [Project page](https://github.com/fastify/fastify-plugin#readme)                                    |
 | fastify-raw-body                      | 6.0.3               | [Project page](https://github.com/Eomm/fastify-raw-body#readme)                                     |
@@ -311,7 +311,7 @@ This file is not legal advice.
 | server-only                           | 0.0.1               | [Project page](https://reactjs.org/)                                                                |
 | set-cookie-parser                     | 2.7.2               | [Project page](https://github.com/nfriedly/set-cookie-parser)                                       |
 | socket.io                             | 4.8.4               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/socket.io#readme)           |
-| socket.io-adapter                     | 2.5.8               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/socket.io-adapter#readme)   |
+| socket.io-adapter                     | 2.5.9               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/socket.io-adapter#readme)   |
 | socket.io-client                      | 4.8.4               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/socket.io-client#readme)    |
 | socket.io-parser                      | 4.2.7               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/socket.io-client#readme)    |
 | sonic-boom                            | 4.2.1               | [Project page](https://github.com/pinojs/sonic-boom#readme)                                         |
@@ -333,7 +333,7 @@ This file is not legal advice.
 | unpipe                                | 1.0.0               | [Project page](https://github.com/stream-utils/unpipe#readme)                                       |
 | vary                                  | 1.1.2               | [Project page](https://github.com/jshttp/vary#readme)                                               |
 | wrap-ansi                             | 7.0.0               | [Project page](https://github.com/chalk/wrap-ansi#readme)                                           |
-| ws                                    | 8.21.3              | [Project page](https://github.com/websockets/ws)                                                    |
+| ws                                    | 8.23.1              | [Project page](https://github.com/websockets/ws)                                                    |
 | xml-naming                            | 0.3.0               | [Project page](https://github.com/NaturalIntelligence/xml-naming#readme)                            |
 | xmlhttprequest-ssl                    | 2.1.2               | [Project page](https://github.com/mjwwit/node-XMLHttpRequest#readme)                                |
 | xtend                                 | 4.0.2               | [Project page](https://github.com/Raynos/xtend)                                                     |

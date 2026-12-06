@@ -243,12 +243,17 @@ async function sessionAuthority(context: BrowserContext, initial: AuthSessionSta
     },
     async advanceTo(at: number, pages: Page[]) {
       if (readHolds.size === 0) await settleSessionResponses(pages);
-      const elapsed = Math.max(0, at - now);
-      now += elapsed;
+      now = Math.max(now, at);
       // Playwright's clock belongs to the whole BrowserContext, including tabs
       // opened after installation. Advancing each tab would multiply elapsed time.
       const contexts = new Map(pages.map((page) => [page.context(), page]));
-      await Promise.all([...contexts.values()].map((page) => page.clock.fastForward(elapsed)));
+      await Promise.all(
+        [...contexts.values()].map(async (page) => {
+          // The installed clock keeps ticking between API reads and fixture jumps.
+          const browserNow = await page.evaluate(() => Date.now());
+          await page.clock.fastForward(Math.max(0, at - browserNow));
+        }),
+      );
     },
     async resumeAfter(at: number, page: Page) {
       now = at;

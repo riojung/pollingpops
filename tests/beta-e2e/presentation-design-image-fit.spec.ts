@@ -8,6 +8,7 @@ import {
 import { signInBeta } from "./sign-in";
 import {
   openE01Inspector,
+  openNativeInspectorGroup,
   selectE01Object,
   closeE01Overlays,
   e01ApiUrl,
@@ -139,8 +140,11 @@ for (const suffix of ["", " @mobile"]) {
     expect(scene(record).schemaVersion).toBe(3);
     await expectImageCss(stage, narrow, true);
     const beforeLayout = structuredClone(scene(record));
-    await openE01Inspector(page, "Layout");
-    await page.getByRole("button", { name: "Image left", exact: true }).click();
+    const layouts = await openNativeInspectorGroup(
+      await openE01Inspector(page, "Layout"),
+      "layouts",
+    );
+    await layouts.getByRole("button", { name: "Image left", exact: true }).click();
     await expect.poll(() => image(record).frame).toEqual({ x: 7, y: 33, width: 40, height: 59 });
     expect(scene(record).nodes.find((node) => node.id === body.id)).toMatchObject({
       frame: { x: 53, y: 33, width: 40, height: 59 },
@@ -150,7 +154,7 @@ for (const suffix of ["", " @mobile"]) {
     await expect.poll(() => scene(record)).toEqual(beforeLayout);
     await page.getByRole("button", { name: "Redo", exact: true }).click();
     await expect.poll(() => scene(record)).toEqual(left);
-    await page.getByRole("button", { name: "Image right", exact: true }).click();
+    await layouts.getByRole("button", { name: "Image right", exact: true }).click();
     await expect.poll(() => image(record).frame).toEqual({ x: 53, y: 33, width: 40, height: 59 });
     await expectImageCss(stage, narrow, true);
     await openE01Inspector(page, "Media");

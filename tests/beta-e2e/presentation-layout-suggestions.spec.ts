@@ -13,6 +13,7 @@ import {
   enterE01Editor,
   closeE01Overlays,
   openE01Inspector,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Block,
 } from "./presentation-e01-support";
@@ -91,8 +92,9 @@ function withoutFrames(value: PresentationScene) {
   };
 }
 async function openSuggestions(page: Page) {
-  await openE01Inspector(page, "Layout");
-  await page.getByRole("button", { name: "Suggest layouts", exact: true }).click();
+  const inspector = await openE01Inspector(page, "Layout");
+  const suggestions = await openNativeInspectorGroup(inspector, "suggestions");
+  await suggestions.getByRole("button", { name: "Suggest layouts", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Review layout suggestions", exact: true });
   await expect(dialog).toBeVisible();
   const radio = dialog.getByRole("radio").first();
@@ -178,7 +180,7 @@ for (const suffix of ["", " @mobile"]) {
       .poll(async () => (await readE01Record(page, record.id)).draft)
       .toEqual(applied.draft);
     await page.reload();
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "suggestions");
     await expect(page.getByRole("button", { name: "Suggest layouts", exact: true })).toBeVisible();
     expect((await readE01Record(page, record.id)).draft).toEqual(applied.draft);
     expect((await availability(page, record.id)).used).toBe(initialStatus.used);
@@ -257,7 +259,7 @@ for (const suffix of ["", " @mobile"]) {
     expect(updated.draft.blocks[1]).toEqual(record.draft.blocks[1]);
     await closeE01Overlays(page);
     await selectE01Block(page, "Grouped objects", true);
-    await openE01Inspector(page, "Layout");
+    await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "suggestions");
     await expect(page.getByRole("button", { name: "Suggest layouts", exact: true })).toBeDisabled();
     expect((await readE01Record(page, record.id)).draftRevision).toBe(updated.draftRevision);
     await noOverflow(page);

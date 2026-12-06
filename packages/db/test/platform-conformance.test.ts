@@ -2140,15 +2140,13 @@ for (const backend of ["memory", "postgres"] as const) {
           payload: {},
           providerCreatedAt: now,
         });
-        const billingJob = (await platform.claimBillingEvent(
-          1000,
-          new Date(now.getTime() + 1000),
-        ))!;
+        const billingClaimAt = new Date();
+        const billingJob = (await platform.claimBillingEvent(1000, billingClaimAt))!;
         expect(billingJob.id).toBe(eventId);
         // Ten token-fenced failures exhaust automatic retries without losing inbox evidence.
         let billing = billingJob;
         for (let attempt = 0; attempt < 10; attempt++) {
-          const attemptAt = new Date(now.getTime() + attempt * 3700000);
+          const attemptAt = new Date(billingClaimAt.getTime() + attempt * 3700000);
           await platform.failBillingEvent(billing.id, billing.leaseToken!, "fixture", attemptAt);
           if (attempt < 9)
             billing = (await platform.claimBillingEvent(
@@ -2564,38 +2562,25 @@ for (const backend of ["memory", "postgres"] as const) {
         };
         expect(await platform.enqueueBillingEvent(input)).toBe(true);
         expect(await platform.enqueueBillingEvent(input)).toBe(false);
-        // Other PostgreSQL conformance fixtures may leave completed records; claims remain globally ordered.
-        let first = await platform.claimBillingEvent(1000, new Date(now.getTime() + 10));
+        const claimAt = new Date();
+        // The PostgreSQL suite shares a queue with the earlier billing retry test.
+        let first = await platform.claimBillingEvent(1000, claimAt);
         while (first && first.id !== id) {
-          await platform.completeBillingEvent(
-            first.id,
-            first.leaseToken!,
-            new Date(now.getTime() + 20),
+          expect(await platform.completeBillingEvent(first.id, first.leaseToken!, claimAt)).toBe(
+            true,
           );
-          first = await platform.claimBillingEvent(1000, new Date(now.getTime() + 30));
+          first = await platform.claimBillingEvent(1000, claimAt);
         }
         expect(first?.id).toBe(id);
-        const second = await platform.claimBillingEvent(1000, new Date(now.getTime() + 2000));
+        const reclaimAt = new Date(claimAt.getTime() + 1000);
+        const second = await platform.claimBillingEvent(1000, reclaimAt);
         expect(second?.id).toBe(id);
         expect(second?.leaseToken).not.toBe(first?.leaseToken);
-        expect(
-          await platform.completeBillingEvent(
-            id,
-            first!.leaseToken!,
-            new Date(now.getTime() + 2100),
-          ),
-        ).toBe(false);
-        expect(
-          await platform.completeBillingEvent(
-            id,
-            second!.leaseToken!,
-            new Date(now.getTime() + 2100),
-          ),
-        ).toBe(true);
+        expect(await platform.completeBillingEvent(id, first!.leaseToken!, reclaimAt)).toBe(false);
+        expect(await platform.completeBillingEvent(id, second!.leaseToken!, reclaimAt)).toBe(true);
       });
       it("quarantines an external delivery after an expired lease rather than duplicating its effect", async () => {
         const integration = randomUUID();
-        const now = new Date();
         const job = await platform.enqueueIntegrationJob({
           integration,
           organizationId: org,
@@ -2603,22 +2588,17 @@ for (const backend of ["memory", "postgres"] as const) {
           deduplicationKey: randomUUID(),
           payload: { safe: true },
         });
-        const claimed = await platform.claimIntegrationJob(
-          integration,
-          1000,
-          new Date(now.getTime() + 10),
-        );
+        const claimed = await platform.claimIntegrationJob(integration, 1000, job.availableAt);
         expect(claimed?.id).toBe(job.id);
-        expect(
-          await platform.claimIntegrationJob(integration, 1000, new Date(now.getTime() + 2000)),
-        ).toBeNull();
+        const expiredAt = new Date(job.availableAt.getTime() + 1000);
+        expect(await platform.claimIntegrationJob(integration, 1000, expiredAt)).toBeNull();
         expect((await platform.listIntegrationJobs(integration))[0]?.state).toBe("ambiguous");
         expect(
           await platform.completeIntegrationJob(
             job.id,
             claimed!.leaseToken!,
             "external-id",
-            new Date(now.getTime() + 2100),
+            expiredAt,
           ),
         ).toBe(false);
         await platform.retryIntegrationJob(job.id);

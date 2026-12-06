@@ -8,7 +8,12 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
-import { planRevision, revisionForPullRequest, statusContext } from "./jenkins-pr.mjs";
+import {
+  planRevision,
+  queuedAttemptIsStale,
+  revisionForPullRequest,
+  statusContext,
+} from "./jenkins-pr.mjs";
 
 const run = promisify(execFile);
 const scanner = fileURLToPath(new URL("./jenkins-pr.mjs", import.meta.url));
@@ -22,6 +27,30 @@ const refs = new Map([
 ]);
 const revision = { key: `${head}:${base}:${merge}` };
 const queued = { key: revision.key, queueId: 17, attempts: 1 };
+
+test("discards pinned jobs for closed PRs and older heads or bases", () => {
+  const entry = (key, job = "polling-pops-ci") => ({
+    task: { name: job },
+    actions: [
+      {
+        parameters: [
+          { name: "PR_NUMBER", value: "42" },
+          { name: "PR_REVISION", value: key },
+          { name: "CI_MODE", value: "full" },
+        ],
+      },
+    ],
+  });
+  const open = new Map([[42, pr]]);
+  const old = "d".repeat(40);
+  assert.equal(queuedAttemptIsStale(entry(revision.key), new Map(), refs), true);
+  assert.equal(queuedAttemptIsStale(entry(`${old}:${base}:${merge}`), open, refs), true);
+  assert.equal(queuedAttemptIsStale(entry(`${head}:${old}:${merge}`), open, refs), true);
+  assert.equal(queuedAttemptIsStale(entry(revision.key), open, refs), false);
+  assert.equal(queuedAttemptIsStale(entry(revision.key), open, new Map()), false);
+  assert.equal(queuedAttemptIsStale(entry(""), new Map(), refs), false);
+  assert.equal(queuedAttemptIsStale(entry(revision.key, "other-job"), new Map(), refs), false);
+});
 
 test("uses the current base ref and exact merge parents for a PR revision", () => {
   assert.deepEqual(

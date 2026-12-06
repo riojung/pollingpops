@@ -134,19 +134,21 @@ postgres_checks() {
   local -x TEST_DATABASE_ADMIN_URL=${TEST_DATABASE_ADMIN_URL:-$DATABASE_URL}
   local -x TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgresql://openround_test_app:test-only-runtime@postgres:5432/openround}
   local -x VITEST_MAX_WORKERS=1
+  # These suites create and migrate isolated databases on the Jenkins worker's Docker storage.
+  local -a postgres_timeouts=(--testTimeout=30000 --hookTimeout=60000)
 
   if ! run_step migrate node22 pnpm --filter @openround/db migrate; then
     return
   fi
   run_step migrate-repeat node22 pnpm --filter @openround/db migrate
-  run_step postgres-tests node22 pnpm --filter @openround/db test:postgres
+  run_step postgres-tests node22 pnpm --filter @openround/db test:postgres "${postgres_timeouts[@]}"
   run_step postgres-presentation-assistance node22 pnpm --filter @openround/db exec vitest run \
     test/presentation-assistance-postgres.test.ts test/presentation-creation-postgres.test.ts \
     test/presentation-text-assistance-postgres.test.ts test/presentation-question-suggestions-postgres.test.ts \
     --maxWorkers=1
   run_step postgres-presentation-geometry node22 pnpm --filter @openround/db exec vitest run \
     test/presentation-frame-arithmetic-postgres.test.ts test/presentation-styled-scenes-postgres.test.ts \
-    test/presentation-advanced-interactions-postgres.test.ts --maxWorkers=1
+    test/presentation-advanced-interactions-postgres.test.ts --maxWorkers=1 "${postgres_timeouts[@]}"
   run_step multi-writer node22 env TEST_REDIS_URL="${TEST_REDIS_URL:-redis://valkey:6379}" \
     pnpm test:multi-writer
 }

@@ -4533,7 +4533,6 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
                 id={`inspector-tab-${tab.id}`}
                 aria-controls="inspector-panel"
                 aria-selected={inspectorTab === tab.id}
-                aria-label={tab.label}
                 title={tab.label}
                 data-state={tab.id === "readiness" && issues.length ? "attention" : undefined}
                 className={
@@ -4546,6 +4545,7 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
                 type="button"
               >
                 <EditorIcon name={inspectorTabIcons[tab.id]} />
+                <span className="sr-only">{tab.label}</span>
                 {tab.id === "readiness" && issues.length ? (
                   <span
                     className={styles.inspectorTabBadge}

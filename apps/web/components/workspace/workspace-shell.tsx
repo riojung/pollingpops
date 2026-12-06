@@ -769,8 +769,13 @@ export function WorkspaceShell({
               ) : null}
             </span>
           </Link>
-          <form className={styles.globalSearch} onSubmit={submitSearch} role="search">
-            <label className={styles.srOnly} htmlFor="workspace-search">
+          <form
+            aria-labelledby="workspace-search-label"
+            className={styles.globalSearch}
+            onSubmit={submitSearch}
+            role="search"
+          >
+            <label className={styles.srOnly} htmlFor="workspace-search" id="workspace-search-label">
               {t(
                 boardSearch
                   ? "canvas.search"

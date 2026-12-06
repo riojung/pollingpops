@@ -5,7 +5,12 @@ opens or the head or base revision changes. The scan waits for GitHub to prepare
 merge ref. Jenkins builds that immutable merge commit and publishes
 `jenkins/polling-pops/pr-<number>` on the PR head. Each PR has its own context even when two
 PRs share a head commit. If either revision changes during a build, the next scan queues the new
-merge commit.
+merge commit once GitHub publishes it. The scanner drops queued builds for closed PRs and
+superseded head or base commits.
+
+A successful scan confirms discovery ran. Check the build parameters for the PR number and
+`PR_REVISION` before using a build result. If the scanner logs that a PR is waiting for a current
+merge ref, it will check again on the next scan. Once a PR merges, the scanner stops scheduling it.
 
 The Jenkins job runs the main application checks, the Postgres and Valkey integration suite,
 and the feature-off and beta browser profiles. It retains logs and browser reports in a

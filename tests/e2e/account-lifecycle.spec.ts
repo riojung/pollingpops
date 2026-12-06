@@ -114,7 +114,9 @@ test("workspace owner invites a viewer with read-only access", async ({ browser 
   await owner.getByLabel("Email address").fill(viewerEmail);
   await owner.getByLabel("Role").selectOption("viewer");
   await owner.getByRole("button", { name: "Invite member" }).click();
-  await expect(owner.getByRole("status")).toContainText(`Invitation sent to ${viewerEmail}`);
+  await expect(
+    owner.getByRole("status").filter({ hasText: `Invitation sent to ${viewerEmail}` }),
+  ).toBeVisible();
   const invitationUrl = await owner
     .getByRole("link", { name: "open invitation" })
     .getAttribute("href");

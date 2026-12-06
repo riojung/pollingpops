@@ -62,7 +62,13 @@ for (const suffix of ["desktop", "@mobile"]) {
     await expect(page.getByText("Saved", { exact: true }).first()).toBeAttached();
     await page.getByRole("button", { name: "Preview", exact: true }).click();
     await page.waitForURL(`**/quiz/${quizId}/preview`, { waitUntil: "load" });
-    await expect(page.getByLabel("Your response", { exact: true })).toBeDisabled();
+    const previewResponse = page.getByLabel("Your response", { exact: true });
+    await previewResponse.fill("Use a worked example.");
+    await page.getByRole("button", { name: "Test this answer", exact: true }).click();
+    await expect(
+      page.getByText("Test answer recorded on this device only.", { exact: true }),
+    ).toBeVisible();
+    await expect(previewResponse).toBeDisabled();
     await page.goto(`/quiz/${quizId}`);
     const publication = page.waitForResponse(
       (response) =>
@@ -77,8 +83,9 @@ for (const suffix of ["desktop", "@mobile"]) {
         exact: true,
       }),
     ).toBeVisible();
-    await expect(page.getByRole("radio", { name: "Build cloud live", exact: true })).toBeChecked();
-    await page.getByRole("radio", { name: "Review before showing", exact: true }).check();
+    const cloudResponses = page.getByRole("group", { name: "Word Cloud responses", exact: true });
+    await expect(cloudResponses.getByRole("radio", { name: /^Build cloud live\b/ })).toBeChecked();
+    await cloudResponses.getByRole("radio", { name: /^Review before showing\b/ }).check();
     const creation = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -465,6 +472,11 @@ for (const suffix of ["desktop", "@mobile"]) {
           .filter({ has: page.getByRole("rowheader", { name: "café", exact: true }) }),
       ).toContainText("3");
       await expect(cloudRow).not.toContainText("CLOUD_PENDING_SECRET");
+      await cloudRow.getByTestId("word-cloud-visual").evaluate(async (element) => {
+        await Promise.allSettled(
+          element.getAnimations({ subtree: true }).map((animation) => animation.finished),
+        );
+      });
       expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
       await presenter.close();
     } finally {

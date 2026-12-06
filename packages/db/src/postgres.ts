@@ -13,11 +13,19 @@ import {
 } from "./platform-postgres.js";
 import { PlatformService } from "./platform-service.js";
 import { PlatformError } from "./platform-types.js";
+import { readPostgresRoundBriefDispatchState } from "./authoring-ai-registry.js";
+import {
+  assertReviewedRoundBriefProposal,
+  assertRoundBriefProposalDispatchAllowed,
+  type RoundBriefProposalReview,
+} from "./round-brief-proposal.js";
 import {
   RoundImportError,
   roundImportActorHash,
   roundImportKey,
+  type RoundBriefProposalImport,
   type RoundImportIdentity,
+  type RoundImportOptions,
 } from "./round-imports.js";
 import {
   StarterCopyError,
@@ -60,6 +68,7 @@ import {
   type Report,
   type ReportHistorySources,
   type ReportHistoryTotals,
+  type RoundBriefGeneration,
   type SupportedLocale,
   type SessionPolicy,
 } from "@openround/contracts";
@@ -2744,26 +2753,70 @@ export class PostgresRepository implements Repository {
     );
   }
 
+  private async assertRoundBriefProposalForImport(
+    client: PoolClient,
+    { workspaceId, actorId }: RoundImportIdentity,
+    { jobId, sessionId, proposalRevision }: RoundBriefProposalImport,
+  ) {
+    await client.query("SELECT set_config('app.system_access','on',true)");
+    const {
+      rows: [job],
+    } = await client.query<{
+      output: RoundBriefGeneration;
+      proposalReview: RoundBriefProposalReview | null;
+      expiresAt: Date;
+    }>(
+      `SELECT job.output, job.proposal_review AS "proposalReview",
+         least(job.expires_at, session.expires_at, session.idle_expires_at) AS "expiresAt"
+       FROM round_brief_jobs job JOIN creator_sessions session ON session.id = job.session_id
+       WHERE job.workspace_id = $1 AND job.actor_id = $2 AND job.id = $3 AND job.status = 'ready'
+         AND session.id = $4 AND session.user_id = $2 AND session.active_workspace_id = $1
+         AND session.revoked_at IS NULL
+       FOR SHARE OF job, session`,
+      [workspaceId, actorId, jobId, sessionId],
+    );
+    await client.query("SELECT set_config('app.system_access','',true)");
+    if (!job) throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
+    const { catalog } = assertReviewedRoundBriefProposal(job, proposalRevision);
+    const round = catalog?.round;
+    if (round) {
+      const pinned = await client.query(
+        `SELECT id FROM quizzes WHERE workspace_id = $1 AND id = $2 AND draft_revision = $3
+         AND status IN ('draft', 'published') AND archived_at IS NULL FOR SHARE`,
+        [workspaceId, round.id, round.revision],
+      );
+      if (pinned.rowCount !== 1) throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
+    }
+    // Recheck expiry and dispatch controls after acquiring the proposal, session, and Round locks.
+    const timestamp = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+    const now = timestamp.rows[0]!.now;
+    if (job.expiresAt <= now) throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
+    await client.query("SELECT set_config('app.system_access','on',true)");
+    const dispatch = await readPostgresRoundBriefDispatchState(client, {
+      workspaceId,
+      actorId,
+      sessionId,
+      now,
+    });
+    await client.query("SELECT set_config('app.system_access','',true)");
+    assertRoundBriefProposalDispatchAllowed(dispatch);
+  }
+
   async createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
-    {
-      requireActiveOrganization = false,
-      audit,
-    }: {
-      requireActiveOrganization?: boolean;
-      audit?: AuditInput;
-    } = {},
+    { requireActiveOrganization = false, audit, roundBriefProposal }: RoundImportOptions = {},
   ) {
+    const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
     return this.transaction(
       async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           `round-import:${roundImportKey(identity)}`,
         ]);
-        await this.assertRoundImportAuthority(client, identity, requireActiveOrganization);
+        await this.assertRoundImportAuthority(client, identity, activeOrganization);
         const prior = await this.importedQuizForTransaction(client, identity);
         if (prior) return { status: "duplicate" as const, quiz: prior };
-        if (!requireActiveOrganization) await this.assertRoundImportActor(client, identity, true);
+        if (!activeOrganization) await this.assertRoundImportActor(client, identity, true);
         if (
           input.workspaceId !== identity.workspaceId ||
           input.lastEditedBy !== identity.actorId ||
@@ -2772,6 +2825,8 @@ export class PostgresRepository implements Repository {
           (input.draftRevision ?? 0) !== 0
         )
           throw new RoundImportError("IDEMPOTENCY_CONFLICT");
+        if (roundBriefProposal)
+          await this.assertRoundBriefProposalForImport(client, identity, roundBriefProposal);
         const quiz = await this.insertQuiz(client, input);
         await client.query(
           "INSERT INTO round_import_receipts(workspace_id,actor_hash,idempotency_key,request_hash,quiz_id,created_at) VALUES($1,$2,$3,$4,$5,$6)",
@@ -2792,7 +2847,7 @@ export class PostgresRepository implements Repository {
           });
         return { status: "created" as const, quiz };
       },
-      { workspaceId: identity.workspaceId },
+      { workspaceId: identity.workspaceId, readCommitted: Boolean(roundBriefProposal) },
     );
   }
 

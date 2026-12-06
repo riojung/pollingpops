@@ -31,6 +31,17 @@ import {
 import { getMemoryPlatformRepository, type MemoryPlatformStore } from "./platform-memory.js";
 import { PostgresRepository } from "./postgres.js";
 import {
+  assertReviewedRoundBriefProposal,
+  assertRoundBriefProposalDispatchAllowed,
+  roundBriefJobExtension,
+  type RoundBriefProposalReview,
+} from "./round-brief-proposal.js";
+import {
+  RoundImportError,
+  type RoundBriefProposalImport,
+  type RoundImportIdentity,
+} from "./round-imports.js";
+import {
   AuthoringJobAdmissionDisabledError,
   AuthoringJobRequestConflictError,
   AuthoringJobUnavailableError,
@@ -63,6 +74,7 @@ export interface RoundBriefJob extends Omit<AdmitRoundBriefJob, "payload"> {
   status: "pending" | "processing" | "ready" | "failed" | "expired" | "canceled";
   payload: RoundBriefJobPayload | null;
   output: RoundBriefGeneration | null;
+  proposalReview?: RoundBriefProposalReview;
   errorCode: RoundBriefJobErrorCode | null;
   updatedAt: Date;
   expiresAt: Date;
@@ -150,6 +162,11 @@ function validateResult(claim: RoundBriefJobClaim, output: RoundBriefGeneration)
   return parsed;
 }
 
+function proposalReview(output: RoundBriefGeneration, payload: RoundBriefJobPayload) {
+  if (!output.proposal) return undefined;
+  return payload.catalog ? { catalog: payload.catalog } : {};
+}
+
 function matchesCatalogRefs(pins: RoundBriefJobPayload["catalog"], catalog?: RoundBriefInputs) {
   if (!pins || !catalog) return pins === catalog;
   return (
@@ -171,7 +188,7 @@ function matchesCatalogRoundText(
 type JobRow = RoundBriefJob & { dispatchStarted: boolean };
 type TerminalStatus = "ready" | "failed" | "expired" | "canceled";
 type TerminalResult =
-  | { status: "ready"; output: RoundBriefGeneration }
+  | { status: "ready"; output: RoundBriefGeneration; proposalReview?: RoundBriefProposalReview }
   | { status: "failed"; errorCode: RoundBriefJobErrorCode }
   | { status: "expired" | "canceled" };
 
@@ -179,6 +196,9 @@ function settle(job: JobRow, result: TerminalResult, now: Date) {
   job.status = result.status;
   job.errorCode = result.status === "failed" ? result.errorCode : null;
   job.output = result.status === "ready" ? result.output : null;
+  if (result.status === "ready" && result.proposalReview)
+    job.proposalReview = result.proposalReview;
+  else delete job.proposalReview;
   job.payload = null;
   job.historyExpiresAt = null;
   job.leaseToken = null;
@@ -215,6 +235,31 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
   private readonly memoryStore: MemoryPlatformStore;
   constructor(private readonly repository: MemoryRepository) {
     this.memoryStore = getMemoryPlatformRepository(repository).memoryStore;
+  }
+
+  assertRoundBriefProposal(identity: RoundImportIdentity, review: RoundBriefProposalImport) {
+    const now = new Date();
+    const job = this.rows.get(rowKey({ workspaceId: identity.workspaceId, id: review.jobId }));
+    if (
+      job?.status !== "ready" ||
+      job.expiresAt <= now ||
+      job.actorId !== identity.actorId ||
+      job.sessionId !== review.sessionId
+    )
+      throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
+    const { catalog } = assertReviewedRoundBriefProposal(job, review.proposalRevision);
+    const round = catalog?.round;
+    if (round) {
+      const quiz = this.repository.quizzes.get(round.id);
+      if (
+        !quiz ||
+        quiz.workspaceId !== identity.workspaceId ||
+        quiz.status === "archived" ||
+        (quiz.draftRevision ?? 0) !== round.revision
+      )
+        throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
+    }
+    assertRoundBriefProposalDispatchAllowed(this.dispatchState(job, now));
   }
 
   private dispatchState(
@@ -435,8 +480,14 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
   async complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date) {
     return this.memoryStore.read(() => {
       const job = this.current(claim, now);
-      if (!job?.dispatchStarted || this.dispatchState(job, now) !== "allowed") return false;
-      settle(job, { status: "ready", output: validateResult(claim, output) }, now);
+      if (!job?.dispatchStarted || !job.payload || this.dispatchState(job, now) !== "allowed")
+        return false;
+      const parsed = validateResult(claim, output);
+      settle(
+        job,
+        { status: "ready", output: parsed, proposalReview: proposalReview(parsed, job.payload) },
+        now,
+      );
       return true;
     });
   }
@@ -512,7 +563,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
 
 const jobColumns = `id, workspace_id AS "workspaceId", actor_id AS "actorId",
   session_id AS "sessionId", request_hash AS "requestHash", turn_digest AS "turnDigest",
-  status, payload, output, error_code AS "errorCode",
+  status, payload, output, proposal_review AS "proposalReview", error_code AS "errorCode",
   history_expires_at AS "historyExpiresAt", created_at AS "createdAt", updated_at AS "updatedAt",
   expires_at AS "expiresAt", available_at AS "availableAt", lease_token AS "leaseToken",
   lease_until AS "leaseUntil"`;
@@ -545,6 +596,14 @@ const clearPrivateFields = `payload = NULL, history_expires_at = NULL,
 const identityValues = ({ workspaceId, id, actorId }: RoundBriefJobIdentity) =>
   [workspaceId, id, actorId] as const;
 const cancellationColumns = `id, 'canceled' AS status, expires_at AS "expiresAt"`;
+
+type PostgresJobRow = Omit<RoundBriefJob, "proposalReview"> & {
+  proposalReview: RoundBriefProposalReview | null;
+};
+
+function unpackJob({ proposalReview, ...job }: PostgresJobRow): RoundBriefJob {
+  return proposalReview ? { ...job, proposalReview } : job;
+}
 
 class PostgresRoundBriefJobs implements RoundBriefJobRepository {
   constructor(private readonly repository: PostgresRepository) {}
@@ -592,11 +651,11 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     if (!receipt) return this.cancellation(client, input, now);
     const {
       rows: [job],
-    } = await client.query<RoundBriefJob>(
+    } = await client.query<PostgresJobRow>(
       `SELECT ${jobColumns} FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2`,
       [input.workspaceId, input.id],
     );
-    return matchRequest(input, job ?? null, now);
+    return matchRequest(input, job ? unpackJob(job) : null, now);
   }
 
   async recover(input: RequestIdentity, now: Date) {
@@ -636,7 +695,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         }
         const {
           rows: [job],
-        } = await client.query<RoundBriefJob>(
+        } = await client.query<PostgresJobRow>(
           `INSERT INTO round_brief_jobs
            (workspace_id, id, actor_id, session_id, request_hash, turn_digest, payload,
             history_expires_at, created_at, updated_at, expires_at, available_at)
@@ -653,7 +712,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             input.createdAt,
           ],
         );
-        return { job: job!, created: true };
+        return { job: unpackJob(job!), created: true };
       },
       { readCommitted: true },
     );
@@ -666,7 +725,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         const values = [...identityValues(identity)];
         const {
           rows: [job],
-        } = await client.query<RoundBriefJob>(
+        } = await client.query<PostgresJobRow>(
           `SELECT ${jobColumns} FROM round_brief_jobs
          WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 AND ${actorAccess} FOR UPDATE`,
           values,
@@ -693,16 +752,16 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         }
         const status: TerminalStatus | null =
           job.expiresAt <= now ? "expired" : cancel ? "canceled" : null;
-        if (!status || job.status === status) return job;
+        if (!status || job.status === status) return unpackJob(job);
         const {
           rows: [updated],
-        } = await client.query<RoundBriefJob>(
+        } = await client.query<PostgresJobRow>(
           `UPDATE round_brief_jobs SET status = $4, ${clearPrivateFields},
            output = NULL, error_code = NULL, updated_at = greatest(updated_at, $5)
          WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 RETURNING ${jobColumns}`,
           [...values, status, now],
         );
-        return updated ?? null;
+        return updated ? unpackJob(updated) : null;
       },
       { readCommitted: true },
     );
@@ -734,7 +793,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         );
         const {
           rows: [job],
-        } = await client.query<RoundBriefJob>(
+        } = await client.query<PostgresJobRow>(
           `WITH next AS (
            SELECT job.workspace_id, job.id FROM round_brief_jobs job
            JOIN workspaces workspace ON workspace.id = job.workspace_id
@@ -751,7 +810,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
          RETURNING ${jobColumns}`,
           [now, randomUUID(), leaseUntil],
         );
-        return asClaim(job);
+        return asClaim(job && unpackJob(job));
       },
       { readCommitted: true },
     );
@@ -839,9 +898,10 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     const { rowCount } = await this.repository.systemTransaction(
       (client) =>
         client.query(
-          `UPDATE round_brief_jobs job SET status = 'ready', output = $6, ${clearPrivateFields},
-           updated_at = $5 WHERE ${leaseFence} AND job.dispatch_started AND ${dispatchAllowed}`,
-          [...this.fenceValues(claim, now), parsed],
+          `UPDATE round_brief_jobs job SET status = 'ready', output = $6, proposal_review = $7,
+           ${clearPrivateFields}, updated_at = $5
+           WHERE ${leaseFence} AND job.dispatch_started AND ${dispatchAllowed}`,
+          [...this.fenceValues(claim, now), parsed, proposalReview(parsed, claim.payload) ?? null],
         ),
       { readCommitted: true },
     );
@@ -894,7 +954,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
 export function createRoundBriefJobRepository(repository: Repository): RoundBriefJobRepository {
   if (repository instanceof MemoryRepository)
     return repository.getOrCreateLifecycleExtension(
-      "round_brief_jobs",
+      roundBriefJobExtension,
       () => new MemoryRoundBriefJobs(repository),
     );
   if (repository instanceof PostgresRepository) return new PostgresRoundBriefJobs(repository);

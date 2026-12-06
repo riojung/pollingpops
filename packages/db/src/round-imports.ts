@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { AuditInput } from "./types.js";
 
 /** The source and preview stay in the caller; durable receipts retain only compact digests. */
 export interface RoundImportIdentity {
@@ -8,12 +9,28 @@ export interface RoundImportIdentity {
   requestHash: string;
 }
 
+export interface RoundBriefProposalImport {
+  jobId: string;
+  sessionId: string;
+  proposalRevision: string;
+}
+
+export interface RoundImportOptions {
+  requireActiveOrganization?: boolean;
+  audit?: AuditInput;
+  roundBriefProposal?: RoundBriefProposalImport;
+}
+
 const roundImportErrorMessages = {
   UNAUTHORIZED: "Your workspace role does not allow this action",
   IDEMPOTENCY_CONFLICT: "This import request key was already used with different content",
   IMPORT_TARGET_UNAVAILABLE:
     "The imported Round was archived or deleted. Start a new import to create another draft.",
   ROUND_CREATION_UNAVAILABLE: "Round draft creation is unavailable for this workspace",
+  ROUND_PROPOSAL_UNAVAILABLE: "The reviewed Round question proposal is no longer available",
+  ROUND_PROPOSAL_PAUSED: "Round question proposal Apply is paused",
+  ROUND_PROPOSAL_ACCESS_DENIED:
+    "The reviewed Round question proposal is unavailable for this workspace",
 };
 
 export class RoundImportError extends Error {

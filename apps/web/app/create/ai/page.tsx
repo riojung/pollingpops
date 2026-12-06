@@ -1,13 +1,18 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  ApplyRoundQuestionProposalResponseSchema,
   RoundBriefInputsSchema,
   RoundBriefJobSchema,
   roundBriefCatalogRefs,
   roundBriefGenerationMatchesInput,
   roundBriefLimits,
+  roundQuestionProposalReviewAccept,
+  selectRoundQuestionProposalDraft,
+  type ApplyRoundQuestionProposal,
   type CreateRoundBriefJob,
   type RoundBrief,
   type RoundBriefGenerationRequest,
@@ -22,6 +27,7 @@ import { useLocale } from "../../../components/locale-provider";
 import { useWorkspace, WorkspaceProvider } from "../../../components/workspace/workspace-provider";
 import { WorkspaceShell } from "../../../components/workspace/workspace-shell";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
+import { toggleLinkedQuestionSelection } from "../../../lib/authoring-proposals";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
@@ -85,11 +91,26 @@ type AcceptedTurn = {
 };
 
 type QuestionProposalResult = {
+  jobId: string;
+  proposalRevision?: string;
   proposal: RoundQuestionProposal;
+  selectedQuestionIds: string[];
   excerpts: TurnInputs["excerpts"];
   inputs: TurnInputs["inputs"];
   language: SupportedLocale;
   view: "brief" | "review" | "rehearsal";
+  apply?: {
+    attempt?: ApplyRoundQuestionProposal;
+    error?:
+      | "applyAccessUnavailable"
+      | "applyInvalid"
+      | "applyPaused"
+      | "applyStale"
+      | "applyUnavailable"
+      | "draftUnconfirmed"
+      | "draftUnavailable";
+    draftId?: string;
+  };
 };
 
 type RevisionDraft = {
@@ -100,6 +121,7 @@ type RevisionDraft = {
 };
 
 const generationPath = "/v1/authoring/round-brief/generation";
+const generationHeaders = { accept: roundQuestionProposalReviewAccept };
 const generationWaitMs = 60_000;
 const inputVerificationWaitMs = 8_000;
 
@@ -162,6 +184,7 @@ function RoundBriefPreview({
   workspaceId: string;
   onIdentityChanged: () => void;
 }) {
+  const router = useRouter();
   const copy = roundBriefCopy(locale);
   const generationCopy = roundBriefGenerationCopy(locale);
   const inputCopy = roundBriefInputCopy(locale);
@@ -198,6 +221,20 @@ function RoundBriefPreview({
   const questionBrief = review?.questionBrief;
   const visibleQuestionProposal =
     questionProposal && questionProposal.view !== "brief" ? questionProposal : null;
+  const selectedProposalDraft = visibleQuestionProposal
+    ? selectRoundQuestionProposalDraft(
+        visibleQuestionProposal.proposal,
+        visibleQuestionProposal.selectedQuestionIds,
+      )
+    : null;
+  const proposalApply = visibleQuestionProposal?.apply;
+  const proposalApplyError = proposalApply?.error;
+  const canApplyProposal = Boolean(
+    visibleQuestionProposal?.proposalRevision &&
+    proposalApplyError !== "applyStale" &&
+    proposalApplyError !== "applyUnavailable" &&
+    proposalApplyError !== "draftUnavailable",
+  );
   const displayedReview =
     review?.turn ?? (!revisionDraft && accepted?.reviewed ? accepted.turn : null);
   const composerVisible = !review && (!accepted || Boolean(revisionDraft));
@@ -461,7 +498,10 @@ function RoundBriefPreview({
       if (job.result.proposal) {
         setReview(null);
         setQuestionProposal({
+          jobId: job.id,
+          proposalRevision: job.result.proposalRevision,
           proposal: job.result.proposal,
+          selectedQuestionIds: job.result.proposal.draft.questions.map(({ id }) => id),
           excerpts: attempt.turn.excerpts,
           inputs: attempt.turn.inputs,
           language: job.result.brief.language,
@@ -477,7 +517,11 @@ function RoundBriefPreview({
   async function pollGeneration(
     attempt: GenerationAttempt,
     signal: AbortSignal,
-    initialResponse = apiFetch(jobEndpoint(attempt.id), { cache: "no-store", signal }),
+    initialResponse = apiFetch(jobEndpoint(attempt.id), {
+      headers: generationHeaders,
+      cache: "no-store",
+      signal,
+    }),
   ) {
     let response = await initialResponse;
     while (!signal.aborted) {
@@ -485,7 +529,11 @@ function RoundBriefPreview({
       if (status !== "pending" && status !== "processing") return;
       await waitForGenerationPoll(signal);
       if (signal.aborted) return;
-      response = await apiFetch(jobEndpoint(attempt.id), { cache: "no-store", signal });
+      response = await apiFetch(jobEndpoint(attempt.id), {
+        headers: generationHeaders,
+        cache: "no-store",
+        signal,
+      });
     }
   }
 
@@ -544,6 +592,7 @@ function RoundBriefPreview({
           apiFetch(generationEndpoint, {
             method: "POST",
             body: JSON.stringify(body),
+            headers: generationHeaders,
             cache: "no-store",
             signal,
           }),
@@ -698,11 +747,120 @@ function RoundBriefPreview({
 
   function openQuestionProposal(view: "review" | "rehearsal") {
     if (!questionProposal) return;
+    if (view === "rehearsal" && (!selectedProposalDraft || questionProposal.apply?.attempt)) return;
     verifyQuestionSources(questionProposal.inputs, () => {
       setQuestionProposal((current) =>
         current === questionProposal ? { ...current, view } : current,
       );
     });
+  }
+
+  function toggleProposalQuestion(questionId: string) {
+    if (activeRequest.current) return;
+    setQuestionProposal((current) => {
+      if (current?.view !== "review" || current.apply?.attempt) return current;
+      return {
+        ...current,
+        selectedQuestionIds: toggleLinkedQuestionSelection(
+          current.proposal.draft.questions,
+          current.selectedQuestionIds,
+          questionId,
+        ),
+        apply: current.apply?.error === "applyInvalid" ? undefined : current.apply,
+      };
+    });
+  }
+
+  function applyQuestionSelection() {
+    const proposal = visibleQuestionProposal;
+    if (
+      !proposal?.proposalRevision ||
+      !canApplyProposal ||
+      !selectedProposalDraft ||
+      proposal.apply?.draftId ||
+      activeRequest.current
+    )
+      return;
+
+    const { jobId } = proposal;
+    // Keep the job revision, selection and request ID together until the save is confirmed.
+    const previousAttempt = proposal.apply?.attempt;
+    const attempt = previousAttempt ?? {
+      requestId: clientUuid(),
+      proposalRevision: proposal.proposalRevision,
+      questionIds: selectedProposalDraft.questions.map(({ id }) => id),
+    };
+    function updateApply(apply: QuestionProposalResult["apply"]) {
+      setQuestionProposal((current) =>
+        current?.jobId === jobId ? { ...current, apply } : current,
+      );
+    }
+
+    updateApply({ attempt });
+    void runRequest(
+      async (signal) => {
+        const response = await apiFetch(jobEndpoint(jobId, "/apply"), {
+          method: "POST",
+          body: JSON.stringify(attempt),
+          cache: "no-store",
+          signal,
+        });
+        if (signal.aborted) return;
+        const { quiz, receipt } = ApplyRoundQuestionProposalResponseSchema.parse(response);
+        if (receipt.jobId !== jobId || receipt.mutationId !== attempt.requestId)
+          throw new Error("The Round draft receipt does not match the reviewed application.");
+        updateApply({ attempt, draftId: quiz.id });
+        router.replace(`/quiz/${quiz.id}`);
+      },
+      (error) => {
+        if (error instanceof ApiClientError) {
+          if (
+            error.code === "ROUND_BRIEF_IDENTITY_CHANGED" ||
+            (error.status === 401 && (!previousAttempt || error.code !== "UNAUTHORIZED"))
+          ) {
+            onIdentityChanged();
+            return;
+          }
+          if (error.code === "ROUND_BRIEF_PROPOSAL_STALE") {
+            updateApply({ error: "applyStale" });
+            return;
+          }
+          if (
+            error.code === "ROUND_BRIEF_DRAFT_UNAVAILABLE" ||
+            error.code === "ROUND_BRIEF_RESULT_UNAVAILABLE" ||
+            error.code === "ROUND_BRIEF_RESULT_PAUSED" ||
+            error.code === "UNAUTHORIZED"
+          ) {
+            // Access can change before the server can confirm an earlier save.
+            updateApply({
+              attempt: previousAttempt,
+              error:
+                error.code === "ROUND_BRIEF_RESULT_PAUSED"
+                  ? "applyPaused"
+                  : "applyAccessUnavailable",
+            });
+            return;
+          }
+          if (error.code === "ROUND_BRIEF_PROPOSAL_UNAVAILABLE") {
+            updateApply({ error: "applyUnavailable" });
+            return;
+          }
+          if (error.code === "VALIDATION_ERROR") {
+            updateApply({ error: "applyInvalid" });
+            return;
+          }
+          if (
+            error.code === "IDEMPOTENCY_CONFLICT" ||
+            error.code === "ROUND_BRIEF_DRAFT_TARGET_UNAVAILABLE"
+          ) {
+            updateApply({ error: "draftUnavailable" });
+            return;
+          }
+        }
+        updateApply({ attempt, error: "draftUnconfirmed" });
+      },
+      15_000,
+    );
   }
 
   function closeReview() {
@@ -1069,28 +1227,44 @@ function RoundBriefPreview({
           </div>
         )}
       </section>
-      {visibleQuestionProposal?.view === "rehearsal" ? (
+      {visibleQuestionProposal?.view === "rehearsal" && selectedProposalDraft ? (
         <RoundQuestionProposalRehearsal
+          draft={selectedProposalDraft}
           headingRef={focusReviewHeading}
+          intervention={visibleQuestionProposal.proposal.intervention}
           language={visibleQuestionProposal.language}
           locale={locale}
           onBack={() =>
             setQuestionProposal((current) => (current ? { ...current, view: "review" } : null))
           }
-          proposal={visibleQuestionProposal.proposal}
         />
       ) : visibleQuestionProposal ? (
         <RoundQuestionProposalPreview
+          applyError={
+            proposalApplyError === "draftUnconfirmed" || proposalApplyError === "draftUnavailable"
+              ? copy[proposalApplyError]
+              : proposalApplyError
+                ? proposalCopy[proposalApplyError]
+                : !visibleQuestionProposal.proposalRevision
+                  ? proposalCopy.applyUnavailable
+                  : null
+          }
+          applyLocked={Boolean(proposalApply?.attempt)}
+          draftId={proposalApply?.draftId}
           error={error === "inputsError" ? inputCopy.inputsError : null}
           excerpts={visibleQuestionProposal.excerpts}
           headingRef={focusReviewHeading}
           language={visibleQuestionProposal.language}
           locale={locale}
+          onApply={canApplyProposal ? applyQuestionSelection : undefined}
           onBack={backToBrief}
           onDiscard={discardQuestionProposals}
           onRehearse={() => openQuestionProposal("rehearsal")}
+          onToggleQuestion={toggleProposalQuestion}
           pending={pending}
           proposal={visibleQuestionProposal.proposal}
+          selectedQuestionIds={visibleQuestionProposal.selectedQuestionIds}
+          selectionValid={Boolean(selectedProposalDraft)}
         />
       ) : null}
     </div>

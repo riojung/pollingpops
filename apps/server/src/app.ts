@@ -421,10 +421,11 @@ export async function buildApp(
   const presentationTextAssistanceProvider = aiProviders.text.primary;
   const presentationQuestionSuggestionsProvider = aiProviders.questions.primary;
   const canGenerateRound = authoringAi.canGenerate("round_source");
+  const roundBriefGenerationDecision = authoringAi.generationDecision("round_brief");
   const roundBrief = createRoundBriefWorker({
     repository,
     config,
-    generationDecision: authoringAi.generationDecision("round_brief"),
+    generationDecision: roundBriefGenerationDecision,
     executionBudget: aiProviders.roundBriefExecutionBudget,
   });
   const canGenerateOutline = authoringAi.canGenerate("presentation_outline");
@@ -610,13 +611,14 @@ export async function buildApp(
     scanner,
     consumeRateLimitBudget: cache.consumeRateLimitBudget.bind(cache),
   });
-  registerRoundBriefDraftRoutes(app, { config, repository, auth });
-  registerRoundBriefGenerationRoutes(app, {
+  const roundBriefRouteServices = {
     config,
     repository,
     auth,
-    generationDecision: authoringAi.generationDecision("round_brief"),
-  });
+    generationDecision: roundBriefGenerationDecision,
+  };
+  registerRoundBriefDraftRoutes(app, roundBriefRouteServices);
+  registerRoundBriefGenerationRoutes(app, roundBriefRouteServices);
   await registerQuestionHealthRoutes(app, { config, repository, auth });
   const { platformBillingWorker } = await registerPlatformRoutes(app, {
     config,

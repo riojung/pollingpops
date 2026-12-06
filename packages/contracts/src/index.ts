@@ -27,6 +27,7 @@ export * from "./presentation-assistance";
 export * from "./presentation-text-assistance";
 import {
   authoringApplyBindingFields,
+  AuthoringApplyReceiptV1Schema,
   AuthoringContentHashSchema,
   AuthoringRequestIdSchema,
   requireAuthoringApplyBinding,
@@ -378,8 +379,13 @@ export const RoundBriefGenerationSchema = z.strictObject({
 export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
 /** The API attaches the receipt after validating the model's response. */
+// Older clients parse the exact job result shape. Apply-aware clients opt into the revision.
+export const roundQuestionProposalReviewAccept =
+  "application/json;profile=pollingpops-round-proposal-review-v1";
+
 export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.extend({
   historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
+  proposalRevision: AuthoringContentHashSchema.optional(),
 });
 export type RoundBriefGenerationResponse = z.infer<typeof RoundBriefGenerationResponseSchema>;
 
@@ -1911,6 +1917,39 @@ export const RoundQuestionProposalSchema = z
     }
   });
 export type RoundQuestionProposal = z.infer<typeof RoundQuestionProposalSchema>;
+
+export const ApplyRoundQuestionProposalSchema = z.strictObject({
+  requestId: AuthoringRequestIdSchema,
+  proposalRevision: AuthoringContentHashSchema,
+  questionIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(roundQuestionProposalLimits.questions)
+    .refine((ids) => new Set(ids).size === ids.length, "Select each question at most once"),
+});
+export type ApplyRoundQuestionProposal = z.infer<typeof ApplyRoundQuestionProposalSchema>;
+
+function roundProposalStorageSafe(value: unknown): boolean {
+  if (typeof value === "string") return roundBriefDraftText(value);
+  return (
+    value == null ||
+    typeof value !== "object" ||
+    Object.values(value).every(roundProposalStorageSafe)
+  );
+}
+
+/** Rehearsal and Apply use the same ordered questions and linkage rules. */
+export function selectRoundQuestionProposalDraft(
+  proposal: RoundQuestionProposal,
+  questionIds: readonly string[],
+): QuizContent | null {
+  const selection = new Set(questionIds);
+  const questions = proposal.draft.questions.filter(({ id }) => selection.has(id));
+  if (questions.length !== questionIds.length) return null;
+  const content = QuizContentSchema.safeParse({ ...proposal.draft, questions });
+  // PostgreSQL stores ordinary Round content as jsonb, which rejects NUL and unpaired surrogates.
+  return content.success && roundProposalStorageSafe(content.data) ? content.data : null;
+}
 
 export const OpenRoundCheckpointSetExportV1Schema = z.object({
   format: z.literal("openround.checkpoint-set"),
@@ -3677,6 +3716,16 @@ export const CreateRoundBriefDraftResponseSchema = z.object({
   quiz: z.object({ id: AuthoringRequestIdSchema }),
 });
 export type CreateRoundBriefDraftResponse = z.infer<typeof CreateRoundBriefDraftResponseSchema>;
+
+export const ApplyRoundQuestionProposalResponseSchema = CreateRoundBriefDraftResponseSchema.extend({
+  receipt: AuthoringApplyReceiptV1Schema,
+}).refine(
+  ({ quiz, receipt }) => receipt.destination === "round" && receipt.artifactId === quiz.id,
+  "The receipt must identify the saved Round",
+);
+export type ApplyRoundQuestionProposalResponse = z.infer<
+  typeof ApplyRoundQuestionProposalResponseSchema
+>;
 
 export const UpdateQuizSchema = QuizDraftSchema;
 

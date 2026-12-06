@@ -45,12 +45,21 @@ to the same host.
 Question proposal generation uses the same scoped job. A separate approval sends the displayed
 brief, current excerpts, and reauthorized catalog metadata. The proposal request omits earlier
 chat history. The job result contains the suggested questions, keys, intervention, and links to
-approved excerpts for facilitator review. Its retention and access follow the private brief job.
+approved excerpts for facilitator review. The ready job retains catalog identifiers and
+revision digests until expiry so draft creation can confirm the selected source is current.
+Its retention and access follow the private brief job.
 
 Explicit draft creation sends the edited title and learning objective as standard Round title
 and description fields. These fields follow Library draft access, export, and deletion rules.
 The request omits the chat, selected excerpts, citations, and brief planning defaults as separate
 fields. A content digest and a scoped creation receipt allow retries to recover the same draft.
+
+Applying a question selection checks the ready-result access policy, proposal revision, and
+current catalog access before saving. It writes the chosen questions to a standard Library
+draft, where they follow normal draft access, export, and deletion rules. The draft and scoped
+creation receipt save together. An authorized exact retry can recover a committed draft during
+an operator pause. The intervention, citations, excerpts, and rehearsal answers stay outside
+the saved draft.
 
 ## Self-paced Survey participation
 

@@ -16,6 +16,7 @@ import {
   enterE01Editor,
   openE01Inspector,
   openE01Navigator,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Body,
 } from "./presentation-e01-support";
@@ -133,6 +134,11 @@ async function localizedPanels(page: Page, inspectorOpen: boolean) {
   if (inspectorOpen) await page.locator("#inspector-tab-layout").click();
 }
 
+async function openMotionControls(inspector: Locator) {
+  const design = await openNativeInspectorGroup(inspector, "design");
+  return openNativeInspectorGroup(design, "motion");
+}
+
 async function capture(surface: Locator, name: string) {
   await mkdir("artifacts/presentation-motion", { recursive: true });
   await surface.screenshot({ path: `artifacts/presentation-motion/${name}.png` });
@@ -166,7 +172,8 @@ for (const suffix of ["", " @mobile"]) {
     await enterE01Editor(page, record.id, narrow);
     await expect(editorLayer(page)).toHaveCount(0);
     const inspector = await openE01Inspector(page, "Layout");
-    const picker = inspector.getByRole("group", { name: "Motion background", exact: true });
+    const motion = await openMotionControls(inspector);
+    const picker = motion.getByRole("group", { name: "Motion background", exact: true });
     await expect(
       picker.getByRole("button", { name: "None · static", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -179,7 +186,7 @@ for (const suffix of ["", " @mobile"]) {
     await expectSavedMotion(undefined);
     await page.getByRole("button", { name: "Redo", exact: true }).click();
     await expectSavedMotion("aurora");
-    await openE01Inspector(page, "Layout");
+    await openMotionControls(await openE01Inspector(page, "Layout"));
     for (const [preset, label] of presets) {
       const option = picker.getByRole("button", { name: label, exact: true });
       await option.click();
@@ -187,10 +194,10 @@ for (const suffix of ["", " @mobile"]) {
       await expectSavedMotion(preset);
       await expectStillThumbnails(picker.locator("[data-motion-background]"), 6);
       const beforePreview = await saved();
-      await inspector.getByRole("button", { name: "Play preview", exact: true }).click();
+      await motion.getByRole("button", { name: "Play preview", exact: true }).click();
       await expectPlayback(picker.locator(`[data-motion-background="${preset}"]`), true);
       await expect(picker.locator('[data-motion-playing="true"]')).toHaveCount(1);
-      await inspector.getByRole("button", { name: "Pause preview", exact: true }).click();
+      await motion.getByRole("button", { name: "Pause preview", exact: true }).click();
       await expectStillThumbnails(picker.locator("[data-motion-background]"), 6);
       expect(await saved()).toEqual(beforePreview);
     }
@@ -307,6 +314,8 @@ for (const suffix of ["", " @mobile"]) {
     const link = share.getByRole("textbox", { name: "Your private link", exact: true });
     await expect(link).toHaveValue(/#token=/);
     const shareUrl = await link.inputValue();
+    await share.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(share).toBeHidden();
     const { viewport, isMobile, hasTouch, userAgent, deviceScaleFactor } = info.project.use;
     const readerContext = await browser.newContext({
       baseURL: new URL(page.url()).origin,
@@ -328,10 +337,10 @@ for (const suffix of ["", " @mobile"]) {
       await expectPlayback(readerLayer, true);
       await current.getByRole("button", { name: "Pause background motion", exact: true }).click();
       await expectPlayback(readerLayer, false);
-      await reader
-        .getByRole("navigation", { name: "Presentation pages", exact: true })
-        .getByRole("button", { name: /Motion closing/ })
-        .click();
+      const pages = reader.getByRole("navigation", { name: "Presentation pages", exact: true });
+      if (!(await pages.isVisible()))
+        await reader.getByRole("button", { name: "Slides", exact: true }).click();
+      await pages.getByRole("button", { name: /Motion closing/ }).click();
       await expect(
         current.getByRole("heading", { name: "Motion closing", exact: true }),
       ).toBeVisible();
@@ -347,7 +356,6 @@ for (const suffix of ["", " @mobile"]) {
       await readerContext.close();
     }
     await page.bringToFront();
-    await share.getByRole("button", { name: "Close", exact: true }).click();
     expect(await saved()).toEqual(beforePlayback);
 
     const hosted = await page.request.post(`${e01ApiUrl}/v1/presentation-sessions`, {
@@ -377,7 +385,7 @@ for (const suffix of ["", " @mobile"]) {
     await page.getByRole("button", { name: "Finish Presentation", exact: true }).click();
 
     await enterE01Editor(page, record.id, narrow);
-    await openE01Inspector(page, "Layout");
+    await openMotionControls(await openE01Inspector(page, "Layout"));
     await picker.getByRole("button", { name: "None · static", exact: true }).click();
     await expectSavedMotion(undefined);
     const cleared = await saved();
@@ -450,8 +458,8 @@ for (const suffix of ["", " @mobile"]) {
       text: "The revised wording remains editable after reload.",
       lang: "ja",
     });
-    await openE01Inspector(page, "Layout");
-    await page
+    const motion = await openMotionControls(await openE01Inspector(page, "Layout"));
+    await motion
       .getByRole("group", { name: "Motion background", exact: true })
       .getByRole("button", { name: "None · static", exact: true })
       .click();
@@ -485,8 +493,8 @@ for (const suffix of ["", " @mobile"]) {
       await page.goto(`/presentation/${record.id}`);
       await expect(page.locator("html")).toHaveAttribute("lang", "ko-KR");
       await localizedPanels(page, true);
-      const inspector = page.locator("#presentation-object-inspector");
-      const picker = inspector.getByRole("group", { name: copy("Motion background"), exact: true });
+      const motion = await openMotionControls(page.locator("#presentation-object-inspector"));
+      const picker = motion.getByRole("group", { name: copy("Motion background"), exact: true });
       const choices = picker.getByRole("button");
       await expect(choices).toHaveCount(7);
       for (const label of ["None · static", ...presets.map(([, label]) => label)] as const) {
@@ -522,7 +530,7 @@ for (const suffix of ["", " @mobile"]) {
       expect(native(saved).scene.schemaVersion).toBe(8);
       expect(native(saved).scene.nodes).toEqual(opening.scene!.nodes);
       expect(native(saved).scene.readingOrder).toEqual(opening.scene!.readingOrder);
-      const play = inspector.getByRole("button", { name: copy("Play preview"), exact: true });
+      const play = motion.getByRole("button", { name: copy("Play preview"), exact: true });
       await play.click();
       await expectPlayback(picker.locator('[data-motion-background="stars"]'), false);
       await expect(picker.locator('[data-motion-playing="true"]')).toHaveCount(0);

@@ -12,6 +12,7 @@ import {
   enterE01Editor,
   openE01Inspector,
   openEditorActions,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Body,
   type E01Record,
@@ -101,8 +102,8 @@ for (const suffix of ["", " @mobile"]) {
     });
     const filters = page.getByRole("group", { name: "Filter templates by use case", exact: true });
     const results = page.locator("#presentation-template-results");
+    await expect.poll(() => results.getByRole("article").count()).toBeGreaterThan(2);
     const allCards = await results.getByRole("article").count();
-    expect(allCards).toBeGreaterThan(2);
     await filters.getByRole("button", { name: "Pitch & propose", exact: true }).click();
     await expect(
       filters.getByRole("button", { name: "Pitch & propose", exact: true }),
@@ -202,6 +203,7 @@ for (const suffix of ["", " @mobile"]) {
     await expect.poll(async () => bodyText(await readE01Record(page, record.id))).toBe(revised);
     await openE01Inspector(page, "Layout");
     await expect(selected).toHaveValue(body.id);
+    await openNativeInspectorGroup(inspector, "design");
     await inspector
       .getByRole("combobox", { name: "Base color theme", exact: true })
       .selectOption("midnight");
@@ -216,6 +218,7 @@ for (const suffix of ["", " @mobile"]) {
     });
 
     await openE01Inspector(page, "Media");
+    await openNativeInspectorGroup(inspector, "add-image");
     const mediaDescription = "Unsubmitted synthetic release checklist image";
     await inspector
       .getByRole("textbox", { name: "New image description", exact: true })
@@ -228,6 +231,7 @@ for (const suffix of ["", " @mobile"]) {
       .toBe(revisedNotes);
     await inspector.getByRole("tab", { name: /^Ready/ }).click();
     await openE01Inspector(page, "Media");
+    await openNativeInspectorGroup(inspector, "add-image");
     await expect(
       inspector.getByRole("textbox", { name: "New image description", exact: true }),
     ).toHaveValue(mediaDescription);

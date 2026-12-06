@@ -1,6 +1,6 @@
 # Polling Pops pull-request CI on local Jenkins
 
-Jenkins scans open GitHub pull requests every five minutes. It queues a build when a request
+Jenkins scans open GitHub pull requests every minute. It queues a build when a request
 opens or the head or base revision changes. The scan waits for GitHub to prepare a current
 merge ref. Jenkins builds that immutable merge commit and publishes
 `jenkins/polling-pops/pr-<number>` on the PR head. Each PR has its own context even when two
@@ -12,11 +12,25 @@ A successful scan confirms discovery ran. Check the build parameters for the PR 
 `PR_REVISION` before using a build result. If the scanner logs that a PR is waiting for a current
 merge ref, it will check again on the next scan. Once a PR merges, the scanner stops scheduling it.
 
-The Jenkins job runs the main application checks, the Postgres and Valkey integration suite,
-and the feature-off and beta browser profiles. It retains logs and browser reports in a
-downloadable archive. One worker build runs at a time on the Mac. Preflight workers have a
-10-minute deadline and full workers have a three-hour deadline. Jenkins stops a timed-out
-worker, collects the available reports, and releases its temporary services.
+Automatic builds use `pr` mode. Trusted Jenkins code compares the exact base and merge
+trees, then passes the selected check names to the isolated worker. A complete diff with an
+unclassified path uses the standard PR checks across the workspace. Jenkins retries an unavailable
+or incomplete tree once and reports a planning error if the retry fails.
+
+| Change                             | Selected checks                                                                                                                                                                                                                     |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown documentation             | Changed-line whitespace and readiness validation. Evidence and runbook changes also check documentation contracts.                                                                                                                  |
+| Backend                            | Scoped workspace lint and types, server tests with disposable PostgreSQL and Valkey, and compiled startup and tracing checks.                                                                                                       |
+| Database and persistence           | Backend and control checks, both migration passes, and the PostgreSQL database suite. Changes under `infra/postgres/` also trigger the hosted Compose canary.                                                                       |
+| Web UI                             | Scoped workspace checks and Chromium smoke. Public and live Round routes use the feature-off fixture. Shared live code exercises both smoke profiles. Workspace smoke covers navigation, Presentation delivery, and Survey Results. |
+| Browser fixtures                   | The matching browser suite. The core fixture uses Chromium and the beta fixture uses desktop and mobile Chromium.                                                                                                                   |
+| Shared packages and global tooling | Checks for impacted workspace packages, backend integration, and feature-off and feature-on Chromium smoke.                                                                                                                         |
+
+The worker archive records selected checks in `plan.txt`, outcomes in `steps.tsv`, and
+per-step logs and browser diagnostics. One worker build runs at a time on the Mac. The
+preflight deadline is 10 minutes, the selected-check deadline is 90 minutes, and the full
+deadline is three hours. Jenkins collects available reports and releases temporary services
+after a timeout. See the [test coverage inventory](test-coverage.md).
 
 The scanner keeps active jobs in the queue and retries an attempt that ends before recording
 a worker result. After three such attempts, it reports an error for the revision. If GitHub
@@ -44,8 +58,9 @@ build resumes the dedicated Colima profile if it has stopped. Keep the Mac awake
 
 Run **polling-pops-ci → Build with Parameters** in `preflight` mode, with a blank PR number for
 `main` or a specific open PR. Preflight checks the fetch, both Node versions, pinned pnpm,
-and lightweight repository checks. Full mode runs the CI suites and reports a status for an open
-PR. The checkout and all PR code run in a fresh Linux container with temporary database services.
+and lightweight repository checks. Choose `pr` with a PR number to repeat the selected checks.
+Choose `full` for a release rehearsal or deeper investigation. The checkout and PR commands run
+in a fresh Linux container. Server and database checks get temporary PostgreSQL and Valkey.
 The job uses the local GitHub CLI login for discovery and statuses. The Linux worker fetches the
 public repository anonymously.
 
@@ -58,21 +73,21 @@ bash scripts/ci/setup-jenkins-local.sh --enable-polling
 Use **polling-pops-pr-scan → Build Now** to scan immediately. A canceled or failed build for the
 same revision can be rerun from **polling-pops-ci → Build with Parameters**. The optional
 `PR_REVISION` parameter pins a scheduled revision. Leave it blank to evaluate the latest revision.
-Rerun setup from a trusted checkout when the runner scripts change.
+Between builds, run `bash scripts/ci/setup-jenkins-local.sh` from the trusted checkout to
+install the updated controller and worker together.
 
 ## GitHub coverage and rollback
 
-The `CI` workflow runs on pushes to `main` and on demand. Release preflight consumes the
-GitHub Actions CI and security evidence for the exact tagged commit. GitHub also continues
-repository security analysis, path-specific AWS and Ubuntu compatibility checks, and releases.
-Those checks use their own workflow triggers.
+On pushes to `main`, hosted `CI` runs static repository checks and hosted `Security` runs
+independently. For release qualification, dispatch `CI` and `Production-path smoke` on the
+candidate at the tip of `main`. Release preflight verifies the named jobs on the exact tagged
+commit. AWS and Ubuntu compatibility workflows use their own triggers.
 
 The per-PR Jenkins statuses are advisory while the branch ruleset is disabled. The staged
 ruleset still names the Actions `check`, `postgres-migration`, and `browser-smoke` PR contexts.
 Review the status integration and independent review gates before enabling merge enforcement.
 See the [beta release runbook](beta-release-preparation.md).
 
-To temporarily run the original CI suite on GitHub, open **Actions → CI → Run workflow** and
-select the branch to test. Restore the `pull_request` trigger to make the hosted PR suite
-automatic again. Between builds, run `bash scripts/ci/setup-jenkins-local.sh --disable-polling`
-to pause scheduled scans. The toggle restarts the controller.
+To run full CI on demand, open **Actions → CI → Run workflow** and select the branch to test.
+Between builds, run `bash scripts/ci/setup-jenkins-local.sh --disable-polling` to pause
+scheduled scans. The toggle restarts the controller.

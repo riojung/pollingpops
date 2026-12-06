@@ -10,11 +10,11 @@ inventory](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubun
 when reviewing a failure.
 
 The `Ubuntu 26 compatibility canary` workflow runs explicitly on `ubuntu-26.04`. It is scheduled
-weekly, can be dispatched manually, and runs on runner-sensitive workflow, Dockerfile, Compose,
-and lockfile pull requests. Primary CI now runs on the same Ubuntu 26 image and retains the format,
-lint, type, unit, build, readiness, tracing, observability, PostgreSQL/RLS/multi-writer, and full
-desktop/mobile Chromium, Firefox, and WebKit checks. The canary no longer repeats those three jobs;
-it retains the two distinct checks:
+weekly, can be dispatched manually, and runs on pull requests that change runner-sensitive workflow,
+Dockerfile, Compose, PostgreSQL initialization (`infra/postgres/**`), or lockfile inputs. Primary CI
+now runs on the same Ubuntu 26 image and retains the format, lint, type, unit, build, readiness,
+tracing, observability, PostgreSQL/RLS/multi-writer, and full desktop/mobile Chromium, Firefox, and
+WebKit checks. The canary no longer repeats those three jobs; it retains the two distinct checks:
 
 - the production Compose media, observability, multi-process, backup/restore, and restart paths;
 - Buildx plus server/web image builds, with Trivy and Cosign installation/version checks.
@@ -22,8 +22,9 @@ it retains the two distinct checks:
 Every canary job has an explicit `Ubuntu 26 / ...` display name and a prefixed job identifier.
 These contexts do not replace, satisfy, or share a name with any required `CI` or `Security`
 context. A scheduled canary result therefore cannot be mistaken for a required pull-request check.
-Production-path smoke continues on every `main` push. Removing duplicate jobs does not close the
-two-scheduled-run acceptance gate below or remove any release, capacity, signing, or restore gate.
+Dispatch Production-path smoke against the intended release commit while it is at the tip of
+`main`. The two-scheduled-run acceptance gate below and the release, capacity, signing, and
+restore gates still apply.
 
 The canary deliberately disables hosted-runner latency assertions in its 100-client Compose sample.
 It checks correctness, restart recovery, response uniqueness, and report reconciliation; variable
@@ -42,8 +43,8 @@ image-toolchain versions, Trivy output, Cosign verification, and Compose evidenc
 was no response loss, report mismatch, browser failure, migration failure, or unsupported action
 runtime.
 
-After merge, require the automatic Production-path smoke run and two scheduled canary runs to pass
-on the migrated default branch before removing the temporary canary. A later tagged release still
+After merge, dispatch Production-path smoke on the migrated default branch and wait for it and
+two scheduled canary runs to pass before removing the temporary canary. A later tagged release still
 must independently prove keyless signing and verification. Do not alter the protected self-hosted
 target-region label while performing the hosted-runner migration.
 

@@ -62,7 +62,8 @@ def location = JenkinsLocationConfiguration.get()
 location.setUrl(System.getenv('POLLINGPOPS_JENKINS_URL') + '/')
 location.save()
 
-def buildCommand = '''if ! docker --context "$POLLINGPOPS_DOCKER_CONTEXT" info >/dev/null 2>&1; then
+def buildCommand = '''rm -f -- "$WORKSPACE/ci-artifacts/worker-reports.tar"
+if ! docker --context "$POLLINGPOPS_DOCKER_CONTEXT" info >/dev/null 2>&1; then
     if [ ! -f "$HOME/.colima/pollingpops-ci/colima.yaml" ]; then
         printf '%s\\n' 'Create the dedicated pollingpops-ci Colima profile before building.' >&2
         exit 1
@@ -92,9 +93,9 @@ def configureJob = { String name, String command, String description, LogRotator
 configureJob('polling-pops-ci', buildCommand, 'Run Polling Pops checks in the dedicated Colima worker.', new LogRotator(30, 60, 14, 12)) { job ->
     job.removeProperty(ParametersDefinitionProperty)
     job.addProperty(new ParametersDefinitionProperty([
-        new StringParameterDefinition('PR_NUMBER', '', 'Leave empty for a main-branch smoke build.', true),
+        new StringParameterDefinition('PR_NUMBER', '', 'Required for selected PR checks. Leave empty for a main preflight or full build.', true),
         new StringParameterDefinition('PR_REVISION', '', 'Expected pull request head:base:merge SHAs. Leave empty for the current revision.', true),
-        new ChoiceParameterDefinition('CI_MODE', ['preflight', 'full'] as String[], 'Which set of checks to run.')
+        new ChoiceParameterDefinition('CI_MODE', ['preflight', 'pr', 'full'] as String[], 'Choose preflight, change-aware PR checks, or full release and investigation checks.')
     ]))
 
     def artifacts = new ArtifactArchiver('ci-artifacts/*.tar')
@@ -110,7 +111,7 @@ configureJob('polling-pops-pr-scan', scanCommand, 'Look for Polling Pops pull re
         job.removeTrigger(existingTrigger.getDescriptor())
     }
     if (Files.isRegularFile(ciHome.resolve('scanner-enabled'))) {
-        def timer = new TimerTrigger('H/5 * * * *')
+        def timer = new TimerTrigger('* * * * *')
         job.addTrigger(timer)
         timer.start(job, true)
     }

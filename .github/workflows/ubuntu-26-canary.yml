@@ -12,6 +12,7 @@ on:
       - scripts/ci/wait-for-clamav.sh
       - compose.yaml
       - compose.*.yaml
+      - infra/postgres/**
       - pnpm-lock.yaml
       - playwright.compose.config.ts
       - tests/compose-e2e/**

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+  collectReleaseCandidateWorkflows,
   requiredReleaseAssetNames,
   resolveReleaseCertificateIdentity,
   validateAcceptedGithubRelease,
@@ -126,6 +127,74 @@ function fixture(repository = "riojung/pollingpops") {
   return { assets, binding, checksums, preflight, release };
 }
 
+function qualificationFixture() {
+  const repository = "riojung/pollingpops";
+  const { binding, preflight } = fixture(repository);
+  const workflows = [
+    ["ci", "CI", "ci.yml", "workflow_dispatch", ["browser-smoke", "check", "postgres-migration"]],
+    [
+      "security",
+      "Security",
+      "security.yml",
+      "push",
+      ["codeql", "dependency-and-secret-review", "sbom"],
+    ],
+    [
+      "productionSmoke",
+      "Production-path smoke",
+      "production-smoke.yml",
+      "workflow_dispatch",
+      ["compose"],
+    ],
+  ] as const;
+  const candidates = workflows.map(([key, name, file, event, jobNames], index) => {
+    const candidate = preflight.candidateWorkflows[key];
+    const run = {
+      name,
+      path: `.github/workflows/${file}`,
+      id: candidate.runId,
+      run_number: candidate.runNumber,
+      run_attempt: 2,
+      event,
+      head_branch: "main",
+      status: "completed",
+      conclusion: "success",
+      html_url: candidate.url,
+      head_sha: buildId,
+      run_started_at: candidate.startedAt,
+      updated_at: candidate.completedAt,
+    };
+    const jobs = jobNames.map((name, jobIndex) => ({
+      name,
+      id: 1000 + index * 10 + jobIndex,
+      run_id: run.id,
+      run_attempt: run.run_attempt,
+      status: "completed",
+      conclusion: "success",
+      head_sha: buildId,
+    }));
+    return { file, run, jobs };
+  });
+  const fetchPages = (endpoint: string) => {
+    for (const { file, run, jobs } of candidates) {
+      if (
+        endpoint ===
+        `repos/${repository}/actions/workflows/${file}/runs?head_sha=${buildId}&per_page=100`
+      ) {
+        return [{ workflow_runs: [run] }];
+      }
+      if (
+        endpoint ===
+        `repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`
+      ) {
+        return [{ jobs: jobs.slice(0, 1) }, { jobs: jobs.slice(1) }];
+      }
+    }
+    throw new Error(`Unexpected GitHub API endpoint ${endpoint}`);
+  };
+  return { repository, binding, preflight, candidates, fetchPages };
+}
+
 describe("signed release acceptance binding", () => {
   it("binds the exact draft release, required assets, checksums, and main-push provenance", () => {
     const { binding, checksums, preflight, release } = fixture();
@@ -136,6 +205,73 @@ describe("signed release acceptance binding", () => {
     expect(validateReleasePreflightEvidence(preflight, binding, evidenceCandidateBuildId)).toBe(
       preflight,
     );
+  });
+
+  it("records and validates successful full qualification jobs for the exact run attempt", () => {
+    const { repository, binding, preflight, fetchPages } = qualificationFixture();
+    const candidateWorkflows = collectReleaseCandidateWorkflows(repository, buildId, fetchPages);
+    const qualification = { ...preflight, schemaVersion: 2, candidateWorkflows };
+
+    expect(candidateWorkflows.ci.jobs.map(({ name }) => name)).toEqual([
+      "browser-smoke",
+      "check",
+      "postgres-migration",
+    ]);
+    expect(candidateWorkflows.productionSmoke.jobs[0].runAttempt).toBe(2);
+    expect(validateReleasePreflightEvidence(qualification, binding, evidenceCandidateBuildId)).toBe(
+      qualification,
+    );
+    qualification.candidateWorkflows.ci.jobs.pop();
+    expect(() =>
+      validateReleasePreflightEvidence(qualification, binding, evidenceCandidateBuildId),
+    ).toThrow(/jobs/);
+  });
+
+  it("rejects partial hosted runs and jobs from a different run, attempt, or commit", () => {
+    for (const change of [
+      { event: "push" },
+      { status: "in_progress" },
+      { conclusion: "failure" },
+      { head_branch: "release-test" },
+      { head_sha: evidenceCandidateBuildId },
+      { path: ".github/workflows/lookalike.yml" },
+    ]) {
+      const { repository, candidates, fetchPages } = qualificationFixture();
+      Object.assign(candidates[0].run, change);
+      expect(() => collectReleaseCandidateWorkflows(repository, buildId, fetchPages)).toThrow();
+    }
+    for (const change of [
+      { conclusion: "skipped" },
+      { conclusion: "cancelled" },
+      { run_attempt: 1 },
+      { run_id: 200 },
+      { head_sha: evidenceCandidateBuildId },
+    ]) {
+      const { repository, candidates, fetchPages } = qualificationFixture();
+      Object.assign(candidates[0].jobs[0], change);
+      expect(() => collectReleaseCandidateWorkflows(repository, buildId, fetchPages)).toThrow(
+        /jobs/,
+      );
+    }
+    const { repository, candidates, fetchPages } = qualificationFixture();
+    candidates[0].jobs.pop();
+    expect(() => collectReleaseCandidateWorkflows(repository, buildId, fetchPages)).toThrow(/jobs/);
+  });
+
+  it("fails closed when a newer matching run is incomplete despite an earlier success", () => {
+    const { repository, candidates, fetchPages } = qualificationFixture();
+    const run = candidates[0].run;
+    expect(() =>
+      collectReleaseCandidateWorkflows(repository, buildId, (endpoint: string) => {
+        if (endpoint.includes("/workflows/ci.yml/runs?")) {
+          return [
+            { workflow_runs: [run] },
+            { workflow_runs: [{ ...run, run_number: run.run_number + 1, status: "requested" }] },
+          ];
+        }
+        return fetchPages(endpoint);
+      }),
+    ).toThrow(/not completed/);
   });
 
   it("verifies an unchanged legacy binding against renamed GitHub metadata and its original signer", () => {

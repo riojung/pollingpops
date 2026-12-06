@@ -78,22 +78,69 @@ describe("CI efficiency without coverage bypasses", () => {
     );
   });
 
-  it("schedules open PRs for the full Jenkins CI checks", async () => {
+  it("reserves the full hosted checks and Compose qualification for manual runs", async () => {
+    const ci = await workflow("ci");
+    const productionSmoke = await workflow("production-smoke");
+    const full = "github.event_name == 'workflow_dispatch'";
+    expect(productionSmoke.on).toEqual({ workflow_dispatch: null });
+    expect(ci.jobs.check.if).toBeUndefined();
+    for (const job of ["postgres-migration", "browser-build-core", "browser-build-beta"]) {
+      expect(ci.jobs[job].if).toBe(`\${{ ${full} }}`);
+    }
+    for (const job of ["browser-core", "browser-beta"]) {
+      expect(ci.jobs[job].if).toBe(`\${{ always() && !cancelled() && ${full} }}`);
+    }
+    expect(ci.jobs["browser-smoke"].if).toBe(`\${{ always() && ${full} }}`);
+
+    const checks = ci.jobs.check.steps;
+    for (const run of [
+      "pnpm install --frozen-lockfile",
+      "pnpm format:check",
+      "pnpm check:docker-context",
+      "pnpm lint",
+      "pnpm typecheck",
+      "pnpm readiness:check",
+    ]) {
+      const step = checks.find((step) => step.run === run);
+      expect(step).toBeDefined();
+      expect(step?.if).toBeUndefined();
+    }
+    for (const command of [
+      "Restore application compiler caches",
+      "Run bounded package and smoke-support tests",
+      "pnpm build",
+      "Validate fail-fast hosted production configuration",
+      "pnpm smoke:tracing:compiled",
+      "Validate Prometheus configuration and alert rules",
+      "Validate provisioned Grafana dashboard JSON",
+    ]) {
+      expect(checks.find((step) => step.name === command || step.run === command)?.if).toBe(
+        `\${{ ${full} }}`,
+      );
+    }
+  });
+
+  it("schedules change-aware PR checks and retains the full Jenkins suites", async () => {
     const [controller, scanner, checks] = await Promise.all(
       ["jenkins-init.groovy", "jenkins-pr.mjs", "jenkins-checks.sh"].map((file) =>
         readFile(new URL(`../../scripts/ci/${file}`, import.meta.url), "utf8"),
       ),
     );
     expect(controller).toContain("configureJob('polling-pops-pr-scan', scanCommand");
-    expect(controller).toContain("new TimerTrigger('H/5 * * * *')");
+    expect(controller).toContain("new TimerTrigger('* * * * *')");
+    expect(
+      controller.indexOf('rm -f -- "$WORKSPACE/ci-artifacts/worker-reports.tar"'),
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      controller.indexOf('rm -f -- "$WORKSPACE/ci-artifacts/worker-reports.tar"'),
+    ).toBeLessThan(controller.indexOf('docker --context "$POLLINGPOPS_DOCKER_CONTEXT" info'));
     expect(scanner).toContain('github("pulls?state=open&per_page=100", "--paginate", "--slurp")');
-    expect(scanner).toContain('CI_MODE: "full"');
+    expect(scanner).toContain('CI_MODE: "pr"');
     for (const command of [
       "pnpm exec turbo run test --concurrency=2",
       "pnpm test:smoke-support",
-      "pnpm --filter @openround/db test:postgres",
-      'pnpm test:e2e "--project=$project"',
-      'pnpm test:e2e:beta "--project=$project"',
+      "core_browsers tests chromium firefox chromium-mobile webkit-mobile",
+      "beta_browsers tests chromium-beta firefox-beta chromium-beta-mobile webkit-beta-mobile",
     ]) {
       expect(checks).toContain(command);
     }
@@ -126,7 +173,9 @@ describe("CI efficiency without coverage bypasses", () => {
     const tests = ci.jobs.check.steps.find((step) =>
       step.run?.includes("pnpm exec turbo run test"),
     );
-    expect(tests?.run).toMatch(/^pnpm exec turbo run test --concurrency=2$/m);
+    expect(tests?.run).toContain(
+      "pnpm exec turbo run test --concurrency=2 --filter='!@openround/db' --filter='!@openround/server'",
+    );
     expect(tests?.run).toMatch(/^pnpm test:smoke-support$/m);
     expect(tests?.env?.VITEST_MAX_WORKERS).toBe("1");
     const turbo = JSON.parse(
@@ -158,32 +207,25 @@ describe("CI efficiency without coverage bypasses", () => {
     expect(
       postgres.filter((step) => step.run === "pnpm --filter @openround/db migrate"),
     ).toHaveLength(2);
-    expect(postgres.some((step) => step.run === "pnpm --filter @openround/db test:postgres")).toBe(
-      true,
-    );
-    expect(postgres.some((step) => step.run === "pnpm test:multi-writer")).toBe(true);
+    expect(postgres.some((step) => step.run === "pnpm test:integration")).toBe(true);
     for (const job of Object.values(ci.jobs)) expect(job["runs-on"]).toBe("ubuntu-26.04");
   });
 
-  it("runs reading and practice assignment conformance with restricted PostgreSQL in CI", async () => {
+  it("runs all database and server tests with restricted PostgreSQL and Valkey in full CI", async () => {
     const postgres = (await workflow("ci")).jobs["postgres-migration"];
-    const tests = postgres.steps.find(
-      (step) => step.run === "pnpm --filter @openround/db test:postgres",
-    );
+    const tests = postgres.steps.find((step) => step.run === "pnpm test:integration");
     expect(tests?.env?.TEST_DATABASE_ADMIN_URL).toEqual(expect.any(String));
     expect(tests?.env?.TEST_DATABASE_URL).toEqual(expect.any(String));
     expect(new URL(tests!.env!.TEST_DATABASE_URL!).username).not.toBe(
       new URL(tests!.env!.TEST_DATABASE_ADMIN_URL!).username,
     );
-    const databasePackage = JSON.parse(
-      await readFile(new URL("../../packages/db/package.json", import.meta.url), "utf8"),
+    expect(tests?.env?.TEST_REDIS_URL).toEqual(expect.any(String));
+    const rootPackage = JSON.parse(
+      await readFile(new URL("../../package.json", import.meta.url), "utf8"),
     ) as { scripts: Record<string, string> };
-    for (const conformance of [
-      "test/presentation-assignments-postgres.test.ts",
-      "test/presentation-practice-postgres.test.ts",
-    ]) {
-      expect(databasePackage.scripts["test:postgres"]?.split(/\s+/)).toContain(conformance);
-    }
+    expect(rootPackage.scripts["test:integration"]).toMatch(
+      /&& pnpm --filter @openround\/db test && pnpm --filter @openround\/server test$/,
+    );
   });
 
   it("does not let an audit failure suppress notices or secrets while retaining the threshold", async () => {
@@ -237,7 +279,6 @@ describe("CI efficiency without coverage bypasses", () => {
     for (const browser of [core, beta]) {
       expect(browser.env?.PLAYWRIGHT_PRODUCTION).toBe("true");
       expect(browser.env?.PLAYWRIGHT_REUSE_BUILD).toBe("true");
-      expect(browser.if).toBe("${{ always() && !cancelled() }}");
       expect(browser["continue-on-error"]).toBeUndefined();
       expect(browser.steps.every((step) => step["continue-on-error"] === undefined)).toBe(true);
     }
@@ -439,7 +480,7 @@ describe("CI efficiency without coverage bypasses", () => {
   it("keeps the required browser context fail-closed for every dependency outcome", async () => {
     const aggregate = (await workflow("ci")).jobs["browser-smoke"];
     expect(aggregate.needs).toEqual(["browser-core", "browser-beta"]);
-    expect(aggregate.if).toBe("${{ always() }}");
+    expect(aggregate.if).toBe("${{ always() && github.event_name == 'workflow_dispatch' }}");
     expect(aggregate["timeout-minutes"]).toBe(5);
     expect(aggregate["continue-on-error"]).toBeUndefined();
     expect(aggregate.steps).toHaveLength(1);

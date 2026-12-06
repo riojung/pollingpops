@@ -77,6 +77,7 @@ jobs:
           test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = "tag"
           local_tag_object="$(git rev-parse "refs/tags/$GITHUB_REF_NAME")"
           tag_commit="$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+          test "$(git rev-parse --verify HEAD^{commit})" = "$tag_commit"
           echo "commit=$tag_commit" >> "$GITHUB_OUTPUT"
           git merge-base --is-ancestor "$tag_commit" origin/main
 
@@ -118,49 +119,24 @@ jobs:
           test "$(jq -r '.verified' <<<"$verification")" = "true"
           test "$(jq -r '.reason' <<<"$verification")" = "valid"
 
-          require_successful_workflow() {
-            local workflow_file="$1"
-            local workflow_label="$2"
-            local workflow_path=".github/workflows/$workflow_file"
-            local runs
-            local latest_run
-            runs="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_file/runs?head_sha=$tag_commit&per_page=100")"
-            latest_run="$(
-              jq -c --arg sha "$tag_commit" --arg path "$workflow_path" '
-                [
-                  .[].workflow_runs[]
-                  | select(
-                      .head_sha == $sha
-                      and .event == "push"
-                      and .head_branch == "main"
-                      and .path == $path
-                    )
-                ]
-                | sort_by(.run_number, .run_attempt)
-                | last
-              ' <<<"$runs"
-            )"
-            if [[ "$latest_run" == "null" ]]; then
-              echo "$workflow_label has no main push run from $workflow_path for candidate commit $tag_commit" >&2
-              exit 1
-            fi
-            if [[ "$(jq -r '.status' <<<"$latest_run")" != "completed" ]]; then
-              echo "$workflow_label latest run for candidate commit $tag_commit is not completed" >&2
-              exit 1
-            fi
-            if [[ "$(jq -r '.conclusion' <<<"$latest_run")" != "success" ]]; then
-              echo "$workflow_label latest run for candidate commit $tag_commit did not succeed" >&2
-              exit 1
-            fi
-            jq -c \
-              --arg workflow "$workflow_label" \
-              '{workflow: $workflow, path: .path, runId: .id, runNumber: .run_number, runAttempt: .run_attempt, event: .event, headBranch: .head_branch, status: .status, conclusion: .conclusion, url: .html_url, commit: .head_sha, startedAt: .run_started_at, completedAt: .updated_at}' \
-              <<<"$latest_run"
-          }
-
-          ci_run="$(require_successful_workflow ci.yml CI)"
-          security_run="$(require_successful_workflow security.yml Security)"
-          production_smoke_run="$(require_successful_workflow production-smoke.yml Production-path-smoke)"
+          candidate_workflows="$(
+            TAG_COMMIT="$tag_commit" node --input-type=module <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { collectReleaseCandidateWorkflows } from "./scripts/ops/release-acceptance.mjs";
+          const evidence = collectReleaseCandidateWorkflows(
+            process.env.GITHUB_REPOSITORY,
+            process.env.TAG_COMMIT,
+            (endpoint) =>
+              JSON.parse(
+                execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], {
+                  encoding: "utf8",
+                  maxBuffer: 8 * 1024 * 1024,
+                }),
+              ),
+          );
+          console.log(JSON.stringify(evidence));
+          NODE
+          )"
 
           mkdir -p artifacts/release
           jq -n \
@@ -169,10 +145,8 @@ jobs:
             --arg tagObject "$tag_object" \
             --arg evidenceCandidateCommit "$evidence_candidate_commit" \
             --argjson verification "$verification" \
-            --argjson ciRun "$ci_run" \
-            --argjson securityRun "$security_run" \
-            --argjson productionSmokeRun "$production_smoke_run" \
-            '{schemaVersion: 1, tag: $tag, commit: $commit, tagObject: $tagObject, evidenceCandidateCommit: $evidenceCandidateCommit, evidenceOnlyDescendant: true, onOriginMain: true, verification: $verification, candidateWorkflows: {ci: $ciRun, security: $securityRun, productionSmoke: $productionSmokeRun}}' \
+            --argjson candidateWorkflows "$candidate_workflows" \
+            '{schemaVersion: 2, tag: $tag, commit: $commit, tagObject: $tagObject, evidenceCandidateCommit: $evidenceCandidateCommit, evidenceOnlyDescendant: true, onOriginMain: true, verification: $verification, candidateWorkflows: $candidateWorkflows}' \
             > artifacts/release/preflight.json
       - name: Upload release preflight evidence
         if: always()

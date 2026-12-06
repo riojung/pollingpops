@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL, URL, URLSearchParams } from "node:url";
+import { planPullRequest } from "./jenkins-plan.mjs";
 
 const repository = "riojung/pollingpops";
 const origin = `https://github.com/${repository}.git`;
@@ -21,7 +22,7 @@ export function revisionForPullRequest(pr, refs, readParents) {
   const parents = readParents(merge);
   // GitHub updates synthetic merge refs asynchronously when either branch moves.
   if (parents.length !== 2 || parents[0] !== base || parents[1] !== head) return null;
-  return { ref, head, merge, key: `${head}:${base}:${merge}` };
+  return { ref, head, base, merge, key: `${head}:${base}:${merge}` };
 }
 
 function github(path, ...arguments_) {
@@ -108,7 +109,7 @@ async function enqueue(number, revision, home) {
   const response = await jenkinsRequest(home, `/job/${ciJob}/buildWithParameters`, {
     PR_NUMBER: String(number),
     PR_REVISION: revision.key,
-    CI_MODE: "full",
+    CI_MODE: "pr",
   });
   if (response.status !== 201) throw new Error(`Jenkins queue returned HTTP ${response.status}`);
   const item = /\/queue\/item\/(\d+)\/?$/.exec(response.headers.get("location") ?? "");
@@ -145,13 +146,13 @@ function attemptParameters(entry) {
 
 function matchesAttempt(entry, number, key) {
   const { PR_NUMBER, PR_REVISION, CI_MODE } = attemptParameters(entry);
-  return PR_NUMBER === String(number) && PR_REVISION === key && CI_MODE === "full";
+  return PR_NUMBER === String(number) && PR_REVISION === key && ["pr", "full"].includes(CI_MODE);
 }
 
 export function queuedAttemptIsStale(entry, openPulls, refs) {
   if (entry.task?.name !== ciJob) return false;
   const { PR_NUMBER, PR_REVISION, CI_MODE } = attemptParameters(entry);
-  if (CI_MODE !== "full" || !/^[1-9][0-9]*$/.test(PR_NUMBER)) return false;
+  if (!["pr", "full"].includes(CI_MODE) || !/^[1-9][0-9]*$/.test(PR_NUMBER)) return false;
   const shas = PR_REVISION?.split(":");
   if (shas?.length !== 3 || !shas.every((sha) => shaPattern.test(sha))) return false;
   const pr = openPulls.get(Number(PR_NUMBER));
@@ -286,15 +287,19 @@ function currentRevision(number) {
   return revisionForPullRequest(pr, readRefs([pr]), readParents);
 }
 
-async function runWorker(revision, mode) {
+async function runWorker(revision, mode, lanes) {
   const reportDir = join(process.env.WORKSPACE ?? process.cwd(), "ci-artifacts");
   mkdirSync(reportDir, { recursive: true, mode: 0o700 });
   rmSync(join(reportDir, "worker-reports.tar"), { force: true });
   const script = fileURLToPath(new URL("./jenkins-worker.sh", import.meta.url));
   return new Promise((resolveWorker, reject) => {
-    const worker = spawn("bash", [script, revision.ref, revision.merge, mode, reportDir], {
-      stdio: "inherit",
-    });
+    const worker = spawn(
+      "bash",
+      [script, revision.ref, revision.merge, mode, reportDir, ...lanes],
+      {
+        stdio: "inherit",
+      },
+    );
     const signals = ["SIGINT", "SIGTERM"];
     const stop = () => worker.kill("SIGTERM");
     for (const signal of signals) process.on(signal, stop);
@@ -311,28 +316,43 @@ async function build() {
   const expected = process.env.PR_REVISION?.trim();
   const mode = process.env.CI_MODE ?? "preflight";
   if (number && !/^[1-9][0-9]*$/.test(number)) throw new Error("Invalid PR number.");
-  if (!["preflight", "full"].includes(mode)) throw new Error("Invalid CI mode.");
+  if (!["preflight", "pr", "full"].includes(mode)) throw new Error("Invalid CI mode.");
+  if (mode === "pr" && !number) throw new Error("Selected checks require a PR number.");
   const revision = currentRevision(number);
   if (!revision || (expected && revision.key !== expected)) {
     console.log("The queued PR revision is no longer current.");
     return 0;
   }
 
-  const publish = number && mode === "full";
+  const publish = number && mode !== "preflight";
   const buildNumber = process.env.BUILD_NUMBER;
-  const buildLabel = `Local Jenkins build #${buildNumber ?? "manual"}`;
+  const checks = mode === "pr" ? "selected checks" : "full checks";
+  const buildLabel = `Local Jenkins #${buildNumber ?? "manual"} ${checks}`;
   console.log(`Testing ${revision.ref} at ${revision.merge} (${mode}).`);
   if (publish) publishPending(number, revision.head, `${buildLabel} started`);
-  const exitCode = await runWorker(revision, mode);
+
+  let lanes = [];
+  if (mode === "pr") {
+    try {
+      lanes = planPullRequest(revision, (sha) => github(`git/trees/${sha}?recursive=1`));
+      console.log(`Selected PR checks: ${lanes.join(", ")}`);
+    } catch (error) {
+      console.error(error.message);
+      lanes = null;
+    }
+  }
+  const exitCode = lanes ? await runWorker(revision, mode, lanes) : 1;
   if (publish) {
     const home = process.env.POLLINGPOPS_CI_HOME;
     const path = home && /^[1-9][0-9]*$/.test(buildNumber) ? outcomePath(home, buildNumber) : null;
-    const outcome = {
-      key: revision.key,
-      state: exitCode === 0 ? "success" : "failure",
-      description: `${buildLabel} ${exitCode === 0 ? "passed" : "failed"}`,
-    };
-    // Keep the worker result available even if GitHub is unavailable at completion.
+    const outcome = lanes
+      ? {
+          key: revision.key,
+          state: exitCode === 0 ? "success" : "failure",
+          description: `${buildLabel} ${exitCode === 0 ? "passed" : "failed"}`,
+        }
+      : { key: revision.key, state: "error", description: `${buildLabel} could not be planned` };
+    // Keep the result available even if GitHub is unavailable at completion.
     if (path) writeJsonFile(path, outcome);
     try {
       if (currentRevision(number)?.key === revision.key) {

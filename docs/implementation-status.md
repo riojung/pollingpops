@@ -2138,9 +2138,10 @@ entry points and the bundled administrator CLI. Its existing scan-reporting poli
 The initial hosted Security run passed dependency review, the dependency audit, third-party
 notices, the PR-commit Gitleaks scan, source SBOM generation and CodeQL at `2e48656`. See
 [the readiness PR](https://github.com/riojung/pollingpops/pull/135) for exact follow-up commits and
-hosted outcomes. A manually dispatched or PR run is engineering evidence; release acceptance
-separately requires successful main-push CI, Security and production-smoke runs for the exact
-release candidate. The readiness PR's reviewed merge supplied the normal PR-to-main path.
+hosted outcomes. At that point release preflight required all three checks on the main push.
+The [current release qualification policy](runbooks/repository-governance.md#release-controls)
+uses dedicated full CI and Production-path smoke runs for the exact release candidate.
+The readiness PR's reviewed merge supplied the normal PR-to-main path.
 
 Staging will use AWS EC2; the instance is not ready, and its region, application/media domains,
 verified SSH host key and provider configuration remain inputs. The checked-in staging config

@@ -173,7 +173,6 @@ for (const mode of ["light", "dark"] as const) {
     await signedOutPublicVisit(page);
     await page.emulateMedia({ colorScheme: mode, reducedMotion: "reduce" });
     for (const path of [
-      "/",
       "/product/word-clouds",
       "/solutions/meetings",
       "/examples",

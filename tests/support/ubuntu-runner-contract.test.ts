@@ -74,6 +74,7 @@ describe("GitHub-hosted runner migration contract", () => {
     expect(parsed.permissions).toEqual({ contents: "read" });
     expect(parsed.on?.pull_request?.paths).toContain(".github/workflows/*.yml");
     expect(parsed.on?.pull_request?.paths).toContain(".dockerignore");
+    expect(parsed.on?.pull_request?.paths).toContain("infra/postgres/**");
     expect(parsed.on).toHaveProperty("workflow_dispatch");
     expect(parsed.on?.schedule?.[0]?.cron).toBe("43 10 * * 2");
     const canaryJobs = [

@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'Full CI qualification' || 'Main push CI check' }}
 
 on:
   workflow_dispatch:
@@ -26,6 +27,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Restore application compiler caches
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -38,19 +40,24 @@ jobs:
       - run: pnpm check:docker-context
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm readiness:check
       - name: Run bounded package and smoke-support tests
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           node -e "console.log({ availableParallelism: require('node:os').availableParallelism(), vitestMaxWorkers: process.env.VITEST_MAX_WORKERS })"
-          pnpm exec turbo run test --concurrency=2
+          pnpm exec turbo run test --concurrency=2 --filter='!@openround/db' --filter='!@openround/server'
           pnpm test:smoke-support
         env:
           VITEST_MAX_WORKERS: "1"
       - run: pnpm build
+        if: ${{ github.event_name == 'workflow_dispatch' }}
       - name: Validate fail-fast hosted production configuration
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: pnpm check:server-startup
-      - run: pnpm readiness:check
       - run: pnpm smoke:tracing:compiled
+        if: ${{ github.event_name == 'workflow_dispatch' }}
       - name: Validate Prometheus configuration and alert rules
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           docker run --rm \
             --volume "$PWD/infra/observability:/etc/prometheus:ro" \
@@ -61,12 +68,14 @@ jobs:
           pnpm test:alert-routing
           pnpm test:collector-config
       - name: Validate provisioned Grafana dashboard JSON
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: >-
           node -e "JSON.parse(require('node:fs').readFileSync('infra/observability/grafana/dashboards/pollingpops-overview.json', 'utf8'))"
 
   postgres-migration:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17-alpine
@@ -106,27 +115,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @openround/db migrate
       - run: pnpm --filter @openround/db migrate
-      - run: pnpm --filter @openround/db test:postgres
-        env:
-          TEST_DATABASE_ADMIN_URL: postgresql://openround:test-only@localhost:5432/openround
-          TEST_DATABASE_URL: postgresql://openround_test_app:test-only-runtime@localhost:5432/openround
-      - name: Verify Presentation assistance under restricted PostgreSQL
-        run: pnpm --filter @openround/db exec vitest run test/presentation-assistance-postgres.test.ts test/presentation-creation-postgres.test.ts test/presentation-text-assistance-postgres.test.ts test/presentation-question-suggestions-postgres.test.ts --maxWorkers=1
-        env:
-          TEST_DATABASE_ADMIN_URL: postgresql://openround:test-only@localhost:5432/openround
-          TEST_DATABASE_URL: postgresql://openround_test_app:test-only-runtime@localhost:5432/openround
-      - name: Verify Presentation editor geometry under restricted PostgreSQL
-        run: pnpm --filter @openround/db exec vitest run test/presentation-frame-arithmetic-postgres.test.ts test/presentation-styled-scenes-postgres.test.ts test/presentation-advanced-interactions-postgres.test.ts --maxWorkers=1
-        env:
-          TEST_DATABASE_ADMIN_URL: postgresql://openround:test-only@localhost:5432/openround
-          TEST_DATABASE_URL: postgresql://openround_test_app:test-only-runtime@localhost:5432/openround
-      - run: pnpm test:multi-writer
+      - name: Run database and server tests with PostgreSQL and Valkey
+        run: pnpm test:integration
         env:
           TEST_DATABASE_ADMIN_URL: postgresql://openround:test-only@localhost:5432/openround
           TEST_DATABASE_URL: postgresql://openround_test_app:test-only-runtime@localhost:5432/openround
           TEST_REDIS_URL: redis://localhost:6379
 
   browser-build-core:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
@@ -175,6 +172,7 @@ jobs:
           retention-days: 14
 
   browser-build-beta:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
@@ -224,7 +222,7 @@ jobs:
 
   browser-core:
     needs: [browser-build-core]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
@@ -299,7 +297,7 @@ jobs:
 
   browser-beta:
     needs: [browser-build-beta]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.project == 'webkit-beta-mobile' && 45 || 30 }}
     strategy:
@@ -474,7 +472,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     needs: [browser-core, browser-beta]
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Require every browser suite to succeed
         run: |

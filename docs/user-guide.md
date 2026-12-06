@@ -2065,6 +2065,17 @@ history. An authorized owner, editor, or viewer can open the interaction transcr
 owner/editor audit view can reveal a removed body. Transcript CSV follows the existing export
 entitlement and escapes spreadsheet formula prefixes.
 
+### Review Presentation Q&A after finish
+
+Workspace owners and editors can open **View Q&A transcript** in a finished Presentation's ready
+report. It lists published and answered questions with their vote counts and submission times.
+**Load more questions** browses older entries. Author aliases, moderation labels and nonpublic
+questions are excluded. Collections with one to four public questions are withheld.
+
+**Download transcript CSV** saves the complete eligible list when the workspace allows CSV export.
+Review participant-written wording before distributing a downloaded file. The aggregate report,
+summary link and summary exports continue to use aggregate data.
+
 ## Create an accountless follow-up
 
 Pro and community facilitators can select unresolved concepts on a completed report and create an

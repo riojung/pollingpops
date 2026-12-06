@@ -2,12 +2,18 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type * as ReactModule from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PresentationReportSchema, type PresentationReportEnvelope } from "@openround/contracts";
+import {
+  PresentationReportSchema,
+  type PresentationQnaTranscriptPage,
+  type PresentationReportEnvelope,
+} from "@openround/contracts";
 import type * as ApiModule from "../../../../lib/api";
 import { AUTH_CHANGE_EVENT, ApiClientError } from "../../../../lib/api";
 import { translate, type MessageKey } from "../../../../lib/i18n/catalog";
 import { liveDeliveryEnglishMessages } from "../../../../lib/i18n/domains/live-delivery";
+import { SESSION_EXPIRED_EVENT } from "../../../../lib/idle-session";
 import PresentationReportPage from "./page";
+import { PresentationQnaTranscript } from "./presentation-qna-transcript";
 
 interface ReportHooks {
   cursor: number;
@@ -34,6 +40,25 @@ const fixtures = vi.hoisted(() => ({
 
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof ReactModule>();
+  const trackEffect = (
+    fallback: typeof react.useEffect,
+    effect: Parameters<typeof react.useEffect>[0],
+    deps?: Parameters<typeof react.useEffect>[1],
+  ) => {
+    const hooks = fixtures.hooks;
+    if (!hooks) return fallback(effect, deps);
+    const index = hooks.cursor++;
+    const previous = hooks.slots[index] as unknown[] | undefined;
+    if (previous && deps && deps.every((value, cursor) => Object.is(value, previous[cursor])))
+      return;
+    hooks.slots[index] = deps;
+    hooks.effects.push(() => {
+      hooks.cleanups.get(index)?.();
+      const cleanup = effect();
+      if (typeof cleanup === "function") hooks.cleanups.set(index, cleanup);
+      else hooks.cleanups.delete(index);
+    });
+  };
   return {
     ...react,
     useState: <T,>(initial: T | (() => T)) => {
@@ -59,21 +84,11 @@ vi.mock("react", async (importOriginal) => {
       if (!(index in hooks.slots)) hooks.slots[index] = { current: initial };
       return hooks.slots[index] as { current: T };
     },
-    useEffect: (effect: () => unknown, deps?: unknown[]) => {
-      const hooks = fixtures.hooks;
-      if (!hooks) return react.useEffect(effect as Parameters<typeof react.useEffect>[0], deps);
-      const index = hooks.cursor++;
-      const previous = hooks.slots[index] as unknown[] | undefined;
-      if (previous && deps && deps.every((value, cursor) => Object.is(value, previous[cursor])))
-        return;
-      hooks.slots[index] = deps;
-      hooks.effects.push(() => {
-        hooks.cleanups.get(index)?.();
-        const cleanup = effect();
-        if (typeof cleanup === "function") hooks.cleanups.set(index, cleanup as () => unknown);
-        else hooks.cleanups.delete(index);
-      });
-    },
+    useId: () => (fixtures.hooks ? "report-test-id" : react.useId()),
+    useEffect: (...args: Parameters<typeof react.useEffect>) =>
+      trackEffect(react.useEffect, ...args),
+    useLayoutEffect: (...args: Parameters<typeof react.useLayoutEffect>) =>
+      trackEffect(react.useLayoutEffect, ...args),
   };
 });
 
@@ -182,18 +197,22 @@ function reportFixture(schemaVersion: 1 | 2 | 3) {
 }
 
 function reportHarness() {
-  const hooks: ReportHooks = { cursor: 0, slots: [], effects: [], cleanups: new Map() };
   const content = PresentationReportPage().props.children as ReactElement<
     Record<string, never>,
     () => ReactElement
   >;
+  return componentHarness(content.type);
+}
+
+function componentHarness<T extends ReactElement | null>(component: () => T) {
+  const hooks: ReportHooks = { cursor: 0, slots: [], effects: [], cleanups: new Map() };
   const render = (flushEffects = true) => {
     hooks.cursor = 0;
     hooks.effects = [];
     fixtures.hooks = hooks;
-    let node: ReactElement;
+    let node: T;
     try {
-      node = content.type();
+      node = component();
     } finally {
       fixtures.hooks = null;
     }
@@ -245,7 +264,11 @@ function findButton(node: ReactNode, label: string): ReactElement<ButtonProps> {
       return null;
     }
     if (!isValidElement<ButtonProps>(value)) return null;
-    if (value.type === "button" && renderToStaticMarkup(value).includes(label)) return value;
+    if (
+      value.type === "button" &&
+      (value.props.children === label || renderToStaticMarkup(value).includes(label))
+    )
+      return value;
     return visit(value.props.children);
   }
   const found = visit(node);
@@ -259,6 +282,152 @@ function spyOnExport() {
   vi.stubGlobal("document", { createElement: () => link, body: { append: vi.fn() } });
   return { createObjectURL, link };
 }
+
+const transcriptPath =
+  "/v1/presentation-sessions/11111111-1111-4111-8111-111111111111/qna-transcript";
+
+function transcriptPage(overrides: Partial<PresentationQnaTranscriptPage> = {}) {
+  return {
+    schemaVersion: 1,
+    sessionId: fixtures.id,
+    status: "available",
+    audienceSeq: 20,
+    questions: [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        body: "Published transcript question",
+        status: "published",
+        voteCount: 2,
+        createdAt: "2026-10-08T12:05:00.000Z",
+      },
+    ],
+    nextCursor: null,
+    canExport: true,
+    ...overrides,
+  } satisfies PresentationQnaTranscriptPage;
+}
+
+describe("Presentation report Q&A transcript", () => {
+  it.each(["owner", "editor", "viewer"])(
+    "offers an on-demand transcript on a retained ready report to an eligible %s",
+    async (role) => {
+      fixtures.creator.role = role;
+      fixtures.presentations = false;
+      fixtures.apiFetch.mockResolvedValue({ reportStatus: "ready", report: reportFixture(1) });
+      const harness = reportHarness();
+      await settle();
+      const markup = renderToStaticMarkup(harness.render());
+      expect(markup.includes("View Q&amp;A transcript")).toBe(role !== "viewer");
+      expect(fixtures.apiFetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["different sequence", "changed cursor"])(
+    "clears old questions before restarting pagination after a %s",
+    async (change) => {
+      fixtures.apiFetch.mockResolvedValueOnce(transcriptPage({ nextCursor: "page-two" }));
+      if (change === "different sequence") {
+        fixtures.apiFetch.mockResolvedValueOnce(
+          transcriptPage({
+            audienceSeq: 21,
+            questions: [{ ...transcriptPage().questions[0]!, body: "New snapshot question" }],
+          }),
+        );
+      } else {
+        fixtures.apiFetch.mockRejectedValueOnce(
+          new ApiClientError("Transcript changed", "QNA_TRANSCRIPT_CHANGED", 409),
+        );
+      }
+      fixtures.apiFetch.mockResolvedValueOnce(transcriptPage({ audienceSeq: 21, questions: [] }));
+      const harness = componentHarness(() =>
+        PresentationQnaTranscript({
+          sessionId: fixtures.id,
+          canDownload: true,
+          canUseReport: () => true,
+        }),
+      );
+      findButton(harness.render(), "View Q&A transcript").props.onClick();
+      await settle();
+      expect(renderToStaticMarkup(harness.render())).toContain("Published transcript question");
+      findButton(harness.render(), "Load more questions").props.onClick();
+      await settle();
+      const markup = renderToStaticMarkup(harness.render());
+      expect(markup).not.toContain("Published transcript question");
+      expect(markup).not.toContain("New snapshot question");
+      expect(markup).not.toContain("Download transcript CSV");
+      expect(markup).toContain("The transcript has changed.");
+      findButton(harness.render(), "Refresh transcript").props.onClick();
+      await settle();
+      expect(fixtures.apiFetch.mock.calls.map(([path]) => path)).toEqual([
+        transcriptPath,
+        `${transcriptPath}?cursor=page-two`,
+        transcriptPath,
+      ]);
+      expect(renderToStaticMarkup(harness.render())).toContain(
+        "There are no published or answered questions.",
+      );
+    },
+  );
+
+  it("shows readable questions and the CSV access reason with no export entitlement", async () => {
+    fixtures.apiFetch.mockResolvedValueOnce(transcriptPage());
+    const harness = componentHarness(() =>
+      PresentationQnaTranscript({
+        sessionId: fixtures.id,
+        canDownload: false,
+        canUseReport: () => true,
+      }),
+    );
+    findButton(harness.render(), "View Q&A transcript").props.onClick();
+    await settle();
+    const markup = renderToStaticMarkup(harness.render());
+    expect(markup).toContain("Published transcript question");
+    expect(markup).toContain("CSV export is unavailable with the current workspace access.");
+    expect(markup).not.toContain("Download transcript CSV");
+  });
+
+  it.each(["report authority change", "session expiration"])(
+    "drops a held CSV before creating a download after %s",
+    async (change) => {
+      let authorized = true;
+      const held = deferred<Blob>();
+      const response = {
+        ok: true,
+        headers: new Headers({ "content-type": "text/csv; charset=utf-8" }),
+        blob: vi.fn().mockReturnValue(held.promise),
+      };
+      const fetch = vi.fn().mockResolvedValueOnce(response);
+      vi.stubGlobal("fetch", fetch);
+      const { createObjectURL } = spyOnExport();
+      fixtures.apiFetch.mockResolvedValueOnce(transcriptPage());
+      const harness = componentHarness(() =>
+        PresentationQnaTranscript({
+          sessionId: fixtures.id,
+          canDownload: true,
+          canUseReport: () => authorized,
+        }),
+      );
+      findButton(harness.render(), "View Q&A transcript").props.onClick();
+      await settle();
+      findButton(harness.render(), "Download transcript CSV").props.onClick();
+      await settle();
+      expect(response.blob).toHaveBeenCalledOnce();
+      const [csvUrl, request] = fetch.mock.calls[0]!;
+      expect(csvUrl).toMatch(new RegExp(`${transcriptPath}\\.csv$`));
+      expect(request).toMatchObject({ credentials: "include", cache: "no-store" });
+      if (change === "session expiration") {
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+        expect(request.signal.aborted).toBe(true);
+        expect(harness.render()).toBeNull();
+      } else {
+        authorized = false;
+      }
+      held.resolve(new Blob(["question\r\nprivate transcript"]));
+      await settle();
+      expect(createObjectURL).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("Presentation report scoped loading and recovery", () => {
   it("passes the same synchronous authority fence to the embedded insights downloads", async () => {

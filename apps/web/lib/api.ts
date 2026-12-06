@@ -5,7 +5,7 @@ export const LOGOUT_WARNING_STORAGE_KEY = "pollingpops:logout-revocation-warning
 export const LOGOUT_REVOCATION_WARNING =
   "Product sign-out completed, but admin session revocation could not be confirmed. Check the management service before leaving this device.";
 
-function notifySessionEvent(name: string) {
+export function notifySessionEvent(name: string) {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(name));
 }
 

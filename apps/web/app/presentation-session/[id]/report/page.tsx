@@ -17,6 +17,7 @@ import { SessionSummaryButton } from "../../../../components/session-summary/sum
 import { PresentationSessionInsightsPanel } from "../../../../components/presentation-insights/session-insights";
 import { PresentationOpinionResults } from "../../../../components/presentation-live/opinion-results";
 import {
+  downloadPresentationReportFile,
   presentationReportCsv,
   presentationReportBlockNavigation,
   presentationReportBlockTitle,
@@ -24,6 +25,7 @@ import {
 import { TextResultsView } from "../../../../components/text-results-view";
 import { isTextQuestion } from "../../../../lib/text-response";
 import { usePresentationReport } from "./use-presentation-report";
+import { PresentationQnaTranscript } from "./presentation-qna-transcript";
 import workspace from "./report-workspace.module.css";
 
 function PresentationReportContent() {
@@ -70,21 +72,19 @@ function PresentationReportContent() {
   } | null>(null);
   const exportFailed = exportFailure?.report === report && exportFailure.current();
   const hasQuestionEvidence = report?.evidence.some((block) => block.kind === "question") ?? false;
+  const canReadTranscript =
+    summaryReady &&
+    report?.sessionId.toLowerCase() === id.toLowerCase() &&
+    (creator?.role === "owner" || creator?.role === "editor");
 
   function exportEvidence() {
     if (!report || !read.canUseReport()) return;
     setExportFailure(null);
     try {
-      const url = URL.createObjectURL(
+      downloadPresentationReportFile(
         new Blob(["\ufeff", presentationReportCsv(report)], { type: "text/csv;charset=utf-8" }),
+        `presentation-${id}-evidence.csv`,
       );
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `presentation-${id}-evidence.csv`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
     } catch {
       if (read.canUseReport()) setExportFailure({ report, current: read.canUseReport });
     }
@@ -211,6 +211,14 @@ function PresentationReportContent() {
                   presentationId: report.presentationId,
                   presentationVersionId: report.presentationVersionId,
                 }}
+              />
+            ) : null}
+            {canReadTranscript ? (
+              <PresentationQnaTranscript
+                key={read.authority?.key}
+                sessionId={id}
+                canDownload={entitlements?.csvExport === true}
+                canUseReport={read.canUseReport}
               />
             ) : null}
             <section

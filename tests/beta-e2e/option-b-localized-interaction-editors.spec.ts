@@ -159,6 +159,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       await specialistLanguage(inspector.getByRole("alert"), "ko-KR");
       await expect(inspector.getByRole("alert")).toContainText(/[가-힣]/);
       await expect(previewButton).toBeDisabled();
+      await picker.selectOption(title.id);
       await picker.selectOption("local");
       await expect(previewButton).toBeDisabled();
       await expect(overview).toContainText(

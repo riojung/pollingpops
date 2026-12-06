@@ -3,6 +3,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { signInBeta } from "./sign-in";
 import { createE01Deck, e01ApiUrl, e01Slide } from "./presentation-e01-support";
 
+test.use({ actionTimeout: 15_000 });
+
 async function setAccountLocale(page: Page, locale: "en-CA" | "ko-KR") {
   expect(
     (await page.request.put(`${e01ApiUrl}/v1/account/locale`, { data: { locale } })).ok(),
@@ -60,6 +62,7 @@ for (const suffix of ["desktop", "@mobile"]) {
         userAgent,
         deviceScaleFactor,
         reducedMotion: "reduce",
+        colorScheme: "light",
       });
       await guestContext.addCookies([
         {
@@ -74,16 +77,18 @@ for (const suffix of ["desktop", "@mobile"]) {
       await guest.getByLabel("표시 이름", { exact: true }).fill("Original private alias");
       await guest.getByRole("button", { name: "프레젠테이션 참여", exact: true }).click();
       await expect(guest).toHaveURL(`/presentation-session/${room.id}/play`);
-      await expect(guest.locator(".brand-name")).toHaveCSS("color", "rgb(255, 255, 255)");
+      await expect(guest.locator(".brand-name")).toHaveCSS("color", "rgb(36, 41, 49)");
+      const guestQuestions = guest.getByRole("button", { name: "질문과 답변", exact: true });
+      await expect(guestQuestions).toBeVisible();
+      if ((await guestQuestions.getAttribute("aria-expanded")) !== "true")
+        await guestQuestions.press("Enter");
       await expect(
         guest.getByText("진행자가 활성화하면 참여자 질의응답이 표시됩니다.", { exact: true }),
       ).toBeVisible();
       await page.getByRole("button", { name: "참여자 질의응답 활성화", exact: true }).click();
-      for (const surface of [guest, companion]) {
-        const summary = surface.locator("summary").filter({ hasText: "질문과 답변" });
-        await summary.focus();
-        await summary.press("Enter");
-      }
+      const companionQuestions = companion.locator("summary").filter({ hasText: "질문과 답변" });
+      await expect(companionQuestions).toBeVisible();
+      await companionQuestions.press("Enter");
       const hostQna = page.locator(".qna-panel");
       const guestQna = guest.locator(".qna-panel");
       const observerQna = companion.locator(".qna-panel");

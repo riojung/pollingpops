@@ -16,7 +16,10 @@ import {
   createNativeNavigationNode,
   createNativeHotspotNode,
 } from "../../lib/presentation-native-scene";
-import { NativeSceneInteractionEditor } from "./native-scene-interaction-editor";
+import {
+  NativeSceneInteractionEditor,
+  useNativeInteractionLinkEntries,
+} from "./native-scene-interaction-editor";
 import { NativeInteractionSummary } from "./native-interaction-summary";
 import { nativeInteractionCopy } from "./native-interaction-copy";
 
@@ -88,6 +91,7 @@ function harness(
         locale,
         disabled,
         node: (scene.nodes.find((item) => item.id === selected) as InteractionNode) ?? null,
+        linkEntries: useNativeInteractionLinkEntries(scene),
         onChange,
         onPreview,
         navigationTargets,
@@ -183,6 +187,20 @@ describe("native audience interaction editing", () => {
       );
       expect(editor.overview().props.previewUnavailableReason).toBeUndefined();
       expect(editor.markup()).not.toContain("unsaved link entries");
+
+      editor.select(link.id);
+      editor.change("Link URL", entry);
+      const beforeRemoval = editor.scene;
+      editor.source({
+        ...beforeRemoval,
+        nodes: beforeRemoval.nodes.filter((node) => node.id !== link.id),
+        readingOrder: beforeRemoval.readingOrder.filter((id) => id !== link.id),
+      });
+      editor.select(reveal.id);
+      expect(editor.overview().props.previewUnavailableReason).toBeUndefined();
+      editor.source(beforeRemoval);
+      editor.select(link.id);
+      expect(editor.control("Link URL").props.value).toBe("https://example.com/recovered");
     },
   );
   it("promotes an existing local reveal to broadcast without losing audience content", () => {

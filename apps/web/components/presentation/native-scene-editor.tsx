@@ -41,7 +41,10 @@ import { NativeSceneCompositionControls } from "./native-scene-composition-contr
 import { NativeSceneVideoControls } from "./native-scene-video-controls";
 import { NativeSceneLayoutSuggestions } from "./native-scene-layout-suggestions";
 import { NativeSceneDataEditor } from "./native-scene-data-editor";
-import { NativeSceneInteractionEditor } from "./native-scene-interaction-editor";
+import {
+  NativeSceneInteractionEditor,
+  useNativeInteractionLinkEntries,
+} from "./native-scene-interaction-editor";
 import { createNativeChartNode, createNativeTableNode } from "../../lib/presentation-native-data";
 import {
   NativeSceneArrangementControls,
@@ -222,6 +225,7 @@ export function NativeSceneEditor({
       ? (scene.nodes.find((node) => node.type === "text" && node.role === "title") ?? first)
       : first;
   const [selection, setSelection] = useState<string[]>([initialNode.id]);
+  const linkEntries = useNativeInteractionLinkEntries(scene);
   const [imageAlt, setImageAlt] = useState("");
   const [formatError, setFormatError] = useState<NativeEditorCopyKey | null>(null);
   const [changeFailure, setChangeFailure] = useState<{
@@ -450,6 +454,7 @@ export function NativeSceneEditor({
                   disabled={!canEdit}
                   scene={scene}
                   node={isNativeInteractionNode(selected) ? selected : null}
+                  linkEntries={linkEntries}
                   onChange={onChange}
                   navigationTargets={navigationTargets}
                   onPreview={onPreviewInteraction}

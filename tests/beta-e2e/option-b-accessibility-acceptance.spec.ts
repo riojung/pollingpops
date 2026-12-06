@@ -88,6 +88,7 @@ test("Option B template discovery and preview preserve sequential keyboard focus
         true,
       );
     }
+    await tabTo(page, dialog.getByRole("button", { name: "Next slide", exact: true }));
     await page.keyboard.press("ArrowRight");
     await expect(dialog.locator('[data-template-preview-slide="2"]')).toBeVisible();
     await page.keyboard.press("Escape");

@@ -62,9 +62,10 @@ describe("native scene detail focus", () => {
       expect(documentState.activeElement).toBe(closeButton);
 
       if (action === "Escape") {
-        const event = { preventDefault: vi.fn() };
+        const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() };
         (dialogElement.props.onCancel as (event: unknown) => void)(event);
         expect(event.preventDefault).toHaveBeenCalledOnce();
+        expect(event.stopPropagation).toHaveBeenCalledOnce();
       } else {
         (closeElement.props.onClick as () => void)();
       }

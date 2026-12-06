@@ -4,10 +4,12 @@ import { assistanceCopy } from "../../apps/web/components/presentation/assistanc
 import { textAssistanceCopy } from "../../apps/web/components/presentation/text-assistance-copy";
 import { nativeEditorCopy } from "../../apps/web/components/presentation/native-editor-copy";
 import { presentationCommandCopy } from "../../apps/web/components/presentation/presentation-command-copy";
+import { sourceWorkflowsCopy } from "../../apps/web/components/presentation/source-workflows-copy";
 import {
   createE01Deck,
   e01ApiUrl,
   e01Slide,
+  openNativeInspectorGroup,
   readE01Record,
   type E01Record,
 } from "./presentation-e01-support";
@@ -129,7 +131,8 @@ for (const suffix of ["desktop", "@mobile"]) {
       await inspector
         .getByRole("combobox", { name: nativeEditorCopy("ko-KR")("Selected object"), exact: true })
         .selectOption(node.id);
-      await inspector
+      const writing = await openNativeInspectorGroup(inspector, "writing-assistance");
+      await writing
         .getByRole("button", { name: nativeEditorCopy("ko-KR")("Translate text"), exact: true })
         .click();
       let dialog = page.getByRole("dialog", { name: copy("Translate text"), exact: true });
@@ -236,7 +239,10 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(recovered.draft).toEqual(accepted.draft);
       expect(providerCalls.slice(callsBefore)).toHaveLength(1);
       expect(creations).toHaveLength(1);
-      const ideas = page.locator('summary[aria-label="Slide ideas & audience activities"]');
+      const ideas = page.getByTitle(
+        sourceWorkflowsCopy("de-DE")("Slide ideas & audience activities"),
+        { exact: true },
+      );
       if ((await ideas.locator("..").getAttribute("open")) === null) await ideas.click();
       await expect(
         page.getByRole("complementary", { name: german("Latest AI text edit"), exact: true }),

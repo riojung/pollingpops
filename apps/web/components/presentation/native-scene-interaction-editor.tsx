@@ -18,27 +18,8 @@ type InteractionNode = Extract<
 >;
 type LinkEntry = { source: string; value: string; error: NativeInteractionCopyKey };
 
-/** Unsafe or rejected URL entries stay local and never enter draft history or autosave. */
-export function NativeSceneInteractionEditor({
-  scene,
-  disabled = false,
-  node,
-  onChange,
-  navigationTargets = [],
-  onPreview,
-  previewUnavailableReason,
-  locale = "en-CA",
-}: {
-  scene: PresentationScene;
-  locale?: SupportedLocale;
-  disabled?: boolean;
-  node: InteractionNode | null;
-  onChange: (scene: PresentationScene, historyField?: string) => boolean | void;
-  navigationTargets?: readonly { id: string; title: string }[];
-  onPreview?: () => void;
-  previewUnavailableReason?: string;
-}) {
-  const copy = nativeInteractionCopy(locale);
+/** Unsafe or rejected URL entries stay local to the slide and out of draft history. */
+export function useNativeInteractionLinkEntries(scene: PresentationScene) {
   const [entries, setEntries] = useState<Record<string, LinkEntry>>({});
   // Preserve incomplete entries while selecting other objects or moving them, but honor
   // recovered drafts and Undo/Redo whenever the saved destination changes or is removed.
@@ -52,6 +33,32 @@ export function NativeSceneInteractionEditor({
   );
   if (Object.keys(currentEntries).length !== Object.keys(entries).length)
     setEntries(currentEntries);
+  return { entries: currentEntries, setEntries };
+}
+
+export function NativeSceneInteractionEditor({
+  scene,
+  disabled = false,
+  node,
+  linkEntries,
+  onChange,
+  navigationTargets = [],
+  onPreview,
+  previewUnavailableReason,
+  locale = "en-CA",
+}: {
+  scene: PresentationScene;
+  locale?: SupportedLocale;
+  disabled?: boolean;
+  node: InteractionNode | null;
+  linkEntries: ReturnType<typeof useNativeInteractionLinkEntries>;
+  onChange: (scene: PresentationScene, historyField?: string) => boolean | void;
+  navigationTargets?: readonly { id: string; title: string }[];
+  onPreview?: () => void;
+  previewUnavailableReason?: string;
+}) {
+  const copy = nativeInteractionCopy(locale);
+  const { entries, setEntries } = linkEntries;
   if (!node) return null;
   function withOverview(fields: ReactNode) {
     return (
@@ -63,7 +70,7 @@ export function NativeSceneInteractionEditor({
           navigationTargets={navigationTargets}
           onPreview={onPreview}
           previewUnavailableReason={
-            Object.keys(currentEntries).length
+            Object.keys(entries).length
               ? "Correct the unsaved link entries on this slide before previewing."
               : previewUnavailableReason
           }
@@ -291,7 +298,7 @@ export function NativeSceneInteractionEditor({
       </div>,
     );
 
-  const entry = currentEntries[node.id];
+  const entry = entries[node.id];
   const errorId = `native-link-${node.id}-error`;
   function editUrl(value: string) {
     if (disabled || !node || node.type !== "link") return;

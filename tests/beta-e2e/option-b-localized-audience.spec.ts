@@ -161,7 +161,7 @@ for (const suffix of ["desktop", "@mobile"]) {
         preview.getByText("Original local <strong>plain text</strong>", { exact: true }),
       ).toBeVisible();
       expect(await preview.locator('[data-native-interaction="reveal"] strong').count()).toBe(0);
-      const detail = preview.locator('[data-native-interaction="dialog"] button');
+      const detail = preview.getByRole("button", { name: /^Open details on this screen/ });
       await expect(detail).toContainText(copy("Open details on this screen"));
       await detail.click();
       const detailDialog = page.getByRole("dialog", { name: "Original detail title", exact: true });
@@ -171,6 +171,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       await specialistLanguage(detailDialog.getByText("Original detail body", { exact: true }), "");
       await page.keyboard.press("Escape");
       await expect(detailDialog).toHaveCount(0);
+      await expect(preview).toBeVisible();
       await expect(detail).toBeFocused();
       await expect(
         preview.getByRole("heading", { name: "Contenido original", exact: true }),
@@ -195,6 +196,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       await specialistQuality(page);
       await preview.screenshot({ path: info.outputPath("korean-audience-chart.png") });
       await page.keyboard.press("Escape");
+      await expect(preview).toHaveCount(0);
       expect((await readE01Record(page, record.id)).draft).toEqual(before);
       expect(writes).toHaveLength(0);
       expect(external).toHaveLength(0);

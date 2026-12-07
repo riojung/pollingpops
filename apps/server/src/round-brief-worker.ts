@@ -9,7 +9,10 @@ import type {
   RoundBriefInputs,
   RoundBriefJobErrorCode,
 } from "@openround/contracts";
-import { roundBriefSessionAuthorization } from "./round-brief-access.js";
+import {
+  roundBriefSessionAuthorization,
+  roundBriefTurnGenerationDecision,
+} from "./round-brief-access.js";
 import {
   executeAuthoringAiAttempt,
   type AuthoringAiExecutionBudget,
@@ -65,11 +68,20 @@ export function createRoundBriefWorker({
       actorId: job.actorId,
       workspaceId: job.workspaceId,
     };
+    const sourcePresentation = Boolean(job.payload.presentationBrief);
     const sessionAuthorization = () =>
-      roundBriefSessionAuthorization(repository, config, {
-        ...dispatchIdentity,
-        now: currentTime(),
-      });
+      roundBriefSessionAuthorization(
+        repository,
+        config,
+        { ...dispatchIdentity, now: currentTime() },
+        sourcePresentation,
+      );
+    const turnDecision = () =>
+      roundBriefTurnGenerationDecision(
+        { repository, generationDecision },
+        job.workspaceId,
+        sourcePresentation,
+      );
     const inputTokenLimit = config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit;
     let featurePolicyRevision: number | undefined;
     let catalog: RoundBriefInputs | undefined;
@@ -83,7 +95,7 @@ export function createRoundBriefWorker({
       const authorization = await sessionAuthorization();
       if (!authorization) return fail(unavailable);
       featurePolicyRevision = authorization.featurePolicyRevision;
-      const decision = await generationDecision(job.workspaceId);
+      const decision = await turnDecision();
       if (decision === "paused")
         return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
       if (decision !== "allowed") return fail(unavailable);
@@ -162,7 +174,12 @@ export function createRoundBriefWorker({
         });
       },
       validate: (result) =>
-        validateRoundBriefOutput(result, providerInput, rewriteParent ?? undefined),
+        validateRoundBriefOutput(
+          result,
+          providerInput,
+          rewriteParent ?? undefined,
+          localRoundBriefProvider(config) ?? undefined,
+        ),
     });
 
     if (execution.kind === "blocked") return execution.result;
@@ -181,10 +198,11 @@ export function createRoundBriefWorker({
     if (
       !localRoundBriefProvider(config) ||
       !(await sessionAuthorization()) ||
-      (await generationDecision(job.workspaceId)) !== "allowed" ||
+      (await turnDecision()) !== "allowed" ||
       (await readRoundBriefDispatchState(repository, {
         ...dispatchIdentity,
         now: currentTime(),
+        presentation: sourcePresentation,
       })) !== "allowed"
     )
       return fail(unavailable);

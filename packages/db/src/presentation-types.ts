@@ -125,6 +125,9 @@ export interface PresentationRepository {
     input: PresentationSourceCreation,
     buildDraft: (output: AuthoringDraft) => PresentationDraft,
   ): Promise<{ status: "created" | "duplicate"; presentation: PresentationRecord }>;
+  createPresentationFromBriefProposal(
+    input: PresentationBriefCreation,
+  ): Promise<{ status: "created" | "duplicate"; presentation: PresentationRecord }>;
   getPresentation(workspaceId: string, presentationId: string): Promise<PresentationRecord | null>;
   updatePresentationDraft(
     input: PresentationSourceProposalDraftUpdate,
@@ -185,7 +188,9 @@ export class PresentationCreationError extends Error {
       | "DELETED"
       | "UNAUTHORIZED"
       | "UNAVAILABLE"
+      | "BRIEF_PROPOSAL_UNAVAILABLE"
       | "SOURCE_NOT_FOUND"
+      | "SOURCE_PAUSED"
       | "SOURCE_CONFLICT",
   ) {
     super("This presentation creation request is unavailable");
@@ -206,6 +211,20 @@ export type PresentationSourceCreation = ApplyPresentationAuthoringJob & {
   jobId: string;
   requestId: string;
 };
+
+export interface PresentationBriefCreation {
+  workspaceId: string;
+  actorId: string;
+  sessionId: string;
+  jobId: string;
+  proposalRevision: string;
+  slideIndices: number[];
+  creationRequestId: string;
+  allowNewCreation: boolean;
+  now: Date;
+  auditRequestId?: string;
+  featurePolicyRevision?: number;
+}
 
 export interface PresentationCreationIntent {
   creationRequestId: string;

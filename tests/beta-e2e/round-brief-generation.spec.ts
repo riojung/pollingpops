@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  presentationBriefProposalRevision,
   RoundBriefInputsSchema,
   RoundQuestionProposalSchema,
+  sourcePresentationBriefExcerptsDigest,
+  sourcePresentationBriefProposalReviewAccept,
   type RoundBrief,
   type RoundBriefGenerationResponse,
 } from "../../packages/contracts/src/index.ts";
@@ -2206,6 +2209,154 @@ test("an author reviews the edited brief and selected excerpt before proposing q
   expect(posts).toHaveLength(3);
   expect(sideEffects).toEqual([]);
 });
+
+for (const { name, mobile, expired } of [
+  { name: "retries saving the approved subset", mobile: false, expired: false },
+  { name: "retries saving the approved subset @mobile", mobile: true, expired: false },
+  { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
+]) {
+  test(`an author reviews cited Presentation slides and ${name}`, async ({ page }) => {
+    if (mobile) await page.setViewportSize({ width: 320, height: 740 });
+    const editedBrief = { ...brief, title: "Field guide to young trees" };
+    const presentationProposal = {
+      sourceDigest: sourcePresentationBriefExcerptsDigest([firstExcerpt]),
+      provider: "ollama",
+      model: "qwen3:8b",
+      slides: [
+        {
+          title: "Reading the leaves",
+          body: "Check for wilting when inspecting young trees.",
+          speakerNotes: "Ask volunteers what they noticed first.",
+          citations: [
+            { sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote },
+          ],
+        },
+        {
+          title: "Observing young trees",
+          body: "Examine the young trees along the observation route.",
+          speakerNotes: "Give the group time to record observations.",
+          citations: [
+            { sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: "young trees" },
+          ],
+        },
+      ],
+    };
+    const proposalRevision = presentationBriefProposalRevision(presentationProposal);
+    const { posts, requestIds } = await stubGeneration(page, firstGeneration, {
+      brief: editedBrief,
+      summary: [],
+      presentationProposal,
+      presentationProposalRevision: proposalRevision,
+    });
+    const writes: string[] = [];
+    const accepts: string[] = [];
+    const draftId = randomUUID();
+    await page.route("**/v1/presentations/source-brief-drafts", async (route) => {
+      const headers = {
+        "access-control-allow-credentials": "true",
+        "access-control-allow-headers": "content-type",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-origin": new URL(page.url()).origin,
+      };
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({ status: 204, headers });
+        return;
+      }
+      expect(route.request().method()).toBe("POST");
+      writes.push(route.request().postData() ?? "");
+      if (writes.length === 1) {
+        await route.abort("failed");
+      } else if (expired) {
+        await route.fulfill({
+          status: 410,
+          headers,
+          json: { error: { code: "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE" } },
+        });
+      } else {
+        await route.fulfill({ status: 200, headers, json: { presentation: { id: draftId } } });
+      }
+    });
+    await generateBriefWithSource(page);
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname === generationPath && request.method() === "POST")
+        accepts.push(request.headers().accept ?? "");
+    });
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill(editedBrief.title);
+    await page.getByRole("button", { name: "Review Presentation inputs", exact: true }).click();
+    const inputs = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+    await expect(inputs.getByRole("heading", { name: "Review Presentation inputs" })).toBeFocused();
+    await expect(inputs.getByText(editedBrief.title, { exact: true })).toBeVisible();
+    await expect(inputs.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
+    await expect(inputs.getByText(secondExcerpt.text, { exact: true })).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+    expect(writes).toEqual([]);
+
+    await inputs.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
+    const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+    await expect(review.getByRole("heading", { name: "Review Presentation slides" })).toBeFocused();
+    await expect(review.getByText(firstQuote, { exact: true })).toBeVisible();
+    await expect(review.getByText("young trees", { exact: true })).toBeVisible();
+    await expect(review.getByText("Source citations", { exact: true })).toHaveCount(2);
+    await expect(review.getByText(/AI-generated claims are unverified/i)).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+        ),
+      )
+      .toBe(true);
+    expect(posts[1]?.body).toEqual({
+      prompt: editedBrief.objective,
+      language: editedBrief.language,
+      excerpts: [firstExcerpt],
+      presentationBrief: editedBrief,
+    });
+    expect(accepts).toEqual([sourcePresentationBriefProposalReviewAccept]);
+    const first = review.getByRole("checkbox", { name: /Include slide 1:/u });
+    const second = review.getByRole("checkbox", { name: /Include slide 2:/u });
+    const create = review.getByRole("button", { name: "Create Presentation draft", exact: true });
+    await expect(first).not.toBeChecked();
+    await expect(second).not.toBeChecked();
+    await expect(create).toBeDisabled();
+    expect(writes).toEqual([]);
+    await second.check();
+    await create.click();
+    const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    if (expired) {
+      await expect(review.getByRole("alert")).toContainText("This proposal can no longer be saved");
+      await expect(create).toBeDisabled();
+      await review.getByRole("button", { name: "Back to brief", exact: true }).click();
+      await expect(review).toBeHidden();
+      await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+        editedBrief.title,
+      );
+      const reviewInputs = page.getByRole("button", { name: "Review Presentation inputs" });
+      await expect(reviewInputs).toBeFocused();
+      await reviewInputs.click();
+      await expect(inputs.getByText(editedBrief.title, { exact: true })).toBeVisible();
+      await expect(inputs.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
+      expect(posts).toHaveLength(2);
+    } else {
+      await expect(page).toHaveURL(`/presentation/${draftId}`);
+    }
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toBe(writes[0]);
+    expect(JSON.parse(writes[0]!)).toEqual({
+      creationRequestId: expect.any(String),
+      creationContext: {
+        actorId: posts[1]!.query.expectedActorId,
+        workspaceId: posts[1]!.query.expectedWorkspaceId,
+      },
+      jobId: requestIds[1],
+      proposalRevision,
+      slideIndices: [1],
+      reviewed: true,
+    });
+  });
+}
 
 test("a stale question job preserves the brief and requires a current source approval", async ({
   page,

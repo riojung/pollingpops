@@ -13,6 +13,7 @@ import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generati
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
+import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundBriefReviewFields } from "./round-brief-review-fields";
 import { RoundQuestionRewriteFields } from "./round-question-rewrite-panel";
@@ -63,6 +64,7 @@ export function RoundBriefInputReview({
   briefLocale,
   approved,
   generate,
+  presentationBrief,
   questionBrief,
   rewriteQuestion,
   revision,
@@ -76,6 +78,7 @@ export function RoundBriefInputReview({
   briefLocale: SupportedLocale;
   approved: boolean;
   generate: boolean;
+  presentationBrief?: RoundBrief;
   questionBrief?: RoundBrief;
   rewriteQuestion?: RoundQuestionRevision;
   revision: boolean;
@@ -88,6 +91,10 @@ export function RoundBriefInputReview({
   const revisionCopy = roundBriefRevisionCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
   const rewriteCopy = roundQuestionRewriteCopy(locale);
+  const brief = presentationBrief ?? questionBrief;
+  const slideCopy = sourcePresentationCopy(locale);
+  const draftHeading = presentationBrief ? slideCopy.reviewInputs : proposalCopy.review;
+  const draftConsent = presentationBrief ? slideCopy.consent : proposalCopy.consent;
   const round = inputs?.round;
   const starter = inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
@@ -95,17 +102,13 @@ export function RoundBriefInputReview({
   return (
     <section aria-labelledby="round-brief-review-title" className={styles.turnReview}>
       <h3 id="round-brief-review-title" ref={headingRef} tabIndex={-1}>
-        {rewriteQuestion
-          ? rewriteCopy.reviewTitle
-          : questionBrief
-            ? proposalCopy.review
-            : copy.review}
+        {rewriteQuestion ? rewriteCopy.reviewTitle : brief ? draftHeading : copy.review}
       </h3>
       <p className="muted">
         {rewriteQuestion
           ? rewriteCopy.consent
-          : questionBrief
-            ? proposalCopy.consent
+          : brief
+            ? draftConsent
             : approved
               ? copy.approved
               : revision
@@ -114,15 +117,15 @@ export function RoundBriefInputReview({
                   ? generationCopy.consent
                   : copy.reviewDescription}
       </p>
-      {!approved && generate && inputs && !questionBrief ? (
+      {!approved && generate && inputs && !brief ? (
         <p className="muted">{copy.catalogConsent}</p>
       ) : null}
       {!approved && generate ? <p className="muted">{generationCopy.retention}</p> : null}
       <div className={styles.inputCard}>
-        {questionBrief && !rewriteQuestion ? (
+        {brief && !rewriteQuestion ? (
           <>
             <h4>{briefCopy.previewTitle}</h4>
-            <RoundBriefReviewFields brief={questionBrief} locale={locale} />
+            <RoundBriefReviewFields brief={brief} locale={locale} />
           </>
         ) : (
           <>
@@ -205,7 +208,7 @@ export function RoundBriefInputReview({
         <RoundBriefExcerptReview
           excerpts={excerpts}
           locale={locale}
-          providerInputs={Boolean(rewriteQuestion)}
+          providerInputs={Boolean(rewriteQuestion || presentationBrief)}
         />
       ) : revision || questionBrief ? (
         <p className="muted">{revisionCopy.noExcerpts}</p>

@@ -674,6 +674,21 @@ original draft. Recovery remains available if the beta builder turns off and you
 Presentation editing access. The saved slide titles and body text carry the brief's reviewed
 language into the editor and audience views.
 
+### Generate cited Presentation slides from excerpts
+
+In the local Ollama pilot, prepare a brief with selected pasted or scanned excerpts, then choose
+**Review Presentation inputs**. Check the edited brief and each selected excerpt before choosing
+**Generate Presentation slides**. Generation uses one job from the shared authoring allowance.
+For PostgreSQL, [apply migration 139](runbooks/upgrade.md#source-backed-presentation-briefs)
+and use matching web, API, and worker versions.
+
+Review the exact quote and source locator on each slide. Check whether every claim follows from
+the source, then select only the slides you want in the draft. **Create Presentation draft** saves
+those slides as native editable content, with citations and facilitator cues kept in staff-only
+draft fields. If the save response is lost, **Retry draft creation** checks for the original draft
+before attempting to save again. If the proposal expired or was canceled before the draft was
+saved, choose **Back to brief** to keep your edits and generate another proposal.
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit

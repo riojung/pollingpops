@@ -6,6 +6,8 @@ import {
   RoundBriefHistorySchema,
   RoundBriefInputsSchema,
   RoundBriefJobErrorCodeSchema,
+  isSourcePresentationBriefTurn,
+  presentationBriefProposalRevision,
   roundBriefGenerationMatchesInput,
   type ProductFeaturePolicy,
   type RoundBriefGeneration,
@@ -21,6 +23,7 @@ import {
   readPostgresRoundBriefDispatchState,
   roundBriefDispatchAvailableSql,
   roundBriefDispatchSessionSql,
+  roundBriefPresentationAvailableSql,
 } from "./authoring-ai-registry.js";
 import { summarizeAuthoringAiQueue } from "./authoring-ai-queue.js";
 import {
@@ -30,6 +33,7 @@ import {
 } from "./memory.js";
 import { getMemoryPlatformRepository, type MemoryPlatformStore } from "./platform-memory.js";
 import { PostgresRepository } from "./postgres.js";
+import { PresentationCreationError, type PresentationBriefCreation } from "./presentation-types.js";
 import {
   assertReviewedRoundBriefProposal,
   assertRoundBriefProposalDispatchAllowed,
@@ -144,12 +148,13 @@ const payloadSchema = RoundBriefGenerationRequestSchema.omit({ history: true }).
 function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
   const payload = payloadSchema.parse(input.payload);
   const { requestHash, turnDigest, historyExpiresAt, createdAt } = input;
-  const { history, questionBrief, questionRewrite } = payload;
+  const { history, questionBrief, questionRewrite, presentationBrief } = payload;
   if (
     !/^[a-f0-9]{64}$/u.test(requestHash) ||
     !/^[a-f0-9]{64}$/u.test(turnDigest) ||
     !Number.isFinite(createdAt.getTime()) ||
     Boolean(historyExpiresAt) !== Boolean(history || questionRewrite) ||
+    (presentationBrief && !isSourcePresentationBriefTurn(payload)) ||
     (questionRewrite &&
       (history ||
         questionBrief?.language !== payload.language ||
@@ -180,6 +185,50 @@ function validateResult(claim: RoundBriefJobClaim, output: RoundBriefGeneration)
 function proposalReview(output: RoundBriefGeneration, payload: RoundBriefJobPayload) {
   if (!output.proposal) return undefined;
   return payload.catalog ? { catalog: payload.catalog } : {};
+}
+
+function reviewedPresentationBrief(
+  job: Pick<RoundBriefJob, "status"> & { output: unknown },
+  input: PresentationBriefCreation,
+) {
+  if (job.status === "expired" || job.status === "canceled")
+    throw new PresentationCreationError("BRIEF_PROPOSAL_UNAVAILABLE");
+  const parsed = RoundBriefGenerationSchema.safeParse(job.output);
+  const proposal = parsed.success ? parsed.data.presentationProposal : undefined;
+  if (
+    job.status !== "ready" ||
+    !parsed.success ||
+    !proposal ||
+    parsed.data.proposal ||
+    parsed.data.questionRewrite ||
+    parsed.data.summary.length ||
+    presentationBriefProposalRevision(proposal) !== input.proposalRevision ||
+    input.slideIndices.some((index) => !proposal.slides[index])
+  )
+    throw new PresentationCreationError("SOURCE_CONFLICT");
+  return { brief: parsed.data.brief, proposal };
+}
+
+export function assertPresentationBriefCreationUnexpired(
+  { expiresAt, sessionExpiresAt }: { expiresAt: Date; sessionExpiresAt: Date },
+  now: Date,
+) {
+  if (sessionExpiresAt <= now) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+  if (expiresAt <= now) throw new PresentationCreationError("BRIEF_PROPOSAL_UNAVAILABLE");
+}
+
+function assertPresentationBriefDispatchAllowed(
+  state: ReturnType<typeof readMemoryRoundBriefDispatchState>,
+  currentFeatureRevision: number,
+  expectedFeatureRevision: number | undefined,
+) {
+  if (state === "identity_changed") throw new PresentationCreationError("SOURCE_NOT_FOUND");
+  if (state === "paused") throw new PresentationCreationError("SOURCE_PAUSED");
+  if (
+    state === "unavailable" ||
+    (expectedFeatureRevision !== undefined && currentFeatureRevision !== expectedFeatureRevision)
+  )
+    throw new PresentationCreationError("UNAVAILABLE");
 }
 
 type RoundBriefRewriteParent = Pick<RoundBriefJob, "expiresAt" | "output"> & {
@@ -219,7 +268,7 @@ function matchesCatalogRoundText(
   return title === round.title && description === round.description;
 }
 
-type JobRow = RoundBriefJob & { dispatchStarted: boolean };
+type JobRow = RoundBriefJob & { dispatchStarted: boolean; presentation: boolean };
 type TerminalStatus = "ready" | "failed" | "expired" | "canceled";
 type TerminalResult =
   | { status: "ready"; output: RoundBriefGeneration; proposalReview?: RoundBriefProposalReview }
@@ -271,6 +320,36 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     this.memoryStore = getMemoryPlatformRepository(repository).memoryStore;
   }
 
+  readPresentationBriefForCreation(input: PresentationBriefCreation) {
+    const { workspaceId, jobId, actorId, sessionId } = input;
+    const now = new Date(Math.max(input.now.getTime(), Date.now()));
+    const session = this.repository.getCreatorSessionContextById(sessionId, now);
+    if (!session) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+    const state = readMemoryRoundBriefDispatchState(this.memoryStore, session.creator, {
+      ...input,
+      now,
+      presentation: true,
+    });
+    const revision = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+    assertPresentationBriefDispatchAllowed(
+      state,
+      revision?.revision ?? 0,
+      input.featurePolicyRevision,
+    );
+    const job = this.rows.get(rowKey({ workspaceId, id: jobId }));
+    if (!job?.presentation || job.actorId !== actorId)
+      throw new PresentationCreationError("BRIEF_PROPOSAL_UNAVAILABLE");
+    if (job.sessionId !== sessionId) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+    const expiry = {
+      expiresAt: job.expiresAt,
+      sessionExpiresAt: new Date(
+        Math.min(session.expiresAt.getTime(), session.idleExpiresAt.getTime()),
+      ),
+    };
+    assertPresentationBriefCreationUnexpired(expiry, now);
+    return { ...reviewedPresentationBrief(job, input), ...expiry, now };
+  }
+
   assertRoundBriefProposal(identity: RoundImportIdentity, review: RoundBriefProposalImport) {
     const now = new Date();
     const job = this.rows.get(rowKey({ workspaceId: identity.workspaceId, id: review.jobId }));
@@ -297,7 +376,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
   }
 
   private dispatchState(
-    { sessionId, actorId, workspaceId }: AdmitRoundBriefJob | JobRow,
+    { sessionId, actorId, workspaceId, payload }: AdmitRoundBriefJob | JobRow,
     now: Date,
   ) {
     const creator = this.repository.getCreatorBySessionId(sessionId, now);
@@ -305,6 +384,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
       actorId,
       workspaceId,
       now,
+      presentation: Boolean(payload?.presentationBrief),
     });
   }
 
@@ -391,6 +471,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
         leaseToken: null,
         leaseUntil: null,
         dispatchStarted: false,
+        presentation: Boolean(payload.presentationBrief),
       };
       this.rows.set(rowKey(input), structuredClone(job));
       this.repository.recordAuthoringAdmission(
@@ -509,8 +590,11 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
       const session = this.repository.getCreatorSessionContextById(job.sessionId, now);
       if (
         !session ||
-        readMemoryRoundBriefDispatchState(this.memoryStore, session.creator, { ...job, now }) !==
-          "allowed"
+        readMemoryRoundBriefDispatchState(this.memoryStore, session.creator, {
+          ...job,
+          now,
+          presentation: Boolean(job.payload?.presentationBrief),
+        }) !== "allowed"
       )
         return null;
       const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
@@ -639,7 +723,8 @@ const jobColumns = `id, workspace_id AS "workspaceId", actor_id AS "actorId",
   session_id AS "sessionId", request_hash AS "requestHash", turn_digest AS "turnDigest",
   status, payload, output, proposal_review AS "proposalReview", error_code AS "errorCode",
   history_expires_at AS "historyExpiresAt", created_at AS "createdAt", updated_at AS "updatedAt",
-  expires_at AS "expiresAt", coalesce(rewrite_available_at, available_at) AS "availableAt",
+  expires_at AS "expiresAt",
+  coalesce(presentation_available_at, rewrite_available_at, available_at) AS "availableAt",
   lease_token AS "leaseToken",
   lease_until AS "leaseUntil"`;
 const availableWorkspace = `workspace.deletion_started_at IS NULL
@@ -658,11 +743,12 @@ const leaseFenceAt = (now: string) => `${leaseClaim}
   AND job.expires_at > ${now} AND job.lease_until > ${now} AND job.updated_at <= ${now}
   AND EXISTS (SELECT 1 FROM workspaces workspace WHERE workspace.id = $1 AND ${availableWorkspace})`;
 const leaseFence = leaseFenceAt("$5");
-const dispatchAllowed = `EXISTS (
+const dispatchAllowed = (presentation: boolean) => `EXISTS (
   SELECT 1 ${roundBriefDispatchSessionSql}
   WHERE session.id = job.session_id AND actor.id = job.actor_id AND workspace.id = job.workspace_id
     AND session.revoked_at IS NULL AND session.expires_at > $5 AND session.idle_expires_at > $5
     AND membership.role IN ('owner', 'editor') AND ${roundBriefDispatchAvailableSql}
+    ${presentation ? `AND ${roundBriefPresentationAvailableSql}` : ""}
 )`;
 
 const clearPrivateFields = `payload = NULL, history_expires_at = NULL,
@@ -758,6 +844,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         const dispatch = await readPostgresRoundBriefDispatchState(client, {
           ...input,
           now: input.createdAt,
+          presentation: Boolean(payload.presentationBrief),
         });
         if (dispatch === "identity_changed") throw new AuthoringJobUnavailableError();
         if (dispatch !== "allowed") throw new AuthoringJobAdmissionDisabledError();
@@ -778,10 +865,12 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         } = await client.query<PostgresJobRow>(
           `INSERT INTO round_brief_jobs
            (workspace_id, id, actor_id, session_id, request_hash, turn_digest, payload,
-            history_expires_at, created_at, updated_at, expires_at, available_at, rewrite_available_at)
+            history_expires_at, created_at, updated_at, expires_at, available_at,
+            rewrite_available_at, presentation_available_at)
          SELECT $1, $2, $3, $4, $5, $6, $7::json, $8::timestamptz, queued_at, queued_at, expires_at,
-           CASE WHEN $10 THEN expires_at ELSE queued_at END,
-           CASE WHEN $10 THEN queued_at END
+           CASE WHEN $10 OR $11 THEN expires_at ELSE queued_at END,
+           CASE WHEN $10 THEN queued_at END,
+           CASE WHEN $11 THEN queued_at END
          FROM (
            SELECT $9::timestamptz AS queued_at, $9::timestamptz + interval '10 minutes' AS expires_at
          ) schedule
@@ -796,6 +885,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             input.historyExpiresAt,
             input.createdAt,
             Boolean(payload.questionRewrite),
+            Boolean(payload.presentationBrief),
           ],
         );
         if (!job) throw new RoundBriefRewriteParentUnavailableError();
@@ -884,10 +974,11 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
           `WITH next AS (
            SELECT job.workspace_id, job.id FROM round_brief_jobs job
            JOIN workspaces workspace ON workspace.id = job.workspace_id
-           WHERE ${availableWorkspace} AND coalesce(job.rewrite_available_at, job.available_at) <= $1
+           WHERE ${availableWorkspace}
+             AND coalesce(job.presentation_available_at, job.rewrite_available_at, job.available_at) <= $1
              AND job.expires_at > $1 AND (job.status = 'pending'
                OR (job.status = 'processing' AND job.lease_until <= $1 AND NOT job.dispatch_started))
-           ORDER BY coalesce(job.rewrite_available_at, job.available_at), job.created_at,
+           ORDER BY coalesce(job.presentation_available_at, job.rewrite_available_at, job.available_at), job.created_at,
              job.workspace_id, job.id
            LIMIT 1 FOR UPDATE OF job SKIP LOCKED
          )
@@ -990,6 +1081,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
              WHERE session.id = $6 AND actor.id = $3 AND workspace.id = $1
                AND session.revoked_at IS NULL AND membership.role IN ('owner', 'editor')
                AND ${roundBriefDispatchAvailableSql}
+               ${job.payload.presentationBrief ? `AND ${roundBriefPresentationAvailableSql}` : ""}
            )
            UPDATE round_brief_jobs job SET dispatch_started = true
            FROM dispatch_clock CROSS JOIN dispatch_session
@@ -1043,7 +1135,8 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         const { rowCount } = await client.query(
           `UPDATE round_brief_jobs job SET status = 'ready', output = $6, proposal_review = $7,
            ${clearPrivateFields}, updated_at = $5
-           WHERE ${leaseFence} AND job.dispatch_started AND ${dispatchAllowed}`,
+           WHERE ${leaseFence} AND job.dispatch_started
+             AND ${dispatchAllowed(Boolean(claim.payload.presentationBrief))}`,
           [
             ...this.fenceValues(claim, completedAt),
             parsed,
@@ -1075,8 +1168,10 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
       (client) =>
         client.query(
           `UPDATE round_brief_jobs job SET status = 'pending',
-           available_at = CASE WHEN job.rewrite_available_at IS NULL THEN $6 ELSE job.available_at END,
+           available_at = CASE WHEN job.rewrite_available_at IS NULL
+             AND job.presentation_available_at IS NULL THEN $6 ELSE job.available_at END,
            rewrite_available_at = CASE WHEN job.rewrite_available_at IS NOT NULL THEN $6 END,
+           presentation_available_at = CASE WHEN job.presentation_available_at IS NOT NULL THEN $6 END,
            lease_token = NULL, lease_until = NULL, updated_at = $5
          WHERE ${leaseFence} AND NOT job.dispatch_started`,
           [...this.fenceValues(claim, now), availableAt],
@@ -1102,11 +1197,74 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
 }
 
 export function createRoundBriefJobRepository(repository: Repository): RoundBriefJobRepository {
-  if (repository instanceof MemoryRepository)
-    return repository.getOrCreateLifecycleExtension(
-      roundBriefJobExtension,
-      () => new MemoryRoundBriefJobs(repository),
-    );
+  if (repository instanceof MemoryRepository) return getMemoryRoundBriefJobs(repository);
   if (repository instanceof PostgresRepository) return new PostgresRoundBriefJobs(repository);
   throw new Error("Round brief jobs require the canonical repository");
+}
+
+function getMemoryRoundBriefJobs(repository: MemoryRepository) {
+  return repository.getOrCreateLifecycleExtension(
+    roundBriefJobExtension,
+    () => new MemoryRoundBriefJobs(repository),
+  );
+}
+
+export function readMemoryPresentationBriefForCreation(
+  repository: MemoryRepository,
+  input: PresentationBriefCreation,
+) {
+  return getMemoryRoundBriefJobs(repository).readPresentationBriefForCreation(input);
+}
+
+/** Called under the same workspace transaction and actor locks as the creation receipt. */
+export async function readPostgresPresentationBriefForCreation(
+  client: PoolClient,
+  input: PresentationBriefCreation,
+) {
+  await client.query("SELECT set_config('app.system_access','on',true)");
+  const {
+    rows: [job],
+  } = await client.query<{
+    status: RoundBriefJob["status"];
+    output: unknown;
+    expiresAt: Date;
+    sessionId: string;
+  }>(
+    `SELECT job.status, job.output, job.expires_at AS "expiresAt", job.session_id AS "sessionId"
+     FROM round_brief_jobs job WHERE job.workspace_id = $1 AND job.id = $2
+       AND job.actor_id = $3 AND job.presentation_available_at IS NOT NULL FOR SHARE OF job`,
+    [input.workspaceId, input.jobId, input.actorId],
+  );
+  const {
+    rows: [session],
+  } = await client.query<{ sessionExpiresAt: Date }>(
+    `SELECT least(expires_at, idle_expires_at) AS "sessionExpiresAt" FROM creator_sessions
+     WHERE id = $1 AND user_id = $2 AND active_workspace_id = $3 AND revoked_at IS NULL FOR SHARE`,
+    [input.sessionId, input.actorId, input.workspaceId],
+  );
+  if (!session) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+  const {
+    rows: [clock],
+  } = await client.query<{ now: Date; featurePolicyRevision: string }>(
+    `SELECT greatest($1::timestamptz, clock_timestamp()) AS now,
+       coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
+         WHERE kind = 'feature_policy' AND id = 'global'), 0) AS "featurePolicyRevision"`,
+    [input.now],
+  );
+  const state = await readPostgresRoundBriefDispatchState(client, {
+    ...input,
+    now: clock!.now,
+    presentation: true,
+  });
+  assertPresentationBriefDispatchAllowed(
+    state,
+    Number(clock!.featurePolicyRevision),
+    input.featurePolicyRevision,
+  );
+  await client.query("SELECT set_config('app.system_access','',true)");
+  if (!job) throw new PresentationCreationError("BRIEF_PROPOSAL_UNAVAILABLE");
+  if (job.sessionId !== input.sessionId) throw new PresentationCreationError("SOURCE_NOT_FOUND");
+  const expiry = { expiresAt: job.expiresAt, sessionExpiresAt: session.sessionExpiresAt };
+  assertPresentationBriefCreationUnexpired(expiry, clock!.now);
+  return { ...reviewedPresentationBrief(job, input), ...expiry, now: clock!.now };
 }

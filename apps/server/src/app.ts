@@ -107,8 +107,12 @@ import { registerFeedbackRoutes } from "./feedback-routes.js";
 import { registerQuestionHealthRoutes } from "./question-health-routes.js";
 import { registerRoundBriefDocumentRoutes } from "./round-brief-document-routes.js";
 import { registerRoundBriefDraftRoutes } from "./round-brief-draft-routes.js";
-import { roundBriefWorkspaceAccess } from "./round-brief-access.js";
+import {
+  roundBriefTurnGenerationDecision,
+  roundBriefWorkspaceAccess,
+} from "./round-brief-access.js";
 import { registerRoundBriefGenerationRoutes } from "./round-brief-generation-routes.js";
+import { localRoundBriefProvider } from "./round-brief-generation.js";
 import { createRoundBriefWorker } from "./round-brief-worker.js";
 import { registerRecoveryPackRoutes } from "./recovery-pack-routes.js";
 import { registerRecoveryPackPortabilityRoutes } from "./recovery-pack-portability-routes.js";
@@ -730,6 +734,10 @@ export async function buildApp(
     workspaceEnabled: presentationsEnabled,
     reviewedBriefWorkspaceAccess: (creator) =>
       roundBriefWorkspaceAccess(repository, config, creator),
+    sourceBriefGenerationDecision: (workspaceId) =>
+      localRoundBriefProvider(config)
+        ? roundBriefTurnGenerationDecision(roundBriefRouteServices, workspaceId, true)
+        : Promise.resolve("denied"),
     productEvents,
     productEventsEnabled,
   });

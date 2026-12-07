@@ -40,6 +40,7 @@ export function RoundBriefDraftEditor({
   questionActionButtonRef,
   questionReviewBlocked,
   questionReviewPending,
+  presentationActionLabel,
   presentationActionButtonRef,
   reviseButtonRef,
   revising,
@@ -60,6 +61,7 @@ export function RoundBriefDraftEditor({
   questionActionButtonRef: Ref<HTMLButtonElement>;
   questionReviewBlocked: boolean;
   questionReviewPending: boolean;
+  presentationActionLabel?: string;
   presentationActionButtonRef: Ref<HTMLButtonElement>;
   reviseButtonRef: Ref<HTMLButtonElement>;
   revising: boolean;
@@ -286,7 +288,7 @@ export function RoundBriefDraftEditor({
                     ref={presentationActionButtonRef}
                     type="button"
                   >
-                    {reviewedPresentationCopy(locale).review}
+                    {presentationActionLabel ?? reviewedPresentationCopy(locale).review}
                   </button>
                 ) : null}
                 {onReviewQuestions || onViewProposals ? (

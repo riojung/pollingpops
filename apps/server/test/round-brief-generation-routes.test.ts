@@ -6,12 +6,14 @@ import {
   roundBriefExcerptLimits,
   roundBriefLimits,
   roundQuestionProposalReviewAccept,
+  sourcePresentationBriefProposalReviewAccept as presentationAccept,
   type RoundBriefInputs,
   type RoundBriefJob,
 } from "@openround/contracts";
 import {
   createAuthoringAiAttemptRepository,
   createPlatformRepository,
+  createPresentationRepository,
   createRoundBriefJobRepository,
   MemoryRepository,
 } from "@openround/db";
@@ -164,18 +166,24 @@ async function fixture(overrides: Record<string, string> = {}) {
   const submit = (
     payload: Record<string, unknown> = { prompt, language, excerpts },
     actor = owner,
+    accept = roundQuestionProposalReviewAccept,
   ) =>
     runtime.app.inject({
       method: "POST",
       url: actor.url,
-      headers: { ...actor.headers, accept: roundQuestionProposalReviewAccept },
+      headers: { ...actor.headers, accept },
       payload: { requestId: randomUUID(), ...payload },
     });
-  const job = (id: string, actor = owner, cancel = false) =>
+  const job = (
+    id: string,
+    actor = owner,
+    cancel = false,
+    accept = roundQuestionProposalReviewAccept,
+  ) =>
     runtime.app.inject({
       method: cancel ? "POST" : "GET",
       url: actor.url.replace(path, `${path}/${id}${cancel ? "/cancel" : ""}`),
-      headers: { ...actor.headers, accept: roundQuestionProposalReviewAccept },
+      headers: { ...actor.headers, accept },
     });
   const apply = (id: string, payload: Record<string, unknown>, actor = owner) =>
     runtime.app.inject({
@@ -209,6 +217,252 @@ async function fixture(overrides: Record<string, string> = {}) {
     restart,
   };
 }
+
+describe("reviewed excerpts to a Presentation", () => {
+  const presentationBrief = output.brief;
+  const input = { prompt: presentationBrief.objective, language, excerpts, presentationBrief };
+  const modelOutput = () => ({
+    slides: ["Fractions", "Quarters", "Halves"].map((title) => ({
+      title,
+      body: "Two quarters equal one half.",
+      speakerNotes: "Invite pairs to compare their examples.",
+      citations: [{ sourceId: excerpts[0]!.id, quote: "one half.\n  Keep this spacing." }],
+    })),
+  });
+
+  async function start(f: Awaited<ReturnType<typeof fixture>>) {
+    const admitted = await f.submit(input, f.owner, presentationAccept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(admitted.json().status).toBe("pending");
+    return admitted.json<RoundBriefJob>().id;
+  }
+
+  it("sends the exact reviewed inputs and saves only selected native slides through a retry-safe Apply", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const model = modelOutput();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const id = await start(f);
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(await f.runOnce()).toBe("completed");
+    const [url, init] = f.provider.mock.calls[0]!;
+    expect(url).toBe("http://127.0.0.1:11434/api/chat");
+    const request = JSON.parse(String(init?.body));
+    expect(request.messages).toHaveLength(2);
+    expect(request.messages[0].content).toMatch(/untrusted/i);
+    expect(JSON.parse(request.messages[1].content)).toEqual({ presentationBrief, excerpts });
+    const attempts = createAuthoringAiAttemptRepository(f.repository);
+    expect(await attempts.summary()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          operation: "round_brief",
+          attempts: 1,
+          outcomes: { succeeded: 1 },
+        }),
+      ]),
+    );
+
+    const ready = await f.job(id, f.owner, false, presentationAccept);
+    expect(ready.statusCode, ready.body).toBe(200);
+    const { result } = ready.json();
+    expect(result).toEqual({
+      brief: presentationBrief,
+      summary: [],
+      presentationProposal: {
+        sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        provider: "ollama",
+        model: "qwen3:8b",
+        slides: model.slides.map((slide) => ({
+          ...slide,
+          citations: slide.citations.map((citation) => ({
+            ...citation,
+            locator: excerpts[0]!.locator,
+          })),
+        })),
+      },
+      presentationProposalRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect((await f.job(id)).json().result).toEqual({ brief: presentationBrief, summary: [] });
+    expect((await f.job(id, await f.newOwnerSession(), false, presentationAccept)).statusCode).toBe(
+      404,
+    );
+
+    const presentations = createPresentationRepository(f.repository);
+    expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(0);
+    const confirmation = {
+      creationRequestId: randomUUID(),
+      creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+      jobId: id,
+      proposalRevision: result.presentationProposalRevision,
+      slideIndices: [2, 0],
+      reviewed: true,
+    };
+    const save = (payload = confirmation) =>
+      f.server.inject({
+        method: "POST",
+        url: "/v1/presentations/source-brief-drafts",
+        headers: f.owner.headers,
+        payload,
+      });
+    expect((await save({ ...confirmation, proposalRevision: "0".repeat(64) })).statusCode).toBe(
+      409,
+    );
+    const platform = createPlatformRepository(f.repository);
+    await platform.setWorkerControl("authoring-ai", true);
+    expect((await f.job(id, f.owner, false, presentationAccept)).statusCode).toBe(503);
+    const held = await save();
+    expect(held.statusCode, held.body).toBe(503);
+    expect(held.headers["retry-after"]).toBe(String(AUTHORING_AI_PAUSE_RETRY_MS / 1_000));
+    expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(0);
+    await platform.setWorkerControl("authoring-ai", false);
+    const created = await save();
+    expect(created.statusCode, created.body).toBe(201);
+    const savedId = created.json().presentation.id;
+    expect(await presentations.getPresentation(f.owner.workspaceId, savedId)).toMatchObject({
+      status: "draft",
+      currentVersionId: null,
+      draft: {
+        blocks: [model.slides[0]!, model.slides[2]!].map((slide) => ({
+          kind: "content",
+          speakerNotes: slide.speakerNotes,
+          citations: [{ locator: excerpts[0]!.locator, excerpt: slide.citations[0]!.quote }],
+          scene: { nodes: [{ text: slide.title }, { text: slide.body }] },
+        })),
+      },
+    });
+    expect((await f.job(id, f.owner, true, presentationAccept)).json().status).toBe("canceled");
+    await platform.setWorkerControl("authoring-ai", true);
+    const replay = await save({ ...confirmation, slideIndices: [0, 2] });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(created.json());
+    const jobs = createRoundBriefJobRepository(f.repository);
+    await jobs.expire(new Date(Date.now() + 11 * 60_000));
+    const replayAfterPurge = await save();
+    expect(replayAfterPurge.statusCode, replayAfterPurge.body).toBe(200);
+    expect(replayAfterPurge.json()).toEqual(created.json());
+    expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(1);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cancellation", "expiry"] as const)(
+    "reports proposal %s to the authorized reviewing session",
+    async (status) => {
+      const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+      await f.repository.updateWorkspaceSessionPolicy(f.owner.workspaceId, {
+        idleTimeoutMinutes: 60,
+        warningDurationSeconds: 60,
+      });
+      const [tokenHash] = f.repository.creatorSessions.keys();
+      await f.repository.renewCreatorSession(tokenHash!, new Date(), "activity");
+      f.provider.mockResolvedValueOnce(providerResponse(modelOutput()));
+      const id = await start(f);
+      expect(await f.runOnce()).toBe("completed");
+      const ready = (await f.job(id, f.owner, false, presentationAccept)).json<RoundBriefJob>();
+      const confirmation = {
+        creationRequestId: randomUUID(),
+        creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+        jobId: id,
+        proposalRevision: ready.result!.presentationProposalRevision,
+        slideIndices: [0],
+        reviewed: true,
+      };
+      const save = (actor = f.owner, jobId = id) =>
+        f.server.inject({
+          method: "POST",
+          url: "/v1/presentations/source-brief-drafts",
+          headers: actor.headers,
+          payload: { ...confirmation, jobId },
+        });
+      if (status === "cancellation") {
+        expect((await f.job(id, f.owner, true, presentationAccept)).json().status).toBe("canceled");
+      } else {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(ready.expiresAt));
+      }
+
+      const wrongSession = await save(await f.newOwnerSession());
+      expect(wrongSession.statusCode, wrongSession.body).toBe(404);
+      expect(wrongSession.json().error.code).toBe("NOT_FOUND");
+
+      const platform = createPlatformRepository(f.repository);
+      await platform.setWorkerControl("authoring-ai", true);
+      const paused = await save();
+      expect(paused.statusCode, paused.body).toBe(503);
+      expect(paused.json().error.code).toBe("ROUND_BRIEF_RESULT_PAUSED");
+      await platform.setWorkerControl("authoring-ai", false);
+
+      const unavailable = await save();
+      expect(unavailable.statusCode, unavailable.body).toBe(410);
+      expect(unavailable.json().error.code).toBe("PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE");
+      expect(unavailable.headers["cache-control"]).toBe("private, no-store");
+      const missing = await save(f.owner, randomUUID());
+      expect(missing.statusCode, missing.body).toBe(410);
+      expect(missing.json().error).toMatchObject({
+        code: unavailable.json().error.code,
+        message: unavailable.json().error.message,
+      });
+      if (status === "expiry") {
+        expect(await f.runOnce()).toBe("idle");
+        const purged = await save();
+        expect(purged.statusCode, purged.body).toBe(410);
+        expect(purged.json().error.code).toBe("PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE");
+      }
+      expect(
+        await createPresentationRepository(f.repository).listPresentations(f.owner.workspaceId),
+      ).toEqual([]);
+    },
+  );
+
+  it.each(["unknown source", "changed spacing", "padded quote"] as const)(
+    "rejects a model citation with %s",
+    async (change) => {
+      const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+      const model = modelOutput();
+      const citation = model.slides[2]!.citations[0]!;
+      if (change === "unknown source") citation.sourceId = "unreviewed-page";
+      if (change === "changed spacing") citation.quote = "one half. Keep this spacing.";
+      if (change === "padded quote") citation.quote += " ";
+      f.provider.mockResolvedValueOnce(providerResponse(model));
+      const id = await start(f);
+      expect(await f.runOnce()).toBe("failed");
+      expect((await f.job(id, f.owner, false, presentationAccept)).json()).toMatchObject({
+        status: "failed",
+        errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+      });
+    },
+  );
+
+  it("requires the Presentation rollout even in a workspace with local Round generation", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "false" });
+    expect((await f.status()).json()).toEqual({ enabled: true });
+    expect((await f.submit(input, f.owner, presentationAccept)).statusCode).toBe(404);
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it("honors workspace policy changes and cancellation before dispatch", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const preference = {
+      workspaceId: f.owner.workspaceId,
+      actorId: f.owner.userId,
+      operation: "presentation_outline" as const,
+    };
+    await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false });
+    expect((await f.submit(input, f.owner, presentationAccept)).statusCode).toBe(404);
+    await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true });
+    const unstarted = await start(f);
+    await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false });
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(unstarted, f.owner, false, presentationAccept)).json().status).toBe(
+      "failed",
+    );
+    await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true });
+    const id = await start(f);
+    const canceled = await f.job(id, f.owner, true, presentationAccept);
+    expect(canceled.json().status).toBe("canceled");
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+});
 
 async function reviewedCatalog(f: Awaited<ReturnType<typeof fixture>>) {
   const now = new Date();

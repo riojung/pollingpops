@@ -35,6 +35,7 @@ export async function roundBriefWorkspaceAccess(
   return !restricted
     ? {
         builderEnabled: features.enabled("builderV2"),
+        presentationsEnabled: features.enabled("presentations"),
         featurePolicyRevision: features.policyRevision,
       }
     : null;
@@ -44,29 +45,36 @@ async function roundBriefBuilderAuthorization(
   repository: Repository,
   config: AppConfig,
   creator: CreatorContext,
+  requirePresentations = false,
 ) {
   const access = await roundBriefWorkspaceAccess(repository, config, creator);
-  return access?.builderEnabled ? { featurePolicyRevision: access.featurePolicyRevision } : null;
+  return access?.builderEnabled && (!requirePresentations || access.presentationsEnabled)
+    ? { featurePolicyRevision: access.featurePolicyRevision }
+    : null;
 }
 
 export async function roundBriefWorkspaceEligible(
   repository: Repository,
   config: AppConfig,
   creator: CreatorContext,
+  requirePresentations = false,
 ) {
-  return Boolean(await roundBriefBuilderAuthorization(repository, config, creator));
+  return Boolean(
+    await roundBriefBuilderAuthorization(repository, config, creator, requirePresentations),
+  );
 }
 
 export async function roundBriefSessionAuthorization(
   repository: Repository,
   config: AppConfig,
   identity: Omit<RoundBriefJobIdentity, "id"> & { sessionId: string; now: Date },
+  requirePresentations = false,
 ) {
   const recorded = await getRoundBriefCreatorBySession(repository, identity);
   if (!recorded) return null;
   const creator = await resolveEffectiveCreator(repository, config, recorded);
   return canEditRoundBrief(creator)
-    ? roundBriefBuilderAuthorization(repository, config, creator)
+    ? roundBriefBuilderAuthorization(repository, config, creator, requirePresentations)
     : null;
 }
 
@@ -76,30 +84,63 @@ export type RoundBriefResultServices = {
   generationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
 };
 
+export async function roundBriefTurnGenerationDecision(
+  {
+    repository,
+    generationDecision,
+  }: Pick<RoundBriefResultServices, "repository" | "generationDecision">,
+  workspaceId: string,
+  sourcePresentation: boolean,
+): Promise<AuthoringAiGenerationDecision> {
+  if (
+    sourcePresentation &&
+    (await repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId)).includes(
+      "presentation_outline",
+    )
+  )
+    return "denied";
+  return generationDecision(workspaceId);
+}
+
 type RoundBriefResultAccess =
   { state: "readable"; job: RoundBriefJobState } | { state: "missing" | "denied" | "paused" };
 
 export async function readRoundBriefReadyResult(
-  { repository, config, generationDecision }: RoundBriefResultServices,
+  services: RoundBriefResultServices,
   jobs: RoundBriefJobRepository,
   job: RoundBriefJob,
   session: { sessionId: string; workspaceId: string | null } | null,
 ): Promise<RoundBriefResultAccess> {
+  const { repository, config } = services;
   const { sessionId, actorId, workspaceId } = job;
   if (session?.sessionId !== sessionId || session.workspaceId !== workspaceId)
     return { state: "missing" };
   const identity = { sessionId, actorId, workspaceId };
+  const sourcePresentation = Boolean(job.output?.presentationProposal);
   if (
     !localRoundBriefProvider(config) ||
-    !(await roundBriefSessionAuthorization(repository, config, { ...identity, now: new Date() }))
+    !(await roundBriefSessionAuthorization(
+      repository,
+      config,
+      { ...identity, now: new Date() },
+      sourcePresentation,
+    ))
   )
     return { state: "denied" };
 
-  const decision = await generationDecision(workspaceId);
+  const decision = await roundBriefTurnGenerationDecision(
+    services,
+    workspaceId,
+    sourcePresentation,
+  );
   // The result may have expired or been canceled while we read the policy.
   const current = await jobs.get(job, new Date());
   if (!current) return { state: "missing" };
-  const dispatch = await readRoundBriefDispatchState(repository, { ...identity, now: new Date() });
+  const dispatch = await readRoundBriefDispatchState(repository, {
+    ...identity,
+    now: new Date(),
+    presentation: sourcePresentation,
+  });
   if (dispatch === "identity_changed") return { state: "missing" };
   if (decision === "denied" || dispatch === "unavailable") return { state: "denied" };
   if (current.status === "ready" && (decision === "paused" || dispatch === "paused"))

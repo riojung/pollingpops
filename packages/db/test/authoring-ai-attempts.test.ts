@@ -23,6 +23,7 @@ import {
   type Repository,
   type ReserveAuthoringAiAttempt,
 } from "../src/index.js";
+import { getMemoryPlatformRepository } from "../src/platform-memory.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import { presentationAssistanceFixture } from "./support/presentation-assistance-conformance.js";
 import { questionSuggestionsFixture } from "./support/presentation-question-suggestions-conformance.js";
@@ -309,6 +310,284 @@ for (const backend of ["memory", "postgres"] as const) {
         });
         expect(await repository.listQuizzes(f.input.workspaceId)).toHaveLength(0);
       });
+
+      async function questionRewriteFixture() {
+        const f = await questionProposalFixture(false);
+        const childCreatedAt = 300_000;
+        // Keep the session live beyond the parent so its expiry bounds the grant.
+        await repository.renewCreatorSession(f.tokenHash, f.at(childCreatedAt), "continue");
+        const parent = (await f.jobs.get(f.input, f.at(childCreatedAt)))!;
+        const proposal = f.output.proposal!;
+        const questionId = proposal.draft.questions[0]!.id;
+        const rewriteInput = {
+          ...f.input,
+          id: randomUUID(),
+          createdAt: f.at(childCreatedAt),
+          historyExpiresAt: parent.expiresAt,
+          payload: {
+            ...f.input.payload,
+            prompt: "Make this question more concise.",
+            questionRewrite: {
+              parentJobId: f.input.id,
+              proposalRevision: roundQuestionProposalRevision(proposal),
+              questionId,
+            },
+          },
+        };
+        const rewriteOutput = {
+          brief: f.output.brief,
+          summary: [],
+          questionRewrite: {
+            questionId,
+            prompt: "Which option preserves the pattern?",
+            explanation: "Only the match follows the original rule.",
+            choices: [
+              { label: "A match", isCorrect: true, feedback: "It follows the rule." },
+              { label: "A change", isCorrect: false, feedback: "It changes the rule." },
+              { label: "A reversal", isCorrect: false, feedback: "It reverses the rule." },
+            ],
+          },
+        };
+        return { ...f, parent, rewriteInput, rewriteOutput, childCreatedAt };
+      }
+
+      it.skipIf(backend !== "memory").each(["admission", "completion"] as const)(
+        "rejects a rewrite when the parent expires during the memory store wait for %s",
+        async (operation) => {
+          const f = await questionRewriteFixture();
+          const { rewriteInput: input, rewriteOutput, parent } = f;
+          const beforeExpiry = new Date(parent.expiresAt.getTime() - 1);
+          let claim = null;
+          if (operation === "completion") {
+            await f.jobs.admit(input, f.since, 2);
+            claim = (await f.jobs.claim(f.at(f.childCreatedAt + 1), f.at(700_000)))!;
+            expect(
+              await f.jobs.beginDispatch(claim, () => f.at(f.childCreatedAt + 2), f.approval),
+            ).toBeTruthy();
+          }
+          const clock = vi.spyOn(Date, "now").mockReturnValue(beforeExpiry.getTime());
+          let signalHeld!: () => void;
+          const held = new Promise<void>((resolve) => {
+            signalHeld = resolve;
+          });
+          let release!: () => void;
+          const released = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          const { memoryStore } = getMemoryPlatformRepository(repository as MemoryRepository);
+          const blocker = memoryStore.transaction(`workspace:${input.workspaceId}`, async () => {
+            signalHeld();
+            await released;
+          });
+          try {
+            await held;
+            const result = claim
+              ? expect(f.jobs.complete(claim, rewriteOutput, beforeExpiry)).resolves.toBe(false)
+              : expect(
+                  f.jobs.admit({ ...input, createdAt: beforeExpiry }, f.since, 2),
+                ).rejects.toThrow("The reviewed Round question proposal is unavailable");
+            clock.mockReturnValue(parent.expiresAt.getTime());
+            release();
+            await result;
+          } finally {
+            release();
+            await blocker;
+            clock.mockRestore();
+          }
+          const job = await f.jobs.get(input, parent.expiresAt);
+          if (claim) expect(job).toMatchObject({ status: "processing", output: null });
+          else {
+            expect(job).toBeNull();
+            expect(
+              await f.jobs.admit(
+                { ...f.input, id: randomUUID(), createdAt: parent.expiresAt },
+                f.since,
+                2,
+              ),
+            ).toMatchObject({ created: true });
+          }
+        },
+      );
+
+      it.skipIf(backend !== "postgres").each([
+        ["dispatch", "workspace"],
+        ["dispatch", "account"],
+        ["completion", "workspace"],
+        ["completion", "account"],
+      ] as const)(
+        "waits for the %s erasure fence before locking a rewrite row (%s scope)",
+        async (operation, erasure) => {
+          const f = await questionRewriteFixture();
+          const { rewriteInput: input, rewriteOutput, childCreatedAt } = f;
+          const postgres = repository as PostgresRepository;
+          await f.jobs.admit(input, f.since, 2);
+          const claim = (await f.peerJobs.claim(f.at(childCreatedAt + 1), f.at(700_000)))!;
+          if (operation === "completion") {
+            expect(
+              await f.peerJobs.beginDispatch(claim, () => f.at(childCreatedAt + 2), f.approval),
+            ).toBeTruthy();
+          }
+          let worker: Promise<unknown> | undefined;
+          try {
+            await postgres.systemTransaction(async (client) => {
+              if (erasure === "workspace") {
+                await client.query("UPDATE workspaces SET deletion_started_at = $2 WHERE id = $1", [
+                  input.workspaceId,
+                  f.at(childCreatedAt + 3),
+                ]);
+              } else {
+                await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [
+                  input.actorId,
+                ]);
+              }
+              // Model erasure encountering the earlier proposal before the rewrite row.
+              await client.query("SELECT id FROM round_brief_jobs WHERE id = $1 FOR UPDATE", [
+                f.input.id,
+              ]);
+              worker =
+                operation === "completion"
+                  ? f.peerJobs.complete(claim, rewriteOutput, f.at(childCreatedAt + 4))
+                  : f.peerJobs.beginDispatch(claim, () => f.at(childCreatedAt + 4), f.approval);
+              await vi.waitFor(async () => {
+                const blocked = await client.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))",
+                );
+                expect(blocked.rowCount).toBe(1);
+              });
+              // The worker should be waiting on the scope, leaving the child for erasure.
+              await client.query(
+                "SELECT id FROM round_brief_jobs WHERE id = $1 FOR UPDATE NOWAIT",
+                [input.id],
+              );
+              if (erasure === "workspace") {
+                await client.query("DELETE FROM round_brief_jobs WHERE workspace_id = $1", [
+                  input.workspaceId,
+                ]);
+              } else {
+                await client.query("DELETE FROM round_brief_jobs WHERE actor_id = $1", [
+                  input.actorId,
+                ]);
+              }
+            });
+            expect(await worker).toBe(operation === "completion" ? false : null);
+          } finally {
+            await worker?.catch(() => undefined);
+          }
+        },
+      );
+
+      it.each(["canceled", "wrong revision"] as const)(
+        "rejects an unavailable parent before consuming a rewrite admission (%s)",
+        async (parentState) => {
+          const f = await questionRewriteFixture();
+          const input = f.rewriteInput;
+          if (parentState === "canceled") await f.jobs.cancel(f.input, f.at(f.childCreatedAt - 1));
+          else input.payload.questionRewrite.proposalRevision = "0".repeat(64);
+
+          await expect(f.jobs.admit(input, f.since, 2)).rejects.toThrow(
+            "The reviewed Round question proposal is unavailable",
+          );
+          expect(await f.jobs.get(input, input.createdAt)).toBeNull();
+          expect(
+            await f.jobs.admit(
+              { ...f.input, id: randomUUID(), createdAt: input.createdAt },
+              f.since,
+              2,
+            ),
+          ).toMatchObject({ created: true });
+        },
+      );
+
+      it.skipIf(backend !== "postgres")(
+        "keeps new and deferred rewrites outside the legacy worker's claim window",
+        async () => {
+          const f = await questionRewriteFixture();
+          const input = f.rewriteInput;
+          const postgres = repository as PostgresRepository;
+          async function legacyEligible(now: Date) {
+            const { rows } = await postgres.systemTransaction((client) =>
+              client.query(
+                `SELECT id FROM round_brief_jobs
+                 WHERE workspace_id = $1 AND id = $2 AND available_at <= $3 AND expires_at > $3
+                   AND (status = 'pending'
+                     OR (status = 'processing' AND lease_until <= $3 AND NOT dispatch_started))`,
+                [input.workspaceId, input.id, now],
+              ),
+            );
+            return rows;
+          }
+          const firstClaimTime = f.at(f.childCreatedAt + 1);
+          const leaseUntil = f.at(f.childCreatedAt + 60_000);
+          const retryAt = f.at(f.childCreatedAt + 30_000);
+          expect(await f.jobs.admit(input, f.since, 2)).toMatchObject({ created: true });
+          expect(await legacyEligible(firstClaimTime)).toEqual([]);
+          const claim = await f.peerJobs.claim(firstClaimTime, leaseUntil);
+          expect(claim).toMatchObject({ id: input.id, availableAt: input.createdAt });
+          expect(await f.peerJobs.requeueUnsent(claim!, retryAt, firstClaimTime)).toBe(true);
+          expect(await legacyEligible(retryAt)).toEqual([]);
+          expect(await f.jobs.claim(f.at(f.childCreatedAt + 29_999), leaseUntil)).toBeNull();
+          expect(await f.jobs.claim(retryAt, leaseUntil)).toMatchObject({
+            id: input.id,
+            availableAt: retryAt,
+          });
+        },
+      );
+
+      it.each([
+        "ready",
+        "canceled before dispatch",
+        "expired before dispatch",
+        "canceled before completion",
+        "expired before completion",
+      ] as const)(
+        "requires the original parent proposal when dispatching and completing a rewrite (%s)",
+        async (parentState) => {
+          const f = await questionRewriteFixture();
+          const { childCreatedAt, parent, rewriteInput: input, rewriteOutput: output } = f;
+          expect(await f.jobs.admit(input, f.since, 2)).toMatchObject({ created: true });
+          const claim = (await f.peerJobs.claim(f.at(childCreatedAt + 1), f.at(700_000)))!;
+          if (parentState === "canceled before dispatch")
+            await f.jobs.cancel(f.input, f.at(childCreatedAt + 2));
+          const grant = await f.peerJobs.beginDispatch(
+            claim,
+            () =>
+              parentState === "expired before dispatch"
+                ? parent.expiresAt
+                : f.at(childCreatedAt + 3),
+            f.approval,
+          );
+          if (parentState.endsWith("before dispatch")) {
+            expect(grant).toBeNull();
+            return;
+          }
+          expect(grant).toMatchObject({ expiresAt: parent.expiresAt });
+          const completionTime =
+            parentState === "expired before completion"
+              ? parent.expiresAt
+              : f.at(childCreatedAt + 5);
+          if (parentState === "canceled before completion")
+            await f.jobs.cancel(f.input, f.at(childCreatedAt + 4));
+          const completed = await f.peerJobs.complete(claim, output, completionTime);
+          if (parentState !== "ready") {
+            expect(completed).toBe(false);
+            expect(await f.jobs.get(input, completionTime)).toMatchObject({
+              status: "processing",
+              output: null,
+            });
+            return;
+          }
+          expect(completed).toBe(true);
+          expect(await f.jobs.get(input, completionTime)).toMatchObject({
+            status: "ready",
+            payload: null,
+            output,
+          });
+          expect(await f.jobs.get(f.input, f.at(childCreatedAt + 5))).toMatchObject({
+            output: f.output,
+          });
+          expect(await repository.listQuizzes(f.input.workspaceId)).toHaveLength(0);
+        },
+      );
 
       it.skipIf(backend !== "postgres").each(["canceled", "expired"] as const)(
         "keeps stored output compatible and clears its private review when %s",

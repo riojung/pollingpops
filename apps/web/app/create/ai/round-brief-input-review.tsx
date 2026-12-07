@@ -1,5 +1,10 @@
 import type { ReactNode, Ref } from "react";
-import type { RoundBrief, RoundBriefInputs, SupportedLocale } from "@openround/contracts";
+import type {
+  RoundBrief,
+  RoundBriefInputs,
+  RoundQuestionRevision,
+  SupportedLocale,
+} from "@openround/contracts";
 import { localeOptions } from "../../../lib/i18n/config";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
@@ -7,31 +12,41 @@ import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-cop
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundBriefReviewFields } from "./round-brief-review-fields";
+import { RoundQuestionRewriteFields } from "./round-question-rewrite-panel";
 import styles from "./round-brief.module.css";
 
 export function RoundBriefExcerptReview({
   excerpts,
   locale,
   children,
+  providerInputs = false,
 }: {
   excerpts: RoundBriefExcerptSelection;
   locale: SupportedLocale;
   children?: ReactNode;
+  providerInputs?: boolean;
 }) {
   const copy = roundBriefExcerptCopy(locale);
   return (
     <div className={styles.inputCard}>
       <h4>{copy.selectedExcerpts}</h4>
-      <strong dir="auto">{excerpts.sourceName}</strong>
-      {excerpts.truncated ? <p className="muted">{copy.sourceLimited}</p> : null}
+      {!providerInputs ? <strong dir="auto">{excerpts.sourceName}</strong> : null}
+      {!providerInputs && excerpts.truncated ? <p className="muted">{copy.sourceLimited}</p> : null}
       <ol className={styles.reviewExcerpts}>
         {excerpts.sections.map(({ id, locator, text, truncated }) => (
           <li key={id}>
             <strong lang="en-CA">{locator}</strong>
+            {providerInputs ? (
+              <span dir="ltr">
+                {" "}
+                · <code>{id}</code>
+              </span>
+            ) : null}
             <p dir="auto">{text}</p>
-            {truncated ? <p className="muted">{copy.sectionLimited}</p> : null}
+            {!providerInputs && truncated ? <p className="muted">{copy.sectionLimited}</p> : null}
           </li>
         ))}
       </ol>
@@ -49,6 +64,7 @@ export function RoundBriefInputReview({
   approved,
   generate,
   questionBrief,
+  rewriteQuestion,
   revision,
   headingRef,
   children,
@@ -61,6 +77,7 @@ export function RoundBriefInputReview({
   approved: boolean;
   generate: boolean;
   questionBrief?: RoundBrief;
+  rewriteQuestion?: RoundQuestionRevision;
   revision: boolean;
   headingRef?: Ref<HTMLHeadingElement>;
   children?: ReactNode;
@@ -70,6 +87,7 @@ export function RoundBriefInputReview({
   const generationCopy = roundBriefGenerationCopy(locale);
   const revisionCopy = roundBriefRevisionCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
+  const rewriteCopy = roundQuestionRewriteCopy(locale);
   const round = inputs?.round;
   const starter = inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
@@ -77,32 +95,38 @@ export function RoundBriefInputReview({
   return (
     <section aria-labelledby="round-brief-review-title" className={styles.turnReview}>
       <h3 id="round-brief-review-title" ref={headingRef} tabIndex={-1}>
-        {questionBrief ? proposalCopy.review : copy.review}
+        {rewriteQuestion
+          ? rewriteCopy.reviewTitle
+          : questionBrief
+            ? proposalCopy.review
+            : copy.review}
       </h3>
       <p className="muted">
-        {questionBrief
-          ? proposalCopy.consent
-          : approved
-            ? copy.approved
-            : revision
-              ? revisionCopy.consent
-              : generate
-                ? generationCopy.consent
-                : copy.reviewDescription}
+        {rewriteQuestion
+          ? rewriteCopy.consent
+          : questionBrief
+            ? proposalCopy.consent
+            : approved
+              ? copy.approved
+              : revision
+                ? revisionCopy.consent
+                : generate
+                  ? generationCopy.consent
+                  : copy.reviewDescription}
       </p>
       {!approved && generate && inputs && !questionBrief ? (
         <p className="muted">{copy.catalogConsent}</p>
       ) : null}
       {!approved && generate ? <p className="muted">{generationCopy.retention}</p> : null}
       <div className={styles.inputCard}>
-        {questionBrief ? (
+        {questionBrief && !rewriteQuestion ? (
           <>
             <h4>{briefCopy.previewTitle}</h4>
             <RoundBriefReviewFields brief={questionBrief} locale={locale} />
           </>
         ) : (
           <>
-            <h4>{copy.prompt}</h4>
+            <h4>{rewriteQuestion ? rewriteCopy.direction : copy.prompt}</h4>
             <p dir="auto">{prompt}</p>
             <p className="muted">
               {briefCopy.language} · <span lang={briefLocale}>{languageLabel ?? briefLocale}</span>
@@ -110,15 +134,27 @@ export function RoundBriefInputReview({
           </>
         )}
       </div>
+      {rewriteQuestion ? (
+        <div className={styles.inputCard}>
+          <h4>{rewriteCopy.currentQuestion}</h4>
+          <RoundQuestionRewriteFields
+            language={briefLocale}
+            locale={locale}
+            question={rewriteQuestion}
+          />
+        </div>
+      ) : null}
       {round ? (
         <div className={styles.inputCard}>
           <h4>{copy.libraryRound}</h4>
-          <p className="muted">
-            {copy.sourcePurpose} · {copy.revision} {round.ref.revision}
-          </p>
+          {!rewriteQuestion ? (
+            <p className="muted">
+              {copy.sourcePurpose} · {copy.revision} {round.ref.revision}
+            </p>
+          ) : null}
           <strong dir="auto">{round.title}</strong>
           {round.description ? <p dir="auto">{round.description}</p> : null}
-          {questionBrief ? (
+          {questionBrief && !rewriteQuestion ? (
             <details>
               <summary>{proposalCopy.pinnedReference}</summary>
               <p dir="ltr">
@@ -134,10 +170,12 @@ export function RoundBriefInputReview({
       {starter ? (
         <div className={styles.inputCard} lang={starter.ref.locale}>
           <h4 lang={locale}>{copy.starter}</h4>
-          <p className="muted" lang={locale}>
-            {copy.starterPurpose} · {copy.revision} {starter.ref.contentVersion} ·{" "}
-            {starter.ref.locale}
-          </p>
+          {!rewriteQuestion ? (
+            <p className="muted" lang={locale}>
+              {copy.starterPurpose} · {copy.revision} {starter.ref.contentVersion} ·{" "}
+              {starter.ref.locale}
+            </p>
+          ) : null}
           <strong dir="auto">{starter.title}</strong>
           {starter.description ? <p dir="auto">{starter.description}</p> : null}
           {starter.audience ? (
@@ -150,7 +188,7 @@ export function RoundBriefInputReview({
               {briefCopy.duration} · {starter.durationMinutes}
             </p>
           ) : null}
-          {questionBrief ? (
+          {questionBrief && !rewriteQuestion ? (
             <details>
               <summary lang={locale}>{proposalCopy.pinnedReference}</summary>
               <p dir="ltr">
@@ -164,7 +202,11 @@ export function RoundBriefInputReview({
         </div>
       ) : null}
       {excerpts ? (
-        <RoundBriefExcerptReview excerpts={excerpts} locale={locale} />
+        <RoundBriefExcerptReview
+          excerpts={excerpts}
+          locale={locale}
+          providerInputs={Boolean(rewriteQuestion)}
+        />
       ) : revision || questionBrief ? (
         <p className="muted">{revisionCopy.noExcerpts}</p>
       ) : null}

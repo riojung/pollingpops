@@ -149,6 +149,13 @@ proposal with updated jobs to enable Apply. Keep the updated API available to re
 Apply requests, which use the retained Round creation receipt. Older APIs continue to open
 saved drafts through the ordinary Round editor.
 
+Apply `138_round_brief_rewrite_queue.sql` before enabling single-question rewrites. It adds a
+private availability timestamp for rewrite jobs so older workers leave those jobs in the queue.
+The matching API and jobs recheck the original proposal before admitting, dispatching, and
+completing a rewrite. Keep migration 138 applied during rollback. To preserve pending rewrites,
+keep a compatible worker available until they finish. The existing cancellation and expiry paths
+clear their private inputs and output.
+
 ## Library discovery compatibility
 
 WX-03 adds the metadata-only `GET /v1/library/items` reader and additive shared-list query filters

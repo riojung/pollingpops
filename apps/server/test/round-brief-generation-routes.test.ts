@@ -307,6 +307,171 @@ function providerProposal(sources = excerpts) {
   };
 }
 
+describe("Round question rewrites", () => {
+  const direction = "Use a baking example with clearer feedback.";
+
+  async function reviewedQuestion(f: Awaited<ReturnType<typeof fixture>>) {
+    const { round, refs, metadata } = await reviewedCatalog(f);
+    const model = providerProposal();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const response = await f.generate({ ...proposalRequest, catalog: refs });
+    expect(response.statusCode, response.body).toBe(200);
+    const original = response.json<RoundBriefJob>();
+    const target = original.result!.proposal!.draft.questions[2]!;
+    const { explanation, choices } = model.questions[2]!;
+    const question = {
+      prompt: "A quilt has four equal pieces. What fraction covers half the quilt?",
+      explanation,
+      choices,
+    };
+    const request = {
+      ...proposalRequest,
+      requestId: randomUUID(),
+      prompt: direction,
+      catalog: refs,
+      questionRewrite: {
+        parentJobId: original.id,
+        proposalRevision: original.result!.proposalRevision,
+        questionId: target.id,
+        currentRevision: { questionId: target.id, ...question },
+      },
+    };
+    const suggestion = {
+      ...structuredClone(question),
+      prompt: "A cake is cut into quarters. What fraction covers half the cake?",
+    };
+    return { original, request, suggestion, question, round, metadata };
+  }
+
+  it("sends the reviewed question and sources only and returns a suggestion without changing the proposal", async () => {
+    const f = await fixture();
+    const { original, request, suggestion, question, round, metadata } = await reviewedQuestion(f);
+    f.provider.mockResolvedValueOnce(providerResponse(suggestion));
+
+    const submitted = await f.submit(request);
+    expect(submitted.statusCode, submitted.body).toBe(202);
+    const { id } = submitted.json<RoundBriefJob>();
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect(await f.runOnce()).toBe("completed");
+    const response = await f.job(id);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json<RoundBriefJob>().result).toEqual({
+      brief: questionBrief,
+      summary: [],
+      questionRewrite: { ...suggestion, questionId: request.questionRewrite.questionId },
+    });
+    expect((await f.submit(request)).json()).toEqual(response.json());
+    expect((await f.job(original.id)).json()).toEqual(original);
+    expect(f.provider).toHaveBeenCalledTimes(2);
+    const init = f.provider.mock.calls[1]![1];
+    const sent = JSON.parse(String(init?.body));
+    expect(sent.format).toMatchObject({
+      required: ["prompt", "explanation", "choices"],
+      additionalProperties: false,
+    });
+    expect(JSON.parse(sent.messages[1].content)).toEqual({
+      direction,
+      language,
+      question,
+      excerpts,
+      catalog: metadata,
+    });
+    expect(String(init?.body)).not.toContain(original.id);
+    expect(String(init?.body)).not.toContain(request.questionRewrite.questionId);
+    expect((await f.repository.listQuizzes(f.owner.workspaceId)).map(({ id }) => id)).toEqual([
+      round.id,
+    ]);
+    expect(f.repository.sessions.size).toBe(0);
+  });
+
+  it("rejects changed source approval, a stale proposal revision, and a different creator session", async () => {
+    const f = await fixture();
+    const { request } = await reviewedQuestion(f);
+    for (const override of [
+      { excerpts: [] },
+      { questionRewrite: { ...request.questionRewrite, proposalRevision: "0".repeat(64) } },
+    ]) {
+      expectStale(await f.submit({ ...request, ...override }));
+    }
+    expectStale(await f.submit(request, await f.newOwnerSession()));
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("stops a queued rewrite if the proposal is canceled during dispatch checks", async () => {
+    const f = await fixture();
+    const { request, original } = await reviewedQuestion(f);
+    const submitted = await f.submit(request);
+    expect(submitted.statusCode, submitted.body).toBe(202);
+    const getQuiz = f.repository.getQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "getQuiz").mockImplementationOnce(async (...args) => {
+      const quiz = await getQuiz(...args);
+      const canceled = await f.job(original.id, f.owner, true);
+      expect(canceled.json()).toMatchObject({ status: "canceled" });
+      return quiz;
+    });
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(submitted.json<RoundBriefJob>().id)).json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_HISTORY_STALE",
+    });
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a rewrite if the proposal is canceled during admission checks", async () => {
+    const f = await fixture();
+    const { request, original } = await reviewedQuestion(f);
+    const getQuiz = f.repository.getQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "getQuiz").mockImplementationOnce(async (...args) => {
+      const quiz = await getQuiz(...args);
+      const canceled = await f.job(original.id, f.owner, true);
+      expect(canceled.json()).toMatchObject({ status: "canceled" });
+      return quiz;
+    });
+
+    expectStale(await f.submit(request));
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("can revise the feedback of a current question whose original sibling was edited", async () => {
+    const f = await fixture();
+    const { original, request, question } = await reviewedQuestion(f);
+    const prompt = original.result!.proposal!.draft.questions[3]!.prompt;
+    // The editor independently validates the current set, including a separate edit to
+    // the sibling's prompt. Only this question is included in the provider turn.
+    request.questionRewrite.currentRevision.prompt = prompt;
+    const suggestion = { ...question, prompt, explanation: "Compare the parts with the whole." };
+    f.provider.mockResolvedValueOnce(providerResponse(suggestion));
+    const response = await f.generate(request);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      status: "ready",
+      result: { questionRewrite: suggestion },
+    });
+  });
+
+  it.each(["multiple keys", "duplicate checkpoint", "unchanged question"] as const)(
+    "rejects a rewrite with %s",
+    async (change) => {
+      const f = await fixture();
+      const { original, request, suggestion, question } = await reviewedQuestion(f);
+      if (change === "multiple keys") suggestion.choices[1]!.isCorrect = true;
+      if (change === "duplicate checkpoint")
+        suggestion.prompt = original.result!.proposal!.draft.questions[3]!.prompt;
+      f.provider.mockResolvedValueOnce(
+        providerResponse(change === "unchanged question" ? question : suggestion),
+      );
+      const response = await f.generate(request);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({
+        status: "failed",
+        errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+      });
+    },
+  );
+});
+
 describe("Round question proposals", () => {
   it("applies the reviewed selection in proposal order and recovers an exact retry after cancellation", async () => {
     const f = await fixture();

@@ -329,6 +329,14 @@ export type RoundBriefHistory = z.infer<typeof RoundBriefHistorySchema>;
 
 const RoundBriefHistoryReceiptSchema = z.string().regex(/^\d{13}\.[a-f0-9]{64}$/u);
 
+export const RoundQuestionRewriteRequestSchema = z.strictObject({
+  parentJobId: AuthoringRequestIdSchema,
+  proposalRevision: AuthoringContentHashSchema,
+  questionId: z.uuid(),
+  currentRevision: z.lazy(() => RoundQuestionRevisionSchema).optional(),
+});
+export type RoundQuestionRewriteRequest = z.infer<typeof RoundQuestionRewriteRequestSchema>;
+
 /** Each turn carries only its approved prompt, locale, sources, and planning context. */
 export const RoundBriefGenerationRequestSchema = z.strictObject({
   prompt: RoundBriefPromptSchema,
@@ -342,6 +350,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
   catalog: z.lazy(() => RoundBriefCatalogRefsSchema).optional(),
   history: RoundBriefHistorySchema.extend({ receipt: RoundBriefHistoryReceiptSchema }).optional(),
   questionBrief: RoundBriefSchema.optional(),
+  questionRewrite: RoundQuestionRewriteRequestSchema.optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
@@ -375,6 +384,7 @@ export const RoundBriefGenerationSchema = z.strictObject({
     )
     .max(roundBriefSummaryLimits.points),
   proposal: z.lazy(() => RoundQuestionProposalSchema).optional(),
+  questionRewrite: z.lazy(() => RoundQuestionRevisionSchema).optional(),
 });
 export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
@@ -413,24 +423,42 @@ export const RoundBriefJobSchema = z
   });
 export type RoundBriefJob = z.infer<typeof RoundBriefJobSchema>;
 
-/** Verify the result against the brief and excerpts approved for this turn. */
+function matchesApprovedQuestionBrief(brief: RoundBrief, approvedBrief: RoundBrief | undefined) {
+  // Parsing both objects gives the brief the same field order after storage.
+  const approved = RoundBriefSchema.safeParse(approvedBrief);
+  const returned = RoundBriefSchema.safeParse(brief);
+  return (
+    approved.success &&
+    returned.success &&
+    JSON.stringify(approved.data) === JSON.stringify(returned.data)
+  );
+}
+
+/** Verify the result against the brief, excerpts and question approved for this turn. */
 export function roundBriefGenerationMatchesInput(
   result: RoundBriefGeneration,
-  input: Pick<RoundBriefGenerationRequest, "language" | "excerpts" | "questionBrief">,
+  input: Pick<
+    RoundBriefGenerationRequest,
+    "language" | "excerpts" | "questionBrief" | "questionRewrite"
+  >,
 ): boolean {
   if (result.brief.language !== input.language) return false;
+  if (input.questionRewrite || result.questionRewrite)
+    return (
+      Boolean(input.questionRewrite) &&
+      result.questionRewrite?.questionId === input.questionRewrite?.questionId &&
+      !result.proposal &&
+      result.summary.length === 0 &&
+      matchesApprovedQuestionBrief(result.brief, input.questionBrief)
+    );
+
   const excerptText = new Map(input.excerpts.map(({ id, text }) => [id, text]));
   const citesApprovedExcerpt = ({ sourceId, quote }: { sourceId: string; quote: string }) =>
     excerptText.get(sourceId)?.includes(quote) === true;
   if (result.proposal) {
-    if (result.summary.length > 0) return false;
-    // Parsing both objects gives the brief the same field order after JSONB storage.
-    const approved = RoundBriefSchema.safeParse(input.questionBrief);
-    const returned = RoundBriefSchema.safeParse(result.brief);
     if (
-      !approved.success ||
-      !returned.success ||
-      JSON.stringify(approved.data) !== JSON.stringify(returned.data)
+      result.summary.length > 0 ||
+      !matchesApprovedQuestionBrief(result.brief, input.questionBrief)
     )
       return false;
 
@@ -1809,6 +1837,9 @@ export const roundQuestionProposalLimits = {
   citationQuote: 180,
 } as const;
 
+const normalizeRoundProposalText = (text: string) =>
+  text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
+
 const RoundProposalQuestionSchema = ChoiceQuestionSchema.safeExtend({
   type: z.literal("single_select"),
   purpose: QuestionPurposeSchema,
@@ -1817,7 +1848,27 @@ const RoundProposalQuestionSchema = ChoiceQuestionSchema.safeExtend({
   explanation: ChoiceQuestionSchema.shape.explanation.min(1),
   mediaId: z.null(),
   mediaAlt: z.null(),
-}).superRefine(applyCommonQuestionRules);
+})
+  .superRefine(applyCommonQuestionRules)
+  .superRefine(({ choices }, context) => {
+    const labels = new Set<string>();
+    for (const [index, choice] of choices.entries()) {
+      const label = normalizeRoundProposalText(choice.label);
+      if (labels.has(label))
+        context.addIssue({
+          code: "custom",
+          path: ["choices", index, "label"],
+          message: "Use distinct answer choices",
+        });
+      labels.add(label);
+      if (!choice.isCorrect && !choice.feedback)
+        context.addIssue({
+          code: "custom",
+          path: ["choices", index, "feedback"],
+          message: "Explain why this answer is incorrect",
+        });
+    }
+  });
 
 export const RoundQuestionProposalSchema = z
   .strictObject({
@@ -1846,8 +1897,6 @@ export const RoundQuestionProposalSchema = z
   .superRefine(({ draft, citations }, context) => {
     const issue = (path: (string | number)[], message: string) =>
       context.addIssue({ code: "custom", path, message });
-    const normalize = (text: string) =>
-      text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
     const diagnostic = draft.questions[2];
     const recheck = draft.questions[3];
     if (
@@ -1884,25 +1933,12 @@ export const RoundQuestionProposalSchema = z
         issue(path, "Use the proposal citations for source references");
 
       // Periods and exclamation marks can be part of an expression.
-      const prompt = normalize(question.prompt)
+      const prompt = normalizeRoundProposalText(question.prompt)
         .replace(/[?？؟。｡]+$/u, "")
         .trimEnd();
       if (prompts.has(prompt))
         issue([...path, "prompt"], "Use a distinct prompt for each checkpoint");
       prompts.add(prompt);
-
-      const labels = new Set<string>();
-      for (const [choiceIndex, choice] of question.choices.entries()) {
-        const label = normalize(choice.label);
-        if (labels.has(label))
-          issue([...path, "choices", choiceIndex, "label"], "Use distinct answer choices");
-        labels.add(label);
-        if (!choice.isCorrect && !choice.feedback)
-          issue(
-            [...path, "choices", choiceIndex, "feedback"],
-            "Explain why this answer is incorrect",
-          );
-      }
     }
 
     const questionIds = new Set(draft.questions.map(({ id }) => id));
@@ -1976,6 +2012,39 @@ function roundProposalStorageSafe(value: unknown): boolean {
   );
 }
 
+type RoundProposedQuestion = RoundQuestionProposal["draft"]["questions"][number];
+
+function applyRoundQuestionRevision(
+  question: RoundProposedQuestion,
+  revision: RoundQuestionRevision,
+) {
+  return {
+    ...question,
+    prompt: revision.prompt,
+    explanation: revision.explanation,
+    choices: question.choices.map((choice, index) => ({ ...choice, ...revision.choices[index] })),
+  };
+}
+
+/** Validate one question in isolation while keeping the original IDs and delivery metadata. */
+export function reviseRoundProposedQuestion(
+  question: RoundProposedQuestion,
+  revision: RoundQuestionRevision,
+): RoundProposedQuestion | null {
+  const parsed = RoundQuestionRevisionSchema.safeParse(revision);
+  if (
+    !parsed.success ||
+    parsed.data.questionId !== question.id ||
+    parsed.data.choices.length !== question.choices.length ||
+    !roundProposalStorageSafe(parsed.data)
+  )
+    return null;
+  const result = RoundProposalQuestionSchema.safeParse(
+    applyRoundQuestionRevision(question, parsed.data),
+  );
+  return result.success ? result.data : null;
+}
+
 /** Preview and Apply use the same edits to the original proposal. */
 export function reviseRoundQuestionProposal(
   proposal: RoundQuestionProposal,
@@ -1994,13 +2063,7 @@ export function reviseRoundQuestionProposal(
   const revisionsById = new Map(parsed.data.map((revision) => [revision.questionId, revision]));
   const questions = originalQuestions.map((question) => {
     const revision = revisionsById.get(question.id);
-    if (!revision) return question;
-    return {
-      ...question,
-      prompt: revision.prompt,
-      explanation: revision.explanation,
-      choices: question.choices.map((choice, index) => ({ ...choice, ...revision.choices[index] })),
-    };
+    return revision ? applyRoundQuestionRevision(question, revision) : question;
   });
   const result = RoundQuestionProposalSchema.safeParse({
     ...proposal,

@@ -32,8 +32,9 @@ prior summaries, and reusable session credentials are outside the job payload.
 
 The worker checks the creating session, workspace policy, and current catalog revisions before
 sending approved fields to local Ollama. The catalog projection contains the selected titles and
-descriptions and available starter audience and duration. Round questions, answer keys, and
-revision references stay inside Polling Pops. A previous turn can be sent only when the approved
+descriptions and available starter audience and duration. Questions and answer keys stored in the
+selected Library Round stay inside Polling Pops, along with revision references. A previous turn
+can be sent only when the approved
 catalog revisions and excerpts still match. Terminal processing clears the queued text. A ready
 result is available through the creating session until job expiry ten minutes after admission. An operator pause
 holds the result until the pause lifts or the job expires. Cancellation before admission records
@@ -48,6 +49,14 @@ chat history. The job result contains the suggested questions, keys, interventio
 approved excerpts for facilitator review. The ready job retains catalog identifiers and
 revision digests until expiry so draft creation can confirm the selected source is current.
 Its retention and access follow the private brief job.
+
+An approved rewrite sends one proposed question's displayed wording, key, explanation and
+feedback, the rewrite direction, output language, and the exact sources approved for its
+original proposal. The job keeps the brief and the parent, revision, and target identifiers
+inside Polling Pops. The provider receives no other proposed questions, intervention, or chat
+history. The parent must remain available through admission, dispatch, and completion. The
+result follows the private job's retention and session controls. The facilitator can accept it
+into the current tab's edit history and explicitly Apply the selection to a draft.
 
 Explicit draft creation sends the edited title and learning objective as standard Round title
 and description fields. These fields follow Library draft access, export, and deletion rules.

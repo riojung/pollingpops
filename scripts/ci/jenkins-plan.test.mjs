@@ -131,7 +131,6 @@ test("live Round UI changes run core smoke without selecting Presentation routes
 test("browser test trees and Playwright configs select their corresponding lane", () => {
   const browserChanges = [
     ["core-tests", "tests/e2e", "playwright.config.ts"],
-    ["beta-tests", "tests/beta-e2e", "playwright.beta.config.ts"],
     ["business-browser", "tests/business-e2e", "playwright.business.config.ts"],
     ["control-browser", "tests/control-e2e", "playwright.control.config.ts"],
     ["admin-browser", "tests/local-admin-e2e", "playwright.local-admin.config.ts"],
@@ -164,13 +163,70 @@ test("browser test trees and Playwright configs select their corresponding lane"
   ]);
 });
 
+test("added and modified beta specs select focused browser checks", () => {
+  const path = "tests/beta-e2e/round-brief-generation.spec.ts";
+  assert.ok(prLanes.includes("beta-specs"));
+  assert.deepEqual(plan([path]), ["beta-specs"]);
+  assert.deepEqual(
+    planPullRequest({ base, merge }, (sha) =>
+      sha === base ? tree(path) : tree(file(path, { sha: "d".repeat(40) })),
+    ),
+    ["beta-specs"],
+  );
+});
+
+test("Round question revisions select focused beta and retain source-driven checks", () => {
+  assert.deepEqual(
+    plan([
+      "apps/server/src/round-question-proposal.ts",
+      "apps/server/test/round-brief-generation-routes.test.ts",
+      "apps/web/app/create/ai/round-question-proposal.tsx",
+      "docs/ai-product-backlog-2026-12.md",
+      "packages/contracts/src/index.ts",
+      "packages/contracts/test/round-brief-generation.test.ts",
+      "tests/beta-e2e/round-brief-generation.spec.ts",
+    ]),
+    ["beta-smoke", "beta-specs", "control", "core-smoke", "db", "docs", "server", "web"],
+  );
+});
+
+test("beta config, fixtures, and unclassifiable paths keep the full beta suite", () => {
+  const spec = "tests/beta-e2e/round-brief-generation.spec.ts";
+  for (const path of [
+    "playwright.beta.config.ts",
+    "tests/beta-e2e/auth-setup.ts",
+    "tests/beta-e2e/sign-in.ts",
+    "scripts/presentation-visual-import-fixture.ts",
+    "tests/beta-e2e/fixtures/nested.spec.ts",
+    "tests/beta-e2e/unsafe[1].spec.ts",
+    "tests/beta-e2e/Round.spec.ts",
+  ]) {
+    assert.deepEqual(
+      plan([spec, path, "apps/web/app/create/ai/page.tsx"]),
+      ["beta-tests", "web"],
+      path,
+    );
+  }
+});
+
+test("a deleted beta spec keeps the full beta suite when another spec is added", () => {
+  assert.deepEqual(
+    planPullRequest({ base, merge }, (sha) =>
+      sha === base
+        ? tree("tests/beta-e2e/removed.spec.ts")
+        : tree("tests/beta-e2e/added.spec.ts", "apps/web/app/create/ai/page.tsx"),
+    ),
+    ["beta-tests", "web"],
+  );
+});
+
 test("removed and added paths both count when a rename crosses lanes", () => {
   const plan = planPullRequest({ base, merge }, (sha) =>
     sha === base
       ? tree("apps/control/app/before.tsx")
       : tree("apps/web/app/after.tsx", "tests/beta-e2e/new.spec.ts"),
   );
-  assert.deepEqual(plan, ["beta-tests", "control", "control-browser", "web"]);
+  assert.deepEqual(plan, ["beta-smoke", "beta-specs", "control", "control-browser", "web"]);
 });
 
 test("an executable bit change is included even when file content is unchanged", () => {
@@ -273,6 +329,14 @@ test("changing a symlink or submodule adds standard checks without losing specia
   assert.deepEqual(
     plan([file("tests/canvas-e2e/linked.spec.ts", { mode: "120000" })]),
     [...standardPrLanes, "canvas-browser"].sort(),
+  );
+  const betaSpec = "tests/beta-e2e/linked.spec.ts";
+  const betaSymlink = file(betaSpec, { mode: "120000" });
+  const fullBetaLanes = [...standardPrLanes.filter((lane) => lane !== "beta-smoke"), "beta-tests"];
+  assert.deepEqual(plan([betaSymlink]), fullBetaLanes.sort());
+  assert.deepEqual(
+    planPullRequest({ base, merge }, (sha) => (sha === base ? tree(betaSymlink) : tree(betaSpec))),
+    fullBetaLanes,
   );
   assert.deepEqual(
     plan([file("vendor/repo", { mode: "160000", type: "commit" })]),

@@ -17,17 +17,21 @@ trees, then passes the selected check names to the isolated worker. A complete d
 unclassified path uses the standard PR checks across the workspace. Jenkins retries an unavailable
 or incomplete tree once and reports a planning error if the retry fails.
 
-| Change                             | Selected checks                                                                                                                                                                                                                     |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Markdown documentation             | Changed-line whitespace and readiness validation. Evidence and runbook changes also check documentation contracts.                                                                                                                  |
-| Backend                            | Scoped workspace lint and types, server tests with disposable PostgreSQL and Valkey, and compiled startup and tracing checks.                                                                                                       |
-| Database and persistence           | Backend and control checks, both migration passes, and the PostgreSQL database suite. Changes under `infra/postgres/` also trigger the hosted Compose canary.                                                                       |
-| Web UI                             | Scoped workspace checks and Chromium smoke. Public and live Round routes use the feature-off fixture. Shared live code exercises both smoke profiles. Workspace smoke covers navigation, Presentation delivery, and Survey Results. |
-| Browser fixtures                   | The matching browser suite. The core fixture uses Chromium and the beta fixture uses desktop and mobile Chromium.                                                                                                                   |
-| Shared packages and global tooling | Checks for impacted workspace packages, backend integration, and feature-off and feature-on Chromium smoke.                                                                                                                         |
+| Change                              | Selected checks                                                                                                                                                                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Markdown documentation              | Changed-line whitespace and readiness validation. Evidence and runbook changes also check documentation contracts.                                                                                                                  |
+| Backend                             | Scoped workspace lint and types, server tests with disposable PostgreSQL and Valkey, and compiled startup and tracing checks.                                                                                                       |
+| Database and persistence            | Backend and control checks, both migration passes, and the PostgreSQL database suite. Changes under `infra/postgres/` also trigger the hosted Compose canary.                                                                       |
+| Web UI                              | Scoped workspace checks and Chromium smoke. Public and live Round routes use the feature-off fixture. Shared live code exercises both smoke profiles. Workspace smoke covers navigation, Presentation delivery, and Survey Results. |
+| Individual beta browser specs       | Changed specs run on desktop and mobile Chromium with their usual fixture settings. Source-driven beta smoke shares the same build when selected.                                                                                   |
+| Browser configs and shared fixtures | The matching browser suite. The core fixture uses Chromium and the beta fixture uses desktop and mobile Chromium.                                                                                                                   |
+| Shared packages and global tooling  | Checks for impacted workspace packages, backend integration, and feature-off and feature-on Chromium smoke.                                                                                                                         |
 
 The worker archive records selected checks in `plan.txt`, outcomes in `steps.tsv`, and
-per-step logs and browser diagnostics. One worker build runs at a time on the Mac. The
+per-step logs and browser diagnostics. The console prints focused spec paths and the
+duration of each finished step. Focused browser runs save Playwright JSON reports. Each
+selected spec must execute at least one test across the applicable profiles. One worker
+build runs at a time on the Mac. The
 preflight deadline is 10 minutes, the selected-check deadline is 90 minutes, and the full
 deadline is three hours. Jenkins collects available reports and releases temporary services
 after a timeout. See the [test coverage inventory](test-coverage.md).
@@ -75,6 +79,11 @@ same revision can be rerun from **polling-pops-ci → Build with Parameters**. T
 `PR_REVISION` parameter pins a scheduled revision. Leave it blank to evaluate the latest revision.
 Between builds, run `bash scripts/ci/setup-jenkins-local.sh` from the trusted checkout to
 install the updated controller and worker together.
+
+For a local timing replay after a PR merges, run the trusted worker with `refs/heads/main`,
+the exact merge SHA at the tip of `main`, mode `pr`, a temporary report directory, and the
+lane names to replay. The worker verifies the SHA and uses the first-parent diff. A direct
+replay records local reports without publishing a GitHub status.
 
 ## GitHub coverage and rollback
 

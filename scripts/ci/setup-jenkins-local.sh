@@ -57,7 +57,10 @@ staging="$(mktemp -d "$ci_home/.setup.XXXXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 
 if [[ "$controller_only" == false ]]; then
-  runtime_files=(jenkins-pr.mjs jenkins-plan.mjs jenkins-worker.sh jenkins-worker.Dockerfile jenkins-checks.sh)
+  runtime_files=(
+    jenkins-pr.mjs jenkins-plan.mjs jenkins-worker.sh jenkins-worker.Dockerfile
+    jenkins-checks.sh jenkins-beta-coverage.mjs
+  )
   mkdir "$staging/runtime"
   for file in "${runtime_files[@]}"; do
     install -m 700 "$script_dir/$file" "$staging/runtime/$file"

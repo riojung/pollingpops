@@ -25,7 +25,8 @@ case "$mode" in
   preflight) [[ $# -eq 0 ]] || exit 2 ;;
   full) [[ $# -eq 0 ]] || exit 2; needs_services=true ;;
   pr)
-    [[ "$ref" != refs/heads/main && $# -gt 0 ]] || exit 2
+    # A trusted local replay may pin the merged main commit and its first-parent diff.
+    [[ $# -gt 0 ]] || exit 2
     for lane in "$@"; do
       [[ "$lane" =~ ^[a-z]+(-[a-z]+)*$ ]] || exit 2
       if [[ "$lane" == server || "$lane" == db ]]; then needs_services=true; fi
@@ -51,7 +52,7 @@ clear_proxies=(
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 image=pollingpops-jenkins-worker:local
 image_input_label=io.pollingpops.jenkins.image-input
-image_inputs=(jenkins-worker.Dockerfile jenkins-checks.sh)
+image_inputs=(jenkins-worker.Dockerfile jenkins-checks.sh jenkins-beta-coverage.mjs)
 image_input_sha=$(cd "$script_dir" && shasum -a 256 "${image_inputs[@]}" | shasum -a 256 | cut -d ' ' -f 1)
 cached_image_sha=$(docker_ci image inspect --format "{{index .Config.Labels \"$image_input_label\"}}" "$image" 2>/dev/null || true)
 if [[ "$image_input_sha" != "$cached_image_sha" ]]; then

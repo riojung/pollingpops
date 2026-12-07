@@ -19,6 +19,12 @@ import {
   roundQuestionProposalResponseSchema,
   roundQuestionProposalSystemPrompt,
 } from "./round-question-proposal.js";
+import {
+  roundQuestionRewriteResponseSchema,
+  roundQuestionRewriteSystemPrompt,
+  validateRoundQuestionRewrite,
+  type RoundQuestionRewriteParent,
+} from "./round-question-rewrite.js";
 
 export type AuthoringAiProviderConfig = {
   endpoint: string;
@@ -28,6 +34,7 @@ export type AuthoringAiProviderConfig = {
 };
 
 type RoundBriefProviderInput = Omit<RoundBriefJobPayload, "catalog"> & {
+  rewriteQuestion?: RoundQuestionRewriteParent["question"];
   catalog?: {
     round?: Pick<NonNullable<RoundBriefInputs["round"]>, "title" | "description">;
     starter?: Pick<
@@ -78,7 +85,10 @@ export function localRoundBriefProvider(config: AppConfig): AuthoringAiProviderC
 const briefExample =
   '{"title":"...","audience":"...","durationMinutes":7,"language":"en-CA","style":"...","objective":"...","assumptions":["..."]}';
 
-const briefOutputSchema = RoundBriefGenerationSchema.omit({ proposal: true });
+const briefOutputSchema = RoundBriefGenerationSchema.omit({
+  proposal: true,
+  questionRewrite: true,
+});
 const briefResponseSchema = {
   name: "round_brief_generation",
   schema: z.toJSONSchema(briefOutputSchema),
@@ -121,10 +131,19 @@ function systemPrompt(hasExcerpts: boolean, hasHistory: boolean, hasCatalog: boo
 }
 
 export function roundBriefProviderInput(
-  { prompt, language, excerpts, history, questionBrief }: RoundBriefJobPayload,
+  { prompt, language, excerpts, history, questionBrief, questionRewrite }: RoundBriefJobPayload,
   catalog?: RoundBriefInputs,
+  rewriteQuestion?: RoundQuestionRewriteParent["question"],
 ): RoundBriefProviderInput {
-  const approved = { prompt, language, excerpts, history, questionBrief };
+  const approved = {
+    prompt,
+    language,
+    excerpts,
+    history,
+    questionBrief,
+    questionRewrite,
+    rewriteQuestion,
+  };
   if (!catalog) return approved;
   const { round, starter } = catalog;
   return {
@@ -145,6 +164,24 @@ function providerRequest(input: RoundBriefProviderInput) {
   const { history, catalog, questionBrief } = input;
   const excerpts = input.excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
   const reviewedSources = { excerpts, ...(catalog ? { catalog } : {}) };
+  if (input.questionRewrite) {
+    if (!input.rewriteQuestion) throw new AuthoringAiProviderError("invalid_response");
+    return {
+      messages: [
+        { role: "system" as const, content: roundQuestionRewriteSystemPrompt(excerpts.length > 0) },
+        {
+          role: "user" as const,
+          content: JSON.stringify({
+            direction: input.prompt,
+            language: input.language,
+            question: input.rewriteQuestion,
+            ...reviewedSources,
+          }),
+        },
+      ],
+      responseSchema: roundQuestionRewriteResponseSchema,
+    };
+  }
   const approved = questionBrief
     ? { questionBrief, ...reviewedSources }
     : {
@@ -170,10 +207,11 @@ function fitsContext(input: RoundBriefProviderInput, inputTokenLimit: number) {
   // Qwen3 uses byte-level BPE. The UTF-8 byte count bounds text tokens even for digits,
   // mixed-language text and JSON escapes. Leave room for the chat template and the full reply.
   const { messages, responseSchema } = providerRequest(input);
-  // Include the proposal-specific format alongside the serialized messages in the input bound.
-  const schemaBound = input.questionBrief
-    ? Buffer.byteLength(JSON.stringify(responseSchema.schema))
-    : 0;
+  // Include the question format alongside the serialized messages in the input bound.
+  const schemaBound =
+    input.questionBrief || input.questionRewrite
+      ? Buffer.byteLength(JSON.stringify(responseSchema.schema))
+      : 0;
   const promptBound = messages.reduce(
     (bytes, { content }) =>
       bytes + Math.max(Buffer.byteLength(content), Buffer.byteLength(content.normalize("NFC"))),
@@ -215,7 +253,21 @@ export function requestRoundBriefOutput(
 export function validateRoundBriefOutput(
   raw: unknown,
   input: RoundBriefProviderInput,
+  rewriteParent?: RoundQuestionRewriteParent,
 ): RoundBriefGeneration {
+  if (input.questionRewrite) {
+    if (!input.questionBrief || !rewriteParent)
+      throw new AuthoringAiProviderError("invalid_response");
+    return {
+      brief: input.questionBrief,
+      summary: [],
+      questionRewrite: validateRoundQuestionRewrite(
+        raw,
+        rewriteParent,
+        input.questionRewrite.questionId,
+      ),
+    };
+  }
   if (input.questionBrief) {
     const brief = input.questionBrief;
     const result = RoundBriefGenerationSchema.safeParse({

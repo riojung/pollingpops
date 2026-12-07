@@ -28,6 +28,10 @@ import {
   roundBriefProviderInput,
   validateRoundBriefOutput,
 } from "./round-brief-generation.js";
+import {
+  readRoundQuestionRewriteParent,
+  type RoundQuestionRewriteParent,
+} from "./round-question-rewrite.js";
 
 type WorkerResult = "idle" | "completed" | "retry_scheduled" | "failed" | "superseded";
 
@@ -55,7 +59,7 @@ export function createRoundBriefWorker({
       (await jobs.requeueUnsent(job, availableAt, currentTime()))
         ? ("retry_scheduled" as const)
         : ("superseded" as const);
-    const hasExpiredHistory = () => job.historyExpiresAt && job.historyExpiresAt <= currentTime();
+    const approvalExpired = () => job.historyExpiresAt && job.historyExpiresAt <= currentTime();
     const dispatchIdentity = {
       sessionId: job.sessionId,
       actorId: job.actorId,
@@ -69,10 +73,12 @@ export function createRoundBriefWorker({
     const inputTokenLimit = config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit;
     let featurePolicyRevision: number | undefined;
     let catalog: RoundBriefInputs | undefined;
+    const rewrite = job.payload.questionRewrite;
+    let rewriteParent: RoundQuestionRewriteParent | null | undefined;
     let providerInput = roundBriefProviderInput(job.payload);
     const beforeSend = async () => {
       if (!(await jobs.isClaimCurrent(job, currentTime()))) return "superseded" as const;
-      if (hasExpiredHistory()) return fail(stale);
+      if (approvalExpired()) return fail(stale);
       if (!localRoundBriefProvider(config)) return fail(unavailable);
       const authorization = await sessionAuthorization();
       if (!authorization) return fail(unavailable);
@@ -81,6 +87,15 @@ export function createRoundBriefWorker({
       if (decision === "paused")
         return defer(new Date(currentTime().getTime() + AUTHORING_AI_PAUSE_RETRY_MS));
       if (decision !== "allowed") return fail(unavailable);
+      if (rewrite) {
+        rewriteParent = await readRoundQuestionRewriteParent(
+          jobs,
+          dispatchIdentity,
+          rewrite,
+          currentTime(),
+        );
+        if (!rewriteParent || rewriteParent.turnDigest !== job.turnDigest) return fail(stale);
+      }
       if (job.payload.catalog) {
         try {
           catalog = await resolveRoundBriefCatalog(
@@ -92,13 +107,19 @@ export function createRoundBriefWorker({
           if (error instanceof RoundBriefCatalogStaleError) return fail(catalogStale);
           throw error;
         }
-        providerInput = roundBriefProviderInput(job.payload, catalog);
+      }
+      if (job.payload.catalog || rewrite) {
+        providerInput = roundBriefProviderInput(job.payload, catalog, rewriteParent?.question);
         if (roundBriefContextViolation(providerInput, inputTokenLimit)) return fail(unavailable);
       }
       return null;
     };
 
-    if (!job.payload.catalog && roundBriefContextViolation(providerInput, inputTokenLimit))
+    if (
+      !job.payload.catalog &&
+      !rewrite &&
+      roundBriefContextViolation(providerInput, inputTokenLimit)
+    )
       return fail(unavailable);
 
     let dispatchRejected = false;
@@ -118,7 +139,7 @@ export function createRoundBriefWorker({
       send: async (usage) => {
         const provider = localRoundBriefProvider(config);
         const grant =
-          provider && featurePolicyRevision !== undefined && !hasExpiredHistory()
+          provider && featurePolicyRevision !== undefined && !approvalExpired()
             ? await jobs
                 .beginDispatch(job, currentTime, { featurePolicyRevision, catalog })
                 .catch(() => null)
@@ -140,7 +161,8 @@ export function createRoundBriefWorker({
           }
         });
       },
-      validate: (result) => validateRoundBriefOutput(result, providerInput),
+      validate: (result) =>
+        validateRoundBriefOutput(result, providerInput, rewriteParent ?? undefined),
     });
 
     if (execution.kind === "blocked") return execution.result;
@@ -166,9 +188,13 @@ export function createRoundBriefWorker({
       })) !== "allowed"
     )
       return fail(unavailable);
-    return (await jobs.complete(job, execution.proposal, currentTime()))
-      ? "completed"
-      : fail(unavailable);
+    if (await jobs.complete(job, execution.proposal, currentTime())) return "completed";
+    if (
+      rewrite &&
+      !(await readRoundQuestionRewriteParent(jobs, dispatchIdentity, rewrite, currentTime()))
+    )
+      return fail(stale);
+    return fail(unavailable);
   }
 
   async function runOnce(now = new Date()): Promise<WorkerResult> {

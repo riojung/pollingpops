@@ -38,6 +38,7 @@ import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generati
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { clientUuid } from "../../../lib/uuid";
@@ -51,6 +52,7 @@ import {
   RoundQuestionProposalRehearsal,
 } from "./round-question-proposal";
 import { questionRevisionFields } from "./round-question-proposal-editor";
+import { RoundQuestionRewritePanel } from "./round-question-rewrite-panel";
 import {
   RoundBriefSourcePicker,
   type RoundBriefSourceSelection,
@@ -65,7 +67,12 @@ type TurnInputs = {
   generate: boolean;
 };
 
-type TurnReview = { turn: TurnInputs; history?: RevisionHistory; questionBrief?: RoundBrief };
+type TurnReview = {
+  turn: TurnInputs;
+  history?: RevisionHistory;
+  questionBrief?: RoundBrief;
+  questionRewrite?: RoundBriefGenerationRequest["questionRewrite"];
+};
 
 type GenerationAttempt = {
   id: string;
@@ -84,6 +91,7 @@ type GenerationError =
   | "inputTooLarge"
   | "limit"
   | "resultPaused"
+  | "rewriteStale"
   | "statusUnavailable"
   | "unavailable";
 
@@ -101,9 +109,11 @@ type QuestionProposalResult = {
   selectedQuestionIds: string[];
   excerpts: TurnInputs["excerpts"];
   inputs: TurnInputs["inputs"];
+  brief: RoundBrief;
   language: SupportedLocale;
   view: "brief" | "review" | "rehearsal";
   editingQuestionId?: string;
+  rewriteStale?: boolean;
   revisionHistory?: Partial<Record<string, RoundQuestionRevision[]>>;
   apply?: {
     attempt?: ApplyRoundQuestionProposal;
@@ -117,6 +127,12 @@ type QuestionProposalResult = {
       | "draftUnavailable";
     draftId?: string;
   };
+};
+
+type QuestionRewriteDraft = {
+  questionId: string;
+  direction: string;
+  candidate?: RoundQuestionRevision;
 };
 
 type RevisionDraft = {
@@ -196,6 +212,7 @@ function RoundBriefPreview({
   const inputCopy = roundBriefInputCopy(locale);
   const revisionCopy = roundBriefRevisionCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
+  const rewriteCopy = roundQuestionRewriteCopy(locale);
   const [prompt, setPrompt] = useState("");
   const [accepted, setAccepted] = useState<AcceptedTurn | null>(null);
   const [revisionDraft, setRevisionDraft] = useState<RevisionDraft | null>(null);
@@ -205,6 +222,9 @@ function RoundBriefPreview({
   });
   const [review, setReview] = useState<TurnReview | null>(null);
   const [questionProposal, setQuestionProposal] = useState<QuestionProposalResult | null>(null);
+  const [questionRewriteDraft, setQuestionRewriteDraft] = useState<QuestionRewriteDraft | null>(
+    null,
+  );
   const [questionSourcesStale, setQuestionSourcesStale] = useState(false);
   const [excerpts, setExcerpts] = useState<RoundBriefExcerptSelection | null>(null);
   const [needsExcerptSelection, setNeedsExcerptSelection] = useState(false);
@@ -218,13 +238,17 @@ function RoundBriefPreview({
   const generationAttempt = useRef<GenerationAttempt | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
+  const proposalHeading = useRef<HTMLHeadingElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const questionActionButton = useRef<HTMLButtonElement>(null);
   const restorePromptFocus = useRef(false);
   const restoreReviseButtonFocus = useRef(false);
   const restoreQuestionReviewFocus = useRef(false);
+  const restoreRewriteFocus = useRef<string | null>(null);
+  const rewriteButtons = useRef(new Map<string, HTMLButtonElement>());
   const questionBrief = review?.questionBrief;
+  const questionRewrite = review?.questionRewrite;
   const visibleQuestionProposal =
     questionProposal && questionProposal.view !== "brief" ? questionProposal : null;
   const questionRevisions =
@@ -238,6 +262,12 @@ function RoundBriefPreview({
   const revisedProposal = visibleQuestionProposal
     ? reviseRoundQuestionProposal(visibleQuestionProposal.proposal, questionRevisions)
     : null;
+  const rewriteQuestion = revisedProposal?.draft.questions.find(
+    ({ id }) => id === questionRewriteDraft?.questionId,
+  );
+  const showingProposalReview = Boolean(
+    !questionRewriteDraft && visibleQuestionProposal?.view === "review" && revisedProposal,
+  );
   const selectedProposal =
     visibleQuestionProposal && selectedQuestionRevisions.length !== questionRevisions.length
       ? reviseRoundQuestionProposal(visibleQuestionProposal.proposal, selectedQuestionRevisions)
@@ -279,6 +309,10 @@ function RoundBriefPreview({
   const focusReviewHeading = useCallback((heading: HTMLHeadingElement | null) => {
     heading?.focus();
   }, []);
+  const registerRewriteButton = useCallback((id: string, button: HTMLButtonElement | null) => {
+    if (button) rewriteButtons.current.set(id, button);
+    else rewriteButtons.current.delete(id);
+  }, []);
   const focusReviseButton = useCallback((button: HTMLButtonElement | null) => {
     if (button && restoreReviseButtonFocus.current) {
       restoreReviseButtonFocus.current = false;
@@ -318,6 +352,14 @@ function RoundBriefPreview({
     if (generationStatus === "canceled" && !pending) approveButton.current?.focus();
   }, [generationStatus, pending]);
   useEffect(() => {
+    if (!showingProposalReview) return;
+    const button = restoreRewriteFocus.current
+      ? rewriteButtons.current.get(restoreRewriteFocus.current)
+      : undefined;
+    (button ?? proposalHeading.current)?.focus();
+    restoreRewriteFocus.current = null;
+  }, [showingProposalReview]);
+  useEffect(() => {
     if (questionBrief || visibleQuestionProposal || pending || !restoreQuestionReviewFocus.current)
       return;
     restoreQuestionReviewFocus.current = false;
@@ -354,6 +396,7 @@ function RoundBriefPreview({
   function showResult(turn: TurnInputs, result: RoundBriefGenerationResponse, reviewed: boolean) {
     setAccepted((previous) => ({ key: (previous?.key ?? 0) + 1, turn, result, reviewed }));
     setQuestionProposal(null);
+    setQuestionRewriteDraft(null);
     setQuestionSourcesStale(false);
     setReview(null);
     setRevisionDraft(null);
@@ -494,7 +537,10 @@ function RoundBriefPreview({
     } else if (code === "ROUND_BRIEF_INPUT_TOO_LARGE") setError("inputTooLarge");
     else if (code === "ROUND_BRIEF_GENERATION_LIMIT") setError("limit");
     else if (code === "ROUND_BRIEF_GENERATION_UNAVAILABLE") setError("unavailable");
-    else if (input.history && code === "ROUND_BRIEF_HISTORY_TOO_LARGE") {
+    else if (input.questionRewrite && code === "ROUND_BRIEF_HISTORY_STALE") {
+      setQuestionProposal((current) => (current ? { ...current, rewriteStale: true } : current));
+      setError("rewriteStale");
+    } else if (input.history && code === "ROUND_BRIEF_HISTORY_TOO_LARGE") {
       setReview({ turn, history: { state: "reapprove", reason: "historyTooLarge" } });
     } else if (input.history && code === "ROUND_BRIEF_HISTORY_STALE") {
       setAccepted((previous) =>
@@ -517,7 +563,22 @@ function RoundBriefPreview({
 
     clearGenerationAttempt();
     if (job.result && roundBriefGenerationMatchesInput(job.result, attempt.input)) {
-      if (job.result.proposal) {
+      if (attempt.input.questionRewrite) {
+        const candidate = job.result.questionRewrite;
+        if (
+          !candidate ||
+          !questionRewriteDraft ||
+          !visibleQuestionProposal ||
+          candidate.questionId !== questionRewriteDraft.questionId ||
+          attempt.input.questionRewrite.parentJobId !== visibleQuestionProposal.jobId ||
+          !proposalWithQuestionRevision(visibleQuestionProposal, candidate)
+        ) {
+          setError("failed");
+        } else {
+          setReview(null);
+          setQuestionRewriteDraft({ ...questionRewriteDraft, candidate });
+        }
+      } else if (job.result.proposal) {
         setReview(null);
         setQuestionProposal({
           jobId: job.id,
@@ -526,6 +587,7 @@ function RoundBriefPreview({
           selectedQuestionIds: job.result.proposal.draft.questions.map(({ id }) => id),
           excerpts: attempt.turn.excerpts,
           inputs: attempt.turn.inputs,
+          brief: job.result.brief,
           language: job.result.brief.language,
           view: "review",
         });
@@ -584,7 +646,7 @@ function RoundBriefPreview({
     return false;
   }
 
-  function generateTurn({ turn, history, questionBrief }: TurnReview) {
+  function generateTurn({ turn, history, questionBrief, questionRewrite }: TurnReview) {
     if (activeRequest.current || generationAttempt.current) return;
     const catalog = roundBriefCatalogRefs(turn.inputs);
     const attempt: GenerationAttempt = {
@@ -601,6 +663,7 @@ function RoundBriefPreview({
           : history?.state === "available" && history.selected
             ? { history: history.previous }
             : {}),
+        ...(questionRewrite ? { questionRewrite } : {}),
       },
     };
     generationAttempt.current = attempt;
@@ -729,6 +792,7 @@ function RoundBriefPreview({
     restoreQuestionReviewFocus.current = true;
     setQuestionSourcesStale(true);
     setQuestionProposal(null);
+    setQuestionRewriteDraft(null);
     setReview(null);
   }
 
@@ -778,6 +842,66 @@ function RoundBriefPreview({
     });
   }
 
+  function startQuestionRewrite(questionId: string) {
+    if (
+      !generationEnabled ||
+      questionSourcesStale ||
+      activeRequest.current ||
+      questionRewriteDraft ||
+      visibleQuestionProposal?.view !== "review" ||
+      !visibleQuestionProposal.proposalRevision ||
+      visibleQuestionProposal.rewriteStale ||
+      visibleQuestionProposal.editingQuestionId ||
+      visibleQuestionProposal.apply?.attempt
+    )
+      return;
+
+    setError(null);
+    setQuestionRewriteDraft({ questionId, direction: "" });
+  }
+
+  function reviewQuestionRewrite(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const proposal = visibleQuestionProposal;
+    const direction = questionRewriteDraft?.direction.trim();
+    const proposalRevision = proposal?.proposalRevision;
+    if (!direction || !rewriteQuestion || !proposal || !proposalRevision || review) return;
+
+    verifyQuestionSources(proposal.inputs, () => {
+      setReview({
+        turn: {
+          prompt: direction,
+          locale: proposal.language,
+          inputs: proposal.inputs,
+          excerpts: proposal.excerpts,
+          generate: true,
+        },
+        questionBrief: proposal.brief,
+        questionRewrite: {
+          parentJobId: proposal.jobId,
+          proposalRevision,
+          questionId: rewriteQuestion.id,
+          currentRevision: proposal.revisionHistory?.[rewriteQuestion.id]?.at(-1),
+        },
+      });
+    });
+  }
+
+  function closeQuestionRewrite() {
+    if (!questionRewriteDraft || !closeReview()) return;
+    restoreRewriteFocus.current = questionRewriteDraft.questionId;
+    setQuestionRewriteDraft(null);
+  }
+
+  function useQuestionRewrite() {
+    const candidate = questionRewriteDraft?.candidate;
+    if (!candidate || !visibleQuestionProposal || activeRequest.current) return;
+    const next = proposalWithQuestionRevision(visibleQuestionProposal, candidate);
+    if (!next) return;
+    closeQuestionRewrite();
+    setQuestionProposal(next);
+  }
+
   function toggleProposalQuestion(questionId: string) {
     if (activeRequest.current) return;
     setQuestionProposal((current) => {
@@ -819,17 +943,26 @@ function RoundBriefPreview({
     )
       return false;
 
+    const next = proposalWithQuestionRevision(current, revision);
+    if (!next) return false;
+    setQuestionProposal(next);
+    return true;
+  }
+
+  function proposalWithQuestionRevision(
+    current: QuestionProposalResult,
+    revision: RoundQuestionRevision,
+  ): QuestionProposalResult | null {
     const parsed = RoundQuestionRevisionSchema.safeParse(revision);
     if (!parsed.success || !reviseRoundQuestionProposal(current.proposal, [parsed.data]))
-      return false;
+      return null;
 
     const previous = revisedProposal?.draft.questions.find(({ id }) => id === revision.questionId);
     if (
       previous &&
       JSON.stringify(questionRevisionFields(previous)) === JSON.stringify(parsed.data)
     ) {
-      cancelQuestionEdit();
-      return true;
+      return { ...current, editingQuestionId: undefined };
     }
 
     const revisionHistory = current.revisionHistory ?? {};
@@ -841,16 +974,15 @@ function RoundBriefPreview({
           !reviseRoundQuestionProposal(current.proposal, [parsed.data, earlier]),
       ),
     );
-    if (conflicts) return false;
+    if (conflicts) return null;
 
     const history = revisionHistory[revision.questionId] ?? [];
-    setQuestionProposal({
+    return {
       ...current,
       editingQuestionId: undefined,
       revisionHistory: { ...revisionHistory, [revision.questionId]: [...history, parsed.data] },
       apply: current.apply?.error === "applyInvalid" ? undefined : current.apply,
-    });
-    return true;
+    };
   }
 
   function undoQuestionEdit(questionId: string) {
@@ -987,6 +1119,7 @@ function RoundBriefPreview({
 
   function clearQuestionProposals() {
     setQuestionProposal(null);
+    setQuestionRewriteDraft(null);
     setError(null);
   }
 
@@ -1023,6 +1156,7 @@ function RoundBriefPreview({
     restorePromptFocus.current = true;
     setAccepted(null);
     setQuestionProposal(null);
+    setQuestionRewriteDraft(null);
     setQuestionSourcesStale(false);
   }
 
@@ -1043,7 +1177,11 @@ function RoundBriefPreview({
     error === "failed" ||
     error === "limit" ||
     error === "unavailable";
-  const generateLabel = questionBrief ? proposalCopy.generate : generationCopy.approve;
+  const generateLabel = questionRewrite
+    ? rewriteCopy.approve
+    : questionBrief
+      ? proposalCopy.generate
+      : generationCopy.approve;
   const approvalLabel = review?.history
     ? review.history.state === "reapprove"
       ? revisionCopy.approveWithoutHistory
@@ -1055,7 +1193,7 @@ function RoundBriefPreview({
       : pending
         ? inputCopy.checking
         : inputCopy.approve;
-  const jobCopy = questionBrief ? proposalCopy : generationCopy;
+  const jobCopy = questionRewrite ? rewriteCopy : questionBrief ? proposalCopy : generationCopy;
   const generationMessage = canceling
     ? generationCopy.canceling
     : generationStatus === "pending"
@@ -1073,25 +1211,27 @@ function RoundBriefPreview({
       <section
         aria-labelledby="round-brief-chat"
         className={styles.chatPanel}
-        hidden={Boolean(visibleQuestionProposal)}
+        hidden={Boolean(visibleQuestionProposal && !questionRewrite)}
       >
         <header className={styles.panelHeader}>
           <h2 id="round-brief-chat">{copy.chat}</h2>
         </header>
         {error ? (
           <p className="error" role="alert">
-            {error === "catalogStale" ||
-            error === "changed" ||
-            error === "missingSource" ||
-            error === "inputsError"
-              ? inputCopy[error]
-              : error === "failed" ||
-                  error === "expired" ||
-                  error === "inputTooLarge" ||
-                  error === "resultPaused" ||
-                  error === "unavailable"
-                ? jobCopy[error]
-                : generationCopy[error]}
+            {error === "rewriteStale"
+              ? rewriteCopy.stale
+              : error === "catalogStale" ||
+                  error === "changed" ||
+                  error === "missingSource" ||
+                  error === "inputsError"
+                ? inputCopy[error]
+                : error === "failed" ||
+                    error === "expired" ||
+                    error === "inputTooLarge" ||
+                    error === "resultPaused" ||
+                    error === "unavailable"
+                  ? jobCopy[error]
+                  : generationCopy[error]}
           </p>
         ) : null}
         {accepted && questionSourcesStale && !revisionDraft ? (
@@ -1110,6 +1250,11 @@ function RoundBriefPreview({
             locale={locale}
             prompt={displayedReview.prompt}
             questionBrief={questionBrief}
+            rewriteQuestion={
+              questionRewrite && rewriteQuestion
+                ? questionRevisionFields(rewriteQuestion)
+                : undefined
+            }
             revision={Boolean(review?.history)}
           >
             {review?.history ? (
@@ -1122,7 +1267,7 @@ function RoundBriefPreview({
             ) : null}
             {review ? (
               <div className={styles.actions}>
-                {error !== "inputTooLarge" ? (
+                {error !== "inputTooLarge" && error !== "rewriteStale" ? (
                   <button
                     className="button"
                     disabled={pending || generationOpen}
@@ -1155,14 +1300,37 @@ function RoundBriefPreview({
                     {generationCopy.browserPreview}
                   </button>
                 ) : null}
-                <button
-                  className="button-quiet"
-                  disabled={generationLocked}
-                  onClick={questionBrief ? backToBrief : backToInputs}
-                  type="button"
-                >
-                  {questionBrief ? proposalCopy.back : inputCopy.back}
-                </button>
+                {questionRewrite ? (
+                  <>
+                    {error !== "rewriteStale" ? (
+                      <button
+                        className="button-quiet"
+                        disabled={generationLocked}
+                        onClick={closeReview}
+                        type="button"
+                      >
+                        {rewriteCopy.back}
+                      </button>
+                    ) : null}
+                    <button
+                      className="button-quiet"
+                      disabled={generationLocked}
+                      onClick={closeQuestionRewrite}
+                      type="button"
+                    >
+                      {error === "rewriteStale" ? rewriteCopy.backToProposals : revisionCopy.cancel}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="button-quiet"
+                    disabled={generationLocked}
+                    onClick={questionBrief ? backToBrief : backToInputs}
+                    type="button"
+                  >
+                    {questionBrief ? proposalCopy.back : inputCopy.back}
+                  </button>
+                )}
                 {revisionDraft ? (
                   <button
                     className="button-quiet"
@@ -1330,7 +1498,26 @@ function RoundBriefPreview({
           </div>
         )}
       </section>
-      {visibleQuestionProposal?.view === "rehearsal" && selectedProposalDraft ? (
+      {questionRewriteDraft && rewriteQuestion && visibleQuestionProposal ? (
+        !questionRewrite ? (
+          <RoundQuestionRewritePanel
+            candidate={questionRewriteDraft.candidate}
+            direction={questionRewriteDraft.direction}
+            error={error === "inputsError" ? inputCopy.inputsError : undefined}
+            language={visibleQuestionProposal.language}
+            locale={locale}
+            onClose={closeQuestionRewrite}
+            onDirectionChange={(direction) => {
+              setQuestionRewriteDraft({ ...questionRewriteDraft, direction });
+              setError(null);
+            }}
+            onReview={reviewQuestionRewrite}
+            onUse={useQuestionRewrite}
+            pending={pending}
+            question={rewriteQuestion}
+          />
+        ) : null
+      ) : visibleQuestionProposal?.view === "rehearsal" && selectedProposalDraft ? (
         <RoundQuestionProposalRehearsal
           draft={selectedProposalDraft}
           headingRef={focusReviewHeading}
@@ -1358,7 +1545,7 @@ function RoundBriefPreview({
           editingQuestionId={visibleQuestionProposal.editingQuestionId}
           error={error === "inputsError" ? inputCopy.inputsError : null}
           excerpts={visibleQuestionProposal.excerpts}
-          headingRef={focusReviewHeading}
+          headingRef={proposalHeading}
           language={visibleQuestionProposal.language}
           locale={locale}
           onApply={canApplyProposal ? applyQuestionSelection : undefined}
@@ -1367,11 +1554,19 @@ function RoundBriefPreview({
           onDiscard={discardQuestionProposals}
           onEditQuestion={editProposalQuestion}
           onRehearse={() => openQuestionProposal("rehearsal")}
+          onRewriteQuestion={
+            generationEnabled &&
+            visibleQuestionProposal.proposalRevision &&
+            !visibleQuestionProposal.rewriteStale
+              ? startQuestionRewrite
+              : undefined
+          }
           onSaveEdit={saveQuestionEdit}
           onToggleQuestion={toggleProposalQuestion}
           onUndoEdit={undoQuestionEdit}
           pending={pending}
           proposal={revisedProposal}
+          rewriteButtonRef={registerRewriteButton}
           selectedQuestionIds={visibleQuestionProposal.selectedQuestionIds}
           selectionValid={Boolean(selectedProposalDraft)}
         />

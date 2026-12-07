@@ -248,6 +248,72 @@ describe("Round brief generation contracts", () => {
     ).toEqual(result);
   });
 
+  it("admits and accepts a rewrite only for the approved brief and one target question", () => {
+    const questionRewrite = {
+      parentJobId: jobId,
+      proposalRevision: "a".repeat(64),
+      questionId: questionIds[2]!,
+    };
+    const questionRevision = {
+      questionId: questionRewrite.questionId,
+      prompt: "At what time does the valve first open?",
+      explanation: "Dawn marks the start of valve operation.",
+      choices: [
+        { label: "Dawn", isCorrect: true, feedback: "This is the cutoff." },
+        { label: "Midday", isCorrect: false, feedback: "The valve is already open at midday." },
+        { label: "Midnight", isCorrect: false, feedback: "It remains closed overnight." },
+      ],
+    };
+    const payload = {
+      ...request,
+      requestId: jobId,
+      questionBrief: brief,
+      questionRewrite: { ...questionRewrite, currentRevision: questionRevision },
+    };
+    const admission = CreateRoundBriefJobSchema.parse(payload);
+    expect(admission).toEqual(payload);
+    expect(
+      CreateRoundBriefJobSchema.safeParse({
+        ...admission,
+        questionRewrite: { ...questionRewrite, otherQuestionIds: questionIds },
+      }).success,
+    ).toBe(false);
+    const result = RoundBriefGenerationSchema.parse({
+      brief,
+      summary: [],
+      questionRewrite: questionRevision,
+    });
+    expect(
+      RoundBriefJobSchema.parse({
+        id: jobId,
+        status: "ready",
+        expiresAt: "2026-12-04T20:00:00.000Z",
+        result,
+      }).result,
+    ).toEqual(result);
+    expect(roundBriefGenerationMatchesInput(result, admission)).toBe(true);
+    expect(
+      roundBriefGenerationMatchesInput(result, { ...admission, questionRewrite: undefined }),
+    ).toBe(false);
+    for (const invalid of [
+      { ...result, questionRewrite: { ...questionRevision, questionId: questionIds[0]! } },
+      { ...result, brief: { ...result.brief, objective: "Altered objective" } },
+      { ...result, questionRewrite: undefined },
+      { ...result, proposal: RoundQuestionProposalSchema.parse(proposal) },
+      {
+        ...result,
+        summary: [
+          {
+            text: "The valve opens at dawn.",
+            citations: [{ sourceId: excerpt.id, quote: "at dawn" }],
+          },
+        ],
+      },
+    ]) {
+      expect(roundBriefGenerationMatchesInput(invalid, admission)).toBe(false);
+    }
+  });
+
   it("requires four scored practice and recovery checkpoints with usable keys and feedback", () => {
     const invalidChanges: Array<(candidate: typeof proposal) => void> = [
       ({ draft }) => {

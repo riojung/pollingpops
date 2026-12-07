@@ -1809,6 +1809,177 @@ for (const tag of ["", " @mobile"]) {
   });
 }
 
+for (const tag of ["", " @mobile"]) {
+  test(`an author approves the inputs to rewrite one question and can undo the result${tag}`, async ({
+    page,
+  }) => {
+    const result = questionProposalResult(brief, [firstExcerpt]);
+    const [other, , target, recheck] = result.proposal.draft.questions;
+    const proposalRevision = "a".repeat(64);
+    const current = {
+      questionId: target.id,
+      prompt: "Which of these signs shows drought stress?",
+      explanation: target.explanation,
+      choices: target.choices.map(({ label, isCorrect, feedback }) => ({
+        label,
+        isCorrect,
+        feedback: feedback!,
+      })),
+    };
+    const direction = "Make it a short scenario about a young tree.";
+    const rewrite = {
+      ...current,
+      prompt: "Which sign of drought stress would you check on this young tree?",
+    };
+    const { posts, requestIds } = await stubGeneration(
+      page,
+      firstGeneration,
+      { ...result, proposalRevision },
+      { brief, summary: [], questionRewrite: rewrite },
+    );
+    await generateBriefWithSource(page);
+    await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+    const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+    const card = (prompt: string) =>
+      proposal
+        .getByRole("article")
+        .filter({ has: page.getByRole("checkbox", { name: prompt, exact: true }) });
+    await card(target.prompt).getByRole("button", { name: "Edit question", exact: true }).click();
+    await proposal
+      .getByRole("textbox", { name: "Question prompt", exact: true })
+      .fill(current.prompt);
+    await proposal.getByRole("button", { name: "Save question edit", exact: true }).click();
+
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        /^(POST|PUT|PATCH|DELETE)$/.test(request.method()) &&
+        /^\/v1\/(?:authoring\/round-brief\/drafts|quizzes|sessions)(?:\/|$)/.test(
+          new URL(request.url()).pathname,
+        )
+      )
+        writes.push(request.url());
+    });
+    const start = card(current.prompt).getByRole("button", {
+      name: "Rewrite with AI",
+      exact: true,
+    });
+    await start.press("Enter");
+    const instruction = page.getByRole("textbox", { name: "Rewrite direction", exact: true });
+    await expect(instruction).toBeFocused();
+    await instruction.fill(direction);
+    await page.getByRole("button", { name: "Review rewrite inputs", exact: true }).click();
+    const review = page.getByRole("region", {
+      name: "Review question rewrite inputs",
+      exact: true,
+    });
+    await expect(
+      review.getByRole("heading", { name: "Review question rewrite inputs" }),
+    ).toBeFocused();
+    for (const text of [
+      direction,
+      current.prompt,
+      current.explanation,
+      current.choices[0]!.feedback,
+      current.choices[1]!.label,
+      firstExcerpt.text,
+    ])
+      await expect(review.getByText(text, { exact: true })).toBeVisible();
+    await expect(review.getByText(other.prompt, { exact: true })).toBeHidden();
+    await expect(review.getByText(secondExcerpt.text, { exact: true })).toBeHidden();
+    expect(posts).toHaveLength(2);
+
+    await review.getByRole("button", { name: "Approve and rewrite", exact: true }).click();
+    const candidate = page.getByRole("region", { name: "Review suggested rewrite", exact: true });
+    await expect(
+      candidate.getByRole("heading", { name: "Review suggested rewrite" }),
+    ).toBeFocused();
+    await expect(candidate.getByText(rewrite.prompt, { exact: true })).toBeVisible();
+    expect(posts[2]).toEqual({
+      query: posts[1].query,
+      body: {
+        prompt: direction,
+        language: brief.language,
+        excerpts: [firstExcerpt],
+        questionBrief: brief,
+        questionRewrite: {
+          parentJobId: requestIds[1],
+          proposalRevision,
+          questionId: target.id,
+          currentRevision: current,
+        },
+      },
+    });
+    await candidate.getByRole("button", { name: "Discard rewrite", exact: true }).click();
+    await expect(start).toBeFocused();
+    await expect(card(current.prompt)).toBeVisible();
+
+    await start.click();
+    await instruction.fill(direction);
+    await page.getByRole("button", { name: "Review rewrite inputs", exact: true }).click();
+    await review.getByRole("button", { name: "Approve and rewrite", exact: true }).click();
+    await candidate.getByRole("button", { name: "Use rewrite", exact: true }).click();
+    const rewritten = card(rewrite.prompt);
+    await expect(
+      rewritten.getByRole("button", { name: "Rewrite with AI", exact: true }),
+    ).toBeFocused();
+    await expect(rewritten.getByText("Original source excerpts", { exact: true })).toBeVisible();
+    await expect(rewritten.locator(`a[href="#proposed-question-${recheck.id}"]`)).toBeVisible();
+    await expect(card(other.prompt)).toBeVisible();
+
+    await proposal.getByRole("button", { name: "Rehearse Round", exact: true }).click();
+    const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+    const next = rehearsal.getByRole("button", { name: "Next checkpoint", exact: true });
+    await next.click();
+    await next.click();
+    await expect(
+      rehearsal.getByRole("heading", { name: rewrite.prompt, exact: true }),
+    ).toBeVisible();
+    await rehearsal
+      .getByRole("button", { name: "Back to question proposals", exact: true })
+      .click();
+
+    expect(writes).toEqual([]);
+    const applyPath = `${generationPath}/${requestIds[1]}/apply`;
+    const applications: unknown[] = [];
+    await page.route(
+      (url) => url.pathname === applyPath,
+      async (route) => {
+        const headers = {
+          "access-control-allow-credentials": "true",
+          "access-control-allow-headers": "content-type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": new URL(page.url()).origin,
+        };
+        if (route.request().method() === "OPTIONS") {
+          await route.fulfill({ status: 204, headers });
+          return;
+        }
+        applications.push(route.request().postDataJSON());
+        await route.fulfill({
+          status: 422,
+          headers,
+          json: { error: { code: "VALIDATION_ERROR" } },
+        });
+      },
+    );
+    await proposal.getByRole("button", { name: "Apply to new Round draft", exact: true }).click();
+    await expect(proposal.getByRole("alert")).toBeVisible();
+    expect(applications).toEqual([
+      {
+        requestId: expect.any(String),
+        proposalRevision,
+        questionIds: result.proposal.draft.questions.map(({ id }) => id),
+        questionRevisions: [rewrite],
+      },
+    ]);
+    await rewritten.getByRole("button", { name: "Undo last edit", exact: true }).click();
+    await expect(card(current.prompt)).toBeVisible();
+    expect(posts).toHaveLength(4);
+  });
+}
+
 test("a fresh Apply denial and an expired proposal unlock question proposal review", async ({
   page,
 }) => {

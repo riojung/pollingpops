@@ -561,7 +561,7 @@ Run the API directly on the same development machine as Ollama. Use the host Oll
 above with `NODE_ENV=development`, `OPENROUND_DEPLOYMENT_ENVIRONMENT=development`, and
 `ROUND_BRIEF_LOCAL_GENERATION=true` on the API.
 For a separate jobs process, use the same configuration on both processes with one PostgreSQL
-database. Apply migrations 135 and 136 and use matching web, API, and worker versions.
+database. Apply migrations through 138 and use matching web, API, and worker versions.
 In-memory development uses the in-process worker.
 The beta Round builder must be available for your workspace. Sign in as a workspace owner or
 editor and open **Create → Create with AI**. Describe a Round and optionally select one active
@@ -617,6 +617,16 @@ You can edit a question's wording, answer choices, correct answer, explanation, 
 in review. Undo restores the previous version of that question in this tab. For edited
 questions, check the original excerpts again and make sure linked questions still assess the
 same concept. Editing and undo use no AI allowance.
+
+To ask Ollama for a revision, choose **Rewrite with AI** on a question and enter a direction.
+Review the current question and answer key, the output language, and the original excerpts
+and catalog details before approving. Each approved rewrite uses one authoring job. Check
+the suggested wording, key, explanation, and feedback before choosing **Use rewrite**. The
+previous version is available through Undo. A rewrite uses the original proposal's sources
+and keeps the question's role and any diagnostic–recheck link. Original excerpts can help you
+check the suggestion. If the proposal expires or a catalog source changes, generate a proposal
+with current inputs before requesting another rewrite.
+
 Use **Back to brief** to check the full inputs and **View question proposals** to reopen the
 same result in the current tab without using another AI job. Editing the brief or choosing
 **Discard question proposals** clears that result.
@@ -636,9 +646,9 @@ If access is temporarily denied during that retry, keep the proposal open and re
 access returns. An operator pause or disabled workspace AI setting holds new saves until
 access returns or the proposal expires.
 
-Apply [migration 137](runbooks/upgrade.md#reviewed-round-question-proposals) before deploying
-the updated API and jobs. Generate a new proposal after upgrading if the older proposal does
-not offer Apply.
+Apply [migrations 137 and 138](runbooks/upgrade.md#reviewed-round-question-proposals) before
+deploying the updated API and jobs. Generate a new proposal after upgrading if yours lacks
+the Apply or Rewrite action.
 
 ### Create a Library draft from a Round brief
 

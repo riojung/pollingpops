@@ -12,6 +12,7 @@ import {
   AuthoringJobAdmissionDisabledError,
   AuthoringJobRequestConflictError,
   AuthoringJobUnavailableError,
+  RoundBriefRewriteParentUnavailableError,
   createRoundBriefJobRepository,
   readRoundBriefDispatchState,
   roundQuestionProposalRevision,
@@ -34,6 +35,7 @@ import {
   roundBriefContextViolation,
   roundBriefProviderInput,
 } from "./round-brief-generation.js";
+import { readRoundQuestionRewriteParent } from "./round-question-rewrite.js";
 import { safeHashEqual } from "./security.js";
 
 const path = "/v1/authoring/round-brief/generation";
@@ -175,7 +177,7 @@ export function registerRoundBriefGenerationRoutes(
           ...output,
           proposalRevision: roundQuestionProposalRevision(output.proposal),
         };
-      } else if (!output.proposal) {
+      } else if (!output.proposal && !output.questionRewrite) {
         const expiry = job.updatedAt.getTime() + historyLifetimeMs;
         view.result = {
           ...output,
@@ -227,11 +229,13 @@ export function registerRoundBriefGenerationRoutes(
       if (!input.success) return invalidRequest(reply);
 
       const { requestId, history, ...turn } = input.data;
+      const rewrite = turn.questionRewrite;
       if (
-        turn.questionBrief &&
-        (history ||
-          turn.language !== turn.questionBrief.language ||
-          turn.prompt !== turn.questionBrief.objective)
+        (rewrite && !turn.questionBrief) ||
+        (turn.questionBrief &&
+          (history ||
+            turn.language !== turn.questionBrief.language ||
+            (!rewrite && turn.prompt !== turn.questionBrief.objective)))
       )
         return invalidRequest(reply);
       const identity = { id: requestId, actorId: creator.userId, workspaceId: creator.workspaceId };
@@ -282,6 +286,22 @@ export function registerRoundBriefGenerationRoutes(
         });
         if (dispatch === "identity_changed") return identityChanged(reply);
         if (dispatch !== "allowed" || !localRoundBriefProvider(config)) return unavailable(reply);
+        const approvedTurnDigest = turnDigest(turn);
+        const rewriteParent = rewrite
+          ? await readRoundQuestionRewriteParent(
+              jobs,
+              { ...identity, sessionId: session.sessionId },
+              rewrite,
+              new Date(),
+            )
+          : undefined;
+        if (rewrite) {
+          // The parent recorded which sources the facilitator approved. Reapproval cannot
+          // bypass a revoked source by dropping it while keeping its derived question.
+          if (!rewriteParent || rewriteParent.turnDigest !== approvedTurnDigest)
+            return historyStale(reply);
+          historyExpiresAt = rewriteParent.expiresAt;
+        }
         const catalog = await resolveRoundBriefCatalog(
           repository,
           identity.workspaceId,
@@ -295,7 +315,7 @@ export function registerRoundBriefGenerationRoutes(
           ...(history ? { history: { prompt: history.prompt, brief: history.brief } } : {}),
         };
         const violation = roundBriefContextViolation(
-          roundBriefProviderInput(payload, catalog),
+          roundBriefProviderInput(payload, catalog, rewriteParent?.question),
           config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
         );
         if (violation === "history")
@@ -324,7 +344,7 @@ export function registerRoundBriefGenerationRoutes(
             ...identity,
             sessionId: session.sessionId,
             requestHash,
-            turnDigest: turnDigest(turn),
+            turnDigest: approvedTurnDigest,
             historyExpiresAt,
             payload,
             createdAt,
@@ -341,6 +361,7 @@ export function registerRoundBriefGenerationRoutes(
           );
         return await sendJob(admitted.job, request, reply, 202);
       } catch (error) {
+        if (error instanceof RoundBriefRewriteParentUnavailableError) return historyStale(reply);
         if (error instanceof RoundBriefCatalogStaleError)
           return generationError(
             reply,

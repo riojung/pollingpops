@@ -14,6 +14,7 @@ import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { roundQuestionRevisionCopy } from "../../../lib/i18n/round-question-revision-copy";
+import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundRehearsal } from "../../quiz/[id]/preview/round-rehearsal";
 import styles from "./round-brief.module.css";
@@ -34,10 +35,12 @@ export function RoundQuestionProposalPreview({
   onDiscard,
   onEditQuestion,
   onRehearse,
+  onRewriteQuestion,
   onSaveEdit,
   onToggleQuestion,
   onUndoEdit,
   pending,
+  rewriteButtonRef,
   error,
   applyError,
   applyLocked,
@@ -58,10 +61,12 @@ export function RoundQuestionProposalPreview({
   onDiscard: () => void;
   onEditQuestion: (id: string) => void;
   onRehearse: () => void;
+  onRewriteQuestion?: (id: string) => void;
   onSaveEdit: (revision: RoundQuestionRevision) => boolean;
   onToggleQuestion: (id: string) => void;
   onUndoEdit: (id: string) => void;
   pending: boolean;
+  rewriteButtonRef: (id: string, button: HTMLButtonElement | null) => void;
   error: string | null;
   applyError: string | null;
   applyLocked: boolean;
@@ -70,6 +75,7 @@ export function RoundQuestionProposalPreview({
 }) {
   const copy = roundQuestionProposalCopy(locale);
   const revisionCopy = roundQuestionRevisionCopy(locale);
+  const rewriteCopy = roundQuestionRewriteCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const confidence = confidenceControlCopy[locale];
   const explanation = importPreviewCopy(locale).explanation;
@@ -213,6 +219,18 @@ export function RoundQuestionProposalPreview({
                       >
                         {revisionCopy.edit}
                       </button>
+                      {onRewriteQuestion ? (
+                        <button
+                          aria-describedby={promptId}
+                          className="button-quiet small-button"
+                          disabled={questionActionsDisabled}
+                          onClick={() => onRewriteQuestion(question.id)}
+                          ref={(button) => rewriteButtonRef(question.id, button)}
+                          type="button"
+                        >
+                          {rewriteCopy.start}
+                        </button>
+                      ) : null}
                       {edited ? (
                         <button
                           aria-describedby={promptId}

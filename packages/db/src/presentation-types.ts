@@ -115,9 +115,11 @@ export interface PresentationRepository {
     includeArchived?: boolean,
   ): Promise<PresentationSummaryRecord[]>;
   createPresentation(input: PresentationRecord): Promise<PresentationRecord>;
+  /** A closed creation gate still permits authorized recovery of an accepted receipt. */
   createPresentationIdempotently(
     input: PresentationRecord,
     intent: PresentationCreationIntent,
+    allowNewCreation?: boolean,
   ): Promise<{ status: "created" | "duplicate"; presentation: PresentationRecord }>;
   createPresentationFromAuthoringJob(
     input: PresentationSourceCreation,
@@ -178,7 +180,13 @@ export interface PresentationRepository {
 
 export class PresentationCreationError extends Error {
   constructor(
-    readonly code: "CONFLICT" | "DELETED" | "UNAUTHORIZED" | "SOURCE_NOT_FOUND" | "SOURCE_CONFLICT",
+    readonly code:
+      | "CONFLICT"
+      | "DELETED"
+      | "UNAUTHORIZED"
+      | "UNAVAILABLE"
+      | "SOURCE_NOT_FOUND"
+      | "SOURCE_CONFLICT",
   ) {
     super("This presentation creation request is unavailable");
     this.name = "PresentationCreationError";
@@ -203,6 +211,8 @@ export interface PresentationCreationIntent {
   creationRequestId: string;
   creationContext: { actorId: string; workspaceId: string };
   initialSlide?: "native" | "classic";
+  /** Internal digest of the reviewed language and ordered, normalized slide text and notes. */
+  reviewedBriefSlidesDigest?: string;
 }
 
 export class PresentationDraftConflictError extends Error {

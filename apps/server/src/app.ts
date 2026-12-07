@@ -107,6 +107,7 @@ import { registerFeedbackRoutes } from "./feedback-routes.js";
 import { registerQuestionHealthRoutes } from "./question-health-routes.js";
 import { registerRoundBriefDocumentRoutes } from "./round-brief-document-routes.js";
 import { registerRoundBriefDraftRoutes } from "./round-brief-draft-routes.js";
+import { roundBriefWorkspaceAccess } from "./round-brief-access.js";
 import { registerRoundBriefGenerationRoutes } from "./round-brief-generation-routes.js";
 import { createRoundBriefWorker } from "./round-brief-worker.js";
 import { registerRecoveryPackRoutes } from "./recovery-pack-routes.js";
@@ -727,6 +728,8 @@ export async function buildApp(
     presentations,
     auth,
     workspaceEnabled: presentationsEnabled,
+    reviewedBriefWorkspaceAccess: (creator) =>
+      roundBriefWorkspaceAccess(repository, config, creator),
     productEvents,
     productEventsEnabled,
   });

@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ApiClientError, apiFetch } from "../../../lib/api";
 import { localeOptions } from "../../../lib/i18n/config";
+import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
@@ -32,12 +33,14 @@ export function RoundBriefDraftEditor({
   onBriefChange,
   onDiscard,
   onIdentityChanged,
+  onReviewPresentation,
   onReviewQuestions,
   onRevise,
   onViewProposals,
   questionActionButtonRef,
   questionReviewBlocked,
   questionReviewPending,
+  presentationActionButtonRef,
   reviseButtonRef,
   revising,
   workspaceId,
@@ -50,12 +53,14 @@ export function RoundBriefDraftEditor({
   onBriefChange?: () => void;
   onDiscard: () => void;
   onIdentityChanged: () => void;
+  onReviewPresentation?: (brief: RoundBrief) => void;
   onReviewQuestions?: (brief: RoundBrief) => void;
   onRevise?: () => void;
   onViewProposals?: () => void;
   questionActionButtonRef: Ref<HTMLButtonElement>;
   questionReviewBlocked: boolean;
   questionReviewPending: boolean;
+  presentationActionButtonRef: Ref<HTMLButtonElement>;
   reviseButtonRef: Ref<HTMLButtonElement>;
   revising: boolean;
   workspaceId: string;
@@ -74,13 +79,13 @@ export function RoundBriefDraftEditor({
   const locked = Boolean(attempt || savedId);
   const draftHref = savedId ? `/quiz/${savedId}` : null;
   const { title, objective } = fields;
-  const questionBrief =
-    onReviewQuestions && !onViewProposals
+  const validBrief =
+    onReviewPresentation || (onReviewQuestions && !onViewProposals)
       ? RoundBriefSchema.safeParse({ ...fields, durationMinutes: Number(duration) }).data
       : undefined;
   const questionAction =
     onViewProposals ??
-    (questionBrief && onReviewQuestions ? () => onReviewQuestions(questionBrief) : undefined);
+    (validBrief && onReviewQuestions ? () => onReviewQuestions(validBrief) : undefined);
 
   useEffect(
     () => () => {
@@ -273,6 +278,17 @@ export function RoundBriefDraftEditor({
             <>
               <p className={`${styles.status} muted`}>{copy.draftGuide}</p>
               <div className={styles.actions}>
+                {onReviewPresentation ? (
+                  <button
+                    className="button-quiet"
+                    disabled={locked || questionReviewPending || !validBrief}
+                    onClick={() => validBrief && onReviewPresentation(validBrief)}
+                    ref={presentationActionButtonRef}
+                    type="button"
+                  >
+                    {reviewedPresentationCopy(locale).review}
+                  </button>
+                ) : null}
                 {onReviewQuestions || onViewProposals ? (
                   <button
                     aria-describedby={

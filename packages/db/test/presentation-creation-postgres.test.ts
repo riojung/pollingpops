@@ -13,6 +13,7 @@ import {
   expectPresentationCreationRecovery,
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
+  expectReviewedBriefPresentationCreation,
   legacySourceProposalImportHash,
   presentationCreationFixture,
   presentationSourceJobFixture,
@@ -171,6 +172,23 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       presentation_id: f.presentation.id,
       intent_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
+  });
+  it("atomically records a compact reviewed brief receipt with the populated draft", async () => {
+    const f = await expectReviewedBriefPresentationCreation(repository);
+    const result = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1",
+      [f.actor.workspaceId],
+    );
+    expect(result.rows).toEqual([
+      {
+        request_id: f.creationRequestId,
+        workspace_id: f.actor.workspaceId,
+        presentation_id: f.presentation.id,
+        intent_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        created_at: expect.any(Date),
+      },
+    ]);
+    expect(JSON.stringify(result.rows)).not.toContain(f.speakerNotes);
   });
   it("binds current author/workspace and keeps receipts after account erasure", async () => {
     const f = await expectPresentationCreationAuthority(repository);

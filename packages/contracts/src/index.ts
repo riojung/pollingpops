@@ -41,7 +41,10 @@ import {
   RoundBriefExcerptSectionSchema,
 } from "./round-brief-document";
 export * from "./round-brief-document";
-import { PresentationTextLanguageSchema } from "./presentation-languages";
+import {
+  PresentationTextLanguageSchema,
+  type PresentationTextLanguage,
+} from "./presentation-languages";
 export * from "./presentation-languages";
 import { PresentationTextResponseMetadataSchema } from "./presentation-text";
 export * from "./session-summaries";
@@ -58,6 +61,9 @@ export * from "./presentation-scene";
 export * from "./presentation-rich-text";
 export * from "./presentation-scene-adapter";
 import {
+  createPresentationDesignScene,
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+  PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
   PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION,
   PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
   PRESENTATION_MOTION_BACKGROUND_DOCUMENT_SCHEMA_VERSION,
@@ -5802,7 +5808,7 @@ function applyPresentationSceneRules(
     if (
       block.kind === "content" &&
       block.scene?.schemaVersion === 7 &&
-      presentation.schemaVersion < 16
+      presentation.schemaVersion < PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION
     )
       ctx.addIssue({
         code: "custom",
@@ -6446,6 +6452,61 @@ export const CreateOutlinePresentationSchema = z
     creationContext: CreatePresentationSchema.shape.creationContext.unwrap(),
   })
   .strict();
+
+export const ReviewedBriefPresentationSlideSchema = z.strictObject({
+  title: CreatePresentationSchema.shape.title.refine(roundBriefDraftText),
+  body: z.string().trim().min(1).max(roundBriefLimits.objective).refine(roundBriefDraftText),
+  speakerNotes: z.string().trim().max(2_000).refine(roundBriefDraftText),
+});
+export type ReviewedBriefPresentationSlide = z.infer<typeof ReviewedBriefPresentationSlideSchema>;
+
+/** The draft request carries the reviewed copy, language, and selected slides. */
+export const CreateReviewedBriefPresentationSchema = CreateOutlinePresentationSchema.omit({
+  initialSlide: true,
+}).extend({
+  title: CreatePresentationSchema.shape.title.refine(roundBriefDraftText),
+  description: CreatePresentationSchema.shape.description.refine(roundBriefDraftText),
+  language: SupportedLocaleSchema,
+  reviewed: z.literal(true),
+  slides: z.array(ReviewedBriefPresentationSlideSchema).min(1).max(3),
+});
+export type CreateReviewedBriefPresentation = z.infer<typeof CreateReviewedBriefPresentationSchema>;
+
+const reviewedBriefLanguages = {
+  "en-CA": "en",
+  "fr-FR": "fr",
+  "de-DE": "de",
+  "es-ES": "es",
+  "it-IT": "it",
+  "pt-PT": "pt",
+  "ja-JP": "ja",
+  "ko-KR": "ko",
+  "zh-CN": "zh-Hans",
+  "zh-TW": "zh-Hant",
+} as const satisfies Record<SupportedLocale, PresentationTextLanguage>;
+
+/** Use the same native layout and reading order in review and in the saved draft. */
+export function createReviewedBriefPresentationScene(
+  { title, body }: Pick<ReviewedBriefPresentationSlide, "title" | "body">,
+  titleId: string,
+  bodyId: string,
+  language: SupportedLocale,
+) {
+  const scene = createPresentationDesignScene(titleId, bodyId);
+  return {
+    ...scene,
+    schemaVersion: PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
+    nodes: scene.nodes.map((node) =>
+      node.type === "text"
+        ? {
+            ...node,
+            text: node.role === "title" ? title : body,
+            lang: reviewedBriefLanguages[language],
+          }
+        : node,
+    ),
+  };
+}
 
 export const PresentationDraftMutationSchema = z
   .object({

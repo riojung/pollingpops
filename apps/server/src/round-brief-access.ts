@@ -23,7 +23,7 @@ export function canEditRoundBrief(creator: CreatorContext) {
   return creator.role === "owner" || creator.role === "editor";
 }
 
-async function roundBriefBuilderAuthorization(
+export async function roundBriefWorkspaceAccess(
   repository: Repository,
   config: AppConfig,
   { workspaceId, plan }: CreatorContext,
@@ -32,9 +32,21 @@ async function roundBriefBuilderAuthorization(
     workspaceOrganizationRestricted(repository, workspaceId),
     resolveWorkspaceFeatures(repository, config, workspaceId, plan),
   ]);
-  return !restricted && features.enabled("builderV2")
-    ? { featurePolicyRevision: features.policyRevision }
+  return !restricted
+    ? {
+        builderEnabled: features.enabled("builderV2"),
+        featurePolicyRevision: features.policyRevision,
+      }
     : null;
+}
+
+async function roundBriefBuilderAuthorization(
+  repository: Repository,
+  config: AppConfig,
+  creator: CreatorContext,
+) {
+  const access = await roundBriefWorkspaceAccess(repository, config, creator);
+  return access?.builderEnabled ? { featurePolicyRevision: access.featurePolicyRevision } : null;
 }
 
 export async function roundBriefWorkspaceEligible(

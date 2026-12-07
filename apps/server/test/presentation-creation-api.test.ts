@@ -4,10 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   authoringDraftContentHash,
   AuthoringApplyReceiptV1Schema,
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+  PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
   type InsertAuthoringProposalsIntoPresentation,
   type PresentationDraft,
 } from "@openround/contracts";
-import { MemoryRepository } from "@openround/db";
+import { createPlatformRepository, MemoryRepository } from "@openround/db";
 import {
   legacySourceProposalImportHash,
   presentationSourceJobFixture,
@@ -22,7 +24,7 @@ afterEach(async () => {
   await app?.close();
   app = undefined;
 });
-async function fixture() {
+async function fixture(overrides: Record<string, string> = {}) {
   const workspaceId = "10000000-0000-4000-8000-000000000001";
   const repository = new MemoryRepository({ initialWorkspaceId: workspaceId });
   const built = await buildApp(
@@ -32,9 +34,11 @@ async function fixture() {
       COMMUNITY_MODE: "false",
       FEATURE_UX_BETA: "true",
       UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
+      FEATURE_BUILDER_V2: "true",
       FEATURE_PRESENTATIONS: "true",
       AUTH_DEBUG_MAGIC_LINKS: "true",
       LOG_LEVEL: "silent",
+      ...overrides,
     }),
     { repository, cache: new MemorySessionCache() },
   );
@@ -159,6 +163,249 @@ describe("stable presentation creation API", () => {
     expect((await f.post()).statusCode).toBe(403);
     expect(await f.presentations.listPresentations(f.workspaceId, true)).toEqual([]);
   });
+});
+
+const reviewedBriefPath = "/v1/presentations/reviewed-brief-drafts";
+function reviewedBriefRequest({
+  creationRequestId,
+  creationContext,
+}: Awaited<ReturnType<typeof fixture>>["request"]) {
+  return {
+    title: "Visite à la bibliothèque",
+    description: "Préparer la première visite.",
+    language: "fr-FR",
+    creationRequestId,
+    creationContext,
+    reviewed: true,
+    slides: [
+      {
+        title: "Pour commencer",
+        body: "Passez en revue le plan de la visite.",
+        speakerNotes: "PRIVATE facilitation cue",
+      },
+      {
+        title: "Prochaines étapes",
+        body: "Choisissez ce que vous voulez explorer.",
+        speakerNotes: "Invitez le groupe à poser une question.",
+      },
+    ],
+  };
+}
+
+describe("reviewed brief to new Presentation", () => {
+  it("atomically creates the selected native slides, and returns current edits on retry", async () => {
+    const f = await fixture();
+    const request = reviewedBriefRequest(f.request);
+    const create = (payload: unknown = request) => f.post(payload, reviewedBriefPath);
+    const responses = await Promise.all([create(), create(), create()]);
+    expect(responses.map(({ statusCode }) => statusCode).sort()).toEqual([200, 200, 201]);
+    const { presentation } = responses[0]!.json();
+    expect(presentation).toMatchObject({
+      title: request.title,
+      currentVersionId: null,
+      publishedDraftRevision: null,
+      draftRevision: 0,
+      status: "draft",
+      draft: {
+        title: request.title,
+        description: request.description,
+        schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+        blocks: request.slides.map(({ title, body, speakerNotes }) => ({
+          kind: "content",
+          textElements: [],
+          mediaId: null,
+          speakerNotes,
+          scene: {
+            schemaVersion: PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
+            design: { theme: "paper", font: "sans", spacing: "relaxed" },
+            nodes: [
+              { type: "text", role: "title", text: title, lang: "fr" },
+              { type: "text", role: "body", text: body, lang: "fr" },
+            ],
+          },
+        })),
+      },
+    });
+    for (const response of responses) {
+      expect(response.json().presentation.id).toBe(presentation.id);
+      expect(response.headers["cache-control"]).toContain("no-store");
+    }
+    expect(
+      await f.presentations.listPresentationHistory(f.workspaceId, presentation.id),
+    ).toMatchObject([{ revision: 0, draft: presentation.draft }]);
+    const library = await f.presentations.listPresentations(f.workspaceId);
+    expect(library).toHaveLength(1);
+    expect(JSON.stringify(library)).not.toContain(request.slides[0]!.speakerNotes);
+    expect(await f.repository.countAuthoringJobsSince(f.workspaceId, new Date(0))).toBe(0);
+    expect(
+      f.repository.audits.filter(({ action }) => action === "presentation.create"),
+    ).toHaveLength(1);
+
+    const saved = await app!.inject({
+      method: "PUT",
+      url: `/v1/presentations/${presentation.id}/draft`,
+      headers: { cookie: f.cookie },
+      payload: {
+        draft: { ...presentation.draft, title: "Edited in the builder" },
+        expectedRevision: 0,
+        mutationId: randomUUID(),
+        schemaVersion: 2,
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const replay = await create({
+      ...request,
+      title: ` ${request.title} `,
+      creationRequestId: request.creationRequestId.toUpperCase(),
+      slides: request.slides.map((slide) => ({
+        ...slide,
+        speakerNotes: ` ${slide.speakerNotes} `,
+      })),
+    });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json().presentation).toMatchObject({
+      id: presentation.id,
+      draftRevision: 1,
+      title: "Edited in the builder",
+    });
+  });
+
+  it("rejects changed slide order, text, notes, language or creation mode on the same key", async () => {
+    const f = await fixture();
+    const request = reviewedBriefRequest(f.request);
+    const create = (payload: unknown = request) => f.post(payload, reviewedBriefPath);
+    const created = await create();
+    expect(created.statusCode).toBe(201);
+    for (const slides of [
+      request.slides.slice(0, 1),
+      [...request.slides].reverse(),
+      [{ ...request.slides[0]!, title: "Changed title" }, request.slides[1]!],
+      [{ ...request.slides[0]!, body: "Changed body" }, request.slides[1]!],
+      [{ ...request.slides[0]!, speakerNotes: "Changed cue" }, request.slides[1]!],
+    ]) {
+      const conflict = await create({ ...request, slides });
+      expect(conflict.statusCode).toBe(409);
+      expect(conflict.body).not.toContain(request.slides[0]!.speakerNotes);
+    }
+    expect((await create({ ...request, language: "en-CA" })).statusCode).toBe(409);
+    expect(
+      (
+        await f.post({
+          title: request.title,
+          description: request.description,
+          creationRequestId: request.creationRequestId,
+          creationContext: request.creationContext,
+          initialSlide: "native",
+        })
+      ).statusCode,
+    ).toBe(409);
+    const id = created.json().presentation.id as string;
+    await f.presentations.archivePresentation(f.workspaceId, id, true);
+    expect(await f.presentations.deletePresentation(f.workspaceId, id)).toBe("deleted");
+    expect((await create()).statusCode).toBe(410);
+  });
+
+  it("recovers an accepted draft when only the beta builder gate closes", async () => {
+    const f = await fixture();
+    const request = reviewedBriefRequest(f.request);
+    const create = (payload: unknown = request) => f.post(payload, reviewedBriefPath);
+    const first = await create();
+    expect(first.statusCode, first.body).toBe(201);
+    const { presentation } = first.json();
+    const platform = createPlatformRepository(f.repository);
+    const policy = await platform.saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { builderV2: { enabled: false, plans: ["team"] } },
+    });
+    const revision = await app!.inject({
+      method: "PUT",
+      url: `/v1/presentations/${presentation.id}/draft`,
+      headers: { cookie: f.cookie },
+      payload: {
+        draft: { ...presentation.draft, title: "Plan actualisé" },
+        expectedRevision: 0,
+        mutationId: randomUUID(),
+        schemaVersion: 2,
+      },
+    });
+    expect(revision.statusCode, revision.body).toBe(200);
+    const replay = await create();
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json().presentation).toMatchObject({
+      id: presentation.id,
+      title: "Plan actualisé",
+      draftRevision: 1,
+    });
+    expect((await create({ ...request, title: "Titre modifié" })).statusCode).toBe(409);
+    expect((await create({ ...request, creationRequestId: randomUUID() })).statusCode).toBe(404);
+    expect(await f.presentations.listPresentations(f.workspaceId)).toHaveLength(1);
+
+    const member = f.repository.workspaceMembers.get(`${f.workspaceId}:${f.actor.userId}`)!;
+    member.role = "viewer";
+    expect((await create()).statusCode).toBe(403);
+    member.role = "owner";
+    await platform.updateWorkspaceStatus(f.workspaceId, "suspended");
+    expect((await create()).statusCode).toBe(404);
+    await platform.updateWorkspaceStatus(f.workspaceId, "active");
+    await platform.saveFeaturePolicy({
+      expectedRevision: policy.revision,
+      features: { presentations: { enabled: false, plans: ["team"] } },
+    });
+    expect((await create()).statusCode).toBe(404);
+
+    await f.presentations.archivePresentation(f.workspaceId, presentation.id, true);
+    expect(await f.presentations.deletePresentation(f.workspaceId, presentation.id)).toBe(
+      "deleted",
+    );
+    await platform.saveFeaturePolicy({
+      expectedRevision: policy.revision + 1,
+      features: { builderV2: { enabled: false, plans: ["team"] } },
+    });
+    expect((await create()).statusCode).toBe(410);
+    expect((await create({ ...request, language: "en-CA" })).statusCode).toBe(409);
+  });
+
+  it("rejects absent review, unknown fields, untrusted identity and viewer writes", async () => {
+    const f = await fixture();
+    const request = reviewedBriefRequest(f.request);
+    const create = (payload: unknown) => f.post(payload, reviewedBriefPath);
+    for (const payload of [
+      { ...request, reviewed: false },
+      { ...request, language: undefined },
+      { ...request, language: "fr-fr" },
+      { ...request, creationContext: undefined },
+      { ...request, slides: [] },
+      { ...request, slides: [...request.slides, ...request.slides] },
+      { ...request, prompt: "Do not store this source" },
+      { ...request, slides: [{ ...request.slides[0], scene: {} }] },
+    ]) {
+      const invalid = await create(payload);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.headers["cache-control"]).toContain("no-store");
+    }
+    const stale = await create({
+      ...request,
+      creationContext: { ...request.creationContext, workspaceId: randomUUID() },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("PRESENTATION_BRIEF_IDENTITY_CHANGED");
+    const member = f.repository.workspaceMembers.get(`${f.workspaceId}:${f.actor.userId}`)!;
+    member.role = "viewer";
+    expect((await create(request)).statusCode).toBe(403);
+    expect(await f.presentations.listPresentations(f.workspaceId)).toEqual([]);
+  });
+
+  it.each(["FEATURE_BUILDER_V2", "FEATURE_PRESENTATIONS"])(
+    "rejects reviewed brief creation when %s is disabled",
+    async (feature) => {
+      const f = await fixture({ [feature]: "false" });
+      expect((await f.post(reviewedBriefRequest(f.request), reviewedBriefPath)).statusCode).toBe(
+        404,
+      );
+      expect(await f.presentations.listPresentations(f.workspaceId)).toEqual([]);
+      if (feature === "FEATURE_BUILDER_V2") expect((await f.post()).statusCode).toBe(201);
+    },
+  );
 });
 
 describe("reviewed source to new Presentation", () => {

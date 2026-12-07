@@ -296,7 +296,12 @@ function memoryAuthoringPaused(store: MemoryPlatformStore) {
 
 export type RoundBriefDispatchState = "allowed" | "paused" | "unavailable" | "identity_changed";
 
-type RoundBriefDispatchIdentity = { actorId: string; workspaceId: string; now: Date };
+type RoundBriefDispatchIdentity = {
+  actorId: string;
+  workspaceId: string;
+  now: Date;
+  presentation?: boolean;
+};
 type RoundBriefDispatchInput = RoundBriefDispatchIdentity &
   ({ tokenHash: string } | { sessionId: string });
 
@@ -317,6 +322,10 @@ const roundBriefWorkspaceAvailableSql = `workspace.platform_status = 'active'
 export const roundBriefDispatchAvailableSql = `${roundBriefWorkspaceAvailableSql}
   AND NOT ${authoringPausedSql}`;
 
+export const roundBriefPresentationAvailableSql = `NOT (
+  workspace.authoring_ai_disabled_operations && ARRAY['presentation_outline']
+)`;
+
 export const roundBriefDispatchSessionSql = `FROM creator_sessions session
   JOIN users actor ON actor.id = session.user_id AND actor.deleted_at IS NULL
   JOIN workspace_members membership ON membership.user_id = actor.id
@@ -332,7 +341,8 @@ export async function readPostgresRoundBriefDispatchState(
   const {
     rows: [row],
   } = await client.query<{ role: CreatorContext["role"]; available: boolean; paused: boolean }>(
-    `SELECT membership.role, ${roundBriefWorkspaceAvailableSql} AS available,
+    `SELECT membership.role, (${roundBriefWorkspaceAvailableSql}
+       ${input.presentation ? `AND ${roundBriefPresentationAvailableSql}` : ""}) AS available,
        ${authoringPausedSql} AS paused
      ${roundBriefDispatchSessionSql}
      WHERE session.${byId ? "id" : "token_hash"} = $1 AND actor.id = $2 AND workspace.id = $3
@@ -347,7 +357,7 @@ export async function readPostgresRoundBriefDispatchState(
 export function readMemoryRoundBriefDispatchState(
   memoryStore: MemoryPlatformStore,
   creator: CreatorContext | null,
-  { actorId, workspaceId }: RoundBriefDispatchIdentity,
+  { actorId, workspaceId, presentation }: RoundBriefDispatchIdentity,
 ): RoundBriefDispatchState {
   if (creator?.userId !== actorId || creator.workspaceId !== workspaceId) return "identity_changed";
   const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
@@ -362,6 +372,7 @@ export function readMemoryRoundBriefDispatchState(
     organization?.status === "active" &&
     !disabled?.has("round_source") &&
     !disabled?.has("round_brief") &&
+    (!presentation || !disabled?.has("presentation_outline")) &&
     !repository.workspaceMediaDeletionClaims.has(workspaceId);
   if (!available) return "unavailable";
   return memoryAuthoringPaused(memoryStore) ? "paused" : "allowed";

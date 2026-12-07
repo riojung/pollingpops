@@ -156,6 +156,15 @@ completing a rewrite. Keep migration 138 applied during rollback. To preserve pe
 keep a compatible worker available until they finish. The existing cancellation and expiry paths
 clear their private inputs and output.
 
+## Source-backed Presentation briefs
+
+Apply `139_round_brief_presentation_queue.sql` before deploying the matching API and jobs images.
+It gives source-backed Presentation jobs a dedicated availability timestamp. Existing workers
+skip those jobs, including jobs deferred during a pause. Keep the migration applied during a
+rollback. Pending source-backed jobs can finish on a compatible worker or expire through the
+existing private job cleanup. Saved native drafts use existing document and scene versions, and
+their creation receipts stay recoverable through the matching API.
+
 ## Library discovery compatibility
 
 WX-03 adds the metadata-only `GET /v1/library/items` reader and additive shared-list query filters

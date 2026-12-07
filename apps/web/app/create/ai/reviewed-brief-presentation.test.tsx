@@ -5,7 +5,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as ApiModule from "../../../lib/api";
 import { ApiClientError } from "../../../lib/api";
-import { ReviewedBriefPresentation, reviewedBriefSlides } from "./reviewed-brief-presentation";
+import {
+  ReviewedBriefPresentation,
+  reviewedBriefSlides,
+  type SourcePresentationSlideReview,
+} from "./reviewed-brief-presentation";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 
 const fixture = vi.hoisted(() => ({
@@ -73,13 +77,36 @@ const reviewProps = {
   onIdentityChanged: vi.fn(),
 };
 
+const sourceProposal: SourcePresentationSlideReview = {
+  jobId: "30545d26-5f0e-45a8-9dfd-e912a2210068",
+  proposalRevision: "f".repeat(64),
+  slides: [
+    {
+      title: "Sunlight",
+      body: "Choose an area with enough sun.",
+      speakerNotes: "Show the rooftop plan.",
+      citations: [
+        { sourceId: "page-2", locator: "page 2", quote: "The south side receives morning sun." },
+      ],
+    },
+    {
+      title: "Water",
+      body: "Use the water connection.",
+      speakerNotes: "Ask someone to check the connection.",
+      citations: [
+        { sourceId: "page-5", locator: "page 5", quote: "The water connection is near the door." },
+      ],
+    },
+  ],
+};
+
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
   if (!isValidElement<Record<string, unknown>>(tree)) return [];
   return [tree, ...elements(tree.props.children as ReactNode)];
 }
 
-function reviewControls() {
+function reviewControls(source?: SourcePresentationSlideReview) {
   vi.stubGlobal("window", { setTimeout, clearTimeout });
   const hooks = { cursor: 0, slots: [] };
   function render() {
@@ -87,7 +114,11 @@ function reviewControls() {
     fixture.hooks = hooks;
     try {
       return elements(
-        ReviewedBriefPresentation({ ...reviewProps, brief: { ...brief, language: "fr-FR" } }),
+        ReviewedBriefPresentation({
+          ...reviewProps,
+          brief: { ...brief, language: "fr-FR" },
+          source,
+        }),
       );
     } finally {
       fixture.hooks = null;
@@ -209,4 +240,95 @@ describe("Presentation review from an edited brief", () => {
       ]);
     },
   );
+});
+
+describe("Presentation review from a source-backed proposal", () => {
+  it("shows the quoted excerpts beside each native preview with separate staff cues", () => {
+    const markup = renderToStaticMarkup(
+      <ReviewedBriefPresentation {...reviewProps} source={sourceProposal} />,
+    );
+    expect(markup).toContain("AI-generated claims are unverified.");
+    expect(markup.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(markup.match(/data-native-scene=/g)).toHaveLength(2);
+    expect(markup).not.toContain('checked=""');
+    expect(markup).toMatch(/<button[^>]+disabled=""[^>]*>Create Presentation draft<\/button>/);
+    for (const slide of sourceProposal.slides) {
+      const { locator, quote } = slide.citations[0]!;
+      expect(markup).toContain(`<strong lang="en-CA">${locator}</strong>`);
+      expect(markup).toMatch(new RegExp(`<blockquote[^>]*>${quote}</blockquote>`));
+      expect(markup).toContain(slide.speakerNotes);
+    }
+  });
+
+  it.each([
+    [403, "UNAUTHORIZED"],
+    [404, "NOT_FOUND"],
+    [503, "ROUND_BRIEF_RESULT_PAUSED"],
+  ])(
+    "keeps the ordered approval and exact body through a retry returning %s",
+    async (status, code) => {
+      const id = "e9baec01-07d3-4430-99b4-086cd08c7efe";
+      fixture.request
+        .mockRejectedValueOnce(new TypeError("Network request failed"))
+        .mockRejectedValueOnce(new ApiClientError("Temporarily unavailable", code, status))
+        .mockResolvedValueOnce({ presentation: { id } });
+      const controls = reviewControls(sourceProposal);
+      controls.includeSlide(1);
+      controls.includeSlide(0);
+      await controls.save("Create Presentation draft");
+      await controls.save("Retry draft creation");
+      expect(controls.locked()).toBe(true);
+      expect(controls.button("Back to brief").disabled).toBe(true);
+      await controls.save("Retry draft creation");
+
+      const bodies = fixture.request.mock.calls.map(([path, request]) => {
+        expect(path).toBe("/v1/presentations/source-brief-drafts");
+        return request.body;
+      });
+      expect(bodies).toHaveLength(3);
+      expect(bodies).toEqual([bodies[0], bodies[0], bodies[0]]);
+      expect(JSON.parse(bodies[0])).toEqual({
+        creationRequestId: expect.any(String),
+        creationContext: { actorId: reviewProps.actorId, workspaceId: reviewProps.workspaceId },
+        jobId: sourceProposal.jobId,
+        proposalRevision: sourceProposal.proposalRevision,
+        slideIndices: [0, 1],
+        reviewed: true,
+      });
+      expect(fixture.replace).toHaveBeenCalledWith(`/presentation/${id}`);
+    },
+  );
+
+  it("unlocks return to the brief when an unconfirmed save retries an expired or canceled proposal", async () => {
+    fixture.request
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockRejectedValueOnce(
+        new ApiClientError("Proposal unavailable", "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE", 410),
+      );
+    const controls = reviewControls(sourceProposal);
+    controls.includeSlide(0);
+    await controls.save("Create Presentation draft");
+    expect(controls.button("Back to brief").disabled).toBe(true);
+    await controls.save("Retry draft creation");
+    expect(controls.locked()).toBe(false);
+    expect(controls.button("Back to brief").disabled).toBe(false);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(fixture.request.mock.calls[1]?.[1].body).toBe(fixture.request.mock.calls[0]?.[1].body);
+    expect(fixture.replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, "UNAUTHORIZED"],
+    [404, "NOT_FOUND"],
+    [409, "CONFLICT"],
+  ])("unlocks return to the brief after a definitive %s response", async (status, code) => {
+    fixture.request.mockRejectedValueOnce(new ApiClientError("Unavailable", code, status));
+    const controls = reviewControls(sourceProposal);
+    controls.includeSlide(0);
+    await controls.save("Create Presentation draft");
+    expect(controls.locked()).toBe(false);
+    expect(controls.button("Back to brief").disabled).toBe(false);
+    expect(controls.button("Create Presentation draft").disabled).toBe(status === 409);
+    expect(fixture.replace).not.toHaveBeenCalled();
+  });
 });

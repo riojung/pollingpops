@@ -3,7 +3,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   AuthoringRequestIdSchema,
   CreateRoundBriefJobSchema,
+  isSourcePresentationBriefTurn,
+  presentationBriefProposalRevision,
   roundQuestionProposalReviewAccept,
+  sourcePresentationBriefProposalReviewAccept,
   type RoundBrief,
   type RoundBriefGenerationRequest,
   type RoundBriefJob,
@@ -25,6 +28,7 @@ import { workspaceEntitlements } from "./entitlements.js";
 import {
   canEditRoundBrief,
   readRoundBriefReadyResult,
+  roundBriefTurnGenerationDecision,
   roundBriefWorkspaceEligible,
   sendRoundBriefResultPaused,
   type RoundBriefResultServices,
@@ -101,7 +105,13 @@ function turnDigest({
   excerpts,
   catalog,
   questionBrief,
-}: Pick<RoundBriefGenerationRequest, "prompt" | "excerpts" | "catalog" | "questionBrief">) {
+  presentationBrief,
+}: Pick<
+  RoundBriefGenerationRequest,
+  "prompt" | "excerpts" | "catalog" | "questionBrief" | "presentationBrief"
+>) {
+  if (presentationBrief)
+    return digest(["source-presentation-brief-proposal:v1", presentationBrief, excerpts]);
   if (questionBrief)
     return digest(["round-question-proposal:v1", questionBrief, excerpts, catalog]);
   return digest(catalog ? [prompt, excerpts, catalog] : [prompt, excerpts]);
@@ -132,7 +142,7 @@ export function registerRoundBriefGenerationRoutes(
   app: FastifyInstance,
   services: RoundBriefResultServices & { auth: AuthService },
 ) {
-  const { config, repository, auth, generationDecision } = services;
+  const { config, repository, auth } = services;
   const historyKey = randomBytes(32);
   const jobs = createRoundBriefJobRepository(repository);
   const limitSubmissions = app.rateLimit({ max: 10, timeWindow: "5 minutes" });
@@ -166,8 +176,20 @@ export function registerRoundBriefGenerationRoutes(
     if (job.status === "ready") {
       const { output } = job;
       if (!output) return unavailable(reply);
-      view.result = output;
-      if (
+      if (output.presentationProposal) {
+        if (request.headers.accept === sourcePresentationBriefProposalReviewAccept) {
+          reply.type(sourcePresentationBriefProposalReviewAccept);
+          view.result = {
+            ...output,
+            presentationProposalRevision: presentationBriefProposalRevision(
+              output.presentationProposal,
+            ),
+          };
+        } else {
+          const { brief, summary } = output;
+          view.result = { brief, summary };
+        }
+      } else if (
         output.proposal &&
         job.proposalReview &&
         request.headers.accept === roundQuestionProposalReviewAccept
@@ -183,7 +205,7 @@ export function registerRoundBriefGenerationRoutes(
           ...output,
           historyReceipt: `${expiry}.${historyMac(historyKey, expiry, job, job.turnDigest, output.brief)}`,
         };
-      }
+      } else view.result = output;
     }
     return reply.code(responseStatus).send(view);
   }
@@ -194,13 +216,19 @@ export function registerRoundBriefGenerationRoutes(
     const identity = optionalExpectedIdentity.safeParse(request.query);
     if (!identity.success) return invalidRequest(reply);
     if (!matchesIdentity(creator, identity.data)) return identityChanged(reply);
+    const sourcePresentation =
+      request.headers.accept === sourcePresentationBriefProposalReviewAccept;
     return {
       enabled:
         Boolean(localRoundBriefProvider(config)) &&
         canEditRoundBrief(creator) &&
         (await monthlyLimit(creator)) !== 0 &&
-        (await roundBriefWorkspaceEligible(repository, config, creator)) &&
-        (await generationDecision(creator.workspaceId)) === "allowed",
+        (await roundBriefWorkspaceEligible(repository, config, creator, sourcePresentation)) &&
+        (await roundBriefTurnGenerationDecision(
+          services,
+          creator.workspaceId,
+          sourcePresentation,
+        )) === "allowed",
     };
   });
 
@@ -230,7 +258,9 @@ export function registerRoundBriefGenerationRoutes(
 
       const { requestId, history, ...turn } = input.data;
       const rewrite = turn.questionRewrite;
+      const sourcePresentation = Boolean(turn.presentationBrief);
       if (
+        (sourcePresentation && !isSourcePresentationBriefTurn(input.data)) ||
         (rewrite && !turn.questionBrief) ||
         (turn.questionBrief &&
           (history ||
@@ -273,8 +303,12 @@ export function registerRoundBriefGenerationRoutes(
           return identityChanged(reply);
         if (
           !canEditRoundBrief(current) ||
-          !(await roundBriefWorkspaceEligible(repository, config, current)) ||
-          (await generationDecision(identity.workspaceId)) !== "allowed"
+          !(await roundBriefWorkspaceEligible(repository, config, current, sourcePresentation)) ||
+          (await roundBriefTurnGenerationDecision(
+            services,
+            identity.workspaceId,
+            sourcePresentation,
+          )) !== "allowed"
         )
           return unavailable(reply);
         const session = await auth.sessionFromRequest(request);
@@ -283,6 +317,7 @@ export function registerRoundBriefGenerationRoutes(
           ...identity,
           sessionId: session.sessionId,
           now: new Date(),
+          presentation: sourcePresentation,
         });
         if (dispatch === "identity_changed") return identityChanged(reply);
         if (dispatch !== "allowed" || !localRoundBriefProvider(config)) return unavailable(reply);

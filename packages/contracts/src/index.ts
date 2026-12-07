@@ -39,6 +39,7 @@ import {
   requireAuthoringDocumentMime,
   roundBriefExcerptLimits,
   RoundBriefExcerptSectionSchema,
+  type RoundBriefExcerptSection,
 } from "./round-brief-document";
 export * from "./round-brief-document";
 import {
@@ -357,8 +358,35 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
   history: RoundBriefHistorySchema.extend({ receipt: RoundBriefHistoryReceiptSchema }).optional(),
   questionBrief: RoundBriefSchema.optional(),
   questionRewrite: RoundQuestionRewriteRequestSchema.optional(),
+  presentationBrief: RoundBriefSchema.optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
+
+/** A source Presentation turn uses just the displayed brief and selected excerpts. */
+export function isSourcePresentationBriefTurn({
+  presentationBrief,
+  prompt,
+  language,
+  excerpts,
+  history,
+  catalog,
+  questionBrief,
+  questionRewrite,
+}: Omit<RoundBriefGenerationRequest, "history"> & { history?: unknown }): boolean {
+  return (
+    Boolean(presentationBrief) &&
+    !history &&
+    !catalog &&
+    !questionBrief &&
+    !questionRewrite &&
+    presentationBrief?.objective === prompt &&
+    presentationBrief.language === language &&
+    excerpts.length > 0 &&
+    excerpts.every(({ locator }) => locator === locator.trim() && locator.length > 0) &&
+    roundProposalStorageSafe(presentationBrief) &&
+    roundProposalStorageSafe(excerpts)
+  );
+}
 
 export const CreateRoundBriefJobSchema = RoundBriefGenerationRequestSchema.extend({
   requestId: AuthoringRequestIdSchema,
@@ -391,6 +419,7 @@ export const RoundBriefGenerationSchema = z.strictObject({
     .max(roundBriefSummaryLimits.points),
   proposal: z.lazy(() => RoundQuestionProposalSchema).optional(),
   questionRewrite: z.lazy(() => RoundQuestionRevisionSchema).optional(),
+  presentationProposal: z.lazy(() => SourcePresentationBriefProposalSchema).optional(),
 });
 export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
@@ -398,10 +427,13 @@ export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 // Older clients parse the exact job result shape. Apply-aware clients opt into the revision.
 export const roundQuestionProposalReviewAccept =
   "application/json;profile=pollingpops-round-proposal-review-v1";
+export const sourcePresentationBriefProposalReviewAccept =
+  "application/json;profile=pollingpops-source-presentation-brief-v1";
 
 export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.extend({
   historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
   proposalRevision: AuthoringContentHashSchema.optional(),
+  presentationProposalRevision: AuthoringContentHashSchema.optional(),
 });
 export type RoundBriefGenerationResponse = z.infer<typeof RoundBriefGenerationResponseSchema>;
 
@@ -429,7 +461,7 @@ export const RoundBriefJobSchema = z
   });
 export type RoundBriefJob = z.infer<typeof RoundBriefJobSchema>;
 
-function matchesApprovedQuestionBrief(brief: RoundBrief, approvedBrief: RoundBrief | undefined) {
+function matchesApprovedBrief(brief: RoundBrief, approvedBrief: RoundBrief | undefined) {
   // Parsing both objects gives the brief the same field order after storage.
   const approved = RoundBriefSchema.safeParse(approvedBrief);
   const returned = RoundBriefSchema.safeParse(brief);
@@ -445,27 +477,46 @@ export function roundBriefGenerationMatchesInput(
   result: RoundBriefGeneration,
   input: Pick<
     RoundBriefGenerationRequest,
-    "language" | "excerpts" | "questionBrief" | "questionRewrite"
+    "language" | "excerpts" | "questionBrief" | "questionRewrite" | "presentationBrief"
   >,
 ): boolean {
   if (result.brief.language !== input.language) return false;
+  if (input.presentationBrief || result.presentationProposal) {
+    const proposal = result.presentationProposal;
+    if (
+      !proposal ||
+      !input.excerpts.length ||
+      input.questionBrief ||
+      input.questionRewrite ||
+      result.proposal ||
+      result.questionRewrite ||
+      result.summary.length > 0 ||
+      !matchesApprovedBrief(result.brief, input.presentationBrief) ||
+      proposal.sourceDigest !== sourcePresentationBriefExcerptsDigest(input.excerpts)
+    )
+      return false;
+    const sources = new Map(input.excerpts.map((excerpt) => [excerpt.id, excerpt]));
+    return proposal.slides.every(({ citations }) =>
+      citations.every(({ sourceId, locator, quote }) => {
+        const source = sources.get(sourceId);
+        return source?.locator === locator && source.text.includes(quote);
+      }),
+    );
+  }
   if (input.questionRewrite || result.questionRewrite)
     return (
       Boolean(input.questionRewrite) &&
       result.questionRewrite?.questionId === input.questionRewrite?.questionId &&
       !result.proposal &&
       result.summary.length === 0 &&
-      matchesApprovedQuestionBrief(result.brief, input.questionBrief)
+      matchesApprovedBrief(result.brief, input.questionBrief)
     );
 
   const excerptText = new Map(input.excerpts.map(({ id, text }) => [id, text]));
   const citesApprovedExcerpt = ({ sourceId, quote }: { sourceId: string; quote: string }) =>
     excerptText.get(sourceId)?.includes(quote) === true;
   if (result.proposal) {
-    if (
-      result.summary.length > 0 ||
-      !matchesApprovedQuestionBrief(result.brief, input.questionBrief)
-    )
+    if (result.summary.length > 0 || !matchesApprovedBrief(result.brief, input.questionBrief))
       return false;
 
     const { citations, draft } = result.proposal;
@@ -6506,6 +6557,114 @@ export function createReviewedBriefPresentationScene(
         : node,
     ),
   };
+}
+
+const SourcePresentationModelCitationSchema = z.strictObject({
+  sourceId: RoundBriefExcerptSectionSchema.shape.id,
+  quote: z
+    .string()
+    .min(1)
+    .max(240)
+    .refine((quote) => quote === quote.trim() && roundBriefDraftText(quote)),
+});
+const SourcePresentationBriefSlideSchema = ReviewedBriefPresentationSlideSchema.extend({
+  speakerNotes: ReviewedBriefPresentationSlideSchema.shape.speakerNotes.max(400),
+  citations: z
+    .array(
+      SourcePresentationModelCitationSchema.extend({
+        locator: RoundBriefExcerptSectionSchema.shape.locator.refine(
+          (locator) => locator === locator.trim() && roundBriefDraftText(locator),
+        ),
+      }),
+    )
+    .min(1)
+    .max(2),
+});
+
+export const SourcePresentationBriefModelOutputSchema = z.strictObject({
+  slides: z
+    .array(
+      SourcePresentationBriefSlideSchema.extend({
+        citations: z.array(SourcePresentationModelCitationSchema).min(1).max(2),
+      }),
+    )
+    .min(1)
+    .max(3),
+});
+
+export const SourcePresentationBriefProposalSchema = z.strictObject({
+  sourceDigest: AuthoringContentHashSchema,
+  provider: z.string().trim().min(1).max(120).refine(roundBriefDraftText),
+  model: z.string().trim().min(1).max(120).refine(roundBriefDraftText),
+  slides: z.array(SourcePresentationBriefSlideSchema).min(1).max(3),
+});
+export type SourcePresentationBriefProposal = z.infer<typeof SourcePresentationBriefProposalSchema>;
+
+export function sourcePresentationBriefExcerptsDigest(
+  excerpts: readonly Pick<RoundBriefExcerptSection, "id" | "locator" | "text">[],
+) {
+  const selection = excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
+  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(selection))));
+}
+
+export function presentationBriefProposalRevision(proposal: SourcePresentationBriefProposal) {
+  const parsed = SourcePresentationBriefProposalSchema.parse(proposal);
+  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parsed))));
+}
+
+const SourcePresentationBriefSlideIndicesSchema = z
+  .array(z.number().int().min(0).max(2))
+  .min(1)
+  .max(3)
+  .refine((indices) => new Set(indices).size === indices.length, "Select each slide once");
+
+export const CreateSourcePresentationBriefDraftSchema = z.strictObject({
+  creationRequestId: CreateOutlinePresentationSchema.shape.creationRequestId,
+  creationContext: CreateOutlinePresentationSchema.shape.creationContext,
+  jobId: AuthoringRequestIdSchema,
+  proposalRevision: AuthoringContentHashSchema,
+  slideIndices: SourcePresentationBriefSlideIndicesSchema,
+  reviewed: z.literal(true),
+});
+export type CreateSourcePresentationBriefDraft = z.infer<
+  typeof CreateSourcePresentationBriefDraftSchema
+>;
+
+/** Build the approved subset in the proposal's order. Citations and cues use private draft fields. */
+export function createSourcePresentationBriefDraft(
+  brief: RoundBrief,
+  proposal: SourcePresentationBriefProposal,
+  slideIndices: readonly number[],
+  id: () => string,
+): PresentationDraft {
+  const selected = new Set(SourcePresentationBriefSlideIndicesSchema.parse(slideIndices));
+  if (slideIndices.some((index) => !proposal.slides[index]))
+    throw new Error("Select slides from the reviewed proposal");
+  return PresentationDraftSchema.parse({
+    title: brief.title,
+    description: brief.objective,
+    experiencePreset: { id: "pops", version: 1 },
+    schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+    blocks: proposal.slides
+      .filter((_, index) => selected.has(index))
+      .map((slide) => ({
+        id: id(),
+        kind: "content",
+        layout: "title_body",
+        textElements: [],
+        mediaId: null,
+        mediaAlt: null,
+        speakerNotes: slide.speakerNotes,
+        citations: slide.citations.map(({ locator, quote }) => ({ locator, excerpt: quote })),
+        sourceDisclosure: {
+          sourceName: "Reviewed brief excerpts",
+          sourceDigest: proposal.sourceDigest,
+          provider: proposal.provider,
+          model: proposal.model,
+        },
+        scene: createReviewedBriefPresentationScene(slide, id(), id(), brief.language),
+      })),
+  });
 }
 
 export const PresentationDraftMutationSchema = z

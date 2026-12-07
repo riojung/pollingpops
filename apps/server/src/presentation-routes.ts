@@ -9,6 +9,7 @@ import {
   CreatePresentationSchema,
   CreateOutlinePresentationSchema,
   CreateReviewedBriefPresentationSchema,
+  CreateSourcePresentationBriefDraftSchema,
   createPresentationDesignScene,
   createReviewedBriefPresentationScene,
   InsertAuthoringProposalsIntoPresentationSchema,
@@ -44,9 +45,11 @@ import {
   type Repository,
 } from "@openround/db";
 import type { AuthService } from "./auth.js";
+import type { AuthoringAiGenerationDecision } from "./authoring-ai-policy.js";
 import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
 import { recoverCanceledAuthoringApply } from "./authoring-apply-recovery.js";
 import type { ProductEventDispatcher } from "./product-events.js";
+import { sendRoundBriefResultPaused } from "./round-brief-access.js";
 import { professionalFeatureUnavailable } from "./workspace-rollout.js";
 
 const IdParamsSchema = z.object({ id: z.string().uuid() });
@@ -402,9 +405,12 @@ export async function registerPresentationRoutes(
     presentations: PresentationRepository;
     auth: AuthService;
     workspaceEnabled: (workspaceId: string) => boolean | Promise<boolean>;
-    reviewedBriefWorkspaceAccess: (
-      creator: CreatorContext,
-    ) => Promise<{ builderEnabled: boolean } | null>;
+    reviewedBriefWorkspaceAccess: (creator: CreatorContext) => Promise<{
+      builderEnabled: boolean;
+      presentationsEnabled: boolean;
+      featurePolicyRevision: number;
+    } | null>;
+    sourceBriefGenerationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
     productEvents?: ProductEventDispatcher;
     productEventsEnabled?: (workspaceId: string) => boolean | Promise<boolean>;
   },
@@ -415,6 +421,7 @@ export async function registerPresentationRoutes(
     auth,
     workspaceEnabled,
     reviewedBriefWorkspaceAccess,
+    sourceBriefGenerationDecision,
     productEvents,
     productEventsEnabled,
   } = dependencies;
@@ -594,6 +601,113 @@ export async function registerPresentationRoutes(
       },
     },
     (request, reply) => createPresentation(request, reply, "reviewed-brief"),
+  );
+  app.post(
+    "/v1/presentations/source-brief-drafts",
+    {
+      bodyLimit: 4 * 1024,
+      onRequest: async (_request, reply) => {
+        reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
+      },
+    },
+    async (request, reply) => {
+      const creator = await auth.requireCreator(request, reply);
+      if (!creator) return;
+      if ((await requirePresentationWorkspace(creator, reply, request.id)) !== true) return;
+      if (requireEditor(creator, reply, request.id) !== true) return;
+      const input = CreateSourcePresentationBriefDraftSchema.parse(request.body);
+      const { userId: actorId, workspaceId } = creator;
+      const session = await auth.sessionFromRequest(request);
+      if (
+        input.creationContext.actorId !== actorId ||
+        input.creationContext.workspaceId !== workspaceId ||
+        session?.workspaceId !== workspaceId
+      )
+        return apiError(
+          reply,
+          409,
+          "PRESENTATION_BRIEF_IDENTITY_CHANGED",
+          "The signed-in account or active workspace changed",
+          request.id,
+        );
+      const access = await reviewedBriefWorkspaceAccess(creator);
+      const unavailable = () =>
+        professionalFeatureUnavailable(reply, request.id, "Presentation proposal not found");
+      if (!access) return unavailable();
+      const decision =
+        access.builderEnabled && access.presentationsEnabled
+          ? await sourceBriefGenerationDecision(workspaceId)
+          : "denied";
+      try {
+        // The repository recovers a committed receipt before checking the current generation gate.
+        const { presentation, status } = await presentations.createPresentationFromBriefProposal({
+          workspaceId,
+          actorId,
+          sessionId: session.sessionId,
+          jobId: input.jobId,
+          proposalRevision: input.proposalRevision,
+          slideIndices: input.slideIndices,
+          creationRequestId: input.creationRequestId,
+          allowNewCreation: decision === "allowed",
+          featurePolicyRevision: access.featurePolicyRevision,
+          auditRequestId: request.id,
+          now: new Date(),
+        });
+        return reply.code(status === "created" ? 201 : 200).send({
+          presentation: { id: presentation.id },
+        });
+      } catch (error) {
+        if (!(error instanceof PresentationCreationError)) throw error;
+        switch (error.code) {
+          case "SOURCE_PAUSED":
+            return sendRoundBriefResultPaused(reply);
+          case "UNAVAILABLE":
+            return decision === "paused" ? sendRoundBriefResultPaused(reply) : unavailable();
+          case "SOURCE_NOT_FOUND":
+            return unavailable();
+          case "BRIEF_PROPOSAL_UNAVAILABLE":
+            return apiError(
+              reply,
+              410,
+              "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE",
+              "The reviewed Presentation proposal is no longer available",
+              request.id,
+            );
+          case "UNAUTHORIZED":
+            return apiError(
+              reply,
+              403,
+              "UNAUTHORIZED",
+              "Your current account or workspace cannot create presentations",
+              request.id,
+            );
+          case "DELETED":
+            return apiError(
+              reply,
+              410,
+              "CREATION_TARGET_DELETED",
+              "The draft created by this request was deleted",
+              request.id,
+            );
+          case "SOURCE_CONFLICT":
+            return apiError(
+              reply,
+              409,
+              "CONFLICT",
+              "The reviewed Presentation proposal changed or is no longer available",
+              request.id,
+            );
+          case "CONFLICT":
+            return apiError(
+              reply,
+              409,
+              "CONFLICT",
+              "This creation request belongs to a different confirmation",
+              request.id,
+            );
+        }
+      }
+    },
   );
 
   app.get("/v1/presentations/:id", async (request, reply) => {

@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   AuthoringDraftSchema,
   CreatePresentationSchema,
+  CreateSourcePresentationBriefDraftSchema,
   PresentationSlideTransitionSchema,
   authoringDraftContentHash,
   authoredPresentationSlideTransition,
+  createSourcePresentationBriefDraft,
   type AuthoringDraft,
   type PresentationDraft,
 } from "@openround/contracts";
@@ -15,6 +17,13 @@ import {
   type MemoryRepositoryLifecycleExtension,
 } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
+import { getMemoryPlatformRepository } from "./platform-memory.js";
+import type { OrganizationRecord, OrganizationWorkspaceRecord } from "./platform-types.js";
+import {
+  assertPresentationBriefCreationUnexpired,
+  readMemoryPresentationBriefForCreation,
+  readPostgresPresentationBriefForCreation,
+} from "./round-brief-jobs.js";
 import { assertMemoryPresentationVisualImportReady } from "./presentation-visual-imports.js";
 import { PresentationVisualImportError } from "./presentation-visual-import-types.js";
 import { assertMemoryPresentationAssistanceReady } from "./presentation-assistance.js";
@@ -52,6 +61,7 @@ import {
   PresentationMutationConflictError,
   PresentationCreationError,
   PresentationSourceProposalError,
+  type PresentationBriefCreation,
   type PresentationCreationIntent,
   type PresentationDraftMutationIdentity,
   type PresentationDraftUpdate,
@@ -97,6 +107,81 @@ interface PresentationCreationReceipt {
 }
 
 type PresentationCreationIdentity = { requestId: string; intentHash: string };
+
+function briefProposalCreationIdentity(
+  input: PresentationBriefCreation,
+): PresentationCreationIdentity {
+  const parsed = CreateSourcePresentationBriefDraftSchema.safeParse({
+    creationRequestId: input.creationRequestId,
+    creationContext: { actorId: input.actorId, workspaceId: input.workspaceId },
+    jobId: input.jobId,
+    proposalRevision: input.proposalRevision,
+    slideIndices: input.slideIndices,
+    reviewed: true,
+  });
+  if (!parsed.success || !Number.isFinite(input.now.getTime()))
+    throw new PresentationCreationError("SOURCE_CONFLICT");
+  const request = parsed.data;
+  return {
+    requestId: request.creationRequestId,
+    intentHash: createHash("sha256")
+      .update(
+        JSON.stringify([
+          "presentation-source-brief-creation-v1",
+          request.creationContext,
+          request.jobId,
+          request.proposalRevision,
+          request.slideIndices.toSorted((left, right) => left - right),
+        ]),
+      )
+      .digest("hex"),
+  };
+}
+
+function briefProposalPresentationRecord(
+  input: PresentationBriefCreation,
+  source: Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>>,
+): PresentationRecord {
+  const draft = createSourcePresentationBriefDraft(
+    source.brief,
+    source.proposal,
+    input.slideIndices,
+    randomUUID,
+  );
+  return {
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    title: draft.title,
+    description: draft.description,
+    status: "draft",
+    draft,
+    draftRevision: 0,
+    draftSchemaVersion: draft.schemaVersion,
+    currentVersionId: null,
+    folderId: null,
+    publishedDraftRevision: null,
+    lastEditedBy: input.actorId,
+    createdAt: source.now,
+    updatedAt: source.now,
+  };
+}
+
+function briefProposalCreationAudit(
+  input: PresentationBriefCreation,
+  presentation: PresentationRecord,
+): AuditEventRecord {
+  return {
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    actorId: input.actorId,
+    action: "presentation.create",
+    targetType: "presentation",
+    targetId: presentation.id,
+    requestId: input.auditRequestId ?? input.creationRequestId,
+    metadata: { source: "source_presentation_brief" },
+    createdAt: presentation.createdAt,
+  };
+}
 
 function creationIdentity(input: PresentationRecord, intent: PresentationCreationIntent) {
   const { reviewedBriefSlidesDigest, ...creation } = intent;
@@ -755,6 +840,38 @@ export class MemoryPresentationRepository
       return { status: "created" as const, presentation: clone(presentation) };
     };
     return identity ? this.serializeCreation(identity.requestId, apply) : apply();
+  }
+
+  async createPresentationFromBriefProposal(input: PresentationBriefCreation) {
+    const identity = briefProposalCreationIdentity(input);
+    return this.serializeCreation(identity.requestId, () => {
+      if (!(this.repository instanceof MemoryRepository))
+        throw new PresentationCreationError("UNAUTHORIZED");
+      const repository = this.repository;
+      const { memoryStore } = getMemoryPlatformRepository(repository);
+      return memoryStore.read(() => {
+        this.assertPresentationCreationActor(input.workspaceId, input.actorId);
+        const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>(
+          "workspace",
+          input.workspaceId,
+        );
+        const organization =
+          workspace &&
+          memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
+        if (workspace?.status !== "active" || organization?.status !== "active")
+          throw new PresentationCreationError("UNAUTHORIZED");
+        const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
+        if (prior) return prior;
+        if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
+        const source = readMemoryPresentationBriefForCreation(repository, input);
+        const record = briefProposalPresentationRecord(input, source);
+        assertPresentationBriefCreationUnexpired(source, new Date());
+        const { created: presentation } = this.insertPresentation(record);
+        this.recordCreatedPresentation(identity, presentation);
+        repository.audits.push(briefProposalCreationAudit(input, presentation));
+        return { status: "created" as const, presentation: clone(presentation) };
+      });
+    });
   }
 
   async getPresentation(workspaceId: string, presentationId: string) {
@@ -1587,6 +1704,46 @@ export class PostgresPresentationRepository implements PresentationRepository {
           sourceDigest: job.source_digest,
         }),
       );
+      return { status: "created" as const, presentation };
+    });
+  }
+
+  async createPresentationFromBriefProposal(input: PresentationBriefCreation) {
+    const identity = briefProposalCreationIdentity(input);
+    return this.transaction(input.workspaceId, async (client) => {
+      await this.lockCreationKey(client, identity.requestId);
+      await this.lockAuthoringEditors(client, input.workspaceId, input.actorId);
+      await client.query("SELECT set_config('app.system_access','on',true)");
+      const authority = await client.query(
+        `SELECT workspace.id FROM workspaces workspace
+         JOIN organizations organization ON organization.id = workspace.organization_id
+         WHERE workspace.id = $1 AND workspace.platform_status = 'active'
+           AND organization.status = 'active' FOR SHARE OF organization`,
+        [input.workspaceId],
+      );
+      await client.query("SELECT set_config('app.system_access','',true)");
+      if (authority.rowCount !== 1) throw new PresentationCreationError("UNAUTHORIZED");
+      const prior = await this.findCreatedPresentationReceipt(
+        client,
+        input.workspaceId,
+        identity.requestId,
+      );
+      if (prior) return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
+      if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
+      const source = await readPostgresPresentationBriefForCreation(client, input);
+      const presentation = await this.insertPresentation(
+        client,
+        briefProposalPresentationRecord(input, source),
+      );
+      await this.recordCreatedPresentation(client, identity, presentation);
+      await this.repository.insertAuditEvent(
+        client,
+        briefProposalCreationAudit(input, presentation),
+      );
+      const {
+        rows: [clock],
+      } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+      assertPresentationBriefCreationUnexpired(source, clock!.now);
       return { status: "created" as const, presentation };
     });
   }

@@ -14,9 +14,11 @@ import {
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
+  expectSourcePresentationBriefCreation,
   legacySourceProposalImportHash,
   presentationCreationFixture,
   presentationSourceJobFixture,
+  sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
 import { presentationSharingFixture } from "./support/presentation-sharing-conformance.js";
@@ -189,6 +191,115 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       },
     ]);
     expect(JSON.stringify(result.rows)).not.toContain(f.speakerNotes);
+  });
+  it("atomically saves a live source-backed proposal with a private, source-free receipt", async () => {
+    const f = await expectSourcePresentationBriefCreation(repository);
+    const result = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1",
+      [f.actor.workspaceId],
+    );
+    expect(result.rows).toEqual([
+      {
+        request_id: f.intent.creationRequestId,
+        workspace_id: f.actor.workspaceId,
+        presentation_id: f.presentation.id,
+        intent_hash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        created_at: expect.any(Date),
+      },
+    ]);
+    expect(JSON.stringify(result.rows)).not.toContain(f.intent.jobId);
+  });
+  it.each([
+    {
+      change: "cancellation",
+      update: "SET status = 'canceled', output = NULL",
+      error: { code: "BRIEF_PROPOSAL_UNAVAILABLE" },
+    },
+    {
+      change: "expiry",
+      update:
+        "SET expires_at = created_at + interval '1 millisecond', available_at = created_at + interval '1 millisecond'",
+      error: { code: "BRIEF_PROPOSAL_UNAVAILABLE" },
+    },
+  ])("prevents a fresh save after $change wins the job lock", async ({ update, error }) => {
+    const f = await sourcePresentationBriefFixture(repository);
+    await f.complete();
+    const blocker = await administrator.pool.connect();
+    let applying: Promise<unknown> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      const {
+        rows: [blocking],
+      } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const values = [f.actor.workspaceId, f.job.id];
+      await blocker.query(
+        "SELECT id FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+        values,
+      );
+      applying = f.presentations.createPresentationFromBriefProposal(f.intent);
+      void applying.catch(() => {});
+      let blocked = false;
+      for (let attempt = 0; attempt < 100 && !blocked; attempt++) {
+        const waiting = await administrator.pool.query(
+          `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+             AND position('FOR SHARE OF job' in query) > 0`,
+          [blocking!.pid],
+        );
+        blocked = waiting.rowCount === 1;
+        if (!blocked) await delay(10);
+      }
+      expect(blocked).toBe(true);
+      await blocker.query(
+        `UPDATE round_brief_jobs ${update} WHERE workspace_id = $1 AND id = $2`,
+        values,
+      );
+      await blocker.query("COMMIT");
+      await expect(applying).rejects.toMatchObject(error);
+      expect(await f.presentations.listPresentations(f.actor.workspaceId)).toEqual([]);
+      expect(
+        (
+          await administrator.pool.query(
+            "SELECT request_id FROM presentation_creation_receipts WHERE workspace_id = $1",
+            [f.actor.workspaceId],
+          )
+        ).rowCount,
+      ).toBe(0);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await applying?.catch(() => {});
+    }
+  });
+  it("keeps source Presentation jobs outside both earlier worker schedules through requeue", async () => {
+    const f = await sourcePresentationBriefFixture(repository);
+    const schedules = () =>
+      repository.systemTransaction((client) =>
+        client.query(
+          `SELECT available_at = expires_at AS original_hidden,
+         coalesce(rewrite_available_at, available_at) = expires_at AS rewrite_worker_hidden,
+         rewrite_available_at IS NULL AS rewrite_marker_unset,
+         presentation_available_at < expires_at AS current_worker_visible
+       FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2`,
+          [f.actor.workspaceId, f.job.id],
+        ),
+      );
+    const expected = [
+      {
+        original_hidden: true,
+        rewrite_worker_hidden: true,
+        rewrite_marker_unset: true,
+        current_worker_visible: true,
+      },
+    ];
+    expect((await schedules()).rows).toEqual(expected);
+    const claim = await f.jobs.claim(new Date(), new Date(Date.now() + 60_000));
+    expect(claim?.id).toBe(f.job.id);
+    const now = new Date();
+    expect(await f.jobs.requeueUnsent(claim!, new Date(now.getTime() + 100), now)).toBe(true);
+    expect((await schedules()).rows).toEqual(expected);
+    const following = new Date(now.getTime() + 101);
+    expect((await f.jobs.claim(following, new Date(Date.now() + 60_000)))?.id).toBe(f.job.id);
+    await f.jobs.cancel(f.job, new Date());
   });
   it("binds current author/workspace and keeps receipts after account erasure", async () => {
     const f = await expectPresentationCreationAuthority(repository);

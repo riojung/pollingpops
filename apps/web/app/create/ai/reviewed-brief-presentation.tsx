@@ -2,9 +2,11 @@
 
 import {
   CreateReviewedBriefPresentationSchema,
+  CreateSourcePresentationBriefDraftSchema,
   createReviewedBriefPresentationScene,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
+  type RoundBriefGenerationResponse,
   type SupportedLocale,
 } from "@openround/contracts";
 import Link from "next/link";
@@ -17,6 +19,7 @@ import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./reviewed-brief-presentation.module.css";
@@ -95,7 +98,13 @@ function SlidePreview({
   );
 }
 
-type DraftError = "draftUnconfirmed" | "draftInvalid" | "unavailable";
+type DraftError = "draftUnconfirmed" | "draftInvalid" | "unavailable" | "stale" | "paused";
+
+export type SourcePresentationSlideReview = {
+  jobId: string;
+  proposalRevision: string;
+  slides: NonNullable<RoundBriefGenerationResponse["presentationProposal"]>["slides"];
+};
 
 export function ReviewedBriefPresentation({
   actorId,
@@ -103,6 +112,7 @@ export function ReviewedBriefPresentation({
   brief,
   locale,
   available,
+  source,
   onBack,
   onIdentityChanged,
 }: {
@@ -111,13 +121,15 @@ export function ReviewedBriefPresentation({
   brief: RoundBrief;
   locale: SupportedLocale;
   available: boolean;
+  source?: SourcePresentationSlideReview;
   onBack: () => void;
   onIdentityChanged: () => void;
 }) {
   const router = useRouter();
   const copy = reviewedPresentationCopy(locale);
   const briefCopy = roundBriefCopy(locale);
-  const slides = useMemo(() => reviewedBriefSlides(brief), [brief]);
+  const sourceCopy = sourcePresentationCopy(locale);
+  const slides = useMemo(() => source?.slides ?? reviewedBriefSlides(brief), [brief, source]);
   const [selection, setSelection] = useState<number[]>([]);
   const [attempt, setAttempt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -128,8 +140,15 @@ export function ReviewedBriefPresentation({
   const availability = useRef(available);
   availability.current = available;
   const locked = Boolean(attempt || savedId);
+  const canSave = available && selection.length > 0 && error !== "stale";
   const errorText =
-    !available || error === "unavailable" ? copy.unavailable : error && briefCopy[error];
+    !available || error === "unavailable"
+      ? copy.unavailable
+      : error === "stale"
+        ? sourceCopy.stale
+        : error === "paused"
+          ? sourceCopy.resultPaused
+          : error && briefCopy[error];
 
   useEffect(() => heading.current?.focus(), []);
   useEffect(() => {
@@ -154,18 +173,28 @@ export function ReviewedBriefPresentation({
   }, [available]);
 
   async function saveDraft() {
-    if (!availability.current || !selection.length || requestRef.current || savedId) return;
+    if (!availability.current || !canSave || requestRef.current || savedId) return;
     let body = attempt;
     if (!body) {
-      const input = CreateReviewedBriefPresentationSchema.safeParse({
-        title: brief.title,
-        description: brief.objective,
-        language: brief.language,
+      const creation = {
         creationRequestId: clientUuid(),
         creationContext: { actorId, workspaceId },
         reviewed: true,
-        slides: slides.filter((_, index) => selection.includes(index)),
-      });
+      };
+      const input = source
+        ? CreateSourcePresentationBriefDraftSchema.safeParse({
+            ...creation,
+            jobId: source.jobId,
+            proposalRevision: source.proposalRevision,
+            slideIndices: slides.flatMap((_, index) => (selection.includes(index) ? [index] : [])),
+          })
+        : CreateReviewedBriefPresentationSchema.safeParse({
+            title: brief.title,
+            description: brief.objective,
+            language: brief.language,
+            ...creation,
+            slides: slides.filter((_, index) => selection.includes(index)),
+          });
       if (!input.success) {
         setError("draftInvalid");
         return;
@@ -180,7 +209,9 @@ export function ReviewedBriefPresentation({
     setError(null);
     try {
       const response = await apiFetch<{ presentation?: { id: unknown } }>(
-        "/v1/presentations/reviewed-brief-drafts",
+        source
+          ? "/v1/presentations/source-brief-drafts"
+          : "/v1/presentations/reviewed-brief-drafts",
         { method: "POST", cache: "no-store", body, signal: request.signal },
       );
       if (requestRef.current !== request || !availability.current) return;
@@ -203,16 +234,23 @@ export function ReviewedBriefPresentation({
         if (
           caught.code === "VALIDATION_ERROR" ||
           caught.code === "CREATION_TARGET_DELETED" ||
-          caught.code === "CONFLICT"
+          caught.code === "CONFLICT" ||
+          (source && caught.code === "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE")
         ) {
           setAttempt(null);
-          setError(caught.code === "VALIDATION_ERROR" ? "draftInvalid" : "unavailable");
+          setError(
+            caught.code === "VALIDATION_ERROR" ? "draftInvalid" : source ? "stale" : "unavailable",
+          );
           return;
         }
-        if (caught.status === 403 || caught.status === 404) {
+        if (
+          caught.status === 403 ||
+          caught.status === 404 ||
+          (source && caught.code === "ROUND_BRIEF_RESULT_PAUSED")
+        ) {
           // An access denial on a retry can mask a successful first write.
           if (!attempt) setAttempt(null);
-          setError("unavailable");
+          setError(caught.code === "ROUND_BRIEF_RESULT_PAUSED" ? "paused" : "unavailable");
           return;
         }
       }
@@ -237,6 +275,7 @@ export function ReviewedBriefPresentation({
           {copy.review}
         </h2>
         <p id="reviewed-presentation-guide">{copy.guide}</p>
+        {source ? <p>{sourceCopy.checkClaims}</p> : null}
       </header>
       <dl className={styles.metadata}>
         <div>
@@ -257,6 +296,7 @@ export function ReviewedBriefPresentation({
         {slides.map((slide, index) => {
           const label = copy.includeSlide.replace("{number}", formatNumber(locale, index + 1));
           const [before, after] = label.split("{title}");
+          const citations = source?.slides[index]?.citations;
           return (
             <div className={styles.slide} key={index}>
               <label className={styles.check}>
@@ -280,6 +320,21 @@ export function ReviewedBriefPresentation({
               <p className={styles.text} lang={brief.language}>
                 {slide.body}
               </p>
+              {citations?.length ? (
+                <div className={styles.citations}>
+                  <h3>{sourceCopy.citations}</h3>
+                  <ul>
+                    {citations.map(({ sourceId, locator, quote }, citationIndex) => (
+                      <li key={`${sourceId}:${citationIndex}`}>
+                        <strong lang="en-CA">{locator}</strong>
+                        <blockquote className={styles.text} dir="auto" lang="">
+                          {quote}
+                        </blockquote>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <details className={styles.notes}>
                 <summary>{copy.facilitatorCues}</summary>
                 <p className="muted">{copy.privateCues}</p>
@@ -311,7 +366,7 @@ export function ReviewedBriefPresentation({
             <button
               className="button"
               type="button"
-              disabled={saving || !available || !selection.length}
+              disabled={saving || !canSave}
               onClick={() => void saveDraft()}
             >
               {saving ? briefCopy.creatingDraft : attempt ? briefCopy.retryDraft : copy.createDraft}

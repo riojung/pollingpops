@@ -5,11 +5,17 @@ import {
   createPresentationDesignScene,
   PresentationDraftSchema,
   PresentationContentSchema,
+  presentationBriefProposalRevision,
+  sourcePresentationBriefExcerptsDigest,
   type InsertAuthoringProposalsIntoPresentation,
+  type RoundBriefGeneration,
 } from "@openround/contracts";
 import {
+  createPlatformRepository,
   createPresentationRepository,
+  createRoundBriefJobRepository,
   type Repository,
+  type PresentationBriefCreation,
   type PresentationRecord,
   type CreatorContext,
 } from "../../src/index.js";
@@ -308,6 +314,220 @@ export async function expectReviewedBriefPresentationCreation(repository: Reposi
   });
   expect(await f.presentations.listPresentations(f.actor.workspaceId)).toHaveLength(1);
   return { ...f, presentation, speakerNotes };
+}
+
+export async function sourcePresentationBriefFixture(repository: Repository) {
+  const f = await presentationCreationFixture(repository);
+  const now = new Date();
+  const sessionId = randomUUID();
+  const jobId = randomUUID();
+  const { workspaceId, userId: actorId } = f.actor;
+  await repository.updateWorkspaceSessionPolicy(workspaceId, {
+    idleTimeoutMinutes: 60,
+    warningDurationSeconds: 60,
+  });
+  await repository.createCreatorSession({
+    id: sessionId,
+    userId: actorId,
+    activeWorkspaceId: workspaceId,
+    tokenHash: randomUUID(),
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + 15 * 60_000),
+  });
+  const brief = {
+    title: "Library orientation",
+    audience: "New visitors",
+    style: "Guided discussion",
+    durationMinutes: 5,
+    objective: "Find the morning entrance",
+    language: "en-CA" as const,
+    assumptions: ["Participants have seen the library map"],
+  };
+  const excerpt = {
+    id: "visitor-guide-1",
+    locator: "Visitor guide",
+    text: "Morning visitors enter on Pine Street. The information desk is next to the door. Notices are on the east wall.",
+  };
+  const output: RoundBriefGeneration = {
+    brief,
+    summary: [],
+    presentationProposal: {
+      sourceDigest: sourcePresentationBriefExcerptsDigest([excerpt]),
+      provider: "ollama",
+      model: "local-fixture",
+      slides: [
+        ["Morning entrance", "Morning visitors enter on Pine Street."],
+        ["Information desk", "The information desk is next to the door."],
+        ["Notices", "Notices are on the east wall."],
+      ].map(([title, body]) => ({
+        title: title!,
+        body: body!,
+        speakerNotes: `Private cue for ${title}`,
+        citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: body! }],
+      })),
+    },
+  };
+  const job = {
+    id: jobId,
+    sessionId,
+    actorId,
+    workspaceId,
+    requestHash: "a".repeat(64),
+    turnDigest: "b".repeat(64),
+    payload: {
+      prompt: brief.objective,
+      language: brief.language,
+      presentationBrief: brief,
+      excerpts: [excerpt],
+    },
+    historyExpiresAt: null,
+    createdAt: now,
+  };
+  const jobs = createRoundBriefJobRepository(repository);
+  const intent = {
+    jobId,
+    sessionId,
+    actorId,
+    workspaceId,
+    now,
+    proposalRevision: presentationBriefProposalRevision(output.presentationProposal!),
+    slideIndices: [2, 1],
+    creationRequestId: randomUUID(),
+    allowNewCreation: true,
+  };
+  expect(await jobs.admit(job, now, null)).toMatchObject({ created: true });
+  async function complete() {
+    const claim = await jobs.claim(new Date(), new Date(Date.now() + 60_000));
+    expect(claim?.id).toBe(jobId);
+    const policy = await createPlatformRepository(repository).getFeaturePolicy();
+    expect(
+      await jobs.beginDispatch(claim!, () => new Date(), {
+        featurePolicyRevision: policy?.revision ?? 0,
+      }),
+    ).toBeTruthy();
+    expect(await jobs.complete(claim!, output, new Date())).toBe(true);
+    expect(await jobs.get(job, new Date())).toMatchObject({ status: "ready", payload: null });
+  }
+  return { ...f, jobs, job, output, intent, complete };
+}
+
+export async function expectSourcePresentationBriefCreation(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository);
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...f.intent, ...overrides });
+  await expect(save()).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  await f.complete();
+  await expect(save({ sessionId: randomUUID() })).rejects.toMatchObject({
+    code: "SOURCE_NOT_FOUND",
+  });
+  await expect(save({ proposalRevision: "d".repeat(64) })).rejects.toMatchObject({
+    code: "SOURCE_CONFLICT",
+  });
+  await expect(save({ slideIndices: [1, 1] })).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  await expect(save({ slideIndices: [3] })).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  await expect(save({ featurePolicyRevision: Number.MAX_SAFE_INTEGER })).rejects.toMatchObject({
+    code: "UNAVAILABLE",
+  });
+  const editor = await assistanceIdentity(repository);
+  const editorSessionId = randomUUID();
+  await summaryMember(repository, f.actor, editor, "editor");
+  await repository.createCreatorSession({
+    id: editorSessionId,
+    userId: editor.userId,
+    activeWorkspaceId: f.actor.workspaceId,
+    tokenHash: randomUUID(),
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  const editorSave = {
+    actorId: editor.userId,
+    sessionId: editorSessionId,
+    creationRequestId: randomUUID(),
+  };
+  await expect(save(editorSave)).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
+  await expect(save({ ...editorSave, jobId: randomUUID() })).rejects.toMatchObject({
+    code: "BRIEF_PROPOSAL_UNAVAILABLE",
+  });
+  await expect(
+    save({ ...editorSave, jobId: randomUUID(), sessionId: randomUUID() }),
+  ).rejects.toMatchObject({
+    code: "SOURCE_NOT_FOUND",
+  });
+  const results = await Promise.all([save(), save({ slideIndices: [1, 2] })]);
+  expect(results.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+  const presentation = results[0]!.presentation;
+  expect(results[1]!.presentation.id).toBe(presentation.id);
+  expect(presentation.draft.blocks).toMatchObject([
+    {
+      kind: "content",
+      speakerNotes: "Private cue for Information desk",
+      citations: [
+        { locator: "Visitor guide", excerpt: "The information desk is next to the door." },
+      ],
+      scene: {
+        nodes: expect.arrayContaining([expect.objectContaining({ text: "Information desk" })]),
+      },
+    },
+    {
+      kind: "content",
+      speakerNotes: "Private cue for Notices",
+      citations: [{ locator: "Visitor guide", excerpt: "Notices are on the east wall." }],
+      scene: { nodes: expect.arrayContaining([expect.objectContaining({ text: "Notices" })]) },
+    },
+  ]);
+  expect(
+    await f.presentations.listPresentationHistory(f.actor.workspaceId, presentation.id),
+  ).toMatchObject([{ revision: 0, draft: presentation.draft }]);
+  const [summary] = await f.presentations.listPresentations(f.actor.workspaceId);
+  expect(summary?.previewBlock).toMatchObject({ citations: [], speakerNotes: "" });
+  expect(summary?.previewBlock?.sourceDisclosure).toBeUndefined();
+  expect(JSON.stringify(summary)).not.toContain("Morning entrance");
+  const preference = {
+    workspaceId: f.actor.workspaceId,
+    actorId: f.actor.userId,
+    operation: "presentation_outline" as const,
+  };
+  await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false });
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "UNAVAILABLE",
+  });
+  await expect(save()).resolves.toMatchObject({ status: "duplicate" });
+  await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true });
+  await expect(save({ slideIndices: [0] })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(
+    save({ creationRequestId: randomUUID(), now: new Date(f.job.createdAt.getTime() + 600_000) }),
+  ).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
+  await f.jobs.cancel(f.job, new Date());
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "BRIEF_PROPOSAL_UNAVAILABLE",
+  });
+  await expect(
+    save({ creationRequestId: randomUUID(), sessionId: randomUUID() }),
+  ).rejects.toMatchObject({
+    code: "SOURCE_NOT_FOUND",
+  });
+  await f.jobs.expire(new Date(f.job.createdAt.getTime() + 600_000));
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "BRIEF_PROPOSAL_UNAVAILABLE",
+  });
+  await expect(save({ allowNewCreation: false })).resolves.toMatchObject({
+    status: "duplicate",
+    presentation: { id: presentation.id },
+  });
+  await expect(
+    f.presentations.createPresentationIdempotently(f.record(), {
+      creationRequestId: f.intent.creationRequestId,
+      creationContext: { actorId: f.actor.userId, workspaceId: f.actor.workspaceId },
+      initialSlide: "native",
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(
+    (await repository.listAuditEvents(f.actor.workspaceId, null, 100)).filter(
+      ({ targetId }) => targetId === presentation.id,
+    ),
+  ).toMatchObject([
+    { action: "presentation.create", metadata: { source: "source_presentation_brief" } },
+  ]);
+  return { ...f, presentation };
 }
 
 export async function expectPresentationCreationAuthority(repository: Repository) {

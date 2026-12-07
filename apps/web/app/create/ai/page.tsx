@@ -7,6 +7,8 @@ import {
   ApplyRoundQuestionProposalResponseSchema,
   RoundBriefInputsSchema,
   RoundBriefJobSchema,
+  RoundQuestionRevisionSchema,
+  reviseRoundQuestionProposal,
   roundBriefCatalogRefs,
   roundBriefGenerationMatchesInput,
   roundBriefLimits,
@@ -21,6 +23,7 @@ import {
   type RoundBriefInputs,
   type RoundBriefJob,
   type RoundQuestionProposal,
+  type RoundQuestionRevision,
   type SupportedLocale,
 } from "@openround/contracts";
 import { useLocale } from "../../../components/locale-provider";
@@ -47,6 +50,7 @@ import {
   RoundQuestionProposalPreview,
   RoundQuestionProposalRehearsal,
 } from "./round-question-proposal";
+import { questionRevisionFields } from "./round-question-proposal-editor";
 import {
   RoundBriefSourcePicker,
   type RoundBriefSourceSelection,
@@ -99,6 +103,8 @@ type QuestionProposalResult = {
   inputs: TurnInputs["inputs"];
   language: SupportedLocale;
   view: "brief" | "review" | "rehearsal";
+  editingQuestionId?: string;
+  revisionHistory?: Partial<Record<string, RoundQuestionRevision[]>>;
   apply?: {
     attempt?: ApplyRoundQuestionProposal;
     error?:
@@ -221,12 +227,28 @@ function RoundBriefPreview({
   const questionBrief = review?.questionBrief;
   const visibleQuestionProposal =
     questionProposal && questionProposal.view !== "brief" ? questionProposal : null;
-  const selectedProposalDraft = visibleQuestionProposal
-    ? selectRoundQuestionProposalDraft(
-        visibleQuestionProposal.proposal,
-        visibleQuestionProposal.selectedQuestionIds,
-      )
+  const questionRevisions =
+    visibleQuestionProposal?.proposal.draft.questions.flatMap(({ id }) => {
+      const revision = visibleQuestionProposal.revisionHistory?.[id]?.at(-1);
+      return revision ? [revision] : [];
+    }) ?? [];
+  const selectedQuestionRevisions = questionRevisions.filter(({ questionId }) =>
+    visibleQuestionProposal?.selectedQuestionIds.includes(questionId),
+  );
+  const revisedProposal = visibleQuestionProposal
+    ? reviseRoundQuestionProposal(visibleQuestionProposal.proposal, questionRevisions)
     : null;
+  const selectedProposal =
+    visibleQuestionProposal && selectedQuestionRevisions.length !== questionRevisions.length
+      ? reviseRoundQuestionProposal(visibleQuestionProposal.proposal, selectedQuestionRevisions)
+      : revisedProposal;
+  const selectedProposalDraft =
+    visibleQuestionProposal && selectedProposal
+      ? selectRoundQuestionProposalDraft(
+          selectedProposal,
+          visibleQuestionProposal.selectedQuestionIds,
+        )
+      : null;
   const proposalApply = visibleQuestionProposal?.apply;
   const proposalApplyError = proposalApply?.error;
   const canApplyProposal = Boolean(
@@ -746,8 +768,9 @@ function RoundBriefPreview({
   }
 
   function openQuestionProposal(view: "review" | "rehearsal") {
-    if (!questionProposal) return;
-    if (view === "rehearsal" && (!selectedProposalDraft || questionProposal.apply?.attempt)) return;
+    if (!questionProposal || questionProposal.editingQuestionId || questionProposal.apply?.attempt)
+      return;
+    if (view === "rehearsal" && !selectedProposalDraft) return;
     verifyQuestionSources(questionProposal.inputs, () => {
       setQuestionProposal((current) =>
         current === questionProposal ? { ...current, view } : current,
@@ -758,7 +781,8 @@ function RoundBriefPreview({
   function toggleProposalQuestion(questionId: string) {
     if (activeRequest.current) return;
     setQuestionProposal((current) => {
-      if (current?.view !== "review" || current.apply?.attempt) return current;
+      if (current?.view !== "review" || current.editingQuestionId || current.apply?.attempt)
+        return current;
       return {
         ...current,
         selectedQuestionIds: toggleLinkedQuestionSelection(
@@ -771,12 +795,86 @@ function RoundBriefPreview({
     });
   }
 
+  function editProposalQuestion(questionId: string) {
+    if (activeRequest.current) return;
+    setQuestionProposal((current) =>
+      current?.view === "review" && !current.editingQuestionId && !current.apply?.attempt
+        ? { ...current, editingQuestionId: questionId }
+        : current,
+    );
+  }
+
+  function cancelQuestionEdit() {
+    setQuestionProposal((current) =>
+      current?.editingQuestionId ? { ...current, editingQuestionId: undefined } : current,
+    );
+  }
+
+  function saveQuestionEdit(revision: RoundQuestionRevision) {
+    const current = visibleQuestionProposal;
+    if (
+      current?.editingQuestionId !== revision.questionId ||
+      current.apply?.attempt ||
+      activeRequest.current
+    )
+      return false;
+
+    const parsed = RoundQuestionRevisionSchema.safeParse(revision);
+    if (!parsed.success || !reviseRoundQuestionProposal(current.proposal, [parsed.data]))
+      return false;
+
+    const previous = revisedProposal?.draft.questions.find(({ id }) => id === revision.questionId);
+    if (
+      previous &&
+      JSON.stringify(questionRevisionFields(previous)) === JSON.stringify(parsed.data)
+    ) {
+      cancelQuestionEdit();
+      return true;
+    }
+
+    const revisionHistory = current.revisionHistory ?? {};
+    // Keep every edit compatible with the original and each other question's Undo history.
+    const conflicts = Object.values(revisionHistory).some((history) =>
+      history?.some(
+        (earlier) =>
+          earlier.questionId !== revision.questionId &&
+          !reviseRoundQuestionProposal(current.proposal, [parsed.data, earlier]),
+      ),
+    );
+    if (conflicts) return false;
+
+    const history = revisionHistory[revision.questionId] ?? [];
+    setQuestionProposal({
+      ...current,
+      editingQuestionId: undefined,
+      revisionHistory: { ...revisionHistory, [revision.questionId]: [...history, parsed.data] },
+      apply: current.apply?.error === "applyInvalid" ? undefined : current.apply,
+    });
+    return true;
+  }
+
+  function undoQuestionEdit(questionId: string) {
+    if (activeRequest.current) return;
+    setQuestionProposal((current) => {
+      if (current?.view !== "review" || current.editingQuestionId || current.apply?.attempt)
+        return current;
+      const history = current.revisionHistory?.[questionId];
+      if (!history?.length) return current;
+      return {
+        ...current,
+        revisionHistory: { ...current.revisionHistory, [questionId]: history.slice(0, -1) },
+        apply: current.apply?.error === "applyInvalid" ? undefined : current.apply,
+      };
+    });
+  }
+
   function applyQuestionSelection() {
     const proposal = visibleQuestionProposal;
     if (
       !proposal?.proposalRevision ||
       !canApplyProposal ||
       !selectedProposalDraft ||
+      proposal.editingQuestionId ||
       proposal.apply?.draftId ||
       activeRequest.current
     )
@@ -789,6 +887,7 @@ function RoundBriefPreview({
       requestId: clientUuid(),
       proposalRevision: proposal.proposalRevision,
       questionIds: selectedProposalDraft.questions.map(({ id }) => id),
+      ...(selectedQuestionRevisions.length ? { questionRevisions: selectedQuestionRevisions } : {}),
     };
     function updateApply(apply: QuestionProposalResult["apply"]) {
       setQuestionProposal((current) =>
@@ -879,6 +978,8 @@ function RoundBriefPreview({
   }
 
   function backToBrief() {
+    if (visibleQuestionProposal?.editingQuestionId || visibleQuestionProposal?.apply?.attempt)
+      return;
     if (!closeReview()) return;
     restoreQuestionReviewFocus.current = true;
     setQuestionProposal((current) => (current ? { ...current, view: "brief" } : null));
@@ -890,6 +991,8 @@ function RoundBriefPreview({
   }
 
   function discardQuestionProposals() {
+    if (visibleQuestionProposal?.editingQuestionId || visibleQuestionProposal?.apply?.attempt)
+      return;
     restoreQuestionReviewFocus.current = true;
     clearQuestionProposals();
   }
@@ -1238,7 +1341,7 @@ function RoundBriefPreview({
             setQuestionProposal((current) => (current ? { ...current, view: "review" } : null))
           }
         />
-      ) : visibleQuestionProposal ? (
+      ) : visibleQuestionProposal && revisedProposal ? (
         <RoundQuestionProposalPreview
           applyError={
             proposalApplyError === "draftUnconfirmed" || proposalApplyError === "draftUnavailable"
@@ -1251,6 +1354,8 @@ function RoundBriefPreview({
           }
           applyLocked={Boolean(proposalApply?.attempt)}
           draftId={proposalApply?.draftId}
+          editedQuestionIds={questionRevisions.map(({ questionId }) => questionId)}
+          editingQuestionId={visibleQuestionProposal.editingQuestionId}
           error={error === "inputsError" ? inputCopy.inputsError : null}
           excerpts={visibleQuestionProposal.excerpts}
           headingRef={focusReviewHeading}
@@ -1258,11 +1363,15 @@ function RoundBriefPreview({
           locale={locale}
           onApply={canApplyProposal ? applyQuestionSelection : undefined}
           onBack={backToBrief}
+          onCancelEdit={cancelQuestionEdit}
           onDiscard={discardQuestionProposals}
+          onEditQuestion={editProposalQuestion}
           onRehearse={() => openQuestionProposal("rehearsal")}
+          onSaveEdit={saveQuestionEdit}
           onToggleQuestion={toggleProposalQuestion}
+          onUndoEdit={undoQuestionEdit}
           pending={pending}
-          proposal={visibleQuestionProposal.proposal}
+          proposal={revisedProposal}
           selectedQuestionIds={visibleQuestionProposal.selectedQuestionIds}
           selectionValid={Boolean(selectedProposalDraft)}
         />

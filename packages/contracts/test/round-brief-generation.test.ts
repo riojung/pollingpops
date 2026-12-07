@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  ApplyRoundQuestionProposalSchema,
   RoundBriefGenerationRequestSchema,
   RoundBriefGenerationResponseSchema,
   RoundBriefGenerationSchema,
   RoundBriefInputsSchema,
   CreateRoundBriefJobSchema,
   RoundBriefJobSchema,
+  RoundQuestionProposalSchema,
+  RoundQuestionRevisionSchema,
+  reviseRoundQuestionProposal,
   roundBriefCatalogRefs,
   roundBriefExcerptLimits,
   roundBriefGenerationMatchesInput,
@@ -463,5 +467,141 @@ describe("Round brief generation contracts", () => {
     ];
     expect(roundBriefGenerationMatchesInput({ ...result, summary }, approved)).toBe(false);
     expect(roundBriefGenerationMatchesInput({ brief: result.brief, summary }, ordinary)).toBe(true);
+  });
+});
+
+describe("Round question revisions", () => {
+  const apply = { requestId: jobId, proposalRevision: "a".repeat(64), questionIds };
+  const original = RoundQuestionProposalSchema.parse(proposal);
+  const diagnostic = original.draft.questions[2]!;
+  const recheck = original.draft.questions[3]!;
+  const source = {
+    ...original,
+    draft: {
+      ...original.draft,
+      questions: original.draft.questions.map((question) => ({
+        ...question,
+        choices: [
+          ...question.choices,
+          { id: jobId, label: "After dawn", isCorrect: false, feedback: "Too late." },
+        ],
+      })),
+    },
+  };
+  const revision = {
+    questionId: diagnostic.id,
+    prompt: "  When should the valve start opening? 🔍  ",
+    explanation: "  It starts opening at sunrise.  ",
+    choices: [
+      { label: "Midnight", isCorrect: false, feedback: "Midnight is too early." },
+      { label: "  Sunrise  ", isCorrect: true, feedback: "  The manual specifies sunrise.  " },
+      { label: "Midday", isCorrect: false, feedback: "Midday is too late." },
+    ],
+  };
+
+  it("accepts legacy Apply payloads and bounds edits to selected questions", () => {
+    expect(ApplyRoundQuestionProposalSchema.parse(apply)).toEqual(apply);
+    expect(ApplyRoundQuestionProposalSchema.parse({ ...apply, questionRevisions: [] })).toEqual({
+      ...apply,
+      questionRevisions: [],
+    });
+    expect(
+      ApplyRoundQuestionProposalSchema.safeParse({ ...apply, questionRevisions: [revision] })
+        .success,
+    ).toBe(true);
+    for (const questionRevisions of [
+      [revision, revision],
+      [{ ...revision, questionId: jobId }],
+      [...questionIds.map((questionId) => ({ ...revision, questionId })), revision],
+    ]) {
+      expect(
+        ApplyRoundQuestionProposalSchema.safeParse({ ...apply, questionRevisions }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("admits only complete, bounded editable fields", () => {
+    for (const candidate of [
+      { ...revision, confidence: "optional" },
+      { ...revision, prompt: "p".repeat(221) },
+      { ...revision, explanation: "e".repeat(221) },
+      { ...revision, choices: revision.choices.slice(1) },
+      { ...revision, choices: [...revision.choices, revision.choices[0]!] },
+      ...[
+        { id: jobId },
+        { label: "l".repeat(101) },
+        { feedback: "f".repeat(151) },
+        { feedback: "   " },
+      ].map((change) => ({
+        ...revision,
+        choices: revision.choices.map((choice) =>
+          choice.isCorrect ? { ...choice, ...change } : choice,
+        ),
+      })),
+    ]) {
+      expect(RoundQuestionRevisionSchema.safeParse(candidate).success).toBe(false);
+    }
+  });
+
+  it("revises one question in place while retaining original IDs, linkage and source evidence", () => {
+    const snapshot = structuredClone(source);
+    const result = reviseRoundQuestionProposal(source, [revision]);
+    const previouslyProposed = source.draft.questions[2]!;
+    expect(result).toEqual({
+      ...snapshot,
+      draft: {
+        ...snapshot.draft,
+        questions: snapshot.draft.questions.map((question) =>
+          question.id === diagnostic.id
+            ? {
+                ...previouslyProposed,
+                prompt: revision.prompt.trim(),
+                explanation: revision.explanation.trim(),
+                choices: previouslyProposed.choices.map((choice, index) => ({
+                  ...choice,
+                  ...revision.choices[index]!,
+                  label: revision.choices[index]!.label.trim(),
+                  feedback: revision.choices[index]!.feedback.trim(),
+                })),
+              }
+            : question,
+        ),
+      },
+    });
+    expect(source).toEqual(snapshot);
+    expect(reviseRoundQuestionProposal(original, [])).toEqual(original);
+    expect(reviseRoundQuestionProposal(original, [revision])).toBeNull();
+  });
+
+  it("retains exact private review evidence outside the saved Round content", () => {
+    const proposal = {
+      ...source,
+      citations: [{ ...source.citations[0]!, quote: "Private excerpt \uD800" }],
+      intervention: { ...source.intervention, body: "Private note \u0000" },
+    };
+    expect(reviseRoundQuestionProposal(proposal, [revision])).toMatchObject({
+      citations: proposal.citations,
+      intervention: proposal.intervention,
+    });
+  });
+
+  it("rejects invalid revisions against the full proposal", () => {
+    const duplicateLabels = revision.choices.map((choice, index) => ({
+      ...choice,
+      label: index === 1 ? "MIDNIGHT" : choice.label,
+    }));
+    const missingKey = revision.choices.map((choice) => ({ ...choice, isCorrect: false }));
+    for (const revisions of [
+      [{ ...revision, prompt: `${recheck.prompt.toUpperCase().slice(0, -1)} ？` }],
+      [{ ...revision, choices: duplicateLabels }],
+      [{ ...revision, choices: missingKey }],
+      [{ ...revision, questionId: jobId }],
+      [revision, revision],
+      ...["\u0000", "\uD800", "\uDFFF"].map((unsafe) => [
+        { ...revision, explanation: `Unsafe ${unsafe} text` },
+      ]),
+    ]) {
+      expect(reviseRoundQuestionProposal(source, revisions)).toBeNull();
+    }
   });
 });

@@ -1918,15 +1918,53 @@ export const RoundQuestionProposalSchema = z
   });
 export type RoundQuestionProposal = z.infer<typeof RoundQuestionProposalSchema>;
 
-export const ApplyRoundQuestionProposalSchema = z.strictObject({
-  requestId: AuthoringRequestIdSchema,
-  proposalRevision: AuthoringContentHashSchema,
-  questionIds: z
-    .array(z.uuid())
-    .min(1)
-    .max(roundQuestionProposalLimits.questions)
-    .refine((ids) => new Set(ids).size === ids.length, "Select each question at most once"),
+export const roundQuestionRevisionLimits = {
+  prompt: 220,
+  explanation: 220,
+  choiceLabel: 100,
+  choiceFeedback: 150,
+} as const;
+
+export const RoundQuestionRevisionSchema = z.strictObject({
+  questionId: z.uuid(),
+  prompt: z.string().trim().min(1).max(roundQuestionRevisionLimits.prompt),
+  explanation: z.string().trim().min(1).max(roundQuestionRevisionLimits.explanation),
+  choices: z
+    .array(
+      z.strictObject({
+        label: z.string().trim().min(1).max(roundQuestionRevisionLimits.choiceLabel),
+        isCorrect: z.boolean(),
+        feedback: z.string().trim().min(1).max(roundQuestionRevisionLimits.choiceFeedback),
+      }),
+    )
+    .length(3),
 });
+export type RoundQuestionRevision = z.infer<typeof RoundQuestionRevisionSchema>;
+
+const RoundQuestionRevisionsSchema = z
+  .array(RoundQuestionRevisionSchema)
+  .max(roundQuestionProposalLimits.questions)
+  .refine(
+    (revisions) => new Set(revisions.map(({ questionId }) => questionId)).size === revisions.length,
+    "Revise each question at most once",
+  );
+
+export const ApplyRoundQuestionProposalSchema = z
+  .strictObject({
+    requestId: AuthoringRequestIdSchema,
+    proposalRevision: AuthoringContentHashSchema,
+    questionIds: z
+      .array(z.uuid())
+      .min(1)
+      .max(roundQuestionProposalLimits.questions)
+      .refine((ids) => new Set(ids).size === ids.length, "Select each question at most once"),
+    questionRevisions: RoundQuestionRevisionsSchema.optional(),
+  })
+  .refine(
+    ({ questionIds, questionRevisions }) =>
+      !questionRevisions?.some(({ questionId }) => !questionIds.includes(questionId)),
+    { path: ["questionRevisions"], message: "Only revise selected questions" },
+  );
 export type ApplyRoundQuestionProposal = z.infer<typeof ApplyRoundQuestionProposalSchema>;
 
 function roundProposalStorageSafe(value: unknown): boolean {
@@ -1936,6 +1974,39 @@ function roundProposalStorageSafe(value: unknown): boolean {
     typeof value !== "object" ||
     Object.values(value).every(roundProposalStorageSafe)
   );
+}
+
+/** Preview and Apply use the same edits to the original proposal. */
+export function reviseRoundQuestionProposal(
+  proposal: RoundQuestionProposal,
+  revisions: readonly RoundQuestionRevision[],
+): RoundQuestionProposal | null {
+  const parsed = RoundQuestionRevisionsSchema.safeParse(revisions);
+  if (!parsed.success || !roundProposalStorageSafe(parsed.data)) return null;
+  if (parsed.data.length === 0) return proposal;
+
+  const originalQuestions = proposal.draft.questions;
+  for (const { questionId, choices } of parsed.data) {
+    const question = originalQuestions.find(({ id }) => id === questionId);
+    if (question?.choices.length !== choices.length) return null;
+  }
+
+  const revisionsById = new Map(parsed.data.map((revision) => [revision.questionId, revision]));
+  const questions = originalQuestions.map((question) => {
+    const revision = revisionsById.get(question.id);
+    if (!revision) return question;
+    return {
+      ...question,
+      prompt: revision.prompt,
+      explanation: revision.explanation,
+      choices: question.choices.map((choice, index) => ({ ...choice, ...revision.choices[index] })),
+    };
+  });
+  const result = RoundQuestionProposalSchema.safeParse({
+    ...proposal,
+    draft: { ...proposal.draft, questions },
+  });
+  return result.success ? result.data : null;
 }
 
 /** Rehearsal and Apply use the same ordered questions and linkage rules. */

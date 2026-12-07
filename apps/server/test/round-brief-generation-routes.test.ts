@@ -356,13 +356,120 @@ describe("Round question proposals", () => {
     expect(f.repository.sessions.size).toBe(0);
     expect(f.provider).toHaveBeenCalledOnce();
     expect((await f.job(job.id, f.owner, true)).statusCode).toBe(200);
-    expect((await f.apply(job.id, request)).json()).toEqual(result);
+    expect((await f.apply(job.id, { ...request, questionRevisions: [] })).json()).toEqual(result);
     const conflict = await f.apply(job.id, { ...request, questionIds: [first!.id] });
     expect(conflict.statusCode, conflict.body).toBe(409);
     expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
     const canceled = await f.apply(job.id, { ...request, requestId: randomUUID() });
     expect(canceled.statusCode, canceled.body).toBe(404);
     expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+  });
+
+  it("applies selected question edits without changing the stored proposal and hashes the exact edits", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const [first, , diagnostic, recheck] = proposal!.draft.questions;
+    expect(first?.type).toBe("single_select");
+    expect(recheck?.type).toBe("single_select");
+    if (first?.type !== "single_select" || recheck?.type !== "single_select")
+      throw new Error("Expected single-choice proposals");
+    const revisions = [
+      {
+        questionId: recheck.id,
+        prompt: "Half of a group of six swimmers starts a relay. What fraction starts?",
+        explanation: "Three of the six swimmers start the relay.",
+        choices: recheck.choices.map(({ label, isCorrect, feedback }) => ({
+          label,
+          isCorrect,
+          feedback,
+        })),
+      },
+      {
+        questionId: first.id,
+        prompt: "What fraction covers one half of a strip split into fourths?",
+        explanation: "Two of its four parts cover one half.",
+        choices: [
+          { label: "1/4", isCorrect: false, feedback: "One quarter is less than half." },
+          { label: "2/4", isCorrect: true, feedback: "Two quarters equal half." },
+          { label: "3/4", isCorrect: false, feedback: "Three quarters exceed half." },
+        ],
+      },
+    ];
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [recheck.id, diagnostic!.id, first.id],
+      questionRevisions: revisions,
+    };
+
+    const applied = await f.apply(job.id, request);
+    expect(applied.statusCode, applied.body).toBe(201);
+    const quizId = applied.json().quiz.id;
+    const saved = await f.repository.getQuiz(f.owner.workspaceId, quizId);
+    const [savedPractice, savedDiagnostic, savedRecheck] = saved!.draft.questions;
+    expect(savedPractice).toEqual({
+      ...first,
+      prompt: revisions[1]!.prompt,
+      explanation: revisions[1]!.explanation,
+      choices: first.choices.map(({ id }, index) => ({ id, ...revisions[1]!.choices[index] })),
+    });
+    expect(savedDiagnostic).toEqual(diagnostic);
+    expect(savedRecheck).toEqual({
+      ...recheck,
+      prompt: revisions[0]!.prompt,
+      explanation: revisions[0]!.explanation,
+    });
+    expect((await f.job(job.id)).json()).toEqual(job);
+
+    await f.job(job.id, f.owner, true);
+    const replay = await f.apply(job.id, {
+      ...request,
+      questionIds: [...request.questionIds].reverse(),
+      questionRevisions: [...revisions].reverse(),
+    });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(applied.json());
+    const conflict = await f.apply(job.id, {
+      ...request,
+      questionRevisions: [{ ...revisions[0], prompt: "A changed recheck." }, revisions[1]],
+    });
+    expect(conflict.statusCode, conflict.body).toBe(409);
+    expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+    expect(f.repository.sessions.size).toBe(0);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("rejects edits to unselected questions and invalid edited answer keys before saving", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    const job = generated.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const [first, second] = proposal!.draft.questions;
+    if (first?.type !== "single_select" || second?.type !== "single_select")
+      throw new Error("Expected single-choice proposals");
+    const revision = {
+      questionId: first.id,
+      prompt: "What fraction of the strip does this piece cover?",
+      explanation: "Two equal pieces cover one half.",
+      choices: first.choices.map(({ label, feedback }) => ({ label, feedback, isCorrect: true })),
+    };
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [first.id],
+    };
+    for (const questionRevisions of [[revision], [{ ...revision, questionId: second.id }]]) {
+      const rejected = await f.apply(job.id, { ...request, questionRevisions });
+      expect(rejected.statusCode, rejected.body).toBe(400);
+    }
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual([]);
+    expect((await f.job(job.id)).json()).toEqual(job);
   });
 
   it("rejects unreviewed selections, changed catalog pins, and another session before writing", async () => {

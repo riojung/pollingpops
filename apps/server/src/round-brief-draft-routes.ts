@@ -4,6 +4,7 @@ import {
   ApplyRoundQuestionProposalSchema,
   AuthoringRequestIdSchema,
   CreateRoundBriefDraftSchema,
+  reviseRoundQuestionProposal,
   selectRoundQuestionProposalDraft,
   type ApplyRoundQuestionProposalResponse,
   type CreateRoundBriefDraftResponse,
@@ -205,7 +206,8 @@ export function registerRoundBriefDraftRoutes(
 
   app.post(
     "/v1/authoring/round-brief/generation/:id/apply",
-    draftOptions,
+    // Allow four edited questions, including JSON escapes in multibyte and multiline text.
+    { ...draftOptions, bodyLimit: 32 * 1024 },
     async (request, reply) => {
       const creator = await requireDraftCreator(auth, request, reply);
       if (!creator) return;
@@ -214,7 +216,10 @@ export function registerRoundBriefDraftRoutes(
       if (!params.success || !input.success) return invalidRequest(reply);
 
       const { id: jobId } = params.data;
-      const { requestId, proposalRevision, questionIds } = input.data;
+      const { requestId, proposalRevision, questionIds, questionRevisions = [] } = input.data;
+      const revisions = [...questionRevisions].sort((left, right) =>
+        left.questionId.localeCompare(right.questionId),
+      );
       const { workspaceId, userId: actorId } = creator;
       const identity = {
         workspaceId,
@@ -223,10 +228,12 @@ export function registerRoundBriefDraftRoutes(
         requestHash: createHash("sha256")
           .update(
             JSON.stringify([
-              "round-question-apply-v1",
+              revisions.length ? "round-question-apply-v2" : "round-question-apply-v1",
               jobId,
               proposalRevision,
               [...questionIds].sort(),
+              // Preserve the original receipt digest for confirmations without edits.
+              ...(revisions.length ? [revisions] : []),
             ]),
           )
           .digest("hex"),
@@ -275,7 +282,8 @@ export function registerRoundBriefDraftRoutes(
         const { proposal } = job.output;
         if (roundQuestionProposalRevision(proposal) !== proposalRevision)
           return proposalStale(reply);
-        const content = selectRoundQuestionProposalDraft(proposal, questionIds);
+        const revised = reviseRoundQuestionProposal(proposal, revisions);
+        const content = revised && selectRoundQuestionProposalDraft(revised, questionIds);
         if (!content) return invalidRequest(reply);
         await resolveRoundBriefCatalog(repository, workspaceId, job.proposalReview.catalog);
 

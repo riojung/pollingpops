@@ -170,6 +170,37 @@ dl.reviewFields,
   white-space: pre-wrap;
 }
 
+.questionEditor,
+.choiceEditor,
+.editableChoice {
+  display: grid;
+  gap: 0.625rem;
+  min-inline-size: 0;
+}
+
+.choiceEditor {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choiceEditor legend {
+  font-weight: 700;
+}
+
+.editableChoice {
+  padding-block-start: 0.625rem;
+  border-block-start: 1px solid var(--ui-border);
+}
+
+.questionEditor :is(input, textarea) {
+  min-inline-size: 0;
+}
+
+.questionEditor textarea {
+  min-block-size: 4.5rem;
+}
+
 .composer,
 .briefFields {
   display: grid;
@@ -195,14 +226,16 @@ dl.reviewFields,
 }
 
 .composer :global(.field),
-.briefFields :global(.field) {
+.briefFields :global(.field),
+.questionEditor :global(.field) {
   min-inline-size: 0;
   margin: 0;
   gap: 0.4rem;
 }
 
 .composer :global(.field) > span:first-child,
-.briefFields :global(.field) > span:first-child {
+.briefFields :global(.field) > span:first-child,
+.questionEditor :global(.field) > span:first-child {
   color: var(--ui-text-strong);
   font-size: 0.875rem;
   font-weight: 700;

@@ -894,9 +894,11 @@ async function generateBriefWithSource(page: Page) {
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
   await page.goto("/create/ai");
+  const review = page.getByRole("button", { name: "Review turn inputs", exact: true });
+  await expect(review).toBeVisible();
   await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(firstPrompt);
   await selectTreeExcerpt(page, firstExcerpt.locator);
-  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await review.click();
   await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
 }
@@ -1262,12 +1264,23 @@ function questionProposalResult(approvedBrief: RoundBrief, excerpts: (typeof fir
     conceptKeys: ["water-stress"],
     ...(index === 2 ? { linkedRecheckQuestionId: recheckId } : {}),
     choices: [
-      { id: randomUUID(), label: "Feuilles flétries", isCorrect: true },
+      {
+        id: randomUUID(),
+        label: "Feuilles flétries",
+        isCorrect: true,
+        feedback: "Les feuilles flétries peuvent signaler un manque d’eau.",
+      },
       {
         id: randomUUID(),
         label: "Écorce brune",
         isCorrect: false,
         feedback: "La couleur de l’écorce ne permet pas de conclure.",
+      },
+      {
+        id: randomUUID(),
+        label: "Rameaux verts",
+        isCorrect: false,
+        feedback: "La couleur des rameaux ne renseigne pas sur le manque d’eau.",
       },
     ],
     explanation: "Vérifiez si les feuilles sont flétries.",
@@ -1591,6 +1604,208 @@ for (const tag of ["", " @mobile"]) {
     await expect(page).toHaveURL(new RegExp(`/quiz/${quiz.id}$`));
     await expect(page.getByRole("heading", { name: brief.title, exact: true })).toBeVisible();
     expect(writes).toEqual(Array.from({ length: accessErrors.length + 2 }, () => writes[0]));
+  });
+}
+
+for (const tag of ["", " @mobile"]) {
+  test(`an author edits, undoes, rehearses and retries applying question revisions${tag}`, async ({
+    page,
+  }) => {
+    const result = questionProposalResult(brief, [firstExcerpt]);
+    const [first, second, diagnostic, recheck] = result.proposal.draft.questions;
+    diagnostic.choices[0]!.label = "Feuilles\nflétries";
+    diagnostic.choices[1]!.label = "Écorce\r\nbrune";
+    const proposalRevision = "a".repeat(64);
+    const { posts, requestIds } = await stubGeneration(page, firstGeneration, {
+      ...result,
+      proposalRevision,
+    });
+    await generateBriefWithSource(page);
+    await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+    const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+    await expect(proposal).toBeVisible();
+    const card = (prompt: string) =>
+      proposal
+        .getByRole("article")
+        .filter({ has: page.getByRole("checkbox", { name: prompt, exact: true }) });
+    const rehearse = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
+    const apply = proposal.getByRole("button", { name: "Apply to new Round draft", exact: true });
+    const back = proposal.getByRole("button", { name: "Back to brief", exact: true });
+    const discard = proposal.getByRole("button", {
+      name: "Discard question proposals",
+      exact: true,
+    });
+    const edit = (prompt: string) => card(prompt).getByRole("button", { name: "Edit question" });
+    const undo = (prompt: string) => card(prompt).getByRole("button", { name: "Undo last edit" });
+    const editor = proposal.getByRole("form", { name: "Edit question" });
+    const field = (name: string) => editor.getByRole("textbox", { name, exact: true });
+    const save = editor.getByRole("button", { name: "Save question edit", exact: true });
+    const validationError = editor.getByRole("alert");
+    const mutations: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        /^(POST|PUT|PATCH|DELETE)$/.test(request.method()) &&
+        /^\/v1\/(?:authoring\/round-brief\/(?:drafts|generation)|quizzes|sessions)(?:\/|$)/.test(
+          pathname,
+        )
+      ) {
+        mutations.push(`${request.method()} ${pathname}`);
+      }
+    });
+    const writes: unknown[] = [];
+    const applyPath = `${generationPath}/${requestIds[1]}/apply`;
+    await page.route(
+      (url) => url.pathname === applyPath,
+      async (route) => {
+        if (route.request().method() === "OPTIONS") {
+          await route.fulfill({
+            status: 204,
+            headers: {
+              "access-control-allow-credentials": "true",
+              "access-control-allow-headers": "content-type",
+              "access-control-allow-methods": "POST, OPTIONS",
+              "access-control-allow-origin": new URL(page.url()).origin,
+            },
+          });
+          return;
+        }
+        writes.push(route.request().postDataJSON());
+        expect(Object.fromEntries(new URL(route.request().url()).searchParams)).toEqual(
+          posts[1].query,
+        );
+        await route.abort("failed");
+      },
+    );
+
+    await expect(edit(second.prompt)).toBeVisible();
+    await edit(second.prompt).press("Enter");
+    await expect(field("Question prompt")).toBeFocused();
+    await expect(field("Question prompt")).toHaveValue(second.prompt);
+    await expect(rehearse).toBeDisabled();
+    await expect(apply).toBeDisabled();
+    await expect(back).toBeDisabled();
+    await expect(discard).toBeDisabled();
+    await expect(edit(first.prompt)).toBeDisabled();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+      .toBeLessThanOrEqual(1);
+    await field("Choice 2").fill(second.choices[0].label);
+    await save.press("Enter");
+    await expect(validationError).toBeFocused();
+    await expect(field("Choice 2")).toHaveValue(second.choices[0].label);
+    await field("Choice 2").fill(second.choices[1].label);
+    await field("Question prompt").fill(first.prompt);
+    await save.press("Enter");
+    await expect(validationError).toBeFocused();
+    await save.press("Enter");
+    await expect(validationError).toBeFocused();
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(edit(second.prompt)).toBeFocused();
+    await expect(undo(second.prompt)).toBeHidden();
+
+    const omittedPrompt = "Where should a volunteer inspect an urban tree?";
+    await edit(first.prompt).click();
+    await field("Question prompt").fill(omittedPrompt);
+    await save.click();
+    await proposal.getByRole("checkbox", { name: omittedPrompt, exact: true }).uncheck();
+
+    const diagnosticRevision = {
+      questionId: diagnostic.id,
+      prompt: "Which clue signals drought stress during a dry week?",
+      explanation: diagnostic.explanation,
+      choices: diagnostic.choices.map(({ label, isCorrect, feedback }) => ({
+        label,
+        isCorrect,
+        feedback,
+      })),
+    };
+    await edit(diagnostic.prompt).click();
+    await expect(field("Choice 1")).toHaveValue("Feuilles\nflétries");
+    await expect(field("Choice 2")).toHaveValue("Écorce\nbrune");
+    await field("Question prompt").fill(diagnosticRevision.prompt);
+    await save.click();
+    await expect(
+      card(diagnosticRevision.prompt).locator(`a[href="#proposed-question-${recheck.id}"]`),
+    ).toBeVisible();
+
+    const questionRevision = {
+      questionId: second.id,
+      prompt: "What warrants a closer look after a dry week?",
+      explanation: "Compare soil moisture at the two sites.",
+      choices: [
+        { label: "Tree height", isCorrect: false, feedback: "Height does not show water stress." },
+        { label: "Dry soil", isCorrect: true, feedback: "Dry soil indicates limited water." },
+        { label: "Bark colour", isCorrect: false, feedback: "Bark colour varies by species." },
+      ],
+    };
+    await edit(second.prompt).click();
+    await field("Question prompt").fill(first.prompt);
+    await save.click();
+    await expect(editor.getByRole("alert")).toBeVisible();
+    await field("Question prompt").fill(questionRevision.prompt);
+    await field("Explanation").fill(questionRevision.explanation);
+    for (const [index, choice] of questionRevision.choices.entries()) {
+      await field(`Choice ${index + 1}`).fill(choice.label);
+      await field(`Feedback for choice ${index + 1}`).fill(choice.feedback);
+    }
+    await editor.getByRole("radio", { name: "Choice 2 is correct", exact: true }).check();
+    await save.click();
+    const revisedCard = card(questionRevision.prompt);
+    await expect(revisedCard.getByText("Original source excerpts", { exact: true })).toBeVisible();
+    await expect(revisedCard.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
+    await expect(
+      proposal.getByText(result.proposal.intervention.body, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      proposal.getByRole("checkbox", { name: diagnosticRevision.prompt, exact: true }),
+    ).toBeChecked();
+    await expect(
+      proposal.getByRole("checkbox", { name: recheck.prompt, exact: true }),
+    ).toBeChecked();
+    await edit(questionRevision.prompt).click();
+    await field("Question prompt").fill("A second manual revision");
+    await save.click();
+    await undo("A second manual revision").click();
+    await expect(edit(questionRevision.prompt)).toBeFocused();
+
+    await rehearse.click();
+    const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+    await expect(rehearsal.getByRole("heading", { name: questionRevision.prompt })).toBeVisible();
+    await rehearsal.getByRole("button", { name: "Reveal answer", exact: true }).click();
+    await expect(
+      rehearsal.locator("[data-correct=true]").getByText(questionRevision.choices[1].label, {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await rehearsal.getByRole("button", { name: "Back to question proposals" }).click();
+    await expect(revisedCard).toBeVisible();
+    await expect(
+      proposal.getByRole("checkbox", { name: omittedPrompt, exact: true }),
+    ).not.toBeChecked();
+    await back.click();
+    await page.getByRole("button", { name: "View question proposals", exact: true }).click();
+    await expect(revisedCard).toBeVisible();
+    expect(mutations).toEqual([]);
+
+    await apply.click();
+    const retry = proposal.getByRole("button", { name: "Retry applying questions", exact: true });
+    await expect(retry).toBeEnabled();
+    await expect(edit(questionRevision.prompt)).toBeDisabled();
+    await expect(undo(questionRevision.prompt)).toBeDisabled();
+    await expect(rehearse).toBeDisabled();
+    expect(writes).toEqual([
+      {
+        requestId: expect.stringMatching(/^[\da-f-]{36}$/i),
+        proposalRevision,
+        questionIds: [second.id, diagnostic.id, recheck.id],
+        questionRevisions: [questionRevision, diagnosticRevision],
+      },
+    ]);
+    await retry.click();
+    await expect(retry).toBeEnabled();
+    expect(writes).toEqual([writes[0], writes[0]]);
   });
 }
 

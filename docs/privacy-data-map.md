@@ -61,6 +61,10 @@ creation receipt save together. An authorized exact retry can recover a committe
 an operator pause. The intervention, citations, excerpts, and rehearsal answers stay outside
 the saved draft.
 
+Question edits and undo history stay in the current browser tab during review and rehearsal.
+Apply sends the current edits for selected questions only, alongside the base proposal revision.
+The server validates the edited questions and binds the edits to the creation receipt by digest.
+
 ## Self-paced Survey participation
 
 Survey versions/rooms retain organizer-authored opinions, category/preset references, deadlines and

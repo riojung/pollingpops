@@ -1,6 +1,11 @@
-import type { Ref } from "react";
+import { useRef, type Ref } from "react";
 import Link from "next/link";
-import type { QuizContent, RoundQuestionProposal, SupportedLocale } from "@openround/contracts";
+import type {
+  QuizContent,
+  RoundQuestionProposal,
+  RoundQuestionRevision,
+  SupportedLocale,
+} from "@openround/contracts";
 import { resolveExperienceTheme } from "@openround/experience";
 import { confidenceControlCopy } from "../../../lib/i18n/confidence-control-copy";
 import { importPreviewCopy } from "../../../lib/i18n/import-preview-copy";
@@ -8,22 +13,30 @@ import { packSourceConfidence, packSourceDelivery } from "../../../lib/i18n/pack
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { roundQuestionRevisionCopy } from "../../../lib/i18n/round-question-revision-copy";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundRehearsal } from "../../quiz/[id]/preview/round-rehearsal";
 import styles from "./round-brief.module.css";
+import { RoundQuestionProposalEditor } from "./round-question-proposal-editor";
 
 export function RoundQuestionProposalPreview({
   proposal,
   selectedQuestionIds,
   selectionValid,
+  editedQuestionIds,
+  editingQuestionId,
   excerpts,
   language,
   locale,
   onApply,
   onBack,
+  onCancelEdit,
   onDiscard,
+  onEditQuestion,
   onRehearse,
+  onSaveEdit,
   onToggleQuestion,
+  onUndoEdit,
   pending,
   error,
   applyError,
@@ -34,14 +47,20 @@ export function RoundQuestionProposalPreview({
   proposal: RoundQuestionProposal;
   selectedQuestionIds: string[];
   selectionValid: boolean;
+  editedQuestionIds: string[];
+  editingQuestionId?: string;
   excerpts: RoundBriefExcerptSelection | null;
   language: SupportedLocale;
   locale: SupportedLocale;
   onApply?: () => void;
   onBack: () => void;
+  onCancelEdit: () => void;
   onDiscard: () => void;
+  onEditQuestion: (id: string) => void;
   onRehearse: () => void;
+  onSaveEdit: (revision: RoundQuestionRevision) => boolean;
   onToggleQuestion: (id: string) => void;
+  onUndoEdit: (id: string) => void;
   pending: boolean;
   error: string | null;
   applyError: string | null;
@@ -50,13 +69,18 @@ export function RoundQuestionProposalPreview({
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const copy = roundQuestionProposalCopy(locale);
+  const revisionCopy = roundQuestionRevisionCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const confidence = confidenceControlCopy[locale];
   const explanation = importPreviewCopy(locale).explanation;
   const linkedRecheck = packSourceDelivery(locale, "recheck");
   const locators = new Map(excerpts?.sections.map(({ id, locator }) => [id, locator]));
-  const rehearseDisabled = pending || applyLocked || !selectionValid;
-  const applyDisabled = pending || !selectionValid || !onApply;
+  const reviewLocked = applyLocked || Boolean(editingQuestionId);
+  const questionActionsDisabled = pending || reviewLocked;
+  const rehearseDisabled = questionActionsDisabled || !selectionValid;
+  const applyDisabled = pending || Boolean(editingQuestionId) || !selectionValid || !onApply;
+  const editButtons = useRef(new Map<string, HTMLButtonElement>());
+  const restoreEditFocus = useRef<string | null>(null);
 
   return (
     <section aria-labelledby="round-question-proposals" className={styles.previewPanel}>
@@ -112,7 +136,10 @@ export function RoundQuestionProposalPreview({
             ? copy.diagnostic
             : copy.practice;
         const headingId = `proposed-question-${question.id}`;
+        const promptId = `${headingId}-prompt`;
         const citations = proposal.citations.filter(({ questionId }) => questionId === question.id);
+        const editing = editingQuestionId === question.id;
+        const edited = editedQuestionIds.includes(question.id);
 
         return (
           <div className={styles.proposalGroup} key={question.id}>
@@ -139,43 +166,110 @@ export function RoundQuestionProposalPreview({
                       : undefined
                   }
                   checked={selectedQuestionIds.includes(question.id)}
-                  disabled={pending || applyLocked}
+                  disabled={questionActionsDisabled}
                   onChange={() => onToggleQuestion(question.id)}
                   type="checkbox"
                 />
-                <span dir="auto" lang={language}>
+                <span dir="auto" id={promptId} lang={language}>
                   {question.prompt}
                 </span>
               </label>
-              <h4>{copy.choices}</h4>
-              <ul className={styles.proposalList}>
-                {question.choices.map((choice) => (
-                  <li key={choice.id}>
-                    <p dir="auto" lang={language}>
-                      {choice.label}
+              {editing ? (
+                <RoundQuestionProposalEditor
+                  language={language}
+                  locale={locale}
+                  onCancel={() => {
+                    restoreEditFocus.current = question.id;
+                    onCancelEdit();
+                  }}
+                  onSave={(revision) => {
+                    if (!onSaveEdit(revision)) return false;
+                    restoreEditFocus.current = question.id;
+                    return true;
+                  }}
+                  question={question}
+                />
+              ) : (
+                <>
+                  {question.choices.length === 3 ? (
+                    <div className={styles.actions}>
+                      <button
+                        aria-describedby={promptId}
+                        className="button-quiet small-button"
+                        disabled={questionActionsDisabled}
+                        onClick={() => onEditQuestion(question.id)}
+                        ref={(button) => {
+                          if (button) {
+                            editButtons.current.set(question.id, button);
+                            if (restoreEditFocus.current === question.id) {
+                              button.focus();
+                              restoreEditFocus.current = null;
+                            }
+                          } else {
+                            editButtons.current.delete(question.id);
+                          }
+                        }}
+                        type="button"
+                      >
+                        {revisionCopy.edit}
+                      </button>
+                      {edited ? (
+                        <button
+                          aria-describedby={promptId}
+                          className="button-quiet small-button"
+                          disabled={questionActionsDisabled}
+                          onClick={() => {
+                            editButtons.current.get(question.id)?.focus();
+                            onUndoEdit(question.id);
+                          }}
+                          type="button"
+                        >
+                          {revisionCopy.undo}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {edited ? (
+                    <p>
+                      {revisionCopy.recheckEdit}
+                      {recheck || question.linkedRecheckQuestionId ? ` ${copy.verifyRecheck}` : ""}
                     </p>
-                    {choice.feedback && !choice.isCorrect ? (
-                      <p>
-                        <span className="muted">{copy.distractorFeedback}</span>
-                        {" · "}
-                        <bdi lang={language}>{choice.feedback}</bdi>
-                      </p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-              <dl className={styles.reviewFields}>
-                <dt>{copy.answerKey}</dt>
-                <dd dir="auto" lang={language}>
-                  {question.choices.find(({ isCorrect }) => isCorrect)?.label}
-                </dd>
-                <dt>{explanation}</dt>
-                <dd dir="auto" lang={language}>
-                  {question.explanation}
-                </dd>
-                <dt>{confidence.shortLabel}</dt>
-                <dd>{packSourceConfidence(locale, question.confidence)}</dd>
-              </dl>
+                  ) : null}
+                  <h4>{copy.choices}</h4>
+                  <ul className={styles.proposalList}>
+                    {question.choices.map((choice) => (
+                      <li key={choice.id}>
+                        <p dir="auto" lang={language}>
+                          {choice.label}
+                        </p>
+                        {choice.feedback && (edited || !choice.isCorrect) ? (
+                          <p>
+                            <span className="muted">
+                              {choice.isCorrect
+                                ? revisionCopy.correctFeedback
+                                : copy.distractorFeedback}
+                            </span>
+                            {" · "}
+                            <bdi lang={language}>{choice.feedback}</bdi>
+                          </p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                  <dl className={styles.reviewFields}>
+                    <dt>{copy.answerKey}</dt>
+                    <dd dir="auto" lang={language}>
+                      {question.choices.find(({ isCorrect }) => isCorrect)?.label}
+                    </dd>
+                    <dt>{explanation}</dt>
+                    <dd dir="auto" lang={language}>
+                      {question.explanation}
+                    </dd>
+                    <dt>{confidence.shortLabel}</dt>
+                    <dd>{packSourceConfidence(locale, question.confidence)}</dd>
+                  </dl>
+                </>
+              )}
               {question.linkedRecheckQuestionId ? (
                 <p>
                   <a href={`#proposed-question-${question.linkedRecheckQuestionId}`}>
@@ -185,7 +279,7 @@ export function RoundQuestionProposalPreview({
               ) : null}
               {citations.length ? (
                 <>
-                  <h4>{copy.citations}</h4>
+                  <h4>{edited ? revisionCopy.originalExcerpts : copy.citations}</h4>
                   <ul className={styles.proposalList}>
                     {citations.map(({ sourceId, quote }) => (
                       <li key={sourceId}>
@@ -201,12 +295,12 @@ export function RoundQuestionProposalPreview({
         );
       })}
       <div className={styles.actions}>
-        <button className="button-quiet" disabled={applyLocked} onClick={onBack} type="button">
+        <button className="button-quiet" disabled={reviewLocked} onClick={onBack} type="button">
           {copy.back}
         </button>
         <button
           className="button-quiet"
-          disabled={pending || applyLocked}
+          disabled={questionActionsDisabled}
           onClick={onDiscard}
           type="button"
         >

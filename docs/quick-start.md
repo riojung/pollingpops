@@ -613,6 +613,10 @@ sequence with its diagnostic, facilitator intervention, and linked recheck.
 
 Check each answer key and rationale, and confirm that the recheck tests the same concept in a
 different scenario. When excerpts were approved, compare the questions with the quoted source.
+You can edit a question's wording, answer choices, correct answer, explanation, and feedback
+in review. Undo restores the previous version of that question in this tab. For edited
+questions, check the original excerpts again and make sure linked questions still assess the
+same concept. Editing and undo use no AI allowance.
 Use **Back to brief** to check the full inputs and **View question proposals** to reopen the
 same result in the current tab without using another AI job. Editing the brief or choosing
 **Discard question proposals** clears that result.

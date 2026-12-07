@@ -3,6 +3,7 @@ import {
   RoundBriefExcerptSectionSchema,
   RoundQuestionProposalSchema,
   roundQuestionProposalLimits,
+  roundQuestionRevisionLimits,
   type RoundBrief,
 } from "@openround/contracts";
 import { z } from "zod";
@@ -12,14 +13,14 @@ const modelOutputSchema = z.strictObject({
   questions: z
     .array(
       z.strictObject({
-        prompt: z.string().trim().min(1).max(220),
-        explanation: z.string().trim().min(1).max(220),
+        prompt: z.string().trim().min(1).max(roundQuestionRevisionLimits.prompt),
+        explanation: z.string().trim().min(1).max(roundQuestionRevisionLimits.explanation),
         choices: z
           .array(
             z.strictObject({
-              label: z.string().trim().min(1).max(100),
+              label: z.string().trim().min(1).max(roundQuestionRevisionLimits.choiceLabel),
               isCorrect: z.boolean(),
-              feedback: z.string().trim().min(1).max(150),
+              feedback: z.string().trim().min(1).max(roundQuestionRevisionLimits.choiceFeedback),
             }),
           )
           .length(3),

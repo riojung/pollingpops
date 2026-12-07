@@ -659,6 +659,21 @@ publish it through the normal Round editor. Creating the draft uses no AI allowa
 If the save response is lost, choose **Retry draft creation** in the same tab to recover the
 original draft.
 
+### Create a Presentation from a reviewed brief
+
+With the beta builder and Presentations enabled, open **Create → Create with AI** and prepare
+a brief from a prompt. Review the title, objective, language, audience, and duration, then
+choose **Review Presentation slides**. Review the opening, discussion, and next-steps slides
+and their private facilitator cues. Select the slides to keep, then choose **Create Presentation
+draft**. The unpublished draft opens in the regular Presentation editor and appears in
+**Library → My workspace → Presentations**. You can edit each title, text box, and speaker note
+there. The handoff uses zero additional AI jobs.
+
+If the save response is interrupted, use **Retry draft creation** in the same tab to recover the
+original draft. Recovery remains available if the beta builder turns off and you still have
+Presentation editing access. The saved slide titles and body text carry the brief's reviewed
+language into the editor and audience views.
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit

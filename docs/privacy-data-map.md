@@ -74,6 +74,15 @@ Question edits and undo history stay in the current browser tab during review an
 Apply sends the current edits for selected questions only, alongside the base proposal revision.
 The server validates the edited questions and binds the edits to the creation receipt by digest.
 
+### Presentation draft from a prompt-only brief
+
+Slide review and selection stay in the browser until the creator confirms. The creation request
+contains the deck title and description, reviewed language, selected slide text and facilitator
+cues, and the scoped request identity. The selected content becomes an ordinary private
+Presentation draft. Facilitator cues use the staff-only speaker notes field. The receipt only
+retains the existing creation identifiers and intent digest. The browser keeps the pending
+request in memory for exact retry within the tab. The handoff uses no AI provider.
+
 ## Self-paced Survey participation
 
 Survey versions/rooms retain organizer-authored opinions, category/preset references, deadlines and

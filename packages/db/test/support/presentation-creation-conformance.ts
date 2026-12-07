@@ -254,6 +254,62 @@ export async function expectPresentationCreationRecovery(repository: Repository)
   return { ...f, presentation, version };
 }
 
+export async function expectReviewedBriefPresentationCreation(repository: Repository) {
+  const f = await presentationCreationFixture(repository);
+  const speakerNotes = "Private reviewed-brief facilitation cue";
+  const input = () => {
+    const record = f.record();
+    const block = record.draft.blocks[0]!;
+    if (block.kind !== "content") throw new Error("Expected native content");
+    block.speakerNotes = speakerNotes;
+    return record;
+  };
+  const intent = {
+    ...f.intent(),
+    reviewedBriefSlidesDigest: createHash("sha256")
+      .update(
+        JSON.stringify({ language: "en-CA", slides: [{ title: "", body: "", speakerNotes }] }),
+      )
+      .digest("hex"),
+  };
+  const responses = await Promise.all([
+    f.presentations.createPresentationIdempotently(input(), intent),
+    f.presentations.createPresentationIdempotently(input(), intent),
+  ]);
+  expect(responses.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+  const { presentation } = responses[0]!;
+  expect(responses[1]?.presentation.id).toBe(presentation.id);
+  await expect(
+    f.presentations.createPresentationIdempotently(input(), intent, false),
+  ).resolves.toMatchObject({ status: "duplicate", presentation: { id: presentation.id } });
+  await expect(
+    f.presentations.createPresentationIdempotently(
+      input(),
+      { ...intent, creationRequestId: randomUUID() },
+      false,
+    ),
+  ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  const history = await f.presentations.listPresentationHistory(
+    f.actor.workspaceId,
+    presentation.id,
+  );
+  expect(history).toMatchObject([{ revision: 0, draft: { blocks: [{ speakerNotes }] } }]);
+  await expect(
+    f.presentations.createPresentationIdempotently(
+      input(),
+      { ...intent, reviewedBriefSlidesDigest: "a".repeat(64) },
+      false,
+    ),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(
+    f.presentations.createPresentationIdempotently(f.record(), f.intent()),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  expect(await f.presentations.listPresentations(f.actor.workspaceId)).toHaveLength(1);
+  return { ...f, presentation, speakerNotes };
+}
+
 export async function expectPresentationCreationAuthority(repository: Repository) {
   const f = await presentationCreationFixture(repository),
     member = await assistanceIdentity(repository),

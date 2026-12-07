@@ -8,8 +8,11 @@ import {
   CopyRoundQuestionsToPresentationSchema,
   CreatePresentationSchema,
   CreateOutlinePresentationSchema,
+  CreateReviewedBriefPresentationSchema,
   createPresentationDesignScene,
+  createReviewedBriefPresentationScene,
   InsertAuthoringProposalsIntoPresentationSchema,
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
   PresentationContentSchema,
   PresentationDraftSchema,
   PresentationDraftMutationSchema,
@@ -24,6 +27,7 @@ import {
   type PresentationBlockDraft,
   type PresentationDraft,
   type QuestionDraft,
+  type ReviewedBriefPresentationSlide,
 } from "@openround/contracts";
 import {
   presentationMediaReferences,
@@ -398,12 +402,22 @@ export async function registerPresentationRoutes(
     presentations: PresentationRepository;
     auth: AuthService;
     workspaceEnabled: (workspaceId: string) => boolean | Promise<boolean>;
+    reviewedBriefWorkspaceAccess: (
+      creator: CreatorContext,
+    ) => Promise<{ builderEnabled: boolean } | null>;
     productEvents?: ProductEventDispatcher;
     productEventsEnabled?: (workspaceId: string) => boolean | Promise<boolean>;
   },
 ) {
-  const { repository, presentations, auth, workspaceEnabled, productEvents, productEventsEnabled } =
-    dependencies;
+  const {
+    repository,
+    presentations,
+    auth,
+    workspaceEnabled,
+    reviewedBriefWorkspaceAccess,
+    productEvents,
+    productEventsEnabled,
+  } = dependencies;
   const requirePresentationWorkspace = async (
     creator: CreatorContext,
     reply: FastifyReply,
@@ -428,15 +442,18 @@ export async function registerPresentationRoutes(
   const createPresentation = async (
     request: FastifyRequest,
     reply: FastifyReply,
-    outline = false,
+    method: "blank" | "outline" | "reviewed-brief" = "blank",
   ) => {
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if ((await requirePresentationWorkspace(creator, reply, request.id)) !== true) return;
     if (requireEditor(creator, reply, request.id) !== true) return;
-    const input = (outline ? CreateOutlinePresentationSchema : CreatePresentationSchema).parse(
-      request.body,
-    );
+    const schema = {
+      blank: CreatePresentationSchema,
+      outline: CreateOutlinePresentationSchema,
+      "reviewed-brief": CreateReviewedBriefPresentationSchema,
+    }[method];
+    const input = schema.parse(request.body);
     if (
       input.creationContext &&
       (input.creationContext.actorId !== creator.userId.toLowerCase() ||
@@ -445,34 +462,52 @@ export async function registerPresentationRoutes(
       return apiError(
         reply,
         409,
-        "CONFLICT",
+        method === "reviewed-brief" ? "PRESENTATION_BRIEF_IDENTITY_CHANGED" : "CONFLICT",
         "This creation request belongs to a different account or workspace",
         request.id,
       );
     const now = new Date();
-    const firstBlockId = randomUUID();
+    const reviewedBrief = "slides" in input ? input : undefined;
+    const access = reviewedBrief ? await reviewedBriefWorkspaceAccess(creator) : undefined;
+    if (reviewedBrief && !access)
+      return professionalFeatureUnavailable(reply, request.id, "Presentation not found");
+    const initialSlide = "slides" in input ? "native" : input.initialSlide;
+    const contentBlock = (slide?: ReviewedBriefPresentationSlide): PresentationBlockDraft => {
+      const id = randomUUID();
+      return {
+        id,
+        kind: "content",
+        layout: "title_body",
+        textElements:
+          initialSlide === "native" ? [] : initialTextElements(id, "title_body", "", ""),
+        mediaId: null,
+        mediaAlt: null,
+        speakerNotes: slide?.speakerNotes ?? "",
+        ...(initialSlide === "native"
+          ? {
+              scene:
+                slide && reviewedBrief
+                  ? createReviewedBriefPresentationScene(
+                      slide,
+                      randomUUID(),
+                      randomUUID(),
+                      reviewedBrief.language,
+                    )
+                  : createPresentationDesignScene(randomUUID(), randomUUID()),
+            }
+          : {}),
+      };
+    };
     const draft: PresentationDraft = {
       title: input.title,
       description: input.description,
       experiencePreset: { id: "pops", version: 1 },
-      schemaVersion: input.initialSlide === "native" ? 7 : 2,
-      blocks: [
-        {
-          id: firstBlockId,
-          kind: "content",
-          layout: "title_body",
-          textElements:
-            input.initialSlide === "native"
-              ? []
-              : initialTextElements(firstBlockId, "title_body", "", ""),
-          mediaId: null,
-          mediaAlt: null,
-          speakerNotes: "",
-          ...(input.initialSlide === "native"
-            ? { scene: createPresentationDesignScene(randomUUID(), randomUUID()) }
-            : {}),
-        },
-      ],
+      schemaVersion: reviewedBrief
+        ? PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION
+        : initialSlide === "native"
+          ? 7
+          : 2,
+      blocks: reviewedBrief ? reviewedBrief.slides.map(contentBlock) : [contentBlock()],
     };
     const record: PresentationRecord = {
       id: randomUUID(),
@@ -495,15 +530,31 @@ export async function registerPresentationRoutes(
     if (input.creationRequestId && input.creationContext) {
       reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
       try {
-        const result = await presentations.createPresentationIdempotently(record, {
-          creationRequestId: input.creationRequestId,
-          creationContext: input.creationContext,
-          ...(input.initialSlide ? { initialSlide: input.initialSlide } : {}),
-        });
+        // Resolve rollout before entering the transaction. The repository applies the
+        // result only to new writes, after checking for an accepted receipt under the key lock.
+        const result = await presentations.createPresentationIdempotently(
+          record,
+          {
+            creationRequestId: input.creationRequestId,
+            creationContext: input.creationContext,
+            ...(initialSlide ? { initialSlide } : {}),
+            ...(reviewedBrief
+              ? {
+                  reviewedBriefSlidesDigest: jsonHash({
+                    language: reviewedBrief.language,
+                    slides: reviewedBrief.slides,
+                  }),
+                }
+              : {}),
+          },
+          access?.builderEnabled,
+        );
         presentation = result.presentation;
         created = result.status === "created";
       } catch (error) {
-        if (error instanceof PresentationCreationError)
+        if (error instanceof PresentationCreationError) {
+          if (error.code === "UNAVAILABLE")
+            return professionalFeatureUnavailable(reply, request.id, "Presentation not found");
           return apiError(
             reply,
             error.code === "DELETED" ? 410 : error.code === "UNAUTHORIZED" ? 403 : 409,
@@ -515,6 +566,7 @@ export async function registerPresentationRoutes(
                 : "This creation request belongs to a different presentation intent",
             request.id,
           );
+        }
         throw error;
       }
     } else presentation = await presentations.createPresentation(record);
@@ -531,7 +583,17 @@ export async function registerPresentationRoutes(
   };
   app.post("/v1/presentations", (request, reply) => createPresentation(request, reply));
   app.post("/v1/presentations/outline-drafts", (request, reply) =>
-    createPresentation(request, reply, true),
+    createPresentation(request, reply, "outline"),
+  );
+  app.post(
+    "/v1/presentations/reviewed-brief-drafts",
+    {
+      bodyLimit: 64 * 1024,
+      onRequest: async (_request, reply) => {
+        reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
+      },
+    },
+    (request, reply) => createPresentation(request, reply, "reviewed-brief"),
   );
 
   app.get("/v1/presentations/:id", async (request, reply) => {

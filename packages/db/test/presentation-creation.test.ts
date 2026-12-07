@@ -4,6 +4,7 @@ import {
   expectPresentationCreationRecovery,
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
+  expectReviewedBriefPresentationCreation,
   presentationCreationFixture,
 } from "./support/presentation-creation-conformance.js";
 describe("Presentation creation persistence", () => {
@@ -28,6 +29,9 @@ describe("Presentation creation persistence", () => {
   });
   it("deduplicates concurrent intent and returns the current edited publication without charging allowance", async () => {
     await expectPresentationCreationRecovery(new MemoryRepository());
+  });
+  it("binds reviewed brief content in a separate creation intent", async () => {
+    await expectReviewedBriefPresentationCreation(new MemoryRepository());
   });
   it("binds account/workspace and current editor authority before creation or recovery", async () => {
     await expectPresentationCreationAuthority(new MemoryRepository());

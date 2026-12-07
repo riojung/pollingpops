@@ -99,10 +99,11 @@ interface PresentationCreationReceipt {
 type PresentationCreationIdentity = { requestId: string; intentHash: string };
 
 function creationIdentity(input: PresentationRecord, intent: PresentationCreationIntent) {
+  const { reviewedBriefSlidesDigest, ...creation } = intent;
   const request = CreatePresentationSchema.parse({
     title: input.title,
     description: input.description,
-    ...intent,
+    ...creation,
   });
   if (
     request.creationContext?.actorId !== input.lastEditedBy?.toLowerCase() ||
@@ -117,7 +118,9 @@ function creationIdentity(input: PresentationRecord, intent: PresentationCreatio
     input.publishedDraftRevision !== null ||
     input.folderId !== null ||
     !Number.isFinite(input.createdAt.getTime()) ||
-    presentationMediaIds(input.draft).length
+    presentationMediaIds(input.draft).length ||
+    (reviewedBriefSlidesDigest !== undefined &&
+      (request.initialSlide !== "native" || !/^[a-f0-9]{64}$/u.test(reviewedBriefSlidesDigest)))
   )
     throw new PresentationCreationError("CONFLICT");
   return {
@@ -125,13 +128,17 @@ function creationIdentity(input: PresentationRecord, intent: PresentationCreatio
     intentHash: createHash("sha256")
       .update(
         JSON.stringify({
-          kind: "presentation-creation-v1",
+          kind:
+            reviewedBriefSlidesDigest === undefined
+              ? "presentation-creation-v1"
+              : "presentation-reviewed-brief-creation-v1",
           actorId: input.lastEditedBy.toLowerCase(),
           workspaceId: input.workspaceId.toLowerCase(),
           creationContext: request.creationContext,
           title: request.title,
           description: request.description,
           initialSlide: request.initialSlide ?? "classic",
+          reviewedBriefSlidesDigest,
         }),
       )
       .digest("hex"),
@@ -707,12 +714,14 @@ export class MemoryPresentationRepository
   async createPresentationIdempotently(
     input: PresentationRecord,
     intent: PresentationCreationIntent,
+    allowNewCreation = true,
   ) {
     const identity = creationIdentity(input, intent);
     return this.serializeCreation(identity.requestId, async () => {
       this.assertPresentationCreationActor(input.workspaceId, input.lastEditedBy!);
       const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
       if (prior) return prior;
+      if (!allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
       if (this.presentations.has(input.id)) throw new PresentationCreationError("CONFLICT");
       const presentation = await this.createPresentation(input);
       this.recordCreatedPresentation(identity, presentation);
@@ -1495,6 +1504,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
   async createPresentationIdempotently(
     input: PresentationRecord,
     intent: PresentationCreationIntent,
+    allowNewCreation = true,
   ) {
     const identity = creationIdentity(input, intent);
     try {
@@ -1512,6 +1522,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
         );
         if (prior)
           return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
+        if (!allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
         const presentation = await this.insertPresentation(
           client,
           normalizePresentationRecord(input),

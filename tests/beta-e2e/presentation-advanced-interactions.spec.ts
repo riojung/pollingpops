@@ -16,6 +16,7 @@ import {
   e01ApiUrl,
   e01Slide,
   enterE01Editor,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Block,
 } from "./presentation-e01-support";
@@ -128,9 +129,9 @@ async function createFixture(page: Page, info: TestInfo) {
   const record = await createE01Deck(page, [opening, question, skipped, target, closing]);
   const narrow = (info.project.use.viewport?.width ?? 1280) <= 700;
   await enterE01Editor(page, record.id, narrow);
-  await openE01Inspector(page, "Media");
-  await page.getByLabel("New image description", { exact: true }).fill("Two workflow steps");
-  await page
+  const media = await openNativeInspectorGroup(await openE01Inspector(page, "Media"), "add-image");
+  await media.getByLabel("New image description", { exact: true }).fill("Two workflow steps");
+  await media
     .getByLabel("Add native image", { exact: true })
     .setInputFiles({ name: "workflow-diagram.png", mimeType: "image/png", buffer: diagramPng() });
   await expect

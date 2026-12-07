@@ -28,6 +28,7 @@ RUN apt-get update \
 
 # Keep the staged script readable and its destination directory traversable by pwuser.
 COPY --chown=0:0 --chmod=0444 jenkins-checks.sh /opt/pollingpops/jenkins-checks.sh
+COPY --chown=0:0 --chmod=0444 jenkins-beta-coverage.mjs /opt/pollingpops/jenkins-beta-coverage.mjs
 RUN chmod 0755 /opt/pollingpops
 
 USER pwuser

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
@@ -10,7 +10,7 @@ import { fileURLToPath, URL } from "node:url";
 const checks = fileURLToPath(new URL("./jenkins-checks.sh", import.meta.url));
 const observability = fileURLToPath(new URL("../../infra/observability", import.meta.url));
 
-function fixture(t) {
+function fixture(t, changedFiles = [], { skippedSpec, mobileOnlySpec } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pollingpops-jenkins-checks-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const logs = join(root, "reports");
@@ -18,6 +18,7 @@ function fixture(t) {
   const shellCalls = join(root, "shell-calls");
   const node22 = join(root, "node22");
   const node26 = join(root, "node26");
+  const coverageFixture = join(root, "playwright-json-fixture.cjs");
   for (const path of [tools, node22, node26]) mkdirSync(path);
   cpSync(observability, join(root, "infra/observability"), { recursive: true });
 
@@ -43,6 +44,8 @@ elif [[ $1 == scripts/ci/browser-diagnostics.mjs ]]; then
 elif [[ $1 == scripts/build/browser.mjs ]]; then
   printf '%s %s\\n' '${version}' "$*" >> "$CALLS"
   [[ $* != "scripts/build/browser.mjs build \${FAIL_BUILD:-none}" ]]
+elif [[ $1 == */jenkins-beta-coverage.mjs ]]; then
+  exec "$REAL_NODE" "$@"
 else
   printf '%s %s\\n' '${version}' "$*" >> "$CALLS"
 fi
@@ -60,8 +63,38 @@ else
     "$(node --version)" "$CI" "${"${VITEST_MAX_WORKERS:-}"}" "${"${DATABASE_URL:-}"}" \
     "${"${TEST_DATABASE_URL:-}"}" "${"${TEST_REDIS_URL:-}"}" "${"${BETA_E2E_VISUAL_IMPORTS:-}"}" \
     "${"${BETA_E2E_AUTHORING:-}"}" "$*" >> "$CALLS"
+  if [[ -n "${"${PLAYWRIGHT_JSON_OUTPUT_FILE:-}"}" ]]; then
+    "$REAL_NODE" "$COVERAGE_FIXTURE" "$@"
+  fi
   [[ $* != "${"${FAIL_CHECK:-none}"}" ]]
 fi
+`,
+  );
+  writeFileSync(
+    coverageFixture,
+    `
+const { mkdirSync, writeFileSync } = require("node:fs");
+const { dirname, resolve } = require("node:path");
+const output = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+const args = process.argv.slice(2);
+const isMobile = args.includes("--project=chromium-beta-mobile");
+const suffix = "[.]spec[.]ts$";
+const specs = args
+  .filter(arg => arg.startsWith("tests/beta-e2e/") && arg.endsWith(suffix))
+  .map(arg => arg.slice("tests/beta-e2e/".length, -suffix.length) + ".spec.ts")
+  .filter(file => isMobile || file !== process.env.MOBILE_ONLY_SPEC)
+  .map(file => ({
+    file,
+    tests: [{ results: [{
+      status: file === process.env.SKIPPED_SPEC ? "skipped" : "passed",
+      workerIndex: 0,
+    }] }],
+  }));
+mkdirSync(dirname(output), { recursive: true });
+writeFileSync(output, JSON.stringify({
+  config: { rootDir: resolve("tests/beta-e2e") },
+  suites: specs.length ? [{ specs }] : [],
+}));
 `,
   );
   stub(
@@ -79,6 +112,14 @@ printf 'promtool %s\\n' "$*" >> "$CALLS"
   const git = (...args) => execFileSync("git", args, { cwd: root });
   git("init", "--quiet");
   for (const subject of ["Base", "Fixture"]) {
+    if (subject === "Fixture") {
+      for (const file of changedFiles) {
+        const path = join(root, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "test fixture\n");
+        git("add", "--", file);
+      }
+    }
     git(
       "-c",
       "user.name=Test",
@@ -101,6 +142,10 @@ printf 'promtool %s\\n' "$*" >> "$CALLS"
       env: {
         PATH: [tools, process.env.PATH].join(delimiter),
         CALLS: shellCalls,
+        REAL_NODE: process.execPath,
+        COVERAGE_FIXTURE: coverageFixture,
+        SKIPPED_SPEC: skippedSpec ?? "",
+        MOBILE_ONLY_SPEC: mobileOnlySpec ?? "",
         POLLINGPOPS_CI_NODE22_BIN: node22,
         POLLINGPOPS_CI_NODE26_BIN: node26,
         POLLINGPOPS_CI_REPORT_DIR: logs,
@@ -162,6 +207,93 @@ test("a UI smoke plan builds one role and runs selected journeys without service
   assert.match(calls, /scripts\/build\/browser.mjs build beta/);
   assert.match(calls, /pnpm test:e2e:beta --project=chromium-beta .*workspace-navigation.spec.ts/);
   assert.doesNotMatch(calls, /scripts\/build\/browser.mjs build core|postgresql:\/\/|firefox-beta/);
+});
+
+test("a changed beta spec runs on desktop and mobile with one build and retains source smoke", (t) => {
+  const runner = fixture(t, ["tests/beta-e2e/round-brief-generation.spec.ts"]);
+  const outcome = runner.run("pr", {}, ["web", "beta-smoke", "beta-specs"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  const calls = runner.calls();
+  assert.equal(calls.match(/scripts\/build\/browser\.mjs build beta/g)?.length, 1);
+  assert.equal(calls.match(/pnpm test:e2e:beta --project=/g)?.length, 3);
+  assert.match(calls, /pnpm test:e2e:beta --project=chromium-beta .*workspace-navigation.spec.ts/);
+  for (const project of ["chromium-beta", "chromium-beta-mobile"]) {
+    assert.ok(
+      calls
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes(`authoring=true pnpm test:e2e:beta --project=${project} `) &&
+            line.includes("tests/beta-e2e/round-brief-generation[.]spec[.]ts$"),
+        ),
+      project,
+    );
+  }
+  assert.doesNotMatch(calls, /presentation-translation|presentation-text-assistance|firefox-beta/);
+});
+
+test("focused beta specs keep specialist browser environments", (t) => {
+  const visualSpecs = [
+    "option-b-localized-visual-import",
+    "presentation-advanced-interactions",
+    "presentation-interaction-map",
+    "presentation-private-sharing",
+  ];
+  const runner = fixture(t, [
+    "tests/beta-e2e/presentation-question-suggestions.spec.ts",
+    "tests/beta-e2e/presentation-text-assistance.spec.ts",
+    ...visualSpecs.map((file) => `tests/beta-e2e/${file}.spec.ts`),
+  ]);
+  const outcome = runner.run("pr", {}, ["beta-specs"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  const calls = runner.calls();
+  assert.equal(calls.match(/pnpm test:e2e:beta --project=/g)?.length, 8);
+  const visualCalls = calls
+    .split("\n")
+    .filter((line) => line.includes("visual=true authoring= pnpm test:e2e:beta"));
+  assert.equal(visualCalls.length, 2);
+  for (const line of visualCalls)
+    for (const file of visualSpecs) assert.ok(line.includes(`/${file}[.]spec[.]ts$`), line);
+  assert.equal(
+    calls.match(/visual= authoring=true pnpm test:e2e:beta.*question-suggestions/g)?.length,
+    2,
+  );
+  assert.equal(calls.match(/pnpm test:e2e:beta.*text-assistance/g)?.length, 4);
+  assert.doesNotMatch(
+    calls,
+    /workspace-navigation|presentation-translation|presentation-visual-import|presentation-static-export/,
+  );
+});
+
+test("a focused spec is covered even when it has tests on mobile only", (t) => {
+  const runner = fixture(t, ["tests/beta-e2e/mobile-only.spec.ts"], {
+    mobileOnlySpec: "mobile-only.spec.ts",
+  });
+  const outcome = runner.run("pr", {}, ["beta-specs"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  assert.match(runner.steps(), /beta-spec-coverage\t0\n/);
+});
+
+test("a fully skipped focused spec fails even when another spec and smoke run", (t) => {
+  const runner = fixture(t, ["tests/beta-e2e/covered.spec.ts", "tests/beta-e2e/skipped.spec.ts"], {
+    skippedSpec: "skipped.spec.ts",
+  });
+  const outcome = runner.run("pr", {}, ["beta-smoke", "beta-specs"]);
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.match(
+    outcome.stdout,
+    /No beta tests executed for selected spec: tests\/beta-e2e\/skipped\.spec\.ts/,
+  );
+  assert.match(runner.steps(), /chromium-beta-smoke\t0\n/);
+  assert.match(runner.steps(), /beta-spec-coverage\t1\n/);
+});
+
+test("a focused beta plan fails when no changed spec can be recovered", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", {}, ["beta-specs"]);
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.match(outcome.stderr, /No changed beta specs/);
+  assert.doesNotMatch(runner.calls(), /scripts\/build\/browser\.mjs build beta|test:e2e/);
 });
 
 test("rejects unsupported PR lanes instead of reporting success", (t) => {

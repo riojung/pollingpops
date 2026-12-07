@@ -9,7 +9,7 @@ case "$mode" in
     [[ $# -gt 0 ]] || exit 2
     for lane in "$@"; do
       case "$lane" in
-        docs|server|db|web|control|support|infra|dependencies|core-smoke|core-tests|beta-smoke|beta-tests|business-browser|control-browser|admin-browser|scene-browser|canvas-browser|compose-browser) ;;
+        docs|server|db|web|control|support|infra|dependencies|core-smoke|core-tests|beta-smoke|beta-specs|beta-tests|business-browser|control-browser|admin-browser|scene-browser|canvas-browser|compose-browser) ;;
         *) printf 'Unknown PR check lane: %s\n' "$lane" >&2; exit 2 ;;
       esac
     done ;;
@@ -25,6 +25,7 @@ selected() {
   return 1
 }
 
+trusted_ci_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 root=$(git rev-parse --show-toplevel) && cd "$root" || exit 2
 checked_out_sha=$(git rev-parse HEAD) || exit 2
 if [[ ${POLLINGPOPS_TESTED_SHA:-$checked_out_sha} != "$checked_out_sha" ]]; then
@@ -52,11 +53,12 @@ otelcol="$tools_bin/otelcol-contrib"
 
 failed=0
 run_step() {
-  local name=$1 status=0
+  local name=$1 status=0 started=$SECONDS
   shift
   printf '\n--- %s ---\n' "$name"
   "$@" 2>&1 | tee "$report_directory/logs/$name.log" || status=$?
   printf '%s\t%s\n' "$name" "$status" >> "$summary" || status=1
+  printf '%s completed in %ss (exit %s)\n' "$name" "$((SECONDS - started))" "$status"
   if ((status != 0)); then
     printf '%s failed (exit %s)\n' "$name" "$status" >&2
     failed=1
@@ -171,13 +173,27 @@ integration_checks() {
   fi
 }
 
+record_beta_coverage=false
 run_browser() {
   local name=$1
   local output="$report_directory/browser/$name"
+  local reporter=line,html
+  local -a report_env=(PLAYWRIGHT_HTML_OUTPUT_DIR="$output/html" PLAYWRIGHT_HTML_OPEN=never)
   shift
-  run_step "$name" env PLAYWRIGHT_HTML_OUTPUT_DIR="$output/html" PLAYWRIGHT_HTML_OPEN=never \
+  if [[ $record_beta_coverage == true ]]; then
+    # Record only focused invocations. Smoke and unrelated reports cannot satisfy the gate.
+    local json_path="$output/coverage.json"
+    if ! rm -f -- "$json_path"; then
+      failed=1
+      return 1
+    fi
+    beta_coverage_reports+=("$json_path")
+    report_env+=(PLAYWRIGHT_JSON_OUTPUT_FILE="$json_path")
+    reporter+=,json
+  fi
+  run_step "$name" env "${report_env[@]}" \
     node scripts/ci/browser-diagnostics.mjs --output "$output/resources.jsonl" -- \
-    "$@" "--output=$output/results" --reporter=line,html
+    "$@" "--output=$output/results" "--reporter=$reporter"
 }
 
 run_admin_browser() {
@@ -211,44 +227,124 @@ core_browsers() {
 
 beta_profile() {
   local project=$1
+  shift
   local receipt_title='reviewed text edits recover exact acknowledgements and support safe Undo'
+  local translation='tests/beta-e2e/presentation-translation.spec.ts'
+  local suggestions='tests/beta-e2e/presentation-question-suggestions.spec.ts'
+  local text='tests/beta-e2e/presentation-text-assistance.spec.ts'
+  local visual_import='tests/beta-e2e/presentation-visual-import.spec.ts'
+  local static_export='tests/beta-e2e/presentation-static-export.spec.ts'
+  local sharing='tests/beta-e2e/presentation-private-sharing.spec.ts'
+  local localized_visual='tests/beta-e2e/option-b-localized-visual-import.spec.ts'
+  local advanced_interactions='tests/beta-e2e/presentation-advanced-interactions.spec.ts'
+  local interaction_map='tests/beta-e2e/presentation-interaction-map.spec.ts'
   local -a authoring=(
     env BETA_E2E_AUTHORING=true BETA_E2E_ROUND_PROTOCOL=true
     BETA_E2E_SESSION_SUMMARIES=true BETA_E2E_IDEA_BOARDS=true
     pnpm test:e2e:beta "--project=$project"
   )
+  local -a visuals=(
+    timeout --kill-after=10s 5m env BETA_E2E_VISUAL_IMPORTS=true
+    pnpm test:e2e:beta "--project=$project"
+  )
+  local -a main_specs=() visual_specs=()
+  local translation_spec='' suggestions_spec='' text_spec='' file exact record_beta_coverage=false
+  if (($# == 0)); then
+    main_specs=(--grep-invert='presentation-(translation|question-suggestions|private-sharing|text-assistance)\.spec\.ts')
+    visual_specs=("$visual_import" "$static_export" "$sharing")
+    translation_spec=$translation
+    suggestions_spec=$suggestions
+    text_spec=$text
+  else
+    record_beta_coverage=true
+    # A changed file may have cases for only one of the projects or text profiles.
+    authoring+=(--pass-with-no-tests)
+    visuals+=(--pass-with-no-tests)
+    for file in "$@"; do
+      exact="${file%.spec.ts}[.]spec[.]ts$"
+      case "$file" in
+        "$translation") translation_spec=$exact ;;
+        "$suggestions") suggestions_spec=$exact ;;
+        "$text") text_spec=$exact ;;
+        "$visual_import"|"$static_export"|"$sharing"|"$localized_visual"|"$advanced_interactions"|"$interaction_map")
+          visual_specs+=("$exact") ;;
+        *) main_specs+=("$exact") ;;
+      esac
+    done
+  fi
 
   # Each invocation starts a new API to reset workspace fixtures and rate budgets.
-  run_browser "$project-main" "${authoring[@]}" \
-    --grep-invert='presentation-(translation|question-suggestions|private-sharing|text-assistance)\.spec\.ts'
-  run_browser "$project-translation" "${authoring[@]}" tests/beta-e2e/presentation-translation.spec.ts
-  run_browser "$project-suggestions" "${authoring[@]}" tests/beta-e2e/presentation-question-suggestions.spec.ts
-  run_browser "$project-text-recovery" "${authoring[@]}" tests/beta-e2e/presentation-text-assistance.spec.ts \
-    "--grep=$receipt_title"
-  run_browser "$project-text-remaining" "${authoring[@]}" tests/beta-e2e/presentation-text-assistance.spec.ts \
-    "--grep-invert=$receipt_title"
-  run_browser "$project-visual-import" timeout --kill-after=10s 5m env BETA_E2E_VISUAL_IMPORTS=true \
-    pnpm test:e2e:beta "--project=$project" tests/beta-e2e/presentation-visual-import.spec.ts \
-    tests/beta-e2e/presentation-static-export.spec.ts tests/beta-e2e/presentation-private-sharing.spec.ts
+  if ((${#main_specs[@]})); then
+    run_browser "$project-main" "${authoring[@]}" "${main_specs[@]}"
+  fi
+  if [[ -n $translation_spec ]]; then
+    run_browser "$project-translation" "${authoring[@]}" "$translation_spec"
+  fi
+  if [[ -n $suggestions_spec ]]; then
+    run_browser "$project-suggestions" "${authoring[@]}" "$suggestions_spec"
+  fi
+  if [[ -n $text_spec ]]; then
+    run_browser "$project-text-recovery" "${authoring[@]}" "$text_spec" "--grep=$receipt_title"
+    run_browser "$project-text-remaining" "${authoring[@]}" "$text_spec" "--grep-invert=$receipt_title"
+  fi
+  if ((${#visual_specs[@]})); then
+    run_browser "$project-visual-import" "${visuals[@]}" "${visual_specs[@]}"
+  fi
 }
 
 beta_browsers() {
   local selection=$1
   shift
-  local project
+  local project file
+  local -a specs=()
+  # run_browser collects focused reports from the nested beta_profile calls.
+  local -a beta_coverage_reports=()
+  if [[ $selection == specs ]]; then
+    local paths="$report_directory/beta-changed-paths"
+    if ! git diff --name-only -z --no-renames --no-ext-diff --diff-filter=ACMRT \
+      HEAD^ HEAD -- tests/beta-e2e/ > "$paths"; then
+      printf 'Could not determine the changed beta specs.\n' >&2
+      failed=1
+      return
+    fi
+    while IFS= read -r -d '' file; do
+      if [[ $file =~ ^tests/beta-e2e/[a-z][a-z0-9-]*\.spec\.ts$ && -f $file && ! -L $file ]]; then
+        specs+=("$file")
+      fi
+    done < "$paths"
+    if ((${#specs[@]} == 0)); then
+      printf 'No changed beta specs in the verified checkout.\n' >&2
+      failed=1
+      return
+    fi
+    printf 'Focused beta spec: %s\n' "${specs[@]}"
+  fi
   if run_step beta-build node scripts/ci/browser-diagnostics.mjs \
     --output "$report_directory/browser/beta-build/resources.jsonl" -- \
     node scripts/build/browser.mjs build beta; then
     local -x PLAYWRIGHT_PRODUCTION=true PLAYWRIGHT_REUSE_BUILD=true
     for project in "$@"; do
-      if [[ $selection == smoke ]]; then
+      if [[ $selection == smoke ]] ||
+        { [[ $selection == specs && $project == chromium-beta ]] && selected beta-smoke; }; then
         run_browser "$project-smoke" env BETA_E2E_ROUND_PROTOCOL=true \
           pnpm test:e2e:beta "--project=$project" tests/beta-e2e/workspace-navigation.spec.ts \
           tests/beta-e2e/presentation-content-only.spec.ts tests/beta-e2e/survey-results.spec.ts
-      else
+      fi
+      if [[ $selection == specs ]]; then
+        beta_profile "$project" "${specs[@]}"
+      elif [[ $selection == tests ]]; then
         beta_profile "$project"
       fi
     done
+    if [[ $selection == specs ]]; then
+      if ((${#beta_coverage_reports[@]} == 0)); then
+        printf 'No focused beta browser reports were requested.\n' >&2
+        failed=1
+        return
+      fi
+      run_step beta-spec-coverage node "$trusted_ci_dir/jenkins-beta-coverage.mjs" \
+        "${beta_coverage_reports[@]}" -- "${specs[@]}"
+    fi
   fi
 }
 
@@ -334,6 +430,8 @@ pr_checks() {
   fi
   if selected beta-tests; then
     beta_browsers tests chromium-beta chromium-beta-mobile
+  elif selected beta-specs; then
+    beta_browsers specs chromium-beta chromium-beta-mobile
   elif selected beta-smoke; then
     beta_browsers smoke chromium-beta
   fi

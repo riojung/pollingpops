@@ -25,7 +25,7 @@ const browserPaths = [
 ];
 
 export const prLanes = Object.freeze(
-  [...standardPrLanes, ...browserPaths.map(([lane]) => lane)].sort(),
+  [...standardPrLanes, "beta-specs", ...browserPaths.map(([lane]) => lane)].sort(),
 );
 
 const docsPaths = new Set(["CONTRIBUTING.md", "README.md", "SECURITY.md"]);
@@ -38,6 +38,7 @@ const supportPaths = new Set([
 const integrationLanes = ["server", "db", "control"];
 const webLanes = ["web", "beta-smoke"];
 const sharedLanes = [...integrationLanes, ...webLanes, "core-smoke"];
+const betaSpecPattern = /^tests\/beta-e2e\/[a-z][a-z0-9-]*\.spec\.ts$/u;
 const unitTestPattern = /\.test\.[cm]?[jt]sx?$/;
 const coreWebRoute =
   /^apps\/web\/app\/(?:page\.tsx$|(?:product|solutions|resources|examples|pricing|help|privacy|terms|join|signin|host|play|present|report)\/)/;
@@ -55,7 +56,7 @@ const sharedWebSources = new Set([
   "apps/web/lib/realtime.ts",
 ]);
 
-function lanesForPath(path) {
+function lanesForPath(path, previous, current) {
   if (
     path === "docs/release-readiness.json" ||
     path === "docs/implementation-status.md" ||
@@ -65,6 +66,9 @@ function lanesForPath(path) {
   }
   if (docsPaths.has(path) || /^docs\/.+\.md$/.test(path)) return ["docs"];
 
+  if (betaSpecPattern.test(path) && current && regular(previous) && regular(current)) {
+    return ["beta-specs"];
+  }
   const browser = browserPaths.find(
     ([, directory, config]) => path.startsWith(directory) || path === config,
   );
@@ -204,13 +208,16 @@ export function planPullRequest({ base, merge }, readTree) {
     const current = after.get(path);
     if (previous?.sha === current?.sha && previous?.mode === current?.mode) continue;
 
-    for (const lane of lanesForPath(path)) lanes.add(lane);
+    for (const lane of lanesForPath(path, previous, current)) lanes.add(lane);
     if (!regular(previous) || !regular(current)) {
       for (const lane of standardPrLanes) lanes.add(lane);
     }
   }
 
   if (lanes.has("core-tests")) lanes.delete("core-smoke");
-  if (lanes.has("beta-tests")) lanes.delete("beta-smoke");
+  if (lanes.has("beta-tests")) {
+    lanes.delete("beta-smoke");
+    lanes.delete("beta-specs");
+  }
   return lanes.size ? [...lanes].sort() : ["docs"];
 }

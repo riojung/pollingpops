@@ -64,10 +64,10 @@ esac
   );
 
   return {
-    run(workerStatus, hangAt = "", mode = "full", lanes = []) {
+    run(workerStatus, hangAt = "", mode = "full", lanes = [], ref) {
       const command = 'export MOCK_WORKER_PID=$$\nexec bash "$@"';
-      const ref = mode === "pr" ? "refs/pull/42/merge" : "refs/heads/main";
-      const args = [worker, ref, "a".repeat(40), mode, reports, ...lanes];
+      const checkoutRef = ref ?? (mode === "pr" ? "refs/pull/42/merge" : "refs/heads/main");
+      const args = [worker, checkoutRef, "a".repeat(40), mode, reports, ...lanes];
       return spawnSync("bash", ["-c", command, "test-worker", ...args], {
         encoding: "utf8",
         env: {
@@ -90,11 +90,12 @@ esac
 test("the image makes the privately staged check script readable by its worker user", () => {
   const image = readFileSync(dockerfile, "utf8");
   assert.match(image, /^COPY --chown=0:0 --chmod=0444 jenkins-checks.sh /m);
+  assert.match(image, /^COPY --chown=0:0 --chmod=0444 jenkins-beta-coverage.mjs /m);
   assert.match(image, /^RUN chmod 0755 \/opt\/pollingpops$/m);
 });
 
 test("selected PR checks provision services only for backend lanes", (t) => {
-  for (const lanes of [["web", "beta-smoke"], ["server"], ["db"]]) {
+  for (const lanes of [["web", "beta-smoke", "beta-specs"], ["server"], ["db"]]) {
     const runner = fixture(t);
     const outcome = runner.run(0, "", "pr", lanes);
     assert.equal(outcome.status, 0, outcome.stderr);
@@ -102,6 +103,13 @@ test("selected PR checks provision services only for backend lanes", (t) => {
     assert.equal(/^started .*?-postgres$/m.test(runner.calls()), needsServices);
     assert.equal(/^started .*?-valkey$/m.test(runner.calls()), needsServices);
   }
+});
+
+test("a trusted replay can select lanes on an exact main checkout", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run(0, "", "pr", ["beta-specs"], "refs/heads/main");
+  assert.equal(outcome.status, 0, outcome.stderr);
+  assert.doesNotMatch(runner.calls(), /^started .*?-(postgres|valkey)$/m);
 });
 
 for (const hangAt of ["logs", "wait"]) {

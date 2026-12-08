@@ -27,16 +27,32 @@ or incomplete tree once and reports a planning error if the retry fails.
 | Browser configs and shared fixtures | The matching browser suite. The core fixture uses Chromium and the beta fixture uses desktop and mobile Chromium.                                                                                                                   |
 | Shared packages and global tooling  | Checks for impacted workspace packages, backend integration, and feature-off and feature-on Chromium smoke.                                                                                                                         |
 
-The worker archive records selected checks in `plan.txt`, outcomes in `steps.tsv`, and
-per-step logs and browser diagnostics. Selected PR checks stop after the first failed step
-and keep the reports produced so far. Full runs continue through independent checks to collect
-release diagnostics. The console prints focused spec paths and the
-duration of each finished step. Focused browser runs save Playwright JSON reports. Each
-selected spec must execute at least one test across the applicable profiles. One worker
-build runs at a time on the Mac. The
-preflight deadline is 10 minutes, the selected-check deadline is 90 minutes, and the full
-deadline is three hours. Jenkins collects available reports and releases temporary services
-after a timeout. See the [test coverage inventory](test-coverage.md).
+## Read a build
+
+Open the build in [Blue Ocean](http://127.0.0.1:8181/blue/organizations/jenkins/polling-pops-ci/activity)
+to see the preparation, isolated worker, and test publishing stages. Expand **Checks** to see the
+individual checks selected for that run, including builds, workspace tests, database and server
+tests, and browser suites by profile. Open a stage to see its duration and exit code. For full
+output, open the worker log or the archived per-step log. Blue Ocean is
+deprecated and no longer receives security fixes. The controller binds to loopback, and the
+same Pipeline and test results are available in the classic Jenkins build view. See the
+[Jenkins Blue Ocean documentation](https://www.jenkins.io/doc/book/blueocean/).
+
+Open **Tests** in Blue Ocean or **Test Result** in the classic build view to see individual
+passing, failing, and skipped tests, including failure details for suites that produced reports.
+The publishing stage flags an unreadable report and still publishes valid reports from the run.
+An incomplete report marks an otherwise passing Jenkins build unstable. The GitHub PR status
+continues to reflect the isolated worker's result.
+If setup, lint, compilation, or a browser startup fails before a suite writes results, look at
+the failed stage. The archived worker report bundle contains `plan.txt`, `steps.tsv`, per-step
+logs, and browser diagnostics. Focused browser runs also save Playwright JSON reports. Each
+selected spec must execute at least one test across the applicable profiles.
+
+Selected PR checks stop after the first failure and publish results available at that point.
+Full runs continue through independent checks to collect release diagnostics. One worker build
+runs at a time on the Mac. The preflight deadline is 10 minutes, the selected-check deadline is
+90 minutes, and the full deadline is three hours. Jenkins collects available reports and
+releases temporary services after a timeout. See the [test coverage inventory](test-coverage.md).
 
 The scanner keeps active jobs in the queue and retries an attempt that ends before recording
 a worker result. After three such attempts, it reports an error for the revision. If GitHub
@@ -55,7 +71,7 @@ colima start pollingpops-ci --runtime docker --vm-type vz --mount none --activat
   --port-forwarder=none --ssh-config=false --cpus 4 --memory 7 --disk 30
 docker --context colima-pollingpops-ci info
 gh auth status
-bash scripts/ci/setup-jenkins-local.sh
+bash scripts/ci/setup-jenkins-local.sh --controller-only
 ```
 
 Open [local Jenkins](http://127.0.0.1:8181). Use the `polling-pops-admin` account and the password
@@ -63,6 +79,15 @@ file reported by setup. The launch agent starts Jenkins when the macOS account l
 build resumes the dedicated Colima profile if it has stopped. The worker prevents idle sleep
 while it runs. Keep the laptop lid open during checks. Closing it can suspend the Mac and
 Colima long enough for time-sensitive test sessions to expire.
+
+From **Manage Jenkins → Plugins**, install Pipeline, JUnit, and Blue Ocean from the Jenkins
+Update Center. The local setup was verified with Pipeline `608.v67378e9d3db_1`, JUnit
+`1458.1460.vd53b_087eeb_2c`, and Blue Ocean `1.27.26` on Jenkins LTS `2.580.3`. Confirm the
+plugins are active, then run `bash scripts/ci/setup-jenkins-local.sh` between builds. An existing
+Freestyle job is archived as
+[polling-pops-ci-legacy](http://127.0.0.1:8181/job/polling-pops-ci-legacy/), including its build
+history. The new Pipeline keeps the `polling-pops-ci` name, and the scanner continues to queue
+the job by that name.
 
 Run **polling-pops-ci → Build with Parameters** in `preflight` mode, with a blank PR number for
 `main` or a specific open PR. Preflight checks the fetch, both Node versions, pinned pnpm,

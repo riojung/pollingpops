@@ -2,6 +2,7 @@ import hudson.BulkChange
 import hudson.model.ChoiceParameterDefinition
 import hudson.model.FreeStyleProject
 import hudson.model.ParametersDefinitionProperty
+import hudson.model.Queue
 import hudson.model.StringParameterDefinition
 import hudson.model.User
 import hudson.security.FullControlOnceLoggedInAuthorizationStrategy
@@ -75,6 +76,18 @@ exec node "$POLLINGPOPS_CI_HOME/runtime/jenkins-pr.mjs" build
 '''
 def scanCommand = '''exec node "$POLLINGPOPS_CI_HOME/runtime/jenkins-pr.mjs" scan
 '''
+def buildJobName = 'polling-pops-ci'
+def legacyJobName = 'polling-pops-ci-legacy'
+def buildDescription = 'Run Polling Pops checks in the dedicated Colima worker.'
+def buildRetention = { new LogRotator(30, 60, 14, 12) }
+def configureBuildParameters = { job ->
+    job.removeProperty(ParametersDefinitionProperty)
+    job.addProperty(new ParametersDefinitionProperty([
+        new StringParameterDefinition('PR_NUMBER', '', 'Required for selected PR checks. Leave empty for a main preflight or full build.', true),
+        new StringParameterDefinition('PR_REVISION', '', 'Expected pull request head:base:merge SHAs. Leave empty for the current revision.', true),
+        new ChoiceParameterDefinition('CI_MODE', ['preflight', 'pr', 'full'] as String[], 'Choose preflight, change-aware PR checks, or full release and investigation checks.')
+    ]))
+}
 def configureJob = { String name, String command, String description, LogRotator retention, Closure customize ->
     def job = jenkins.getItem(name) ?: jenkins.createProject(FreeStyleProject, name)
     def change = new BulkChange(job)
@@ -90,18 +103,85 @@ def configureJob = { String name, String command, String description, LogRotator
     }
 }
 
-configureJob('polling-pops-ci', buildCommand, 'Run Polling Pops checks in the dedicated Colima worker.', new LogRotator(30, 60, 14, 12)) { job ->
-    job.removeProperty(ParametersDefinitionProperty)
-    job.addProperty(new ParametersDefinitionProperty([
-        new StringParameterDefinition('PR_NUMBER', '', 'Required for selected PR checks. Leave empty for a main preflight or full build.', true),
-        new StringParameterDefinition('PR_REVISION', '', 'Expected pull request head:base:merge SHAs. Leave empty for the current revision.', true),
-        new ChoiceParameterDefinition('CI_MODE', ['preflight', 'pr', 'full'] as String[], 'Choose preflight, change-aware PR checks, or full release and investigation checks.')
-    ]))
+def pipelineFile = ciHome.resolve('runtime/jenkins-pipeline.groovy')
+def pipelinePlugins = ['workflow-job', 'workflow-cps', 'workflow-basic-steps', 'workflow-durable-task-step',
+                       'pipeline-stage-step', 'script-security', 'junit']
+def inactivePlugins = pipelinePlugins.findAll { jenkins.pluginManager.getPlugin(it)?.active != true }
+def storedJob = { name -> Files.exists(ciHome.resolve('jobs').resolve(name).resolve('config.xml')) }
 
-    def artifacts = new ArtifactArchiver('ci-artifacts/*.tar')
-    artifacts.setAllowEmptyArchive(true)
-    artifacts.setFollowSymlinks(false)
-    job.getPublishersList().replaceBy([artifacts])
+if (inactivePlugins || !Files.isRegularFile(pipelineFile)) {
+    println('Polling Pops Pipeline is unavailable. Missing or inactive plugins: ' + inactivePlugins.join(', ') +
+            '. Trusted definition present: ' + Files.isRegularFile(pipelineFile) + '.')
+    def existingBuildJob = jenkins.getItem(buildJobName)
+    // Preserve an unloaded Pipeline's config when its plugins are absent.
+    if (existingBuildJob instanceof FreeStyleProject || (existingBuildJob == null && !storedJob(buildJobName))) {
+        configureJob(buildJobName, buildCommand, buildDescription, buildRetention()) { job ->
+            configureBuildParameters(job)
+            def artifacts = new ArtifactArchiver('ci-artifacts/*.tar')
+            artifacts.setAllowEmptyArchive(true)
+            artifacts.setFollowSymlinks(false)
+            job.getPublishersList().replaceBy([artifacts])
+        }
+    }
+} else {
+    def pluginLoader = jenkins.pluginManager.uberClassLoader
+    def workflowJob = pluginLoader.loadClass('org.jenkinsci.plugins.workflow.job.WorkflowJob')
+    def disableConcurrentBuilds = pluginLoader.loadClass('org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty')
+    def cpsDefinition = pluginLoader.loadClass('org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition')
+    def scriptApproval = pluginLoader.loadClass('org.jenkinsci.plugins.scriptsecurity.scripts.ScriptApproval')
+    def groovyLanguage = pluginLoader.loadClass('org.jenkinsci.plugins.scriptsecurity.scripts.languages.GroovyLanguage')
+    def script = Files.readString(pipelineFile)
+    def definition = cpsDefinition.getConstructor(String, Boolean.TYPE).newInstance(script, false)
+    // This exact script comes from the local trusted runtime that installed this hook.
+    scriptApproval.get().preapprove(script, groovyLanguage.get())
+
+    Queue.withLock({
+        def job = jenkins.getItem(buildJobName)
+        def legacyJob = jenkins.getItem(legacyJobName)
+        if (job instanceof FreeStyleProject) {
+            if (legacyJob != null || storedJob(legacyJobName)) {
+                throw new IllegalStateException('Cannot migrate Polling Pops CI because the legacy job name is already in use.')
+            }
+            if (job.isBuilding() || job.isInQueue()) {
+                throw new IllegalStateException('Wait for Polling Pops CI to finish and its queue to empty before migrating.')
+            }
+            boolean wasDisabled = job.isDisabled()
+            job.disable()
+            try {
+                job.renameTo(legacyJobName)
+            } catch (IOException migrationFailure) {
+                if (!wasDisabled) job.enable()
+                throw migrationFailure
+            }
+            legacyJob = job
+            job = null
+        }
+        if (job == null) {
+            if (storedJob(buildJobName)) {
+                throw new IllegalStateException('Cannot configure Polling Pops CI because the existing job could not load.')
+            }
+            job = jenkins.createProject(workflowJob, buildJobName)
+            if (legacyJob instanceof FreeStyleProject) {
+                job.updateNextBuildNumber(legacyJob.getNextBuildNumber())
+            }
+        } else if (!workflowJob.isInstance(job)) {
+            throw new IllegalStateException('Cannot configure Polling Pops CI because the build job name is already in use.')
+        }
+
+        def change = new BulkChange(job)
+        try {
+            job.setDescription(buildDescription)
+            job.setBuildDiscarder(buildRetention())
+            configureBuildParameters(job)
+            if (job.getProperty(disableConcurrentBuilds) == null) {
+                job.addProperty(disableConcurrentBuilds.getConstructor().newInstance())
+            }
+            job.setDefinition(definition)
+            change.commit()
+        } finally {
+            change.abort()
+        }
+    } as Runnable)
 }
 
 configureJob('polling-pops-pr-scan', scanCommand, 'Look for Polling Pops pull requests that need local checks.', new LogRotator(7, 200)) { job ->

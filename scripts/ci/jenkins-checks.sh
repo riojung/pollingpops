@@ -36,6 +36,16 @@ fi
 report_directory=${POLLINGPOPS_CI_REPORT_DIR:-"$root/jenkins-results"}
 mkdir -p "$report_directory/logs" || exit 2
 report_directory=$(cd "$report_directory" && pwd -P) || exit 2
+junit_directory="$report_directory/junit"
+if [[ -L $junit_directory ]]; then
+  printf 'The JUnit report directory must not be a symbolic link.\n' >&2
+  exit 2
+fi
+if [[ -d $junit_directory ]]; then
+  # Direct invocations can reuse the report directory with a different lane selection.
+  find -P "$junit_directory" -mindepth 2 -maxdepth 2 -name '*.xml' \
+    \( -type f -o -type l \) -delete || exit 2
+fi
 summary="$report_directory/steps.tsv"
 printf 'step\texit_code\n' > "$summary" || exit 2
 printf 'Testing %s (%s)\n' "$checked_out_sha" "$mode"
@@ -58,7 +68,7 @@ run_step() {
   printf '\n--- %s ---\n' "$name"
   "$@" 2>&1 | tee "$report_directory/logs/$name.log" || status=$?
   printf '%s\t%s\n' "$name" "$status" >> "$summary" || status=1
-  printf '%s completed in %ss (exit %s)\n' "$name" "$((SECONDS - started))" "$status"
+  printf '\n%s completed in %ss (exit %s)\n' "$name" "$((SECONDS - started))" "$status"
   if ((status != 0)); then
     printf '%s failed (exit %s)\n' "$name" "$status" >&2
     failed=1
@@ -68,6 +78,40 @@ run_step() {
     fi
   fi
   return "$status"
+}
+
+prepare_junit_directory() {
+  local directory="$junit_directory/$1"
+  [[ ! -L $junit_directory && ! -L $directory ]] && mkdir -p "$directory"
+}
+
+write_test_report() {
+  local step=$1 format=$2
+  local report="$junit_directory/$step/$format.xml"
+  local runner=$3
+  shift 3
+  prepare_junit_directory "$step" || return 1
+  "$runner" "$report" "$@" || return "$?"
+  if [[ ! -f $report || -L $report || ! -s $report ]]; then
+    printf 'Missing or empty JUnit report: %s/%s.xml\n' "$step" "$format" >&2
+    return 1
+  fi
+}
+
+run_test_step() {
+  run_step "$1" write_test_report "$@"
+}
+
+vitest_report() {
+  local report=$1
+  shift
+  "$@" --reporter=default --reporter=junit "--outputFile=$report"
+}
+
+ci_runtime_tests() {
+  local report=$1
+  node --test --test-reporter=spec --test-reporter-destination=stdout \
+    --test-reporter=junit "--test-reporter-destination=$report" scripts/ci/jenkins-*.test.mjs
 }
 
 node22() {
@@ -97,6 +141,10 @@ prometheus_checks() {
   (cd "$observability_temp" && "$promtool" "$@" "$config")
 }
 
+prometheus_alert_tests() {
+  prometheus_checks alerts.test.yml test "--junit=$1" rules
+}
+
 single_vm_prometheus() {
   printf '%s' token > "$observability_temp/metrics-token" &&
     sed -e 's|/etc/prometheus/alerts.yml|alerts.yml|g' -e 's|/run/pollingpops/metrics-token|metrics-token|g' \
@@ -108,7 +156,8 @@ single_vm_prometheus() {
 
 alert_routes() (
   cd "$observability_temp" || exit 1
-  local config=$1 severity receiver
+  local report=$1 config=$2 severity receiver status=0
+  local -a cases=()
   "$amtool" check-config "$config" || exit 1
   for severity in page warning ticket; do
     case "$severity" in
@@ -116,9 +165,21 @@ alert_routes() (
       warning) receiver=warnings ;;
       ticket) receiver=tickets ;;
     esac
-    "$amtool" config routes test "--config.file=$config" "--verify.receivers=$receiver" \
-      "severity=$severity" || exit 1
+    if "$amtool" config routes test "--config.file=$config" "--verify.receivers=$receiver" \
+      "severity=$severity"; then
+      cases+=("<testcase name=\"severity=$severity routes to $receiver\"/>")
+    else
+      cases+=("<testcase name=\"severity=$severity routes to $receiver\"><failure message=\"Receiver verification failed\"/></testcase>")
+      status=1
+      break
+    fi
   done
+  {
+    printf '<testsuite name="Alertmanager routes" tests="%s" failures="%s">\n' "${#cases[@]}" "$status" &&
+      printf '  %s\n' "${cases[@]}" &&
+      printf '</testsuite>\n'
+  } > "$report" || exit 1
+  exit "$status"
 )
 
 single_vm_alert_routes() {
@@ -127,7 +188,7 @@ single_vm_alert_routes() {
     printf '%s' https://ticket.example.invalid/ticket > "$observability_temp/ticket-url" &&
     sed 's|/run/pollingpops/||g' "$observability_source/alertmanager.single-vm.yml" \
       > "$observability_temp/alertmanager.single-vm.yml" &&
-    alert_routes alertmanager.single-vm.yml
+    alert_routes "$1" alertmanager.single-vm.yml
 }
 
 collector_checks() {
@@ -142,14 +203,57 @@ collector_checks() {
     "--config=$observability_source/otel-collector.single-vm.yml"
 }
 
+package_tests() {
+  local status=0 manifest="$observability_temp/package-tests.json"
+  local relative_report="node_modules/.cache/jenkins-junit-${observability_temp##*.}.xml"
+  local -a command=(env VITEST_MAX_WORKERS=1 pnpm exec turbo run test --concurrency=2
+    "$@" --filter='!@openround/db' --filter='!@openround/server')
+  prepare_junit_directory package-tests || return 1
+  "${command[@]}" --dry=json > "$manifest" || return "$?"
+  # Turbo's ordinary cache doesn't restore these per-invocation report files.
+  "${command[@]}" --cache=local:,remote: -- --reporter=default --reporter=junit \
+    "--outputFile=$relative_report" || status=$?
+  node --input-type=module - "$manifest" "$relative_report" "$junit_directory/package-tests" "$status" <<'COLLECT_JUNIT' || {
+import { constants, copyFileSync, lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+
+const [manifest, relativeReport, destination, status] = process.argv.slice(2);
+const root = realpathSync(process.cwd());
+const { tasks } = JSON.parse(readFileSync(manifest, "utf8"));
+for (const { task, command, directory } of tasks) {
+  if (task !== "test" || command === "<NONEXISTENT>") continue;
+  if (!/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(directory)) {
+    console.error("Invalid package directory in the Turbo test plan.");
+    process.exitCode = 1;
+    continue;
+  }
+  const source = join(root, directory, relativeReport);
+  const report = lstatSync(source, { throwIfNoEntry: false });
+  if (!report?.isFile() || report.size === 0 || realpathSync(source) !== source) {
+    if (status === "0") {
+      console.error("Missing or invalid JUnit report for", directory);
+      process.exitCode = 1;
+    }
+    continue;
+  }
+  const filename = directory.replaceAll("/", "_") + ".xml";
+  copyFileSync(source, join(destination, filename), constants.COPYFILE_EXCL);
+  unlinkSync(source);
+}
+COLLECT_JUNIT
+    if ((status == 0)); then status=1; fi
+  }
+  return "$status"
+}
+
 application_checks() {
   run_step format pnpm format:check
   run_step docker-context pnpm check:docker-context
   run_step lint pnpm lint
   run_step typecheck pnpm typecheck
-  run_step package-tests env VITEST_MAX_WORKERS=1 pnpm exec turbo run test --concurrency=2 \
-    --filter='!@openround/db' --filter='!@openround/server'
-  run_step smoke-support env VITEST_MAX_WORKERS=1 pnpm test:smoke-support
+  run_step package-tests package_tests
+  run_test_step smoke-support vitest vitest_report env VITEST_MAX_WORKERS=1 pnpm test:smoke-support
   if run_step application-build pnpm build; then
     run_step server-startup pnpm check:server-startup
     run_step tracing pnpm smoke:tracing:compiled
@@ -170,18 +274,27 @@ integration_checks() {
   if [[ $selection == db ]]; then
     if run_step migrate node22 pnpm --filter @openround/db migrate; then
       run_step migrate-repeat node22 pnpm --filter @openround/db migrate
-      run_step postgres-tests node22 pnpm --filter @openround/db test "${timeouts[@]}"
+      run_test_step postgres-tests vitest vitest_report \
+        node22 pnpm --filter @openround/db test "${timeouts[@]}"
     fi
   else
-    run_step server-tests node22 pnpm --filter @openround/server test "${timeouts[@]}"
+    run_test_step server-tests vitest vitest_report \
+      node22 pnpm --filter @openround/server test "${timeouts[@]}"
   fi
 }
 
 record_beta_coverage=false
+playwright_report() {
+  local report=$1
+  shift
+  env PLAYWRIGHT_JUNIT_OUTPUT_FILE="$report" PLAYWRIGHT_JUNIT_STRIP_ANSI=true \
+    PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=true "$@"
+}
+
 run_browser() {
   local name=$1
   local output="$report_directory/browser/$name"
-  local reporter=line,html
+  local reporter=line,html,junit
   local -a report_env=(PLAYWRIGHT_HTML_OUTPUT_DIR="$output/html" PLAYWRIGHT_HTML_OPEN=never)
   shift
   if [[ $record_beta_coverage == true ]]; then
@@ -195,7 +308,7 @@ run_browser() {
     report_env+=(PLAYWRIGHT_JSON_OUTPUT_FILE="$json_path")
     reporter+=,json
   fi
-  run_step "$name" env "${report_env[@]}" \
+  run_test_step "$name" playwright playwright_report env "${report_env[@]}" \
     node scripts/ci/browser-diagnostics.mjs --output "$output/resources.jsonl" -- \
     "$@" "--output=$output/results" "--reporter=$reporter"
 }
@@ -360,10 +473,10 @@ observability_checks() {
   run_step prometheus-rules-input cp "$observability_source/alerts.yml" "$observability_temp/alerts.yml"
   run_step prometheus-config prometheus_checks prometheus.yml check config
   if [[ $mode == preflight ]]; then return; fi
-  run_step prometheus-alerts prometheus_checks alerts.test.yml test rules
+  run_test_step prometheus-alerts promtool prometheus_alert_tests
   run_step prometheus-single-vm single_vm_prometheus
-  run_step alert-routes-example alert_routes "$observability_source/alertmanager.example.yml"
-  run_step alert-routes-single-vm single_vm_alert_routes
+  run_test_step alert-routes-example amtool alert_routes "$observability_source/alertmanager.example.yml"
+  run_test_step alert-routes-single-vm amtool single_vm_alert_routes
   collector_checks
   run_step grafana-dashboard node -e \
     "JSON.parse(require('node:fs').readFileSync('infra/observability/grafana/dashboards/pollingpops-overview.json', 'utf8'))"
@@ -410,13 +523,12 @@ pr_checks() {
     # A workspace-wide change should also exercise newly added packages without consumers.
     if ((${#filters[@]} == 4)); then filters=(--filter='*'); fi
     run_step workspace-static pnpm exec turbo run lint typecheck --concurrency=2 "${filters[@]}"
-    run_step package-tests env VITEST_MAX_WORKERS=1 pnpm exec turbo run test --concurrency=2 \
-      "${filters[@]}" --filter='!@openround/db' --filter='!@openround/server'
+    run_step package-tests package_tests "${filters[@]}"
   fi
   if selected support; then
     run_step lint-build pnpm lint:build
-    run_step ci-runtime-tests node --test scripts/ci/jenkins-*.test.mjs
-    run_step smoke-support env VITEST_MAX_WORKERS=1 pnpm test:smoke-support
+    run_test_step ci-runtime-tests node ci_runtime_tests
+    run_test_step smoke-support vitest vitest_report env VITEST_MAX_WORKERS=1 pnpm test:smoke-support
   fi
   if selected db; then integration_checks db; fi
   if selected server; then
@@ -458,6 +570,7 @@ case "$mode" in
   preflight)
     observability_checks
     run_step docker-context node scripts/check-docker-workspace-deps.mjs
+    run_test_step ci-runtime-tests node ci_runtime_tests
     exit "$failed" ;;
   pr)
     pr_checks

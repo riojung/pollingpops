@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL, URL, URLSearchParams } from "node:url";
+import { observeWorkerStages } from "./jenkins-pipeline-events.mjs";
 import { planPullRequest } from "./jenkins-plan.mjs";
 
 const repository = "riojung/pollingpops";
@@ -248,7 +249,7 @@ async function scan(home) {
           (saved?.key !== revision.key || saved.queueId === build.queueId),
       );
       const outcome =
-        finished && ["SUCCESS", "FAILURE"].includes(finished.result)
+        finished && ["SUCCESS", "FAILURE", "UNSTABLE"].includes(finished.result)
           ? readJsonFile(outcomePath(home, finished.number))
           : null;
       const plan = planRevision(revision, saved, active, outcome);
@@ -292,17 +293,41 @@ async function runWorker(revision, mode, lanes) {
   mkdirSync(reportDir, { recursive: true, mode: 0o700 });
   rmSync(join(reportDir, "worker-reports.tar"), { force: true });
   const script = fileURLToPath(new URL("./jenkins-worker.sh", import.meta.url));
+  const pipeline = process.env.POLLINGPOPS_CI_PIPELINE === "1";
+  const statePath = join(reportDir, "pipeline-state.json");
+  let reportProgress = pipeline;
+  const publishProgress = (steps) => {
+    if (!reportProgress) return;
+    try {
+      writeJsonFile(statePath, { steps });
+    } catch {
+      reportProgress = false;
+      console.warn("Could not publish worker check progress. The isolated worker will continue.");
+    }
+  };
+  const observe = observeWorkerStages(publishProgress);
+  if (reportProgress) publishProgress([]);
   return new Promise((resolveWorker, reject) => {
     const worker = spawn(
       "bash",
       [script, revision.ref, revision.merge, mode, reportDir, ...lanes],
       {
-        stdio: "inherit",
+        stdio: pipeline ? ["ignore", "pipe", "inherit"] : "inherit",
       },
     );
     const signals = ["SIGINT", "SIGTERM"];
     const stop = () => worker.kill("SIGTERM");
     for (const signal of signals) process.on(signal, stop);
+    let consoleRemaining = 8 * 1024 * 1024;
+    worker.stdout?.on("data", (chunk) => {
+      if (consoleRemaining > 0) {
+        process.stdout.write(chunk.subarray(0, consoleRemaining));
+        if (chunk.length >= consoleRemaining)
+          console.log("\nWorker console limit reached. See archived per-step logs.");
+        consoleRemaining -= chunk.length;
+      }
+      if (reportProgress) observe(chunk);
+    });
     worker.once("error", reject);
     worker.once("close", (code) => {
       for (const signal of signals) process.off(signal, stop);

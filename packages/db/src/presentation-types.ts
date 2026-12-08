@@ -225,6 +225,7 @@ export interface PresentationBriefProposalAccess {
   jobId: string;
   proposalRevision: string;
   slideIndices: number[];
+  interactionIndices?: number[];
   allowNewCreation: boolean;
   now: Date;
   auditRequestId?: string;

@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   CreateSourcePresentationBriefDraftSchema,
+  InsertSourcePresentationBriefSlidesSchema,
+  PresentationContentSchema,
   SourcePresentationBriefModelOutputSchema,
   SourcePresentationBriefProposalSchema,
   createSourcePresentationBriefDraft,
   isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
   presentationBriefProposalRevision,
+  preparePresentationPublication,
   roundBriefCatalogRefs,
   roundBriefGenerationMatchesInput,
   sourcePresentationBriefExcerptsDigest,
@@ -259,5 +262,120 @@ describe("source-backed Presentation brief", () => {
       },
     });
     expect(JSON.stringify(draft)).not.toContain(excerpts[0]!.text);
+  });
+
+  it("offers only bounded open-choice polls and binds them to the proposal revision", () => {
+    const interaction = { prompt: "When can you help?", choices: ["Before work", "After work"] };
+    const { citations, ...slide } = slides[0]!;
+    const modelSlide = {
+      ...slide,
+      citations: citations.map(({ sourceId, quote }) => ({ sourceId, quote })),
+      interaction,
+    };
+    expect(SourcePresentationBriefModelOutputSchema.parse({ slides: [modelSlide] })).toEqual({
+      slides: [modelSlide],
+    });
+    for (const invalid of [
+      { ...interaction, correctIndex: 0 },
+      { ...interaction, choices: ["One option"] },
+      { ...interaction, choices: ["One", "Two", "Three", "Four", "Five"] },
+      { ...interaction, choices: ["After work", "  AFTER   work  "] },
+      { ...interaction, choices: ["Near the gate", "Near the gate\u0000"] },
+      { ...interaction, prompt: " ".repeat(5) },
+    ]) {
+      expect(
+        SourcePresentationBriefModelOutputSchema.safeParse({
+          slides: [{ ...modelSlide, interaction: invalid }],
+        }).success,
+      ).toBe(false);
+    }
+    const original = proposal();
+    const withPoll = { ...original, slides: [{ ...slides[0]!, interaction }, slides[1]!] };
+    expect(presentationBriefProposalRevision(withPoll)).not.toBe(
+      presentationBriefProposalRevision(original),
+    );
+    const result = { brief, summary: [], presentationProposal: withPoll };
+    expect(roundBriefGenerationMatchesInput(result, input)).toBe(false);
+    expect(
+      roundBriefGenerationMatchesInput(result, { ...input, presentationInteractions: true }),
+    ).toBe(true);
+  });
+
+  it("requires separate approval and places each approved poll after its selected slide", () => {
+    const offered = {
+      ...proposal(),
+      slides: slides.map((slide, index) => ({
+        ...slide,
+        interaction: {
+          prompt: index === 0 ? "When can you water the beds?" : "What equipment can you bring?",
+          choices: index === 0 ? ["Morning", "Evening"] : ["Can", "Bucket"],
+        },
+      })),
+    };
+    const base = {
+      creationContext: { actorId: randomUUID(), workspaceId: randomUUID() },
+      jobId: randomUUID(),
+      proposalRevision: presentationBriefProposalRevision(offered),
+      reviewed: true,
+    };
+    for (const interactionIndices of [[1], [0, 0], [3]]) {
+      const selection = { ...base, slideIndices: [0], interactionIndices };
+      expect(
+        CreateSourcePresentationBriefDraftSchema.safeParse({
+          ...selection,
+          creationRequestId: randomUUID(),
+        }).success,
+      ).toBe(false);
+      expect(
+        InsertSourcePresentationBriefSlidesSchema.safeParse({
+          ...selection,
+          mutationId: randomUUID(),
+          afterBlockId: null,
+          expectedRevision: 0,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      createSourcePresentationBriefDraft(brief, offered, [1], randomUUID).blocks.map(
+        ({ kind }) => kind,
+      ),
+    ).toEqual(["content"]);
+    const { blocks, ...metadata } = createSourcePresentationBriefDraft(
+      brief,
+      offered,
+      [1, 0],
+      randomUUID,
+      [0],
+    );
+    expect(blocks).toMatchObject([
+      { kind: "content", speakerNotes: slides[0]!.speakerNotes },
+      {
+        kind: "question",
+        question: {
+          type: "poll",
+          prompt: offered.slides[0]!.interaction.prompt,
+          maxSelections: 1,
+          purpose: "opinion",
+          basePoints: 0,
+          confidence: "off",
+          choices: [
+            { label: "Morning", isCorrect: false },
+            { label: "Evening", isCorrect: false },
+          ],
+        },
+      },
+      { kind: "content" },
+    ]);
+    expect(blocks[1]).not.toHaveProperty("citations");
+    expect(blocks[1]).not.toHaveProperty("speakerNotes");
+    expect(() =>
+      PresentationContentSchema.parse(preparePresentationPublication({ ...metadata, blocks })),
+    ).not.toThrow();
+    expect(() =>
+      createSourcePresentationBriefDraft(brief, offered, [1], randomUUID, [0]),
+    ).toThrow();
+    expect(() =>
+      createSourcePresentationBriefDraft(brief, proposal(), [0], randomUUID, [0]),
+    ).toThrow();
   });
 });

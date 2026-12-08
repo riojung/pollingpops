@@ -317,7 +317,10 @@ export async function expectReviewedBriefPresentationCreation(repository: Reposi
   return { ...f, presentation, speakerNotes };
 }
 
-export async function sourcePresentationBriefFixture(repository: Repository) {
+export async function sourcePresentationBriefFixture(
+  repository: Repository,
+  withInteractions = false,
+) {
   const f = await presentationCreationFixture(repository);
   const now = new Date();
   const sessionId = randomUUID();
@@ -357,14 +360,29 @@ export async function sourcePresentationBriefFixture(repository: Repository) {
       provider: "ollama",
       model: "local-fixture",
       slides: [
-        ["Morning entrance", "Morning visitors enter on Pine Street."],
-        ["Information desk", "The information desk is next to the door."],
-        ["Notices", "Notices are on the east wall."],
-      ].map(([title, body]) => ({
-        title: title!,
-        body: body!,
+        { title: "Morning entrance", body: "Morning visitors enter on Pine Street." },
+        {
+          title: "Information desk",
+          body: "The information desk is next to the door.",
+          interaction: {
+            prompt: "Which service would you try first?",
+            choices: ["Book loans", "Printing"],
+          },
+        },
+        {
+          title: "Notices",
+          body: "Notices are on the east wall.",
+          interaction: {
+            prompt: "Which notices interest you most?",
+            choices: ["Events", "New books"],
+          },
+        },
+      ].map(({ title, body, interaction }) => ({
+        title,
+        body,
         speakerNotes: `Private cue for ${title}`,
-        citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: body! }],
+        citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: body }],
+        ...(withInteractions && interaction ? { interaction } : {}),
       })),
     },
   };
@@ -379,6 +397,7 @@ export async function sourcePresentationBriefFixture(repository: Repository) {
       prompt: brief.objective,
       language: brief.language,
       presentationBrief: brief,
+      ...(withInteractions ? { presentationInteractions: true as const } : {}),
       excerpts: [excerpt],
     },
     historyExpiresAt: null,
@@ -457,6 +476,10 @@ export async function expectSourcePresentationBriefCreation(repository: Reposito
   expect(results.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
   const presentation = results[0]!.presentation;
   expect(results[1]!.presentation.id).toBe(presentation.id);
+  await expect(save({ interactionIndices: [] })).resolves.toMatchObject({
+    status: "duplicate",
+    presentation: { id: presentation.id },
+  });
   expect(presentation.draft.blocks).toMatchObject([
     {
       kind: "content",
@@ -606,6 +629,7 @@ export async function expectSourcePresentationBriefInsertion(repository: Reposit
 
   const [saved, replay] = await Promise.all([insert(), insert({ slideIndices: [1, 2] })]);
   expect(saved).toEqual(replay);
+  await expect(insert({ interactionIndices: [] })).resolves.toEqual(saved);
   expect(saved).toMatchObject({
     id: target.id,
     draftRevision: 1,
@@ -710,6 +734,128 @@ export async function expectSourcePresentationBriefInsertion(repository: Reposit
   expect(insertionAudits).toHaveLength(2);
   expect(insertionAudits.map(({ metadata }) => metadata)).toEqual(
     expect.arrayContaining([{ count: 1 }, { count: 2 }]),
+  );
+  return { intent };
+}
+
+export async function expectSourcePresentationBriefInteractionApproval(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, true);
+  await f.complete();
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...f.intent, ...overrides });
+  const target = await f.presentations.createPresentation(f.record());
+  const first = target.draft.blocks[0]!;
+  const intent: PresentationBriefInsertion = {
+    ...f.review,
+    presentationId: target.id,
+    mutationId: randomUUID(),
+    expectedRevision: 0,
+    afterBlockId: first.id,
+  };
+  const insert = (overrides: Partial<PresentationBriefInsertion> = {}) =>
+    f.presentations.insertPresentationBriefProposal({ ...intent, ...overrides });
+
+  for (const invalid of [
+    { slideIndices: [0], interactionIndices: [0] },
+    { slideIndices: [1], interactionIndices: [2] },
+    { interactionIndices: [2, 2] },
+  ]) {
+    await expect(save(invalid)).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    await expect(insert(invalid)).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  }
+  const contentOnly = await save({ creationRequestId: randomUUID() });
+  expect(contentOnly.presentation.draft.blocks.map(({ kind }) => kind)).toEqual([
+    "content",
+    "content",
+  ]);
+  await expect(
+    insert({
+      presentationId: contentOnly.presentation.id,
+      mutationId: randomUUID(),
+      afterBlockId: null,
+    }),
+  ).resolves.toMatchObject({
+    draft: { blocks: Array.from({ length: 4 }, () => ({ kind: "content" })) },
+  });
+
+  const [created, duplicate] = await Promise.all([
+    save({ interactionIndices: [2, 1] }),
+    save({ slideIndices: [1, 2], interactionIndices: [1, 2] }),
+  ]);
+  expect([created.status, duplicate.status].sort()).toEqual(["created", "duplicate"]);
+  expect(created.presentation.draft).toEqual(duplicate.presentation.draft);
+  await expect(save({ interactionIndices: [2] })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save()).rejects.toMatchObject({ code: "CONFLICT" });
+
+  const poll = (prompt: string, labels: string[]) => ({
+    kind: "question",
+    question: {
+      type: "poll",
+      prompt,
+      purpose: "opinion",
+      basePoints: 0,
+      maxSelections: 1,
+      choices: labels.map((label) => ({ label, isCorrect: false })),
+    },
+  });
+  const blocks = [
+    { kind: "content", speakerNotes: "Private cue for Information desk" },
+    poll("Which service would you try first?", ["Book loans", "Printing"]),
+    { kind: "content", speakerNotes: "Private cue for Notices" },
+    poll("Which notices interest you most?", ["Events", "New books"]),
+  ];
+  expect(created.presentation.draft.blocks).toMatchObject(blocks);
+
+  const [inserted, replay] = await Promise.all([
+    insert({ interactionIndices: [2, 1] }),
+    insert({ slideIndices: [1, 2], interactionIndices: [1, 2] }),
+  ]);
+  expect(inserted).toEqual(replay);
+  expect(inserted).toMatchObject({ draftRevision: 1, draft: { blocks: [first, ...blocks] } });
+  await expect(insert({ interactionIndices: [2] })).rejects.toMatchObject({
+    name: "PresentationMutationConflictError",
+  });
+  await expect(insert()).rejects.toMatchObject({ name: "PresentationMutationConflictError" });
+  expect(
+    (await repository.listAuditEvents(f.actor.workspaceId, null, 100)).filter(
+      ({ targetId, action }) =>
+        targetId === target.id && action === "presentation.source_brief.insert",
+    ),
+  ).toMatchObject([{ metadata: { count: 4 } }]);
+
+  const nearlyFull = f.record();
+  nearlyFull.draft.blocks = Array.from({ length: 198 }, () => f.record().draft.blocks[0]!);
+  await f.presentations.createPresentation(nearlyFull);
+  const capacity = {
+    presentationId: nearlyFull.id,
+    afterBlockId: null,
+    mutationId: randomUUID(),
+    slideIndices: [1, 2],
+    interactionIndices: [2],
+  };
+  await expect(insert(capacity)).rejects.toMatchObject({ code: "INSERTION_LIMIT" });
+  expect(await f.presentations.getPresentation(f.actor.workspaceId, nearlyFull.id)).toMatchObject({
+    draftRevision: 0,
+  });
+  const atLimit = await insert({ ...capacity, slideIndices: [2] });
+  expect(atLimit?.draft.blocks).toHaveLength(200);
+  expect(atLimit?.draft.blocks.slice(0, 2)).toMatchObject(blocks.slice(2));
+
+  await f.jobs.cancel(f.job, new Date());
+  await expect(
+    save({ creationRequestId: randomUUID(), interactionIndices: [1, 2] }),
+  ).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
+  await expect(
+    insert({ mutationId: randomUUID(), expectedRevision: 1, interactionIndices: [1, 2] }),
+  ).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
+  await expect(
+    save({ interactionIndices: [1, 2], allowNewCreation: false }),
+  ).resolves.toMatchObject({
+    status: "duplicate",
+    presentation: { id: created.presentation.id },
+  });
+  await expect(insert({ interactionIndices: [1, 2], allowNewCreation: false })).resolves.toEqual(
+    inserted,
   );
 }
 

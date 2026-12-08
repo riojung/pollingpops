@@ -148,6 +148,7 @@ export function ReviewedBriefPresentation({
   const sourceCopy = sourcePresentationCopy(locale);
   const slides = useMemo(() => source?.slides ?? reviewedBriefSlides(brief), [brief, source]);
   const [selection, setSelection] = useState<number[]>([]);
+  const [pollSelection, setPollSelection] = useState<number[]>([]);
   const [attempt, setAttempt] = useState<SaveAttempt | null>(null);
   const [insertionOpen, setInsertionOpen] = useState(false);
   const [refreshDestination, setRefreshDestination] = useState(0);
@@ -203,11 +204,16 @@ export function ReviewedBriefPresentation({
     if (!pending) {
       const requestId = clientUuid();
       const review = { creationContext: { actorId, workspaceId }, reviewed: true };
+      const slideIndices = slides.flatMap((_, index) => (selection.includes(index) ? [index] : []));
+      const interactionIndices = slideIndices.filter(
+        (index) => source?.slides[index]?.interaction && pollSelection.includes(index),
+      );
       const sourceSelection = source && {
         ...review,
         jobId: source.jobId,
         proposalRevision: source.proposalRevision,
-        slideIndices: slides.flatMap((_, index) => (selection.includes(index) ? [index] : [])),
+        slideIndices,
+        ...(interactionIndices.length ? { interactionIndices } : {}),
       };
       if (destination && !sourceSelection) return;
       const input = destination
@@ -362,20 +368,25 @@ export function ReviewedBriefPresentation({
         disabled={locked || !available}
       >
         {slides.map((slide, index) => {
-          const label = copy.includeSlide.replace("{number}", formatNumber(locale, index + 1));
+          const number = formatNumber(locale, index + 1);
+          const label = copy.includeSlide.replace("{number}", number);
           const [before, after] = label.split("{title}");
-          const citations = source?.slides[index]?.citations;
+          const { citations, interaction } = source?.slides[index] ?? {};
+          const slideSelected = selection.includes(index);
+          const pollGuideId = `reviewed-presentation-poll-${index}-guide`;
           return (
             <div className={styles.slide} key={index}>
               <label className={styles.check}>
                 <input
                   type="checkbox"
-                  checked={selection.includes(index)}
+                  checked={slideSelected}
                   onChange={(event) => {
                     const include = event.target.checked;
                     setSelection((current) =>
                       include ? [...current, index] : current.filter((item) => item !== index),
                     );
+                    if (!include)
+                      setPollSelection((current) => current.filter((item) => item !== index));
                   }}
                 />
                 <span>
@@ -388,6 +399,39 @@ export function ReviewedBriefPresentation({
               <p className={styles.text} lang={brief.language}>
                 {slide.body}
               </p>
+              {interaction ? (
+                <div className={styles.poll}>
+                  <h3>{sourceCopy.participantPoll}</h3>
+                  <p lang={brief.language} dir="auto">
+                    {interaction.prompt}
+                  </p>
+                  <ul lang={brief.language}>
+                    {interaction.choices.map((choice) => (
+                      <li key={choice} dir="auto">
+                        {choice}
+                      </li>
+                    ))}
+                  </ul>
+                  <p id={pollGuideId} className="muted">
+                    {sourceCopy.pollGuide}
+                  </p>
+                  <label className={styles.check}>
+                    <input
+                      type="checkbox"
+                      aria-describedby={pollGuideId}
+                      checked={pollSelection.includes(index)}
+                      disabled={!slideSelected}
+                      onChange={(event) => {
+                        const include = event.target.checked;
+                        setPollSelection((current) =>
+                          include ? [...current, index] : current.filter((item) => item !== index),
+                        );
+                      }}
+                    />
+                    <span>{sourceCopy.includePoll.replace("{number}", number)}</span>
+                  </label>
+                </div>
+              ) : null}
               {citations?.length ? (
                 <div className={styles.citations}>
                   <h3>{sourceCopy.citations}</h3>

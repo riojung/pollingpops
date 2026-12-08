@@ -7,6 +7,7 @@ import {
   expectReviewedBriefPresentationCreation,
   expectSourcePresentationBriefCreation,
   expectSourcePresentationBriefInsertion,
+  expectSourcePresentationBriefInteractionApproval,
   presentationCreationFixture,
 } from "./support/presentation-creation-conformance.js";
 describe("Presentation creation persistence", () => {
@@ -40,6 +41,9 @@ describe("Presentation creation persistence", () => {
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     await expectSourcePresentationBriefInsertion(new MemoryRepository());
+  });
+  it("saves only approved source polls alongside their slides", async () => {
+    await expectSourcePresentationBriefInteractionApproval(new MemoryRepository());
   });
   it("binds account/workspace and current editor authority before creation or recovery", async () => {
     await expectPresentationCreationAuthority(new MemoryRepository());

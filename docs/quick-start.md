@@ -688,18 +688,21 @@ For PostgreSQL, [apply migration 139](runbooks/upgrade.md#source-backed-presenta
 and use matching web, API, and worker versions.
 
 Review the exact quote and source locator on each slide. Check whether every claim follows from
-the quoted text, then select the slides you want in the draft. **Create Presentation draft** saves
-those slides as native editable content, with citations and facilitator cues kept in staff-only
-draft fields. If the save response is lost, **Retry draft creation** checks for the original draft
-before attempting to save again. If the proposal expired or was canceled before the draft was
-saved, choose **Back to brief** to keep your edits and generate another proposal.
+the quoted text, then select the slides you want in the draft. A slide may also suggest an
+unscored opinion poll. Review the question and answer choices, then approve the poll separately
+to place it directly after its slide. You can keep the slide on its own. **Create Presentation
+draft** saves your selections as editable content and keeps citations and facilitator cues in
+staff-only draft fields. If the save response is lost, **Retry draft creation** checks for the
+original draft before attempting to save again. If the proposal expired or was canceled before
+the draft was saved, choose **Back to brief** to keep your edits and generate another proposal.
 
-To reuse a Presentation, choose to insert the selected slides into an existing draft. Select a
-Presentation in **My workspace** and choose the beginning of the deck or the block the new slides
-should follow. Confirm the insertion to open the saved draft in the editor. If the draft changed
-during review, check the refreshed order and choose the position again. If you lose the save
-response, retry the same insertion from the review. Inserting slides uses zero additional AI
-jobs. Any published version stays available until you publish the edited draft.
+To reuse a Presentation, choose to insert the selected slides and any approved polls into an
+existing draft. Select a Presentation in **My workspace** and choose the beginning of the deck or
+the block the new slides should follow. Confirm the insertion to open the saved draft in the
+editor. If the draft changed during review, check the refreshed order and choose the position
+again. If you lose the save response, retry the same insertion from the review. Saving the
+selections uses zero additional AI jobs. Any published version stays available until you publish
+the edited draft.
 If an older draft can’t accept cited slides, choose another Presentation or create a new draft.
 
 ### Configure other source-grounded authoring

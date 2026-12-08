@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { authoringDraftContentHash, PresentationSessionSettingsSchema } from "@openround/contracts";
@@ -16,6 +16,7 @@ import {
   expectReviewedBriefPresentationCreation,
   expectSourcePresentationBriefCreation,
   expectSourcePresentationBriefInsertion,
+  expectSourcePresentationBriefInteractionApproval,
   legacySourceProposalImportHash,
   presentationCreationFixture,
   presentationSourceJobFixture,
@@ -199,19 +200,44 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1",
       [f.actor.workspaceId],
     );
+    const legacyIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: f.actor.userId, workspaceId: f.actor.workspaceId },
+      f.intent.jobId,
+      f.intent.proposalRevision,
+      [1, 2],
+    ];
     expect(result.rows).toEqual([
       {
         request_id: f.intent.creationRequestId,
         workspace_id: f.actor.workspaceId,
         presentation_id: f.presentation.id,
-        intent_hash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        intent_hash: createHash("sha256").update(JSON.stringify(legacyIntent)).digest("hex"),
         created_at: expect.any(Date),
       },
     ]);
     expect(JSON.stringify(result.rows)).not.toContain(f.intent.jobId);
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
-    await expectSourcePresentationBriefInsertion(repository);
+    const { intent } = await expectSourcePresentationBriefInsertion(repository);
+    const legacyIntent = [
+      "presentation-source-brief-insert-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [1, 2],
+      intent.afterBlockId,
+    ];
+    const result = await administrator.pool.query(
+      "SELECT draft_hash FROM presentation_draft_mutations WHERE workspace_id = $1 AND mutation_id = $2",
+      [intent.workspaceId, intent.mutationId],
+    );
+    expect(result.rows).toEqual([
+      { draft_hash: createHash("sha256").update(JSON.stringify(legacyIntent)).digest("hex") },
+    ]);
+  });
+  it("saves only approved source polls alongside their slides", async () => {
+    await expectSourcePresentationBriefInteractionApproval(repository);
   });
   it.each([
     {

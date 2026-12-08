@@ -806,7 +806,7 @@ function RoundBriefPreview({
         excerpts: generationExcerpts(turn.excerpts),
         ...(catalog ? { catalog } : {}),
         ...(presentationBrief
-          ? { presentationBrief }
+          ? { presentationBrief, presentationInteractions: true }
           : questionBrief
             ? { questionBrief }
             : history?.state === "available" && history.selected

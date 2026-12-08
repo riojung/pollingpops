@@ -6,6 +6,7 @@ import {
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
   expectSourcePresentationBriefCreation,
+  expectSourcePresentationBriefInsertion,
   presentationCreationFixture,
 } from "./support/presentation-creation-conformance.js";
 describe("Presentation creation persistence", () => {
@@ -36,6 +37,9 @@ describe("Presentation creation persistence", () => {
   });
   it("binds a source-backed creation to a live reviewed job and recovers exact saves", async () => {
     await expectSourcePresentationBriefCreation(new MemoryRepository());
+  });
+  it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
+    await expectSourcePresentationBriefInsertion(new MemoryRepository());
   });
   it("binds account/workspace and current editor authority before creation or recovery", async () => {
     await expectPresentationCreationAuthority(new MemoryRepository());

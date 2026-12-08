@@ -13,6 +13,7 @@ import {
   type RoundBriefGenerationResponse,
 } from "../../packages/contracts/src/index.ts";
 import { specialistLocale } from "./option-b-specialist-support";
+import { createE01Deck, e01Slide } from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
 
 const generationPath = "/v1/authoring/round-brief/generation";
@@ -2361,10 +2362,163 @@ for (const { name, mobile, expired } of [
   });
 }
 
+test("cited slide insertion reconfirms a changed deck and retries the same write @mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const result: RoundBriefGenerationResponse = { brief, summary: [] };
+  setCitedPresentationFixture(result, [firstExcerpt], undefined, [
+    { sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote },
+  ]);
+  const { posts, requestIds } = await stubGeneration(page, firstGeneration, result);
+  await generateBriefWithSource(page);
+
+  const first = e01Slide("Welcome");
+  const last = e01Slide("Questions");
+  const saved = await createE01Deck(page, [first, last]);
+  const legacyId = "abcde123-4567-4def-8abc-123456789abc";
+  const legacy = await createE01Deck(page, [
+    { ...first, id: legacyId },
+    { ...last, id: legacyId.toUpperCase() },
+  ]);
+  const draftUrl = `${api}/v1/presentations/${saved.id}`;
+  const deckTitle = saved.draft.title;
+  await page.route("**/v1/presentations", async (route) => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    const { presentations } = (await response.json()) as {
+      presentations: { id: string; updatedAt: string }[];
+    };
+    const deck = presentations.find(({ id }) => id === saved.id)!;
+    expect(deck).toBeDefined();
+    await route.fulfill({
+      response,
+      json: {
+        presentations: [
+          ...presentations,
+          { ...deck, id: randomUUID() },
+          {
+            ...deck,
+            id: randomUUID(),
+            updatedAt: new Date(Date.parse(deck.updatedAt) - 86_400_000).toISOString(),
+          },
+        ],
+      },
+    });
+  });
+  const writes: string[] = [];
+  await page.route(
+    `**/v1/presentations/${saved.id}/blocks/source-brief-proposals`,
+    async (route) => {
+      const headers = {
+        "access-control-allow-credentials": "true",
+        "access-control-allow-headers": "content-type",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-origin": new URL(page.url()).origin,
+      };
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({ status: 204, headers });
+        return;
+      }
+      writes.push(route.request().postData() ?? "");
+      if (writes.length === 1) {
+        await route.fulfill({ status: 409, headers, json: { error: { code: "STALE_DRAFT" } } });
+      } else if (writes.length === 2) {
+        await route.abort("failed");
+      } else {
+        await route.fulfill({ status: 200, headers, json: { presentation: { id: saved.id } } });
+      }
+    },
+  );
+
+  await page.getByRole("button", { name: "Review Presentation inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
+  const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+  const include = review.getByRole("checkbox", { name: /Include slide 1:/u });
+  const open = review.getByRole("button", { name: "Insert into an existing Presentation" });
+  await expect(open).toBeDisabled();
+  await include.check();
+  await open.press("Enter");
+  const deck = review.getByRole("combobox", { name: "Presentation draft", exact: true });
+  const position = review.getByRole("combobox", { name: "Insertion position", exact: true });
+  const insert = review.getByRole("button", { name: "Insert selected slides", exact: true });
+  await expect(deck).toBeFocused();
+  await expect(insert).toBeDisabled();
+  await deck.selectOption(legacy.id);
+  await expect(
+    review.getByText("This older draft can’t accept cited slides", { exact: false }),
+  ).toBeVisible();
+  await expect(position).toBeDisabled();
+  await expect(insert).toBeDisabled();
+  expect(writes).toEqual([]);
+  const matchingOptions = deck.getByRole("option", { name: new RegExp(deckTitle, "u") });
+  await expect(matchingOptions).toHaveCount(3);
+  expect(new Set(await matchingOptions.allTextContents()).size).toBe(3);
+  const destination = deck.locator(`option[value="${saved.id}"]`);
+  await expect(destination).toHaveAccessibleName(/Updated/u);
+  const label = await destination.textContent();
+  await deck.selectOption({ label: label! });
+  await expect(deck).toHaveValue(saved.id);
+  await expect(position).toHaveValue("");
+  await expect(insert).toBeDisabled();
+  await position.selectOption({ label: "After 1. Welcome" });
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+
+  const change = await page.request.put(`${draftUrl}/draft`, {
+    data: {
+      draft: { ...saved.draft, blocks: [last, first] },
+      expectedRevision: saved.draftRevision,
+      mutationId: randomUUID(),
+      schemaVersion: 2,
+    },
+  });
+  expect(change.status()).toBe(200);
+  await insert.click();
+  await expect(review.getByRole("alert")).toContainText("This Presentation changed");
+  await expect(position).toHaveValue("");
+  await expect(insert).toBeDisabled();
+  await expect(include).toBeChecked();
+  await expect(review.getByText(firstQuote, { exact: true })).toBeVisible();
+  await position.selectOption({ label: "After 1. Questions" });
+  await insert.click();
+
+  const retry = review.getByRole("button", { name: "Retry slide insertion", exact: true });
+  await expect(retry).toBeEnabled();
+  await expect(deck).toBeDisabled();
+  await expect(position).toBeDisabled();
+  await expect(include).toBeDisabled();
+  await retry.click();
+  await expect(page).toHaveURL(`/presentation/${saved.id}`);
+  expect(writes).toHaveLength(3);
+  expect(writes[2]).toBe(writes[1]);
+  const original = JSON.parse(writes[0]!);
+  expect(original).toEqual({
+    mutationId: expect.any(String),
+    creationContext: {
+      actorId: posts[1]!.query.expectedActorId,
+      workspaceId: posts[1]!.query.expectedWorkspaceId,
+    },
+    jobId: requestIds[1],
+    proposalRevision: result.presentationProposalRevision,
+    slideIndices: [0],
+    reviewed: true,
+    expectedRevision: saved.draftRevision,
+    afterBlockId: first.id,
+  });
+  expect(JSON.parse(writes[1]!)).toEqual({
+    ...original,
+    mutationId: expect.not.stringMatching(original.mutationId),
+    expectedRevision: saved.draftRevision + 1,
+    afterBlockId: last.id,
+  });
+  expect(posts).toHaveLength(2);
+});
+
 function setCitedPresentationFixture(
   response: RoundBriefGenerationResponse,
   excerpts: (typeof firstExcerpt)[],
-  catalog: RoundBriefInputs,
+  catalog: RoundBriefInputs | undefined,
   citations: SourcePresentationBriefProposal["slides"][number]["citations"],
 ) {
   const proposal: SourcePresentationBriefProposal = {

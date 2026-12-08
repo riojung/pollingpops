@@ -3,10 +3,14 @@ import {
   AuthoringDraftSchema,
   CreatePresentationSchema,
   CreateSourcePresentationBriefDraftSchema,
+  InsertSourcePresentationBriefSlidesSchema,
+  PresentationDraftSchema,
   PresentationSlideTransitionSchema,
+  PRESENTATION_NATIVE_DOCUMENT_MAX_BYTES,
   authoringDraftContentHash,
   authoredPresentationSlideTransition,
   createSourcePresentationBriefDraft,
+  sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
 } from "@openround/contracts";
@@ -62,6 +66,7 @@ import {
   PresentationCreationError,
   PresentationSourceProposalError,
   type PresentationBriefCreation,
+  type PresentationBriefInsertion,
   type PresentationCreationIntent,
   type PresentationDraftMutationIdentity,
   type PresentationDraftUpdate,
@@ -92,6 +97,7 @@ type DraftUpdate = PresentationDraftUpdate &
   Partial<
     Pick<PresentationSourceProposalDraftUpdate, "sourceProposal" | "requestedSourceProposalHash">
   >;
+type BriefDraftUpdate = Omit<DraftUpdate, "draft"> & { sourceBrief: PresentationBriefInsertion };
 type DraftRecovery = PresentationDraftMutationIdentity &
   Partial<
     Pick<
@@ -107,6 +113,15 @@ interface PresentationCreationReceipt {
 }
 
 type PresentationCreationIdentity = { requestId: string; intentHash: string };
+
+function draftWriteContent(input: DraftUpdate | BriefDraftUpdate) {
+  return "sourceBrief" in input
+    ? { sourceBrief: input.sourceBrief, suppliedDraft: null }
+    : {
+        sourceBrief: null,
+        suppliedDraft: upcastPresentationDraft(input.draft, input.draft.schemaVersion),
+      };
+}
 
 function briefProposalCreationIdentity(
   input: PresentationBriefCreation,
@@ -180,6 +195,109 @@ function briefProposalCreationAudit(
     requestId: input.auditRequestId ?? input.creationRequestId,
     metadata: { source: "source_presentation_brief" },
     createdAt: presentation.createdAt,
+  };
+}
+
+function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraftUpdate {
+  const parsed = InsertSourcePresentationBriefSlidesSchema.safeParse({
+    mutationId: input.mutationId,
+    creationContext: { actorId: input.actorId, workspaceId: input.workspaceId },
+    jobId: input.jobId,
+    proposalRevision: input.proposalRevision,
+    slideIndices: input.slideIndices,
+    reviewed: true,
+    expectedRevision: input.expectedRevision,
+    afterBlockId: input.afterBlockId,
+  });
+  const id = InsertSourcePresentationBriefSlidesSchema.shape.mutationId;
+  const target = id.safeParse(input.presentationId);
+  const session = id.safeParse(input.sessionId);
+  if (
+    !parsed.success ||
+    !target.success ||
+    !session.success ||
+    !Number.isFinite(input.now.getTime())
+  )
+    throw new PresentationCreationError("SOURCE_CONFLICT");
+  const { creationContext, mutationId, jobId, proposalRevision, expectedRevision, afterBlockId } =
+    parsed.data;
+  const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
+  const { workspaceId, actorId } = creationContext;
+  const presentationId = target.data;
+  return {
+    workspaceId,
+    presentationId,
+    expectedRevision,
+    mutationId,
+    editorId: actorId,
+    draftHash: createHash("sha256")
+      .update(
+        JSON.stringify([
+          "presentation-source-brief-insert-v1",
+          creationContext,
+          jobId,
+          proposalRevision,
+          slideIndices,
+          afterBlockId,
+        ]),
+      )
+      .digest("hex"),
+    sourceBrief: {
+      ...input,
+      workspaceId,
+      actorId,
+      sessionId: session.data,
+      presentationId,
+      mutationId,
+      jobId,
+      proposalRevision,
+      slideIndices,
+      expectedRevision,
+      afterBlockId,
+    },
+  };
+}
+
+function insertBriefProposalBlocks(
+  input: PresentationBriefInsertion,
+  draft: PresentationDraft,
+  { brief, proposal }: Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>>,
+) {
+  const schemaVersion = sourcePresentationBriefDestinationVersion(draft);
+  if (schemaVersion === null) throw new PresentationCreationError("INSERTION_TARGET_INCOMPATIBLE");
+  const blocks = [...draft.blocks];
+  const anchorIndex = blocks.findIndex(({ id }) => id.toLowerCase() === input.afterBlockId);
+  if (input.afterBlockId !== null && anchorIndex < 0)
+    throw new PresentationCreationError("INSERTION_ANCHOR_NOT_FOUND");
+  if (blocks.length + input.slideIndices.length > 200)
+    throw new PresentationCreationError("INSERTION_LIMIT");
+  const inserted = createSourcePresentationBriefDraft(
+    brief,
+    proposal,
+    input.slideIndices,
+    randomUUID,
+  );
+  blocks.splice(anchorIndex + 1, 0, ...inserted.blocks);
+  const next = { ...draft, schemaVersion, blocks };
+  if (Buffer.byteLength(JSON.stringify(next), "utf8") > PRESENTATION_NATIVE_DOCUMENT_MAX_BYTES)
+    throw new PresentationCreationError("INSERTION_LIMIT");
+  return PresentationDraftSchema.parse(next);
+}
+
+function briefProposalInsertionAudit(
+  input: PresentationBriefInsertion,
+  presentation: PresentationRecord,
+): AuditEventRecord {
+  return {
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    actorId: input.actorId,
+    action: "presentation.source_brief.insert",
+    targetType: "presentation",
+    targetId: presentation.id,
+    requestId: input.auditRequestId ?? input.mutationId,
+    metadata: { count: input.slideIndices.length },
+    createdAt: presentation.updatedAt,
   };
 }
 
@@ -321,7 +439,10 @@ function sourcePresentationAudit(
 }
 
 function sourceProposalInsertionAudit(
-  input: PresentationSourceProposalDraftUpdate,
+  input: Pick<
+    PresentationSourceProposalDraftUpdate,
+    "workspaceId" | "presentationId" | "editorId" | "sourceProposal"
+  >,
   source: Pick<AuthoringJobRecord, "sourceType" | "sourceDigest">,
   result: PresentationSourceProposalDraftResult,
 ): AuditEventRecord {
@@ -463,7 +584,12 @@ function assertMutationMatches(
   }
 }
 
-function assertRecoveryPackUpdateSource(input: PresentationDraftUpdate) {
+function assertRecoveryPackUpdateSource(
+  input: Pick<
+    PresentationDraftUpdate,
+    "recoveryPackUpdateSourceRevision" | "expectedRevision" | "mutationId"
+  >,
+) {
   if (
     input.recoveryPackUpdateSourceRevision != null &&
     (!Number.isSafeInteger(input.recoveryPackUpdateSourceRevision) ||
@@ -850,16 +976,7 @@ export class MemoryPresentationRepository
       const repository = this.repository;
       const { memoryStore } = getMemoryPlatformRepository(repository);
       return memoryStore.read(() => {
-        this.assertPresentationCreationActor(input.workspaceId, input.actorId);
-        const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>(
-          "workspace",
-          input.workspaceId,
-        );
-        const organization =
-          workspace &&
-          memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
-        if (workspace?.status !== "active" || organization?.status !== "active")
-          throw new PresentationCreationError("UNAUTHORIZED");
+        this.assertActiveBriefEditor(memoryStore, input.workspaceId, input.actorId);
         const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
         if (prior) return prior;
         if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
@@ -871,6 +988,32 @@ export class MemoryPresentationRepository
         repository.audits.push(briefProposalCreationAudit(input, presentation));
         return { status: "created" as const, presentation: clone(presentation) };
       });
+    });
+  }
+
+  private assertActiveBriefEditor(
+    memoryStore: ReturnType<typeof getMemoryPlatformRepository>["memoryStore"],
+    workspaceId: string,
+    actorId: string,
+  ) {
+    this.assertPresentationCreationActor(workspaceId, actorId);
+    const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
+    const organization =
+      workspace &&
+      memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
+    if (workspace?.status !== "active" || organization?.status !== "active")
+      throw new PresentationCreationError("UNAUTHORIZED");
+  }
+
+  async insertPresentationBriefProposal(input: PresentationBriefInsertion) {
+    if (!(this.repository instanceof MemoryRepository))
+      throw new PresentationCreationError("UNAUTHORIZED");
+    const update = briefProposalDraftUpdate(input);
+    const repository = this.repository;
+    const { memoryStore } = getMemoryPlatformRepository(repository);
+    return memoryStore.read(() => {
+      this.assertActiveBriefEditor(memoryStore, update.workspaceId, update.editorId);
+      return this.writePresentationDraft(update);
     });
   }
 
@@ -891,7 +1034,15 @@ export class MemoryPresentationRepository
   ): Promise<PresentationSourceProposalDraftResult | null>;
   async updatePresentationDraft(input: PresentationDraftUpdate): Promise<PresentationRecord | null>;
   async updatePresentationDraft(input: DraftUpdate) {
-    const draft = upcastPresentationDraft(input.draft, input.draft.schemaVersion);
+    return this.writePresentationDraft(input);
+  }
+
+  private writePresentationDraft(input: BriefDraftUpdate): Promise<PresentationRecord | null>;
+  private writePresentationDraft(
+    input: DraftUpdate,
+  ): Promise<PresentationRecord | PresentationSourceProposalDraftResult | null>;
+  private async writePresentationDraft(input: DraftUpdate | BriefDraftUpdate) {
+    const { sourceBrief, suppliedDraft } = draftWriteContent(input);
     const presentation = this.presentations.get(input.presentationId);
     if (!presentation || presentation.workspaceId !== input.workspaceId) {
       return null;
@@ -925,10 +1076,15 @@ export class MemoryPresentationRepository
     const retry = this.mutations.get(key);
     if (retry) {
       assertMutationMatches(retry, input);
+      // Reviewed brief confirmation opens the latest draft after an accepted insertion.
+      if (sourceBrief) return clone(normalizePresentationRecord(presentation));
       const recovered = this.replayPresentationDraftMutation(presentation, retry);
       return sourceProposal ? this.replaySourceProposal(recovered, retry) : recovered;
     }
-    if (presentation.status === "archived") return null;
+    if (presentation.status === "archived") {
+      if (sourceBrief) throw new PresentationArchivedError();
+      return null;
+    }
     if (input.visualImportId && this.repository instanceof MemoryRepository) {
       assertMemoryPresentationVisualImportReady(
         this.repository,
@@ -961,7 +1117,11 @@ export class MemoryPresentationRepository
         input.textAssistanceSourceLanguage,
       );
     }
-    if (input.questionSuggestionsJobId && this.repository instanceof MemoryRepository) {
+    if (
+      input.questionSuggestionsJobId &&
+      suppliedDraft &&
+      this.repository instanceof MemoryRepository
+    ) {
       assertMemoryPresentationQuestionSuggestionsReady(
         this.repository,
         input.workspaceId,
@@ -972,7 +1132,7 @@ export class MemoryPresentationRepository
         input.questionSuggestionsBlockId ?? "",
         input.questionSuggestionsSuggestionId ?? "",
         normalizePresentationRecord(presentation).draft,
-        draft,
+        suppliedDraft,
         input.mutationId,
       );
     }
@@ -984,6 +1144,17 @@ export class MemoryPresentationRepository
       );
     }
     const currentDraft = normalizePresentationRecord(presentation).draft;
+    let briefSource: ReturnType<typeof readMemoryPresentationBriefForCreation> | undefined;
+    let draft: PresentationDraft;
+    if (sourceBrief) {
+      if (!sourceBrief.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
+      if (!(this.repository instanceof MemoryRepository))
+        throw new PresentationCreationError("UNAUTHORIZED");
+      briefSource = readMemoryPresentationBriefForCreation(this.repository, sourceBrief);
+      draft = insertBriefProposalBlocks(sourceBrief, currentDraft, briefSource);
+    } else {
+      draft = suppliedDraft;
+    }
     const meaningful = JSON.stringify(currentDraft) !== JSON.stringify(draft);
     if (input.recoveryPackUpdateSourceRevision != null && !meaningful) {
       throw new PresentationMutationConflictError(input.mutationId);
@@ -1021,6 +1192,7 @@ export class MemoryPresentationRepository
     };
     const revision = meaningful ? presentation.draftRevision + 1 : presentation.draftRevision;
     const updatedAt = new Date();
+    if (briefSource) assertPresentationBriefCreationUnexpired(briefSource, updatedAt);
     this.mutations.set(key, {
       workspaceId: input.workspaceId,
       presentationId: input.presentationId,
@@ -1058,6 +1230,8 @@ export class MemoryPresentationRepository
       createdAt: updated.updatedAt,
     });
     const result = finish(clone(normalizePresentationRecord(updated)));
+    if (sourceBrief)
+      this.repository!.audits.push(briefProposalInsertionAudit(sourceBrief, updated));
     await this.repository?.replaceMediaReferences(
       updated.workspaceId,
       "presentation_draft",
@@ -1545,6 +1719,20 @@ export class PostgresPresentationRepository implements PresentationRepository {
     return sourceOwnerId != null && canCreate(sourceOwnerId);
   }
 
+  private async lockActiveBriefEditor(client: PoolClient, workspaceId: string, actorId: string) {
+    await this.lockAuthoringEditors(client, workspaceId, actorId);
+    await client.query("SELECT set_config('app.system_access','on',true)");
+    const authority = await client.query(
+      `SELECT workspace.id FROM workspaces workspace
+       JOIN organizations organization ON organization.id = workspace.organization_id
+       WHERE workspace.id = $1 AND workspace.platform_status = 'active'
+         AND organization.status = 'active' FOR SHARE OF organization`,
+      [workspaceId],
+    );
+    await client.query("SELECT set_config('app.system_access','',true)");
+    if (authority.rowCount !== 1) throw new PresentationCreationError("UNAUTHORIZED");
+  }
+
   private async lockAuthoringSource(client: PoolClient, workspaceId: string, jobId: string) {
     const source = await client.query<{
       created_by: string | null;
@@ -1712,17 +1900,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
     const identity = briefProposalCreationIdentity(input);
     return this.transaction(input.workspaceId, async (client) => {
       await this.lockCreationKey(client, identity.requestId);
-      await this.lockAuthoringEditors(client, input.workspaceId, input.actorId);
-      await client.query("SELECT set_config('app.system_access','on',true)");
-      const authority = await client.query(
-        `SELECT workspace.id FROM workspaces workspace
-         JOIN organizations organization ON organization.id = workspace.organization_id
-         WHERE workspace.id = $1 AND workspace.platform_status = 'active'
-           AND organization.status = 'active' FOR SHARE OF organization`,
-        [input.workspaceId],
-      );
-      await client.query("SELECT set_config('app.system_access','',true)");
-      if (authority.rowCount !== 1) throw new PresentationCreationError("UNAUTHORIZED");
+      await this.lockActiveBriefEditor(client, input.workspaceId, input.actorId);
       const prior = await this.findCreatedPresentationReceipt(
         client,
         input.workspaceId,
@@ -1758,17 +1936,30 @@ export class PostgresPresentationRepository implements PresentationRepository {
     });
   }
 
+  async insertPresentationBriefProposal(input: PresentationBriefInsertion) {
+    return this.writePresentationDraft(briefProposalDraftUpdate(input));
+  }
+
   async updatePresentationDraft(
     input: PresentationSourceProposalDraftUpdate,
   ): Promise<PresentationSourceProposalDraftResult | null>;
   async updatePresentationDraft(input: PresentationDraftUpdate): Promise<PresentationRecord | null>;
   async updatePresentationDraft(input: DraftUpdate) {
-    const draft = upcastPresentationDraft(input.draft, input.draft.schemaVersion);
+    return this.writePresentationDraft(input);
+  }
+
+  private writePresentationDraft(input: BriefDraftUpdate): Promise<PresentationRecord | null>;
+  private writePresentationDraft(
+    input: DraftUpdate,
+  ): Promise<PresentationRecord | PresentationSourceProposalDraftResult | null>;
+  private async writePresentationDraft(input: DraftUpdate | BriefDraftUpdate) {
+    const { sourceBrief, suppliedDraft } = draftWriteContent(input);
     return this.transaction(input.workspaceId, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
         mutationKey(input.workspaceId, input.mutationId),
       ]);
       const sourceProposal = input.sourceProposal;
+      if (sourceBrief) await this.lockActiveBriefEditor(client, input.workspaceId, input.editorId);
       let sourceOwner: string | null | undefined;
       let sourceOwnerReady = false;
       if (sourceProposal) {
@@ -1844,6 +2035,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (retried.rows[0]) {
         const receipt = mapMutationReceipt(retried.rows[0]);
         assertMutationMatches(receipt, input);
+        if (sourceBrief) return mapPresentation(locked.rows[0]);
         const recovered = await this.replayPresentationDraftMutation(
           client,
           input,
@@ -1853,7 +2045,10 @@ export class PostgresPresentationRepository implements PresentationRepository {
         if (!recovered || !sourceProposal) return recovered;
         return this.replaySourceProposal(client, recovered, receipt);
       }
-      if (locked.rows[0].status === "archived") return null;
+      if (locked.rows[0].status === "archived") {
+        if (sourceBrief) throw new PresentationArchivedError();
+        return null;
+      }
       if (input.assistanceJobId) {
         const source = await client.query(
           "SELECT id FROM presentation_assistance_jobs WHERE workspace_id=$1 AND presentation_id=$2 AND id=$3 FOR SHARE",
@@ -1918,7 +2113,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
           ready.rows[0].operation === "translate" ? ready.rows[0].source_language : undefined,
         );
       }
-      if (input.questionSuggestionsJobId) {
+      if (input.questionSuggestionsJobId && suppliedDraft) {
         if (
           !input.questionSuggestionsProposalHash ||
           !input.questionSuggestionsSourceDigest ||
@@ -1947,7 +2142,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
           ready.rows[0].proposal.source,
         );
         assertPresentationQuestionSuggestionsInsertion({
-          draft,
+          draft: suppliedDraft,
           current: current.draft,
           proposal: ready.rows[0].proposal,
           jobId: input.questionSuggestionsJobId,
@@ -1977,6 +2172,20 @@ export class PostgresPresentationRepository implements PresentationRepository {
           currentRevision,
           locked.rows[0].last_edited_by ? String(locked.rows[0].last_edited_by) : null,
         );
+      }
+      let briefSource:
+        Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>> | undefined;
+      let draft: PresentationDraft;
+      if (sourceBrief) {
+        if (!sourceBrief.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
+        briefSource = await readPostgresPresentationBriefForCreation(client, sourceBrief);
+        draft = insertBriefProposalBlocks(
+          sourceBrief,
+          mapPresentation(locked.rows[0]).draft,
+          briefSource,
+        );
+      } else {
+        draft = suppliedDraft;
       }
       const comparison = await client.query<{ meaningful: boolean }>(
         "SELECT $1::jsonb <> $2::jsonb AS meaningful",
@@ -2070,7 +2279,18 @@ export class PostgresPresentationRepository implements PresentationRepository {
         ],
       );
       await this.pruneHistory(client, input.workspaceId, input.presentationId);
-      return finish(mapPresentation(updated.rows[0]!));
+      const record = mapPresentation(updated.rows[0]!);
+      if (sourceBrief && briefSource) {
+        await this.repository.insertAuditEvent(
+          client,
+          briefProposalInsertionAudit(sourceBrief, record),
+        );
+        const {
+          rows: [clock],
+        } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+        assertPresentationBriefCreationUnexpired(briefSource, clock!.now);
+      }
+      return finish(record);
     });
   }
 

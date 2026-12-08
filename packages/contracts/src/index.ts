@@ -6682,6 +6682,27 @@ export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
 >;
 
+export const InsertSourcePresentationBriefSlidesSchema =
+  CreateSourcePresentationBriefDraftSchema.omit({ creationRequestId: true }).extend({
+    mutationId: AuthoringRequestIdSchema,
+    expectedRevision: z.number().int().nonnegative(),
+    afterBlockId: AuthoringRequestIdSchema.nullable(),
+  });
+export type InsertSourcePresentationBriefSlides = z.infer<
+  typeof InsertSourcePresentationBriefSlidesSchema
+>;
+
+/** Older drafts can be valid with ID spellings that the language-aware schema rejects. */
+export function sourcePresentationBriefDestinationVersion(draft: PresentationDraft) {
+  if (draft.schemaVersion >= PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION)
+    return draft.schemaVersion;
+  const candidate = {
+    ...draft,
+    schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+  };
+  return PresentationDraftSchema.safeParse(candidate).success ? candidate.schemaVersion : null;
+}
+
 /** Build the approved subset in the proposal's order. Citations and cues use private draft fields. */
 export function createSourcePresentationBriefDraft(
   brief: RoundBrief,

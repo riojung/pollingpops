@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   AuthoringRequestIdSchema,
   CreateRoundBriefJobSchema,
+  isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
   presentationBriefProposalRevision,
   roundQuestionProposalReviewAccept,
@@ -111,7 +112,11 @@ function turnDigest({
   "prompt" | "excerpts" | "catalog" | "questionBrief" | "presentationBrief"
 >) {
   if (presentationBrief)
-    return digest(["source-presentation-brief-proposal:v1", presentationBrief, excerpts]);
+    return digest(
+      catalog
+        ? ["source-presentation-brief-proposal-catalog:v1", presentationBrief, excerpts, catalog]
+        : ["source-presentation-brief-proposal:v1", presentationBrief, excerpts],
+    );
   if (questionBrief)
     return digest(["round-question-proposal:v1", questionBrief, excerpts, catalog]);
   return digest(catalog ? [prompt, excerpts, catalog] : [prompt, excerpts]);
@@ -342,6 +347,8 @@ export function registerRoundBriefGenerationRoutes(
           identity.workspaceId,
           turn.catalog,
         );
+        if (sourcePresentation && catalog && !isSourcePresentationBriefCatalogSafe(catalog))
+          return invalidRequest(reply);
         if (historyExpiresAt && historyExpiresAt.getTime() <= Date.now())
           return historyStale(reply);
 

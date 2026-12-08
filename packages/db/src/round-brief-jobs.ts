@@ -134,7 +134,12 @@ export interface RoundBriefJobRepository {
     currentTime: () => Date,
     approval: RoundBriefDispatchApproval,
   ): Promise<RoundBriefDispatchGrant | null>;
-  complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date): Promise<boolean>;
+  complete(
+    claim: RoundBriefJobClaim,
+    output: RoundBriefGeneration,
+    now: Date,
+    catalog?: RoundBriefInputs,
+  ): Promise<boolean>;
   fail(claim: RoundBriefJobClaim, errorCode: RoundBriefJobErrorCode, now: Date): Promise<boolean>;
   requeueUnsent(claim: RoundBriefJobClaim, availableAt: Date, now: Date): Promise<boolean>;
   expire(now: Date): Promise<number>;
@@ -175,9 +180,17 @@ function matchRequest(input: RequestIdentity, prior: RoundBriefJob | null, now: 
   return prior;
 }
 
-function validateResult(claim: RoundBriefJobClaim, output: RoundBriefGeneration) {
+function validateResult(
+  payload: RoundBriefJobPayload,
+  output: RoundBriefGeneration,
+  catalog?: RoundBriefInputs,
+) {
   const parsed = RoundBriefGenerationSchema.parse(output);
-  if (!roundBriefGenerationMatchesInput(parsed, claim.payload))
+  const presentationCatalog = payload.presentationBrief ? catalog : undefined;
+  if (
+    (payload.presentationBrief && !matchesCatalogRefs(payload.catalog, presentationCatalog)) ||
+    !roundBriefGenerationMatchesInput(parsed, payload, presentationCatalog)
+  )
     throw new AuthoringJobRequestConflictError();
   return parsed;
 }
@@ -627,7 +640,12 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     });
   }
 
-  async complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date) {
+  async complete(
+    claim: RoundBriefJobClaim,
+    output: RoundBriefGeneration,
+    now: Date,
+    catalog?: RoundBriefInputs,
+  ) {
     return this.memoryStore.read(() => {
       const completedAt = claim.payload.questionRewrite
         ? new Date(Math.max(now.getTime(), Date.now()))
@@ -640,7 +658,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
         !this.hasLiveRewriteParent(job, completedAt)
       )
         return false;
-      const parsed = validateResult(claim, output);
+      const parsed = validateResult(job.payload, output, catalog);
       settle(
         job,
         { status: "ready", output: parsed, proposalReview: proposalReview(parsed, job.payload) },
@@ -1101,14 +1119,22 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     );
   }
 
-  async complete(claim: RoundBriefJobClaim, output: RoundBriefGeneration, now: Date) {
-    const parsed = validateResult(claim, output);
+  async complete(
+    claim: RoundBriefJobClaim,
+    output: RoundBriefGeneration,
+    now: Date,
+    catalog?: RoundBriefInputs,
+  ) {
+    const presentation = Boolean(claim.payload.presentationBrief);
+    const rewrite = Boolean(claim.payload.questionRewrite);
+    const validatedOutput = presentation ? undefined : validateResult(claim.payload, output);
     return this.repository.systemTransaction(
       async (client) => {
+        let payload = claim.payload;
         let completedAt = now;
-        if (claim.payload.questionRewrite) {
-          if (!(await this.lockJobScope(client, claim, "FOR SHARE"))) return false;
-          // Match dispatch's job lock order and check expiry after the waits.
+        if (rewrite || presentation) {
+          if (rewrite && !(await this.lockJobScope(client, claim, "FOR SHARE"))) return false;
+          // Hold the approved payload through validation and keep dispatch's lock order.
           const {
             rows: [job],
           } = await client.query<Pick<RoundBriefJobClaim, "payload" | "historyExpiresAt">>(
@@ -1118,11 +1144,15 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             this.fenceValues(claim, now),
           );
           if (
-            !job?.payload.questionRewrite ||
-            !job.historyExpiresAt ||
-            !(await this.lockRewriteParent(client, claim, job))
+            !job ||
+            presentation !== Boolean(job.payload.presentationBrief) ||
+            rewrite !== Boolean(job.payload.questionRewrite)
           )
             return false;
+          const { historyExpiresAt } = job;
+          if (rewrite && (!historyExpiresAt || !(await this.lockRewriteParent(client, claim, job))))
+            return false;
+
           const {
             rows: [clock],
           } = await client.query<{ sampledAt: Date }>(
@@ -1130,17 +1160,21 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             [now],
           );
           completedAt = clock!.sampledAt;
-          if (job.historyExpiresAt <= completedAt) return false;
+          if (historyExpiresAt && historyExpiresAt <= completedAt) return false;
+          if (presentation) payload = job.payload;
         }
+        const parsed = validatedOutput ?? validateResult(payload, output, catalog);
         const { rowCount } = await client.query(
           `UPDATE round_brief_jobs job SET status = 'ready', output = $6, proposal_review = $7,
            ${clearPrivateFields}, updated_at = $5
            WHERE ${leaseFence} AND job.dispatch_started
-             AND ${dispatchAllowed(Boolean(claim.payload.presentationBrief))}`,
+             AND (job.presentation_available_at IS NOT NULL) = $8
+             AND ${dispatchAllowed(presentation)}`,
           [
             ...this.fenceValues(claim, completedAt),
             parsed,
-            proposalReview(parsed, claim.payload) ?? null,
+            proposalReview(parsed, payload) ?? null,
+            presentation,
           ],
         );
         return rowCount === 1;

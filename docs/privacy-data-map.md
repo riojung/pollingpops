@@ -83,13 +83,18 @@ Presentation draft. Facilitator cues use the staff-only speaker notes field. The
 retains the existing creation identifiers and intent digest. The browser keeps the pending
 request in memory for exact retry within the tab. The handoff uses no AI provider.
 
-### Presentation draft from approved excerpts
+### Presentation draft from approved sources
 
-An approved generation turn sends the displayed brief and selected excerpt IDs, locators, and
-text to local Ollama. The private job follows the Round brief queue's existing access, expiry,
-and cancellation rules. Each generated slide cites exact text in a selected excerpt. The draft
-request contains the job and proposal revision, selected slide indices, and scoped creation
-identity. Only the accepted text, citations, provider provenance, and cues enter the editable
+An approved generation turn sends the displayed brief, selected excerpts, and the approved
+catalog fields to local Ollama. The catalog includes only the selected My workspace Round's title
+and description and the selected built-in starter's title, description, audience, and duration
+when available. The queue holds catalog references. It resolves them again against current access
+and revision before dispatch. Internal catalog IDs, editorial revisions, questions, answer keys,
+and participant data stay outside the provider request. The private job follows the Round brief
+queue's existing access, expiry, and cancellation rules. Each generated slide cites exact text
+from a selected source. The draft request contains the job and proposal revision, selected slide
+indices, and scoped creation identity. Only the accepted text, citations, provider provenance,
+and cues enter the editable
 draft, along with the normal title and description. Audience projections omit the stored
 citations and speaker cues. The creation receipt retains the existing identifiers and intent
 digest for exact retry.

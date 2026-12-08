@@ -362,7 +362,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
-/** A source Presentation turn uses just the displayed brief and selected excerpts. */
+/** A source Presentation turn uses a displayed brief and at least one reviewed source. */
 export function isSourcePresentationBriefTurn({
   presentationBrief,
   prompt,
@@ -376,13 +376,15 @@ export function isSourcePresentationBriefTurn({
   return (
     Boolean(presentationBrief) &&
     !history &&
-    !catalog &&
     !questionBrief &&
     !questionRewrite &&
     presentationBrief?.objective === prompt &&
     presentationBrief.language === language &&
-    excerpts.length > 0 &&
-    excerpts.every(({ locator }) => locator === locator.trim() && locator.length > 0) &&
+    Boolean(excerpts.length || catalog?.round || catalog?.starter) &&
+    excerpts.every(
+      ({ id, locator }) =>
+        !id.startsWith("catalog:") && locator === locator.trim() && locator.length > 0,
+    ) &&
     roundProposalStorageSafe(presentationBrief) &&
     roundProposalStorageSafe(excerpts)
   );
@@ -472,30 +474,36 @@ function matchesApprovedBrief(brief: RoundBrief, approvedBrief: RoundBrief | und
   );
 }
 
-/** Verify the result against the brief, excerpts and question approved for this turn. */
+/** Verify the result against the approved brief and sources for this turn. */
 export function roundBriefGenerationMatchesInput(
   result: RoundBriefGeneration,
   input: Pick<
     RoundBriefGenerationRequest,
     "language" | "excerpts" | "questionBrief" | "questionRewrite" | "presentationBrief"
   >,
+  presentationCatalog?: RoundBriefInputs,
 ): boolean {
   if (result.brief.language !== input.language) return false;
   if (input.presentationBrief || result.presentationProposal) {
     const proposal = result.presentationProposal;
+    if (presentationCatalog && !isSourcePresentationBriefCatalogSafe(presentationCatalog))
+      return false;
+    const approvedSources = sourcePresentationBriefSources(input.excerpts, presentationCatalog);
+    const sources = new Map(approvedSources.map((source) => [source.id, source]));
     if (
       !proposal ||
-      !input.excerpts.length ||
+      !sources.size ||
+      sources.size !== approvedSources.length ||
       input.questionBrief ||
       input.questionRewrite ||
       result.proposal ||
       result.questionRewrite ||
       result.summary.length > 0 ||
       !matchesApprovedBrief(result.brief, input.presentationBrief) ||
-      proposal.sourceDigest !== sourcePresentationBriefExcerptsDigest(input.excerpts)
+      proposal.sourceDigest !==
+        sourcePresentationBriefSourceDigest(input.excerpts, presentationCatalog)
     )
       return false;
-    const sources = new Map(input.excerpts.map((excerpt) => [excerpt.id, excerpt]));
     return proposal.slides.every(({ citations }) =>
       citations.every(({ sourceId, locator, quote }) => {
         const source = sources.get(sourceId);
@@ -6600,10 +6608,54 @@ export const SourcePresentationBriefProposalSchema = z.strictObject({
 });
 export type SourcePresentationBriefProposal = z.infer<typeof SourcePresentationBriefProposalSchema>;
 
+type SourcePresentationBriefSource = Pick<RoundBriefExcerptSection, "id" | "locator" | "text">;
+
+export function isSourcePresentationBriefCatalogSafe(catalog: RoundBriefInputs) {
+  return (
+    RoundBriefInputsSchema.safeParse(catalog).success &&
+    (!catalog.round || Boolean(catalog.round.title.trim())) &&
+    (!catalog.starter || Boolean(catalog.starter.title.trim())) &&
+    roundProposalStorageSafe(catalog)
+  );
+}
+
+/** Only reviewed text reaches the model. The catalog namespace is reserved for server sources. */
+export function sourcePresentationBriefSources(
+  excerpts: readonly SourcePresentationBriefSource[],
+  catalog?: RoundBriefInputs,
+): SourcePresentationBriefSource[] {
+  const sources = excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
+  const add = (id: string, locator: string, text?: string) => {
+    if (text?.trim()) sources.push({ id: `catalog:${id}`, locator, text });
+  };
+  add("round:title", "Library Round title", catalog?.round?.title);
+  add("round:description", "Library Round description", catalog?.round?.description);
+  add("starter:title", "Built-in starter title", catalog?.starter?.title);
+  add("starter:description", "Built-in starter description", catalog?.starter?.description);
+  add("starter:audience", "Built-in starter audience", catalog?.starter?.audience);
+  const duration = catalog?.starter?.durationMinutes;
+  if (duration !== undefined)
+    add("starter:duration", "Built-in starter duration (minutes)", String(duration));
+  return sources;
+}
+
 export function sourcePresentationBriefExcerptsDigest(
-  excerpts: readonly Pick<RoundBriefExcerptSection, "id" | "locator" | "text">[],
+  excerpts: readonly SourcePresentationBriefSource[],
 ) {
-  const selection = excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
+  const selection = sourcePresentationBriefSources(excerpts);
+  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(selection))));
+}
+
+export function sourcePresentationBriefSourceDigest(
+  excerpts: readonly SourcePresentationBriefSource[],
+  catalog?: RoundBriefInputs,
+) {
+  if (!catalog) return sourcePresentationBriefExcerptsDigest(excerpts);
+  const selection = [
+    "source-presentation-catalog-v1",
+    RoundBriefCatalogRefsSchema.parse(roundBriefCatalogRefs(catalog)),
+    sourcePresentationBriefSources(excerpts, catalog),
+  ];
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(selection))));
 }
 
@@ -6657,7 +6709,7 @@ export function createSourcePresentationBriefDraft(
         speakerNotes: slide.speakerNotes,
         citations: slide.citations.map(({ locator, quote }) => ({ locator, excerpt: quote })),
         sourceDisclosure: {
-          sourceName: "Reviewed brief excerpts",
+          sourceName: "Reviewed brief sources",
           sourceDigest: proposal.sourceDigest,
           provider: proposal.provider,
           model: proposal.model,

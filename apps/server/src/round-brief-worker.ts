@@ -4,10 +4,11 @@ import {
   type Repository,
   type RoundBriefJobClaim,
 } from "@openround/db";
-import type {
-  RoundBriefGeneration,
-  RoundBriefInputs,
-  RoundBriefJobErrorCode,
+import {
+  isSourcePresentationBriefCatalogSafe,
+  type RoundBriefGeneration,
+  type RoundBriefInputs,
+  type RoundBriefJobErrorCode,
 } from "@openround/contracts";
 import {
   roundBriefSessionAuthorization,
@@ -119,6 +120,8 @@ export function createRoundBriefWorker({
           if (error instanceof RoundBriefCatalogStaleError) return fail(catalogStale);
           throw error;
         }
+        if (sourcePresentation && catalog && !isSourcePresentationBriefCatalogSafe(catalog))
+          return fail(unavailable);
       }
       if (job.payload.catalog || rewrite) {
         providerInput = roundBriefProviderInput(job.payload, catalog, rewriteParent?.question);
@@ -206,7 +209,15 @@ export function createRoundBriefWorker({
       })) !== "allowed"
     )
       return fail(unavailable);
-    if (await jobs.complete(job, execution.proposal, currentTime())) return "completed";
+    if (
+      await jobs.complete(
+        job,
+        execution.proposal,
+        currentTime(),
+        sourcePresentation ? catalog : undefined,
+      )
+    )
+      return "completed";
     if (
       rewrite &&
       !(await readRoundQuestionRewriteParent(jobs, dispatchIdentity, rewrite, currentTime()))

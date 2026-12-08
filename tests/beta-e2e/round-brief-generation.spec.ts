@@ -6,6 +6,9 @@ import {
   RoundQuestionProposalSchema,
   sourcePresentationBriefExcerptsDigest,
   sourcePresentationBriefProposalReviewAccept,
+  sourcePresentationBriefSourceDigest,
+  type RoundBriefInputs,
+  type SourcePresentationBriefProposal,
   type RoundBrief,
   type RoundBriefGenerationResponse,
 } from "../../packages/contracts/src/index.ts";
@@ -2357,6 +2360,339 @@ for (const { name, mobile, expired } of [
     });
   });
 }
+
+function setCitedPresentationFixture(
+  response: RoundBriefGenerationResponse,
+  excerpts: (typeof firstExcerpt)[],
+  catalog: RoundBriefInputs,
+  citations: SourcePresentationBriefProposal["slides"][number]["citations"],
+) {
+  const proposal: SourcePresentationBriefProposal = {
+    sourceDigest: sourcePresentationBriefSourceDigest(excerpts, catalog),
+    provider: "ollama",
+    model: "qwen3:8b",
+    slides: [
+      {
+        title: "Observing young trees",
+        body: "Examine the young trees along the observation route.",
+        speakerNotes: "Give the group time to record observations.",
+        citations,
+      },
+    ],
+  };
+  response.presentationProposal = proposal;
+  response.presentationProposalRevision = presentationBriefProposalRevision(proposal);
+}
+
+test("a stale Presentation source preserves the edited brief and requires fresh approval", async ({
+  page,
+}) => {
+  const editedBrief: RoundBrief = {
+    ...brief,
+    title: "Field guide to young trees",
+    objective: "Compare observations of young trees.",
+    language: "fr-FR",
+  };
+  const reapproved: RoundBriefGenerationResponse = { brief: editedBrief, summary: [] };
+  const { posts } = await stubGeneration(
+    page,
+    { brief, summary: [] },
+    { steps: [{ status: "failed", errorCode: catalogStale }] },
+    reapproved,
+  );
+  const { quiz, title: sourceTitle, description } = await composeCatalogTurn(page, firstPrompt);
+  const approved = await reviewCatalogTurn(page);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  const objective = page.getByRole("textbox", { name: "Learning objective", exact: true });
+  await expect(title).toHaveValue(brief.title);
+  await title.fill(editedBrief.title);
+  await objective.fill(editedBrief.objective);
+  await page
+    .getByRole("combobox", { name: "Language", exact: true })
+    .selectOption(editedBrief.language);
+
+  const reviewButton = page.getByRole("button", {
+    name: "Review Presentation inputs",
+    exact: true,
+  });
+  const review = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+  const generate = review.getByRole("button", {
+    name: "Generate Presentation slides",
+    exact: true,
+  });
+  await reviewButton.click();
+  await expect(
+    review.getByRole("heading", { name: "Review Presentation inputs", exact: true }),
+  ).toBeFocused();
+  await expect(review.getByText(editedBrief.title, { exact: true })).toBeVisible();
+  await expect(review.getByText(editedBrief.objective, { exact: true })).toBeVisible();
+  await expect(review.getByText(sourceTitle, { exact: true })).toBeVisible();
+  await expect(review.getByText(description, { exact: true })).toBeVisible();
+  await expect(review.getByText(approved.starter!.title, { exact: true })).toBeVisible();
+  await expect(review.getByText(approved.starter!.description, { exact: true })).toBeVisible();
+  await expect(review.getByText(approved.starter!.audience!)).toBeVisible();
+  await expect(review.getByText("Duration (minutes) · 8", { exact: true })).toBeVisible();
+  expect(posts).toHaveLength(1);
+
+  const updatedDescription = "Compare leaf wilt with seasonal changes.";
+  const updated = await page.request.patch(`${api}/v1/quizzes/${quiz.id}`, {
+    data: {
+      draft: { ...quiz.draft, description: updatedDescription },
+      expectedDraftRevision: quiz.draftRevision,
+    },
+  });
+  expect(updated.ok()).toBe(true);
+  await generate.click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Catalog sources changed or are unavailable" }),
+  ).toBeVisible();
+  await expect(review).toBeHidden();
+  await expect(title).toHaveValue(editedBrief.title);
+  await expect(objective).toHaveValue(editedBrief.objective);
+  expect(posts).toHaveLength(2);
+  expect(posts[1]?.body).toEqual({
+    prompt: editedBrief.objective,
+    language: editedBrief.language,
+    excerpts: [],
+    presentationBrief: editedBrief,
+    catalog: { round: approved.round?.ref, starter: approved.starter?.ref },
+  });
+
+  const [refreshed] = await Promise.all([verifyCatalog(page), reviewButton.click()]);
+  expect(refreshed.status()).toBe(200);
+  const current = RoundBriefInputsSchema.parse(await refreshed.json());
+  expect(current.round?.ref.revision).toBeGreaterThan(approved.round!.ref.revision);
+  expect(current.starter).toEqual(approved.starter);
+  await expect(review.getByText(updatedDescription, { exact: true })).toBeVisible();
+  await expect(review.getByText(description, { exact: true })).toBeHidden();
+  await expect(review.getByText(editedBrief.title, { exact: true })).toBeVisible();
+  await expect(review.getByText(approved.starter!.title, { exact: true })).toBeVisible();
+  await expect(generate).toBeEnabled();
+  expect(posts).toHaveLength(2);
+
+  setCitedPresentationFixture(reapproved, [], current, [
+    {
+      sourceId: "catalog:round:description",
+      locator: "Library Round description",
+      quote: updatedDescription,
+    },
+    {
+      sourceId: "catalog:starter:title",
+      locator: "Built-in starter title",
+      quote: approved.starter!.title,
+    },
+  ]);
+  await generate.click();
+  const slides = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+  await expect(slides.getByText("Library Round description", { exact: true })).toBeVisible();
+  await expect(slides.getByText(updatedDescription, { exact: true })).toBeVisible();
+  await expect(slides.getByText("Built-in starter title", { exact: true })).toBeVisible();
+  expect(posts).toHaveLength(3);
+  expect(posts[2]?.body).toEqual({
+    prompt: editedBrief.objective,
+    language: editedBrief.language,
+    excerpts: [],
+    presentationBrief: editedBrief,
+    catalog: { round: current.round?.ref, starter: approved.starter?.ref },
+  });
+});
+
+test("an archived Presentation source can be removed without rebuilding the brief", async ({
+  page,
+}) => {
+  const editedTitle = "Guide for new park volunteers";
+  const editedBrief = { ...brief, title: editedTitle };
+  const recovered: RoundBriefGenerationResponse = { brief: editedBrief, summary: [] };
+  const { posts } = await stubGeneration(page, firstGeneration, recovered);
+  const { quiz, description } = await composeCatalogTurn(page, firstPrompt);
+  await selectTreeExcerpt(page, firstExcerpt.locator);
+  const approved = await reviewCatalogTurn(page);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toHaveValue(brief.title);
+  await title.fill(editedTitle);
+
+  const archived = await page.request.post(`${api}/v1/quizzes/${quiz.id}/archive`, {
+    data: { archived: true },
+  });
+  expect(archived.ok()).toBe(true);
+  const reviewButton = page.getByRole("button", {
+    name: "Review Presentation inputs",
+    exact: true,
+  });
+  const review = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+  await reviewButton.click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "A selected source is unavailable" }),
+  ).toBeVisible();
+  await expect(review).toBeHidden();
+  await expect(title).toHaveValue(editedTitle);
+  expect(posts).toHaveLength(1);
+
+  await page.getByRole("combobox", { name: "Library Round", exact: true }).selectOption("");
+  await reviewButton.click();
+  await expect(review.getByText(editedTitle, { exact: true })).toBeVisible();
+  await expect(review.getByText(approved.starter!.title, { exact: true })).toBeVisible();
+  await expect(review.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
+  await expect(review.getByText(secondExcerpt.text, { exact: true })).toHaveCount(0);
+  await expect(review.getByText(description, { exact: true })).toHaveCount(0);
+  const generate = review.getByRole("button", {
+    name: "Generate Presentation slides",
+    exact: true,
+  });
+  await expect(generate).toBeEnabled();
+  expect(posts).toHaveLength(1);
+
+  setCitedPresentationFixture(recovered, [firstExcerpt], { starter: approved.starter }, [
+    { sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote },
+    {
+      sourceId: "catalog:starter:duration",
+      locator: "Built-in starter duration (minutes)",
+      quote: "8",
+    },
+  ]);
+  await generate.click();
+  const slides = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+  await expect(slides.getByText(firstExcerpt.locator, { exact: true })).toBeVisible();
+  await expect(slides.getByText(firstQuote, { exact: true })).toBeVisible();
+  await expect(
+    slides.getByText("Built-in starter duration (minutes)", { exact: true }),
+  ).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[1]?.body).toEqual({
+    prompt: editedBrief.objective,
+    language: editedBrief.language,
+    excerpts: [firstExcerpt],
+    presentationBrief: editedBrief,
+    catalog: { starter: approved.starter?.ref },
+  });
+});
+
+test("a Presentation context limit during admission allows reducing and reviewing sources", async ({
+  page,
+}) => {
+  const editedBrief = {
+    ...brief,
+    title: "Field notes for park volunteers",
+    objective: "Explain how volunteers can help trees retain moisture.",
+  };
+  const recovered: RoundBriefGenerationResponse = { brief: editedBrief, summary: [] };
+  const { posts, requestIds } = await stubGeneration(
+    page,
+    firstGeneration,
+    { status: 422, error: { code: "ROUND_BRIEF_INPUT_TOO_LARGE" } },
+    recovered,
+  );
+  const { quiz, description } = await composeCatalogTurn(page, firstPrompt);
+  await selectTreeExcerpt(page, firstExcerpt.locator);
+  await page.getByRole("checkbox", { name: secondExcerpt.locator, exact: true }).check();
+  const approved = await reviewCatalogTurn(page);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  const objective = page.getByRole("textbox", { name: "Learning objective", exact: true });
+  await expect(title).toHaveValue(brief.title);
+  await title.fill(editedBrief.title);
+  await objective.fill(editedBrief.objective);
+
+  const reviewButton = page.getByRole("button", {
+    name: "Review Presentation inputs",
+    exact: true,
+  });
+  const review = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+  const generate = review.getByRole("button", {
+    name: "Generate Presentation slides",
+    exact: true,
+  });
+  await reviewButton.click();
+  for (const text of [
+    description,
+    firstExcerpt.text,
+    secondExcerpt.text,
+    approved.starter!.title,
+  ]) {
+    await expect(review.getByText(text, { exact: true })).toBeVisible();
+  }
+  expect(posts).toHaveLength(1);
+
+  await generate.click();
+  await expect(
+    page.getByRole("alert").filter({
+      hasText:
+        "These inputs are too large for the local model. Shorten the brief or select fewer sources.",
+    }),
+  ).toBeVisible();
+  await expect(review).toBeHidden();
+  await expect(title).toHaveValue(editedBrief.title);
+  await expect(objective).toHaveValue(editedBrief.objective);
+  const round = page.getByRole("combobox", { name: "Library Round", exact: true });
+  const excerpt = page.getByRole("checkbox", { name: firstExcerpt.locator, exact: true });
+  await expect(round).toHaveValue(quiz.id);
+  await expect(excerpt).toBeChecked();
+  await round.selectOption("");
+  await excerpt.uncheck();
+  expect(posts).toHaveLength(2);
+
+  await reviewButton.click();
+  await expect(review.getByRole("heading", { name: "Review Presentation inputs" })).toBeFocused();
+  for (const text of [
+    editedBrief.title,
+    editedBrief.objective,
+    secondExcerpt.text,
+    approved.starter!.title,
+  ]) {
+    await expect(review.getByText(text, { exact: true })).toBeVisible();
+  }
+  await expect(review.getByText(description, { exact: true })).toHaveCount(0);
+  await expect(review.getByText(firstExcerpt.text, { exact: true })).toHaveCount(0);
+  expect(posts).toHaveLength(2);
+
+  setCitedPresentationFixture(recovered, [secondExcerpt], { starter: approved.starter }, [
+    { sourceId: secondExcerpt.id, locator: secondExcerpt.locator, quote: "retain moisture" },
+    {
+      sourceId: "catalog:starter:title",
+      locator: "Built-in starter title",
+      quote: approved.starter!.title,
+    },
+  ]);
+  await generate.click();
+  const slides = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+  await expect(slides.getByText(secondExcerpt.locator, { exact: true })).toBeVisible();
+  await expect(slides.getByText("Built-in starter title", { exact: true })).toBeVisible();
+  expect(posts).toHaveLength(3);
+  expect(requestIds[2]).not.toBe(requestIds[1]);
+  expect(posts.slice(1)).toEqual([
+    {
+      query: posts[0].query,
+      body: {
+        prompt: editedBrief.objective,
+        language: editedBrief.language,
+        excerpts: [firstExcerpt, secondExcerpt],
+        presentationBrief: editedBrief,
+        catalog: { round: approved.round?.ref, starter: approved.starter?.ref },
+      },
+    },
+    {
+      query: posts[0].query,
+      body: {
+        prompt: editedBrief.objective,
+        language: editedBrief.language,
+        excerpts: [secondExcerpt],
+        presentationBrief: editedBrief,
+        catalog: { starter: approved.starter?.ref },
+      },
+    },
+  ]);
+
+  await slides.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+  const questionInputs = page.getByRole("region", { name: "Review question inputs", exact: true });
+  for (const text of [description, firstExcerpt.text, secondExcerpt.text]) {
+    await expect(questionInputs.getByText(text, { exact: true })).toBeVisible();
+  }
+  expect(posts).toHaveLength(3);
+});
 
 test("a stale question job preserves the brief and requires a current source approval", async ({
   page,

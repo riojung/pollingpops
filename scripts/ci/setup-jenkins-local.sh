@@ -23,6 +23,7 @@ fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ci_home="$HOME/Library/Application Support/PollingPops/Jenkins"
 jenkins_url=http://127.0.0.1:8181
+build_job_url="$jenkins_url/job/polling-pops-ci"
 jenkins_user=polling-pops-admin
 label=local.pollingpops.jenkins
 domain="gui/$(id -u)"
@@ -55,12 +56,17 @@ mkdir -p "$ci_home/init.groovy.d" "$ci_home/logs" "$ci_home/tmp" "$HOME/Library/
 chmod 700 "$ci_home" "$ci_home/init.groovy.d" "$ci_home/logs" "$ci_home/tmp"
 staging="$(mktemp -d "$ci_home/.setup.XXXXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
+pipeline_changed=false
 
 if [[ "$controller_only" == false ]]; then
   runtime_files=(
     jenkins-pr.mjs jenkins-plan.mjs jenkins-worker.sh jenkins-worker.Dockerfile
-    jenkins-checks.sh jenkins-beta-coverage.mjs
+    jenkins-checks.sh jenkins-beta-coverage.mjs jenkins-pipeline.groovy
+    jenkins-pipeline-events.mjs jenkins-junit-import.py
   )
+  if ! cmp -s "$script_dir/jenkins-pipeline.groovy" "$ci_home/runtime/jenkins-pipeline.groovy"; then
+    pipeline_changed=true
+  fi
   mkdir "$staging/runtime"
   for file in "${runtime_files[@]}"; do
     install -m 700 "$script_dir/$file" "$staging/runtime/$file"
@@ -126,7 +132,7 @@ with open(target, "wb") as plist:
 PY
 plutil -lint "$staging/launch-agent.plist" >/dev/null
 
-restart=false
+restart=$pipeline_changed
 replace_if_changed() {
   local source="$1" target="$2"
   if ! cmp -s "$source" "$target"; then
@@ -151,6 +157,55 @@ case "$polling" in
     fi ;;
 esac
 
+# Pass credentials on standard input and restrict requests to the local controller.
+jenkins_api() {
+  local token
+  [[ -s "$ci_home/api.token" ]] || return 1
+  token="$(<"$ci_home/api.token")"
+  curl --config - --noproxy 127.0.0.1 --silent --fail --fail-early --max-time 3 "$@" <<EOF
+user = "$jenkins_user:$token"
+EOF
+}
+
+jenkins_pipeline_ready() {
+  jenkins_api "$build_job_url/config.xml" |
+    /usr/bin/python3 -c '
+import sys
+from pathlib import Path
+from xml.etree import ElementTree
+
+limit = 1024 * 1024
+config = sys.stdin.buffer.read(limit + 1)
+if len(config) > limit:
+    sys.exit(1)
+
+try:
+    config = config.decode("utf-8")
+    if "<!DOCTYPE" in config:
+        sys.exit(1)
+    job = ElementTree.fromstring(config)
+    script = Path(sys.argv[1]).read_bytes().decode("utf-8")
+except (ElementTree.ParseError, OSError, UnicodeError):
+    sys.exit(1)
+
+definition = job.find("definition")
+matches = (
+    job.tag == "flow-definition"
+    and definition is not None
+    and definition.get("class") == "org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition"
+    and definition.findtext("sandbox") == "false"
+    and definition.findtext("script") == script
+)
+sys.exit(0 if matches else 1)
+' "$ci_home/$runtime_version/jenkins-pipeline.groovy"
+}
+
+# The runtime can already be staged while Jenkins still has an older job loaded.
+if [[ "$controller_only" == false && "$restart" == false ]] &&
+  jenkins_api "$build_job_url/api/json?tree=name" >/dev/null && ! jenkins_pipeline_ready; then
+  restart=true
+fi
+
 if [[ "$restart" == true ]] && launchctl print "$service" >/dev/null 2>&1; then
   launchctl bootout "$service"
   for ((attempt = 0; attempt < 15; attempt++)); do
@@ -166,20 +221,15 @@ elif ! launchctl print "$service" >/dev/null 2>&1; then
   launchctl bootstrap "$domain" "$plist"
 fi
 
-# Send the token on stdin so it does not enter the process list.
 jenkins_api_ready() {
-  local token
-  [[ -s "$ci_home/api.token" ]] || return 1
-  token="$(<"$ci_home/api.token")"
-  curl --config - --noproxy 127.0.0.1 --silent --fail --fail-early --max-time 2 \
+  jenkins_api \
     "$jenkins_url/job/polling-pops-pr-scan/api/json" \
-    "$jenkins_url/job/polling-pops-ci/api/json" >/dev/null <<EOF
-user = "$jenkins_user:$token"
-EOF
+    "$build_job_url/api/json" >/dev/null
 }
 
 for ((attempt = 0; attempt < 90; attempt++)); do
-  if jenkins_api_ready; then
+  if jenkins_api_ready &&
+    { [[ "$controller_only" == true ]] || jenkins_pipeline_ready; }; then
     printf 'Jenkins is available at %s as %s.\n' "$jenkins_url" "$jenkins_user"
     printf 'Local password: %s/admin.password\n' "$ci_home"
     printf 'Local API token: %s/api.token\n' "$ci_home"
@@ -193,5 +243,9 @@ for ((attempt = 0; attempt < 90; attempt++)); do
   sleep 1
 done
 
-printf 'Jenkins did not expose both authenticated jobs. See %s/logs/jenkins.log.\n' "$ci_home" >&2
+if jenkins_api_ready && [[ "$controller_only" == false ]]; then
+  printf 'Jenkins is running but has not loaded the trusted Pipeline definition. Verify that Pipeline and JUnit are active and see %s/logs/jenkins.log.\n' "$ci_home" >&2
+else
+  printf 'Jenkins did not expose both authenticated jobs. See %s/logs/jenkins.log.\n' "$ci_home" >&2
+fi
 exit 1

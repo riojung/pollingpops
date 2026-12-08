@@ -188,7 +188,7 @@ esac
   };
 }
 
-test("the scanner publishes a saved result after GitHub recovers", async (t) => {
+test("the scanner publishes a saved worker result after GitHub recovers even when report publishing was unstable", async (t) => {
   const { home, buildDir, callsPath, env } = await localGitHub(t);
   const statePath = join(home, "scheduled-prs.json");
   await Promise.all([
@@ -213,7 +213,7 @@ test("the scanner publishes a saved result after GitHub recovers", async (t) => 
     number: 9,
     queueId: queued.queueId,
     building: false,
-    result: "SUCCESS",
+    result: "UNSTABLE",
     actions: [{ parameters }],
   };
   let newBuilds = 0;
@@ -287,4 +287,65 @@ test("an unreadable PR tree records an error without starting a worker", async (
   assert.equal(calls.match(/\/git\/trees\//g)?.length, 2);
   assert.match(calls, /state=error/);
   assert.doesNotMatch(calls, /worker started|state=success/);
+});
+
+test("a progress write failure preserves the worker outcome", async (t) => {
+  for (const [when, exitCode] of [
+    ["initial", 0],
+    ["during a check", 37],
+  ]) {
+    await t.test(when, async (t) => {
+      const { home, buildDir, callsPath, env } = await localGitHub(t);
+      if (when === "initial") {
+        await mkdir(join(home, "ci-artifacts/pipeline-state.json"), { recursive: true });
+      }
+      await writeFile(
+        join(home, "bash"),
+        `#!/bin/sh
+set -eu
+state="$5/pipeline-state.json"
+if [ "$FIXTURE_PROGRESS_FAILURE" = "during a check" ]; then
+  rm "$state"
+  mkdir "$state"
+fi
+printf '%s\\n' '--- toolchain ---' 'toolchain completed in 1s (exit 0)'
+printf '%s\\n' '--- server-tests ---' "server-tests completed in 1s (exit $FIXTURE_WORKER_EXIT)"
+printf 'worker report\\n' > "$5/worker-reports.tar"
+exit "$FIXTURE_WORKER_EXIT"
+`,
+        { mode: 0o700 },
+      );
+
+      const result = await run(process.execPath, [scanner, "build"], {
+        cwd: home,
+        env: {
+          ...env,
+          BUILD_NUMBER: "9",
+          CI_MODE: "full",
+          PR_NUMBER: String(pr.number),
+          PR_REVISION: revision.key,
+          WORKSPACE: home,
+          POLLINGPOPS_CI_PIPELINE: "1",
+          FIXTURE_FAIL: "no",
+          FIXTURE_PROGRESS_FAILURE: when,
+          FIXTURE_WORKER_EXIT: String(exitCode),
+        },
+      }).catch((error) => error);
+      assert.equal(result.code ?? 0, exitCode, result.stderr);
+      assert.equal(result.stderr.match(/Could not publish worker check progress/g)?.length, 1);
+      assert.match(result.stdout, /server-tests completed/);
+      assert.equal(
+        await readFile(join(home, "ci-artifacts/worker-reports.tar"), "utf8"),
+        "worker report\n",
+      );
+
+      const status = exitCode === 0 ? "success" : "failure";
+      const outcome = JSON.parse(
+        await readFile(join(buildDir, "pollingpops-outcome.json"), "utf8"),
+      );
+      assert.equal(outcome.state, status);
+      assert.equal(outcome.reported, true);
+      assert.ok((await readFile(callsPath, "utf8")).includes(`state=${status}`));
+    });
+  }
 });

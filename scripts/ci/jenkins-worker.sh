@@ -203,7 +203,12 @@ wait_for_worker() {
 const { spawn } = require("node:child_process");
 const [context, worker, deadlineMs] = process.argv.slice(2);
 const client = spawn("bash", ["-c", `
-  docker --context "$1" logs --follow "$2" 2>&1 | head -c 8388608 || true
+  if [[ "$POLLINGPOPS_CI_PIPELINE" == 1 ]]; then
+    # The trusted host observer caps console output while continuing to read stage markers.
+    docker --context "$1" logs --follow "$2" 2>&1 || true
+  else
+    docker --context "$1" logs --follow "$2" 2>&1 | head -c 8388608 || true
+  fi
   exec docker --context "$1" wait "$2" >/dev/null
 `, "jenkins-worker-wait", context, worker], { detached: true, stdio: "inherit" });
 

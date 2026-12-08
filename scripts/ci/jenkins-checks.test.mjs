@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import process from "node:process";
@@ -19,6 +28,7 @@ function fixture(t, changedFiles = [], { skippedSpec, mobileOnlySpec } = {}) {
   const node22 = join(root, "node22");
   const node26 = join(root, "node26");
   const coverageFixture = join(root, "playwright-json-fixture.cjs");
+  const writeReport = join(root, "write-junit");
   for (const path of [tools, node22, node26]) mkdirSync(path);
   cpSync(observability, join(root, "infra/observability"), { recursive: true });
 
@@ -26,6 +36,21 @@ function fixture(t, changedFiles = [], { skippedSpec, mobileOnlySpec } = {}) {
     writeFileSync(join(directory, name), `#!/usr/bin/env bash\nset -eu\n${contents}\n`, {
       mode: 0o700,
     });
+  stub(
+    root,
+    "write-junit",
+    `
+if [[ -n \${OMIT_JUNIT:-} && $1 == *"$OMIT_JUNIT" ]]; then exit 0; fi
+mkdir -p "$(dirname "$1")"
+{
+  printf '<testsuite name="fixture"><testcase classname="fixture" name="%s">' "$2"
+  if [[ "\${3:-0}" != 0 ]]; then printf '<failure message="fixture failure"/>'; fi
+  printf '</testcase><testcase name="optional fixture"><skipped/></testcase></testsuite>\\n'
+} > "$1"
+`,
+  );
+  for (const name of ["contracts", "game-engine"])
+    mkdirSync(join(root, "packages", name), { recursive: true });
   for (const [directory, version] of [
     [node22, "v22.13.0"],
     [node26, "v26.10.0"],
@@ -46,8 +71,20 @@ elif [[ $1 == scripts/build/browser.mjs ]]; then
   [[ $* != "scripts/build/browser.mjs build \${FAIL_BUILD:-none}" ]]
 elif [[ $1 == */jenkins-beta-coverage.mjs ]]; then
   exec "$REAL_NODE" "$@"
+elif [[ $1 == --input-type=module ]]; then
+  exec "$REAL_NODE" "$@"
+elif [[ $1 == --test ]]; then
+  printf '%s %s\\n' '${version}' "$*" >> "$CALLS"
+  for argument in "$@"; do
+    case "$argument" in
+      --test-reporter-destination=*.xml) "$WRITE_REPORT" "\${argument#*=}" node-test ;;
+    esac
+  done
 else
   printf '%s %s\\n' '${version}' "$*" >> "$CALLS"
+  if [[ $1 == scripts/check-docker-workspace-deps.mjs && \${UNTERMINATED_LOG:-} == yes ]]; then
+    printf 'fixture diagnostic without a final newline'
+  fi
 fi
 `,
     );
@@ -59,6 +96,12 @@ fi
 if [[ $1 == --version ]]; then
   printf '10.15.1\n'
 else
+  if [[ $1 == exec && $2 == turbo && $3 == run && $4 == test && $* == *--dry=json* ]]; then
+    cat <<'TASKS'
+{"tasks":[{"task":"test","command":"vitest run","directory":"packages/contracts"},{"task":"test","command":"vitest run","directory":"packages/game-engine"},{"task":"transit","command":"<NONEXISTENT>","directory":"packages/db"}]}
+TASKS
+    exit
+  fi
   printf '%s CI=%s workers=%s db=%s restricted=%s redis=%s visual=%s authoring=%s pnpm %s\n' \
     "$(node --version)" "$CI" "${"${VITEST_MAX_WORKERS:-}"}" "${"${DATABASE_URL:-}"}" \
     "${"${TEST_DATABASE_URL:-}"}" "${"${TEST_REDIS_URL:-}"}" "${"${BETA_E2E_VISUAL_IMPORTS:-}"}" \
@@ -66,7 +109,27 @@ else
   if [[ -n "${"${PLAYWRIGHT_JSON_OUTPUT_FILE:-}"}" ]]; then
     "$REAL_NODE" "$COVERAGE_FIXTURE" "$@"
   fi
-  [[ $* != "${"${FAIL_CHECK:-none}"}" ]]
+  status=0
+  if [[ $* == "${"${FAIL_CHECK:-none}"}" || $* == "${"${FAIL_CHECK:-none}"} "* ]]; then status=1; fi
+  if [[ -n "${"${PLAYWRIGHT_JUNIT_OUTPUT_FILE:-}"}" ]]; then
+    "$WRITE_REPORT" "$PLAYWRIGHT_JUNIT_OUTPUT_FILE" playwright "$status"
+  fi
+  for argument in "$@"; do
+    case "$argument" in
+      --outputFile=*)
+        output=${"${argument#*=}"}
+        if [[ $1 == exec ]]; then
+          for name in contracts game-engine; do
+            if [[ "${"${OMIT_PACKAGE_JUNIT:-}"}" != "$name" ]]; then
+              "$WRITE_REPORT" "packages/$name/$output" "$name" "$status"
+            fi
+          done
+        else
+          "$WRITE_REPORT" "$output" vitest "$status"
+        fi ;;
+    esac
+  done
+  exit "$status"
 fi
 `,
   );
@@ -104,9 +167,21 @@ writeFileSync(output, JSON.stringify({
 printf 'promtool %s\\n' "$*" >> "$CALLS"
 [[ -f alerts.yml && -f \${!#} ]]
 ! grep -Eq '/etc/prometheus|/run/pollingpops|__OPENROUND_DEPLOYMENT__' "\${!#}"
+for argument in "$@"; do
+  case "$argument" in
+    --junit=*) "$WRITE_REPORT" "\${argument#*=}" prometheus-rule ;;
+  esac
+done
 `,
   );
-  stub(tools, "amtool", 'printf "amtool %s\\n" "$*" >> "$CALLS"');
+  stub(
+    tools,
+    "amtool",
+    `
+printf "amtool %s\\n" "$*" >> "$CALLS"
+[[ \${!#} != "severity=\${FAIL_ALERT_ROUTE:-none}" ]]
+`,
+  );
   stub(tools, "otelcol-contrib", 'printf "otelcol %s\\n" "$*" >> "$CALLS"');
   stub(tools, "timeout", 'shift 2; exec "$@"');
   const git = (...args) => execFileSync("git", args, { cwd: root });
@@ -144,6 +219,7 @@ printf 'promtool %s\\n' "$*" >> "$CALLS"
         CALLS: shellCalls,
         REAL_NODE: process.execPath,
         COVERAGE_FIXTURE: coverageFixture,
+        WRITE_REPORT: writeReport,
         SKIPPED_SPEC: skippedSpec ?? "",
         MOBILE_ONLY_SPEC: mobileOnlySpec ?? "",
         POLLINGPOPS_CI_NODE22_BIN: node22,
@@ -159,6 +235,15 @@ printf 'promtool %s\\n' "$*" >> "$CALLS"
     run,
     calls: () => readFileSync(shellCalls, "utf8"),
     steps: () => readFileSync(join(logs, "steps.tsv"), "utf8"),
+    junitSteps: () => {
+      const directory = join(logs, "junit");
+      return existsSync(directory)
+        ? readdirSync(directory).filter((step) =>
+            readdirSync(join(directory, step)).some((file) => file.endsWith(".xml")),
+          )
+        : [];
+    },
+    junit: (step, file) => readFileSync(join(logs, "junit", step, `${file}.xml`), "utf8"),
     diagnostics: (...path) =>
       readFileSync(join(logs, "browser", ...path, "resources.jsonl"), "utf8"),
   };
@@ -175,6 +260,8 @@ test("preflight validates the checkout and configuration without installing depe
   assert.match(runner.calls(), /promtool check config prometheus.yml/);
   assert.match(runner.calls(), /v26.10.0 scripts\/check-docker-workspace-deps.mjs/);
   assert.doesNotMatch(runner.calls(), /pnpm/);
+  assert.deepEqual(runner.junitSteps(), ["ci-runtime-tests"]);
+  assert.match(runner.junit("ci-runtime-tests", "node"), /name="node-test"/);
 });
 
 test("documentation changes validate readiness without installing packages", (t) => {
@@ -183,6 +270,15 @@ test("documentation changes validate readiness without installing packages", (t)
   assert.equal(outcome.status, 0, outcome.stderr);
   assert.match(runner.calls(), /node|check-release-readiness/);
   assert.doesNotMatch(runner.calls(), /pnpm install|test:e2e|scripts\/build\/browser/);
+});
+
+test("writes completion markers on a separate line after unterminated command output", (t) => {
+  const outcome = fixture(t).run("preflight", { UNTERMINATED_LOG: "yes" });
+  assert.equal(outcome.status, 0, outcome.stderr);
+  assert.match(
+    outcome.stdout,
+    /^fixture diagnostic without a final newline\ndocker-context completed in \d+s \(exit 0\)$/m,
+  );
 });
 
 test("backend checks run the API suite once with services and never start browsers", (t) => {
@@ -207,6 +303,7 @@ test("a failed PR check records its result and skips the remaining checks", (t) 
   );
   assert.equal(outcome.status, 1, outcome.stderr);
   assert.match(runner.steps(), /server-tests\t1\n$/);
+  assert.match(runner.junit("server-tests", "vitest"), /<failure message="fixture failure"\/>/);
   assert.doesNotMatch(runner.calls(), /pnpm build:server|scripts\/build\/browser|test:e2e/);
 });
 
@@ -242,6 +339,9 @@ test("a changed beta spec runs on desktop and mobile with one build and retains 
     );
   }
   assert.doesNotMatch(calls, /presentation-translation|presentation-text-assistance|firefox-beta/);
+  for (const step of ["chromium-beta-smoke", "chromium-beta-main", "chromium-beta-mobile-main"]) {
+    assert.match(runner.junit(step, "playwright"), /<skipped\/>/);
+  }
 });
 
 test("focused beta specs keep specialist browser environments", (t) => {
@@ -340,6 +440,72 @@ test("full checks retain failures and run every browser fixture separately", (t)
   assert.equal(runner.diagnostics("webkit-beta-mobile-visual-import"), "{}\n");
   assert.match(runner.steps(), /dependency-audit\t1\n/);
   assert.match(runner.steps(), /third-party-notices\t0\n/);
+  assert.match(runner.junit("package-tests", "packages_contracts"), /name="contracts"/);
+  assert.match(runner.junit("package-tests", "packages_game-engine"), /name="game-engine"/);
+  assert.match(runner.junit("postgres-tests", "vitest"), /name="vitest"/);
+  assert.match(runner.junit("server-tests", "vitest"), /name="vitest"/);
+  assert.match(runner.junit("smoke-support", "vitest"), /name="vitest"/);
+  assert.match(runner.junit("prometheus-alerts", "promtool"), /name="prometheus-rule"/);
+  assert.match(
+    runner.junit("alert-routes-example", "amtool"),
+    /name="severity=page routes to paging"/,
+  );
+  assert.match(
+    runner.junit("alert-routes-single-vm", "amtool"),
+    /name="severity=ticket routes to tickets"/,
+  );
+  for (const step of runner
+    .steps()
+    .split("\n")
+    .map((line) => line.split("\t")[0])) {
+    if (
+      /^(core|chromium-beta|firefox-beta|webkit-beta-mobile)-/.test(step) &&
+      !step.endsWith("-build")
+    ) {
+      assert.match(runner.junit(step, "playwright"), /name="playwright"/);
+    }
+  }
+  assert.doesNotMatch(runner.junitSteps().join("\n"), /application-build|dependency-audit|tracing/);
+});
+
+test("support checks retain the console reporter and record their test cases", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", {}, ["support"]);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  assert.match(runner.calls(), /--test .*--test-reporter=spec .*--test-reporter=junit/);
+  assert.match(runner.junit("ci-runtime-tests", "node"), /name="node-test"/);
+  assert.match(runner.junit("smoke-support", "vitest"), /name="vitest"/);
+});
+
+test("a missing package report fails the step and previous reports are not reused", (t) => {
+  const runner = fixture(t);
+  assert.equal(runner.run("pr", {}, ["web", "beta-smoke"]).status, 0);
+  const outcome = runner.run("pr", { OMIT_PACKAGE_JUNIT: "game-engine" }, ["web", "beta-smoke"]);
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.match(outcome.stdout, /Missing.*JUnit.*packages\/game-engine/);
+  assert.match(runner.steps(), /package-tests\t1\n$/);
+  assert.match(runner.junit("package-tests", "packages_contracts"), /name="contracts"/);
+  assert.throws(() => runner.junit("package-tests", "packages_game-engine"), { code: "ENOENT" });
+  assert.throws(() => runner.junit("chromium-beta-smoke", "playwright"), { code: "ENOENT" });
+});
+
+test("a missing direct reporter file fails a successful command", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", { OMIT_JUNIT: "playwright.xml" }, ["beta-smoke"]);
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.match(outcome.stdout, /Missing.*JUnit.*playwright\.xml/);
+  assert.match(runner.steps(), /chromium-beta-smoke\t1\n$/);
+});
+
+test("a failed alert receiver assertion records only the routes actually tested", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run("pr", { FAIL_ALERT_ROUTE: "warning" }, ["infra"]);
+  assert.equal(outcome.status, 1, outcome.stderr);
+  const report = runner.junit("alert-routes-example", "amtool");
+  assert.match(report, /name="severity=page routes to paging"/);
+  assert.match(report, /name="severity=warning routes to warnings">\s*<failure/);
+  assert.doesNotMatch(report, /severity=ticket/);
+  assert.match(runner.steps(), /alert-routes-example\t1\n$/);
 });
 
 test("a failed production build skips its dependents and keeps other lanes running", (t) => {

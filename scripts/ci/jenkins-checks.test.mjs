@@ -198,6 +198,18 @@ test("backend checks run the API suite once with services and never start browse
   assert.doesNotMatch(calls, /test:e2e|scripts\/build\/browser|@openround\/db test|pnpm build:web/);
 });
 
+test("a failed PR check records its result and skips the remaining checks", (t) => {
+  const runner = fixture(t);
+  const outcome = runner.run(
+    "pr",
+    { FAIL_CHECK: "--filter @openround/server test --testTimeout=30000 --hookTimeout=60000" },
+    ["server", "core-smoke", "beta-smoke"],
+  );
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.match(runner.steps(), /server-tests\t1\n$/);
+  assert.doesNotMatch(runner.calls(), /pnpm build:server|scripts\/build\/browser|test:e2e/);
+});
+
 test("a UI smoke plan builds one role and runs selected journeys without services", (t) => {
   const runner = fixture(t);
   const outcome = runner.run("pr", {}, ["web", "beta-smoke"]);

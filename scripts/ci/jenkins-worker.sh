@@ -38,6 +38,11 @@ if [[ -z "$report_dir" ]]; then
   exit 2
 fi
 
+if [[ $(uname -s) == Darwin ]]; then
+  # Release the idle sleep assertion when this worker exits, including after cancellation.
+  /usr/bin/caffeinate -i -w "$$" </dev/null >/dev/null &
+fi
+
 docker_context=${POLLINGPOPS_DOCKER_CONTEXT:-colima-pollingpops-ci}
 docker_ci() {
   docker --context "$docker_context" "$@"

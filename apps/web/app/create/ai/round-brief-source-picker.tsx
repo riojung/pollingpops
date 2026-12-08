@@ -200,11 +200,13 @@ function BuiltInStarterPicker({
 export function RoundBriefSourcePicker({
   locale,
   selection,
+  starterLocale = locale,
   onChange,
   disabled,
 }: {
   locale: SupportedLocale;
   selection: RoundBriefSourceSelection;
+  starterLocale?: SupportedLocale;
   onChange: (selection: RoundBriefSourceSelection) => void;
   disabled: boolean;
 }) {
@@ -237,10 +239,10 @@ export function RoundBriefSourcePicker({
               selected={selection.roundId}
             />
             <BuiltInStarterPicker
-              key={locale}
+              key={starterLocale}
               copy={copy}
               disabled={disabled}
-              locale={locale}
+              locale={starterLocale}
               onChange={(starterId) => onChange({ ...selection, starterId })}
               selected={selection.starterId}
             />

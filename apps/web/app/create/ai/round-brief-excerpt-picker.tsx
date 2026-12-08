@@ -17,6 +17,7 @@ import sourceStyles from "./round-brief-source-picker.module.css";
 type Copy = ReturnType<typeof roundBriefExcerptCopy>;
 type Mode = "pastedText" | "document";
 const modes = ["pastedText", "document"] as const;
+const sectionLimit = roundBriefExcerptLimits.selectedSections;
 
 const documentErrors = {
   ROUND_BRIEF_DOCUMENT_EMPTY: "documentEmpty",
@@ -83,6 +84,64 @@ function readDocument(file: File, signal: AbortSignal): Promise<string> {
   });
 }
 
+export function RoundBriefExcerptChoices({
+  source,
+  selectedIds,
+  locale,
+  disabled,
+  onToggle,
+  showInstructions,
+}: {
+  source: RoundBriefExcerptSelection;
+  selectedIds: ReadonlySet<string>;
+  locale: SupportedLocale;
+  disabled: boolean;
+  onToggle: (id: string, checked: boolean) => void;
+  showInstructions?: boolean;
+}) {
+  const copy = roundBriefExcerptCopy(locale);
+  const instructionsId = useId();
+  return (
+    <fieldset
+      aria-describedby={showInstructions ? instructionsId : undefined}
+      className={styles.sections}
+      disabled={disabled}
+    >
+      <legend dir="auto">{source.sourceName}</legend>
+      {showInstructions ? (
+        <p className={styles.status} id={instructionsId}>
+          {copy.selectionInstructions.replace("{limit}", sectionLimit.toLocaleString(locale))}
+        </p>
+      ) : null}
+      {source.truncated ? <p className={styles.status}>{copy.sourceLimited}</p> : null}
+      <ul className={styles.sectionList} role="list">
+        {source.sections.map((section) => {
+          const checked = selectedIds.has(section.id);
+          return (
+            <li className={styles.section} key={section.id}>
+              <label className={styles.sectionLabel}>
+                <input
+                  checked={checked}
+                  disabled={!checked && selectedIds.size >= sectionLimit}
+                  onChange={(event) => onToggle(section.id, event.target.checked)}
+                  type="checkbox"
+                />
+                <span dir="auto" lang="en-CA">
+                  {section.locator}
+                </span>
+              </label>
+              <p className={styles.sectionText} dir="auto">
+                {section.text}
+              </p>
+              {section.truncated ? <p className={styles.status}>{copy.sectionLimited}</p> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </fieldset>
+  );
+}
+
 export function RoundBriefExcerptPicker({
   actorId,
   workspaceId,
@@ -101,7 +160,6 @@ export function RoundBriefExcerptPicker({
   const copy = roundBriefExcerptCopy(locale);
   const controlsId = useId();
   const guidanceId = `${controlsId}-guidance`;
-  const instructionsId = `${controlsId}-instructions`;
   const feedbackId = `${controlsId}-feedback`;
   const disclosureButton = useRef<HTMLButtonElement>(null);
   const activeRequest = useRef<AbortController | null>(null);
@@ -113,7 +171,6 @@ export function RoundBriefExcerptPicker({
 
   useEffect(() => () => activeRequest.current?.abort(), []);
 
-  const sectionLimit = roundBriefExcerptLimits.selectedSections;
   const size = (roundBriefExcerptLimits.documentBytes / 1_000_000).toLocaleString(locale);
   const limit = sectionLimit.toLocaleString(locale);
   const pending = inspection?.phase === "pending";
@@ -354,45 +411,14 @@ export function RoundBriefExcerptPicker({
               : ""}
         </p>
         {preview ? (
-          <fieldset
-            aria-describedby={instructionsId}
-            className={styles.sections}
+          <RoundBriefExcerptChoices
             disabled={disabled}
-          >
-            <legend dir="auto">{preview.source.sourceName}</legend>
-            <p className={styles.status} id={instructionsId}>
-              {copy.selectionInstructions.replace("{limit}", limit)}
-            </p>
-            {preview.source.truncated ? (
-              <p className={styles.status}>{copy.sourceLimited}</p>
-            ) : null}
-            <ul className={styles.sectionList} role="list">
-              {preview.source.sections.map((section) => {
-                const checked = preview.selectedIds.has(section.id);
-                return (
-                  <li className={styles.section} key={section.id}>
-                    <label className={styles.sectionLabel}>
-                      <input
-                        checked={checked}
-                        disabled={!checked && preview.selectedIds.size >= sectionLimit}
-                        onChange={(event) => toggleSection(section.id, event.target.checked)}
-                        type="checkbox"
-                      />
-                      <span dir="auto" lang="en-CA">
-                        {section.locator}
-                      </span>
-                    </label>
-                    <p className={styles.sectionText} dir="auto">
-                      {section.text}
-                    </p>
-                    {section.truncated ? (
-                      <p className={styles.status}>{copy.sectionLimited}</p>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          </fieldset>
+            locale={locale}
+            onToggle={toggleSection}
+            selectedIds={preview.selectedIds}
+            showInstructions
+            source={preview.source}
+          />
         ) : null}
       </div>
     </div>

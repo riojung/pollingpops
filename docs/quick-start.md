@@ -674,16 +674,21 @@ original draft. Recovery remains available if the beta builder turns off and you
 Presentation editing access. The saved slide titles and body text carry the brief's reviewed
 language into the editor and audience views.
 
-### Generate cited Presentation slides from excerpts
+### Generate cited Presentation slides from reviewed sources
 
-In the local Ollama pilot, prepare a brief with selected pasted or scanned excerpts, then choose
-**Review Presentation inputs**. Check the edited brief and each selected excerpt before choosing
-**Generate Presentation slides**. Generation uses one job from the shared authoring allowance.
+In the local Ollama pilot, prepare a brief with a Library Round from **My workspace**, a built-in
+starter, or selected pasted or scanned excerpts. You can combine sources in one turn. Choose
+**Review Presentation inputs** to check the edited brief, selected excerpts, and each selected
+item's title and description. A starter can also show its audience and estimated minutes.
+If a selected item changes or becomes unavailable, review the current inputs before generating
+again. If the inputs exceed the model limit, Polling Pops returns you to the edited brief. Remove
+a catalog item or deselect excerpts, then review and approve the smaller selection.
+**Generate Presentation slides** uses one job from the shared authoring allowance.
 For PostgreSQL, [apply migration 139](runbooks/upgrade.md#source-backed-presentation-briefs)
 and use matching web, API, and worker versions.
 
 Review the exact quote and source locator on each slide. Check whether every claim follows from
-the source, then select only the slides you want in the draft. **Create Presentation draft** saves
+the quoted text, then select the slides you want in the draft. **Create Presentation draft** saves
 those slides as native editable content, with citations and facilitator cues kept in staff-only
 draft fields. If the save response is lost, **Retry draft creation** checks for the original draft
 before attempting to save again. If the proposal expired or was canceled before the draft was

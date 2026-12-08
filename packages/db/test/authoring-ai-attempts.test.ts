@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import {
   authoringAiOperations,
   RoundBriefGenerationSchema,
+  sourcePresentationBriefSourceDigest,
   type AuthoringAiOperation,
   type RoundBriefGeneration,
   type RoundBriefInputs,
@@ -190,7 +191,10 @@ for (const backend of ["memory", "postgres"] as const) {
         };
       }
 
-      async function catalogBriefFixture(sourceWorkspaceId?: string) {
+      async function catalogBriefFixture({
+        sourceWorkspaceId,
+        presentation = false,
+      }: { sourceWorkspaceId?: string; presentation?: boolean } = {}) {
         const f = await briefFixture();
         const draft = {
           title: "Fictional Library Round",
@@ -227,16 +231,56 @@ for (const backend of ["memory", "postgres"] as const) {
             durationMinutes: 5,
           },
         };
+        const presentationBrief = {
+          ...f.output.brief,
+          assumptions: ["Participants are new to the workshop"],
+        };
         const input = {
           ...f.input,
           payload: {
             ...f.input.payload,
             catalog: { round: catalog.round.ref, starter: catalog.starter.ref },
+            ...(presentation ? { prompt: presentationBrief.objective, presentationBrief } : {}),
           },
         };
         await f.jobs.admit(input, f.since, 2);
         const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
         return { ...f, input, claim, quiz, catalog, approval: { ...f.approval, catalog } };
+      }
+
+      async function catalogPresentationFixture() {
+        const f = await catalogBriefFixture({ presentation: true });
+        const output: RoundBriefGeneration = {
+          brief: f.input.payload.presentationBrief!,
+          summary: [],
+          presentationProposal: {
+            sourceDigest: sourcePresentationBriefSourceDigest([], f.catalog),
+            provider: "ollama",
+            model: "local-fixture",
+            slides: [
+              {
+                title: "Workshop discussion",
+                body: "Discuss the Fictional Library Round with workshop participants.",
+                speakerNotes: "",
+                citations: [
+                  {
+                    sourceId: "catalog:round:title",
+                    locator: "Library Round title",
+                    quote: f.catalog.round.title,
+                  },
+                  {
+                    sourceId: "catalog:starter:audience",
+                    locator: "Built-in starter audience",
+                    quote: f.catalog.starter.audience,
+                  },
+                ],
+              },
+            ],
+          },
+        };
+        expect(f.claim.payload).toEqual(f.input.payload);
+        expect(await f.peerJobs.beginDispatch(f.claim, () => f.at(2), f.approval)).toBeTruthy();
+        return { ...f, output };
       }
 
       async function questionProposalFixture(withCatalog: boolean) {
@@ -942,9 +986,85 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(await dispatch(f.catalog)).toMatchObject({ expiresAt: f.claim.leaseUntil });
       });
 
+      it("settles a catalog-only Presentation from the dispatch snapshot", async () => {
+        const f = await catalogPresentationFixture();
+
+        // The dispatched snapshot is still usable if the Library Round is edited afterward.
+        await repository.updateQuiz(f.quiz.workspaceId, f.quiz.id, {
+          ...f.quiz.draft,
+          title: "Updated Library Round",
+        });
+        expect(await f.peerJobs.complete(f.claim, f.output, f.at(3), f.catalog)).toBe(true);
+        const ready = await f.jobs.get(f.input, f.at(4));
+        expect(ready).toMatchObject({ status: "ready", payload: null, output: f.output });
+        expect(ready).not.toHaveProperty("proposalReview");
+        expect(JSON.stringify(ready)).not.toContain(f.catalog.starter.description);
+      });
+
+      it("rejects a missing or mismatched catalog and mismatched citations before settling a Presentation", async () => {
+        const f = await catalogPresentationFixture();
+        const { output } = f;
+        const complete = (result: RoundBriefGeneration, catalog?: RoundBriefInputs) =>
+          f.peerJobs.complete(f.claim, result, f.at(3), catalog);
+        await expect(complete(output)).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        await expect(complete(output, { round: f.catalog.round })).rejects.toBeInstanceOf(
+          AuthoringJobRequestConflictError,
+        );
+        await expect(
+          complete(output, { ...f.catalog, round: { ...f.catalog.round, title: "" } }),
+        ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+
+        const wrongCatalog = {
+          ...f.catalog,
+          starter: {
+            ...f.catalog.starter,
+            ref: { ...f.catalog.starter.ref, contentVersion: "fixture-v2" },
+          },
+        };
+        const changedClaim = {
+          ...f.claim,
+          payload: {
+            ...f.claim.payload,
+            catalog: { round: wrongCatalog.round.ref, starter: wrongCatalog.starter.ref },
+          },
+        };
+        const proposal = output.presentationProposal!;
+        await expect(
+          f.peerJobs.complete(
+            changedClaim,
+            {
+              ...output,
+              presentationProposal: {
+                ...proposal,
+                sourceDigest: sourcePresentationBriefSourceDigest([], wrongCatalog),
+              },
+            },
+            f.at(3),
+            wrongCatalog,
+          ),
+        ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+
+        const wrongDigest = { ...proposal, sourceDigest: "e".repeat(64) };
+        const wrongQuote = structuredClone(proposal);
+        wrongQuote.slides[0]!.citations[0]!.quote = f.catalog.round.description;
+        const wrongLocator = structuredClone(proposal);
+        wrongLocator.slides[0]!.citations[0]!.locator = "Library Round description";
+        for (const presentationProposal of [wrongDigest, wrongQuote, wrongLocator]) {
+          await expect(
+            complete({ ...output, presentationProposal }, f.catalog),
+          ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        }
+        expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
+          status: "processing",
+          output: null,
+          payload: f.input.payload,
+        });
+        expect(await complete(output, f.catalog)).toBe(true);
+      });
+
       it("fences a Round brief catalog reference in another workspace", async () => {
         const source = await fixture();
-        const f = await catalogBriefFixture(source.actor.workspaceId);
+        const f = await catalogBriefFixture({ sourceWorkspaceId: source.actor.workspaceId });
         expect(await f.jobs.beginDispatch(f.claim, () => f.at(2), f.approval)).toBeNull();
       });
 

@@ -21,6 +21,7 @@ import { buildApp } from "../src/app.js";
 import { AUTHORING_AI_PAUSE_RETRY_MS } from "../src/authoring-ai-policy.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
+import { previewRoundBriefCatalog } from "../src/round-brief-catalog.js";
 import { hashToken } from "../src/security.js";
 import { signInFromVerificationResponse } from "./support/email-auth.js";
 
@@ -218,7 +219,7 @@ async function fixture(overrides: Record<string, string> = {}) {
   };
 }
 
-describe("reviewed excerpts to a Presentation", () => {
+describe("reviewed sources to a Presentation", () => {
   const presentationBrief = output.brief;
   const input = { prompt: presentationBrief.objective, language, excerpts, presentationBrief };
   const modelOutput = () => ({
@@ -343,6 +344,230 @@ describe("reviewed excerpts to a Presentation", () => {
     expect(f.provider).toHaveBeenCalledOnce();
   });
 
+  it.each(["catalog-only sources", "mixed sources"] as const)(
+    "generates and saves cited slides from %s",
+    async (selection) => {
+      const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+      const { round, refs, metadata } = await reviewedCatalog(f);
+      const selected = selection === "mixed sources" ? excerpts : [];
+      const description = {
+        id: "catalog:round:description",
+        locator: "Library Round description",
+        text: metadata.round.description,
+      };
+      const starterTitle = {
+        id: "catalog:starter:title",
+        locator: "Built-in starter title",
+        text: metadata.starter.title,
+      };
+      const citedSources = [description, starterTitle, ...(selected.length ? [selected[0]!] : [])];
+      const slides = citedSources.map((source) => ({
+        title: source.locator,
+        body: source.text,
+        speakerNotes: "Invite participants to discuss.",
+        citations: [{ sourceId: source.id, quote: source.text }],
+      }));
+      f.provider.mockResolvedValueOnce(providerResponse({ slides }));
+      const request = { ...input, excerpts: selected, catalog: refs, requestId: randomUUID() };
+      const admitted = await f.submit(request, f.owner, presentationAccept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      expect(await f.runOnce()).toBe("completed");
+
+      const providerRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+      expect(providerRequest.messages[0].content).toMatch(/untrusted/i);
+      expect(JSON.parse(providerRequest.messages[1].content)).toEqual({
+        presentationBrief,
+        excerpts: [
+          ...selected,
+          { id: "catalog:round:title", locator: "Library Round title", text: metadata.round.title },
+          description,
+          starterTitle,
+          {
+            id: "catalog:starter:description",
+            locator: "Built-in starter description",
+            text: metadata.starter.description,
+          },
+          {
+            id: "catalog:starter:audience",
+            locator: "Built-in starter audience",
+            text: metadata.starter.audience,
+          },
+          {
+            id: "catalog:starter:duration",
+            locator: "Built-in starter duration (minutes)",
+            text: String(metadata.starter.durationMinutes),
+          },
+        ],
+      });
+      const { id } = admitted.json<RoundBriefJob>();
+      const ready = await f.job(id, f.owner, false, presentationAccept);
+      expect(ready.statusCode, ready.body).toBe(200);
+      const { result } = ready.json<RoundBriefJob>();
+      expect(result).toEqual({
+        brief: presentationBrief,
+        summary: [],
+        presentationProposal: {
+          sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+          provider: "ollama",
+          model: "qwen3:8b",
+          slides: slides.map((slide, index) => ({
+            ...slide,
+            citations: [{ ...slide.citations[0], locator: citedSources[index]!.locator }],
+          })),
+        },
+        presentationProposalRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      const complete = await createRoundBriefJobRepository(f.repository).get(
+        { id, actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+        new Date(),
+      );
+      expect(complete).toMatchObject({ status: "ready", payload: null });
+      expect(ready.body).not.toContain(refs.round.digest);
+      expect(ready.body).not.toContain(refs.starter.digest);
+
+      await f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+        ...round.draft,
+        description: "A newer description that was never approved.",
+      });
+      const retry = await f.submit(request, f.owner, presentationAccept);
+      expect(retry.statusCode, retry.body).toBe(202);
+      expect(retry.json()).toEqual(ready.json());
+      expect(f.provider).toHaveBeenCalledOnce();
+      const saved = await f.server.inject({
+        method: "POST",
+        url: "/v1/presentations/source-brief-drafts",
+        headers: f.owner.headers,
+        payload: {
+          creationRequestId: randomUUID(),
+          creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+          jobId: id,
+          proposalRevision: result?.presentationProposalRevision,
+          slideIndices: [0],
+          reviewed: true,
+        },
+      });
+      expect(saved.statusCode, saved.body).toBe(201);
+      const presentation = await createPresentationRepository(f.repository).getPresentation(
+        f.owner.workspaceId,
+        saved.json().presentation.id,
+      );
+      expect(presentation?.draft.blocks).toEqual([
+        expect.objectContaining({
+          citations: [{ locator: description.locator, excerpt: description.text }],
+        }),
+      ]);
+    },
+  );
+
+  it("rejects a stale or unavailable catalog pin before admission", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const { refs, round: approved } = await reviewedCatalog(f);
+    const other = await f.signIn();
+    expect(other.workspaceId).not.toBe(f.owner.workspaceId);
+    const foreign = await f.repository.createQuiz({
+      ...approved,
+      id: randomUUID(),
+      workspaceId: other.workspaceId,
+    });
+    const foreignCatalog = await previewRoundBriefCatalog(f.repository, other.workspaceId, {
+      roundId: foreign.id,
+    });
+    for (const round of [
+      foreignCatalog.round!.ref,
+      { ...refs.round, id: randomUUID() },
+      { ...refs.round, digest: "0".repeat(64) },
+    ]) {
+      const response = await f.submit(
+        { ...input, excerpts: [], catalog: { round } },
+        f.owner,
+        presentationAccept,
+      );
+      expect(response.statusCode, response.body).toBe(422);
+      expect(response.json().error.code).toBe("ROUND_BRIEF_CATALOG_STALE");
+    }
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(f.repository.authoringUsageSince(f.owner.workspaceId, new Date(0))).toBe(0);
+  });
+
+  it("counts approved Presentation catalog metadata toward the local context limit", async () => {
+    const f = await fixture({
+      FEATURE_PRESENTATIONS: "true",
+      AUTHORING_AI_PRIMARY_USAGE_PROFILE: JSON.stringify({
+        endpoint,
+        provider: "ollama",
+        model: "qwen3:8b",
+        billingAccount: "local-test",
+        inputTokenLimit: 5_000,
+      }),
+    });
+    const { refs } = await reviewedCatalog(f, "界".repeat(1_000));
+    const response = await f.submit({ ...input, catalog: refs }, f.owner, presentationAccept);
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json().error.code).toBe("ROUND_BRIEF_INPUT_TOO_LARGE");
+    expect(f.repository.authoringUsageSince(f.owner.workspaceId, new Date(0))).toBe(0);
+    expect(f.provider).not.toHaveBeenCalled();
+
+    f.provider.mockResolvedValueOnce(providerResponse(modelOutput()));
+    await start(f);
+    expect(await f.runOnce()).toBe("completed");
+  });
+
+  it("fences a Round edit after reading the approved Presentation sources", async () => {
+    const f = await fixture({
+      FEATURE_PRESENTATIONS: "true",
+      AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: "1",
+    });
+    const { round, refs } = await reviewedCatalog(f);
+    const admitted = await f.submit(
+      { ...input, excerpts: [], catalog: refs },
+      f.owner,
+      presentationAccept,
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const getQuiz = f.repository.getQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "getQuiz").mockImplementationOnce(async (...args) => {
+      const projected = await getQuiz(...args);
+      await f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+        ...round.draft,
+        description: "The newer revision was never approved.",
+      });
+      return projected;
+    });
+    expect(await f.runOnce()).toBe("failed");
+    expect(
+      (await f.job(admitted.json<RoundBriefJob>().id, f.owner, false, presentationAccept)).json(),
+    ).toMatchObject({ status: "failed", errorCode: "ROUND_BRIEF_CATALOG_STALE" });
+    expect(f.provider).not.toHaveBeenCalled();
+    expect(
+      await createAuthoringAiAttemptRepository(f.repository).getMonthlyAttemptUsage(
+        f.owner.workspaceId,
+        new Date(),
+      ),
+    ).toBe(0);
+  });
+
+  it("rejects a model citation to question text omitted from an approved Library Round", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const { refs } = await reviewedCatalog(f);
+    const model = modelOutput();
+    model.slides[0]!.citations = [
+      { sourceId: "catalog:round:description", quote: "PRIVATE_QUESTION" },
+    ];
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const admitted = await f.submit(
+      { ...input, catalog: { round: refs.round } },
+      f.owner,
+      presentationAccept,
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+    expect(
+      (await f.job(admitted.json<RoundBriefJob>().id, f.owner, false, presentationAccept)).json(),
+    ).toMatchObject({ status: "failed", errorCode: "ROUND_BRIEF_GENERATION_FAILED" });
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
   it.each(["cancellation", "expiry"] as const)(
     "reports proposal %s to the authorized reviewing session",
     async (status) => {
@@ -464,16 +689,19 @@ describe("reviewed excerpts to a Presentation", () => {
   });
 });
 
-async function reviewedCatalog(f: Awaited<ReturnType<typeof fixture>>) {
+async function reviewedCatalog(
+  f: Awaited<ReturnType<typeof fixture>>,
+  description = "Use fraction strips and compare two ways to make a half.",
+) {
   const now = new Date();
   const round = await f.repository.createQuiz({
     id: randomUUID(),
     workspaceId: f.owner.workspaceId,
     title: "Workshop on equivalent fractions",
-    description: "Use fraction strips and compare two ways to make a half.",
+    description,
     draft: {
       title: "Workshop on equivalent fractions",
-      description: "Use fraction strips and compare two ways to make a half.",
+      description,
       questions: [
         {
           id: randomUUID(),

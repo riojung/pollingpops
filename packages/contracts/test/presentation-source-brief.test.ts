@@ -5,11 +5,16 @@ import {
   SourcePresentationBriefModelOutputSchema,
   SourcePresentationBriefProposalSchema,
   createSourcePresentationBriefDraft,
+  isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
   presentationBriefProposalRevision,
+  roundBriefCatalogRefs,
   roundBriefGenerationMatchesInput,
   sourcePresentationBriefExcerptsDigest,
+  sourcePresentationBriefSourceDigest,
+  sourcePresentationBriefSources,
   type RoundBrief,
+  type RoundBriefInputs,
 } from "../src/index.js";
 
 const brief: RoundBrief = {
@@ -32,6 +37,20 @@ const slides = excerpts.map(({ id, locator, text }, index) => ({
   citations: [{ sourceId: id, locator, quote: text }],
 }));
 const input = { language: brief.language, excerpts, presentationBrief: brief };
+const catalog: RoundBriefInputs = {
+  round: {
+    ref: { id: randomUUID(), revision: 2, digest: "a".repeat(64) },
+    title: "Garden induction",
+    description: "Bring a watering can to the south bed.",
+  },
+  starter: {
+    ref: { id: "exit-ticket", locale: "en-CA", contentVersion: "1", digest: "b".repeat(64) },
+    title: "Fieldwork exit ticket",
+    description: "",
+    audience: "Garden volunteers",
+    durationMinutes: 7,
+  },
+};
 const proposal = () =>
   SourcePresentationBriefProposalSchema.parse({
     slides,
@@ -82,6 +101,86 @@ describe("source-backed Presentation brief", () => {
         SourcePresentationBriefModelOutputSchema.safeParse({ slides: invalidSlides }).success,
       ).toBe(false);
     }
+  });
+
+  it("uses only the approved catalog fields as distinct sources, with optional excerpts", () => {
+    const turn = { ...input, prompt: brief.objective, catalog: roundBriefCatalogRefs(catalog) };
+    expect(isSourcePresentationBriefTurn({ ...turn, excerpts: [] })).toBe(true);
+    expect(isSourcePresentationBriefTurn(turn)).toBe(true);
+    expect(
+      isSourcePresentationBriefTurn({
+        ...turn,
+        excerpts: [{ ...excerpts[0]!, id: "catalog:round:title" }],
+      }),
+    ).toBe(false);
+    expect(isSourcePresentationBriefCatalogSafe(catalog)).toBe(true);
+    expect(
+      isSourcePresentationBriefCatalogSafe({
+        ...catalog,
+        round: { ...catalog.round!, description: "Unsafe\u0000text" },
+      }),
+    ).toBe(false);
+    expect(sourcePresentationBriefSources(excerpts, catalog)).toEqual([
+      ...excerpts,
+      { id: "catalog:round:title", locator: "Library Round title", text: "Garden induction" },
+      {
+        id: "catalog:round:description",
+        locator: "Library Round description",
+        text: "Bring a watering can to the south bed.",
+      },
+      {
+        id: "catalog:starter:title",
+        locator: "Built-in starter title",
+        text: "Fieldwork exit ticket",
+      },
+      {
+        id: "catalog:starter:audience",
+        locator: "Built-in starter audience",
+        text: "Garden volunteers",
+      },
+      { id: "catalog:starter:duration", locator: "Built-in starter duration (minutes)", text: "7" },
+    ]);
+  });
+
+  it("binds exact catalog quotations to the approved revision and mixed source selection", () => {
+    const result = {
+      brief,
+      summary: [],
+      presentationProposal: {
+        ...proposal(),
+        sourceDigest: sourcePresentationBriefSourceDigest(excerpts, catalog),
+        slides: [
+          {
+            ...slides[0]!,
+            citations: [
+              ...slides[0]!.citations,
+              {
+                sourceId: "catalog:round:description",
+                locator: "Library Round description",
+                quote: "Bring a watering can",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(sourcePresentationBriefSourceDigest(excerpts)).toBe(
+      sourcePresentationBriefExcerptsDigest(excerpts),
+    );
+    expect(roundBriefGenerationMatchesInput(result, input, catalog)).toBe(true);
+    expect(roundBriefGenerationMatchesInput(result, input)).toBe(false);
+    expect(roundBriefGenerationMatchesInput(result, { ...input, excerpts: [] }, catalog)).toBe(
+      false,
+    );
+    expect(
+      roundBriefGenerationMatchesInput(result, input, {
+        ...catalog,
+        round: { ...catalog.round!, ref: { ...catalog.round!.ref, revision: 3 } },
+      }),
+    ).toBe(false);
+    const wrongQuote = structuredClone(result);
+    wrongQuote.presentationProposal.slides[0]!.citations[1]!.quote = "Bring a bucket";
+    expect(roundBriefGenerationMatchesInput(wrongQuote, input, catalog)).toBe(false);
   });
 
   it("matches the approved brief, exact excerpt and server locator on every slide", () => {
@@ -147,7 +246,11 @@ describe("source-backed Presentation brief", () => {
       kind: "content",
       citations: [{ locator: excerpts[1]!.locator, excerpt: excerpts[1]!.text }],
       speakerNotes: slides[1]!.speakerNotes,
-      sourceDisclosure: { provider: "ollama", model: "qwen3:8b" },
+      sourceDisclosure: {
+        sourceName: "Reviewed brief sources",
+        provider: "ollama",
+        model: "qwen3:8b",
+      },
       scene: {
         nodes: [
           { type: "text", role: "title", text: "Equipment", lang: "en" },

@@ -28,7 +28,9 @@ or incomplete tree once and reports a planning error if the retry fails.
 | Shared packages and global tooling  | Checks for impacted workspace packages, backend integration, and feature-off and feature-on Chromium smoke.                                                                                                                         |
 
 The worker archive records selected checks in `plan.txt`, outcomes in `steps.tsv`, and
-per-step logs and browser diagnostics. The console prints focused spec paths and the
+per-step logs and browser diagnostics. Selected PR checks stop after the first failed step
+and keep the reports produced so far. Full runs continue through independent checks to collect
+release diagnostics. The console prints focused spec paths and the
 duration of each finished step. Focused browser runs save Playwright JSON reports. Each
 selected spec must execute at least one test across the applicable profiles. One worker
 build runs at a time on the Mac. The
@@ -58,7 +60,9 @@ bash scripts/ci/setup-jenkins-local.sh
 
 Open [local Jenkins](http://127.0.0.1:8181). Use the `polling-pops-admin` account and the password
 file reported by setup. The launch agent starts Jenkins when the macOS account logs in. A CI
-build resumes the dedicated Colima profile if it has stopped. Keep the Mac awake during checks.
+build resumes the dedicated Colima profile if it has stopped. The worker prevents idle sleep
+while it runs. Keep the laptop lid open during checks. Closing it can suspend the Mac and
+Colima long enough for time-sensitive test sessions to expire.
 
 Run **polling-pops-ci → Build with Parameters** in `preflight` mode, with a blank PR number for
 `main` or a specific open PR. Preflight checks the fetch, both Node versions, pinned pnpm,

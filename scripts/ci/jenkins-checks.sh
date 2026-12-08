@@ -62,6 +62,10 @@ run_step() {
   if ((status != 0)); then
     printf '%s failed (exit %s)\n' "$name" "$status" >&2
     failed=1
+    if [[ $mode == pr ]]; then
+      printf 'Stopping selected PR checks after %s failed.\n' "$name" >&2
+      exit 1
+    fi
   fi
   return "$status"
 }

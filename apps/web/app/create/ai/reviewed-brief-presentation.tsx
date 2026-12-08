@@ -3,6 +3,7 @@
 import {
   CreateReviewedBriefPresentationSchema,
   CreateSourcePresentationBriefDraftSchema,
+  InsertSourcePresentationBriefSlidesSchema,
   createReviewedBriefPresentationScene,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
@@ -17,12 +18,17 @@ import { NativeSceneView } from "../../../components/presentation/native-scene-v
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
+import { reviewedPresentationInsertionCopy } from "../../../lib/i18n/reviewed-presentation-insertion-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./reviewed-brief-presentation.module.css";
+import {
+  ReviewedPresentationInsertionPicker,
+  type ReviewedPresentationInsertionTarget,
+} from "./reviewed-presentation-insertion-picker";
 
 export function reviewedBriefSlides(brief: RoundBrief): ReviewedBriefPresentationSlide[] {
   const copy = reviewedPresentationCopy(brief.language);
@@ -98,7 +104,17 @@ function SlidePreview({
   );
 }
 
-type DraftError = "draftUnconfirmed" | "draftInvalid" | "unavailable" | "stale" | "paused";
+type DraftError =
+  | "draftUnconfirmed"
+  | "draftInvalid"
+  | "unavailable"
+  | "stale"
+  | "paused"
+  | "destinationChanged"
+  | "destinationUnavailable"
+  | "insertionLimit";
+
+type SaveAttempt = { body: string; presentationId?: string };
 
 export type SourcePresentationSlideReview = {
   jobId: string;
@@ -127,28 +143,36 @@ export function ReviewedBriefPresentation({
 }) {
   const router = useRouter();
   const copy = reviewedPresentationCopy(locale);
+  const insertionCopy = reviewedPresentationInsertionCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const sourceCopy = sourcePresentationCopy(locale);
   const slides = useMemo(() => source?.slides ?? reviewedBriefSlides(brief), [brief, source]);
   const [selection, setSelection] = useState<number[]>([]);
-  const [attempt, setAttempt] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState<SaveAttempt | null>(null);
+  const [insertionOpen, setInsertionOpen] = useState(false);
+  const [refreshDestination, setRefreshDestination] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<DraftError | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const insertionButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   const requestRef = useRef<AbortController | null>(null);
   const availability = useRef(available);
   availability.current = available;
   const locked = Boolean(attempt || savedId);
   const canSave = available && selection.length > 0 && error !== "stale";
-  const errorText =
-    !available || error === "unavailable"
-      ? copy.unavailable
-      : error === "stale"
-        ? sourceCopy.stale
-        : error === "paused"
-          ? sourceCopy.resultPaused
-          : error && briefCopy[error];
+  const errors: Record<DraftError, string> = {
+    draftInvalid: briefCopy.draftInvalid,
+    draftUnconfirmed: insertionOpen ? insertionCopy.unconfirmed : briefCopy.draftUnconfirmed,
+    unavailable: copy.unavailable,
+    stale: sourceCopy.stale,
+    paused: sourceCopy.resultPaused,
+    destinationChanged: insertionCopy.changed,
+    destinationUnavailable: insertionCopy.unavailable,
+    insertionLimit: insertionCopy.limit,
+  };
+  const errorText = !available ? copy.unavailable : error && errors[error];
 
   useEffect(() => heading.current?.focus(), []);
   useEffect(() => {
@@ -172,53 +196,70 @@ export function ReviewedBriefPresentation({
     }
   }, [available]);
 
-  async function saveDraft() {
+  async function saveDraft(destination?: ReviewedPresentationInsertionTarget) {
     if (!availability.current || !canSave || requestRef.current || savedId) return;
-    let body = attempt;
-    if (!body) {
-      const creation = {
-        creationRequestId: clientUuid(),
-        creationContext: { actorId, workspaceId },
-        reviewed: true,
+    if (insertionOpen && !destination && !attempt?.presentationId) return;
+    let pending = attempt;
+    if (!pending) {
+      const requestId = clientUuid();
+      const review = { creationContext: { actorId, workspaceId }, reviewed: true };
+      const sourceSelection = source && {
+        ...review,
+        jobId: source.jobId,
+        proposalRevision: source.proposalRevision,
+        slideIndices: slides.flatMap((_, index) => (selection.includes(index) ? [index] : [])),
       };
-      const input = source
-        ? CreateSourcePresentationBriefDraftSchema.safeParse({
-            ...creation,
-            jobId: source.jobId,
-            proposalRevision: source.proposalRevision,
-            slideIndices: slides.flatMap((_, index) => (selection.includes(index) ? [index] : [])),
+      if (destination && !sourceSelection) return;
+      const input = destination
+        ? InsertSourcePresentationBriefSlidesSchema.safeParse({
+            ...sourceSelection,
+            mutationId: requestId,
+            expectedRevision: destination.expectedRevision,
+            afterBlockId: destination.afterBlockId,
           })
-        : CreateReviewedBriefPresentationSchema.safeParse({
-            title: brief.title,
-            description: brief.objective,
-            language: brief.language,
-            ...creation,
-            slides: slides.filter((_, index) => selection.includes(index)),
-          });
+        : sourceSelection
+          ? CreateSourcePresentationBriefDraftSchema.safeParse({
+              ...sourceSelection,
+              creationRequestId: requestId,
+            })
+          : CreateReviewedBriefPresentationSchema.safeParse({
+              title: brief.title,
+              description: brief.objective,
+              language: brief.language,
+              ...review,
+              creationRequestId: requestId,
+              slides: slides.filter((_, index) => selection.includes(index)),
+            });
       if (!input.success) {
         setError("draftInvalid");
         return;
       }
-      body = JSON.stringify(input.data);
+      pending = { body: JSON.stringify(input.data), presentationId: destination?.id };
     }
     const request = new AbortController();
     requestRef.current = request;
     const timeout = window.setTimeout(() => request.abort(), 15_000);
-    setAttempt(body);
+    setAttempt(pending);
     setSaving(true);
     setError(null);
     try {
       const response = await apiFetch<{ presentation?: { id: unknown } }>(
-        source
-          ? "/v1/presentations/source-brief-drafts"
-          : "/v1/presentations/reviewed-brief-drafts",
-        { method: "POST", cache: "no-store", body, signal: request.signal },
+        pending.presentationId
+          ? `/v1/presentations/${pending.presentationId}/blocks/source-brief-proposals`
+          : source
+            ? "/v1/presentations/source-brief-drafts"
+            : "/v1/presentations/reviewed-brief-drafts",
+        { method: "POST", cache: "no-store", body: pending.body, signal: request.signal },
       );
       if (requestRef.current !== request || !availability.current) return;
       const id = CreateReviewedBriefPresentationSchema.shape.creationRequestId.safeParse(
         response?.presentation?.id,
       );
-      if (!id.success || request.signal.aborted) {
+      if (
+        !id.success ||
+        request.signal.aborted ||
+        (pending.presentationId && id.data !== pending.presentationId)
+      ) {
         setError("draftUnconfirmed");
         return;
       }
@@ -231,6 +272,29 @@ export function ReviewedBriefPresentation({
           onIdentityChanged();
           return;
         }
+        if (pending.presentationId) {
+          if (caught.code === "PRESENTATION_BRIEF_TARGET_INCOMPATIBLE") {
+            setAttempt(null);
+            setRefreshDestination((revision) => revision + 1);
+            return;
+          }
+          const destinationError =
+            caught.code === "STALE_DRAFT" || caught.code === "PRESENTATION_BRIEF_ANCHOR_UNAVAILABLE"
+              ? "destinationChanged"
+              : caught.code === "PRESENTATION_BRIEF_TARGET_UNAVAILABLE"
+                ? "destinationUnavailable"
+                : caught.code === "PRESENTATION_BRIEF_INSERTION_LIMIT"
+                  ? "insertionLimit"
+                  : null;
+          if (destinationError) {
+            setAttempt(null);
+            setError(destinationError);
+            if (destinationError !== "insertionLimit") {
+              setRefreshDestination((revision) => revision + 1);
+            }
+            return;
+          }
+        }
         if (
           caught.code === "VALIDATION_ERROR" ||
           caught.code === "CREATION_TARGET_DELETED" ||
@@ -238,9 +302,13 @@ export function ReviewedBriefPresentation({
           (source && caught.code === "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE")
         ) {
           setAttempt(null);
-          setError(
-            caught.code === "VALIDATION_ERROR" ? "draftInvalid" : source ? "stale" : "unavailable",
-          );
+          const nextError =
+            caught.code === "VALIDATION_ERROR" ? "draftInvalid" : source ? "stale" : "unavailable";
+          setError(nextError);
+          if (pending.presentationId && nextError === "stale") {
+            setInsertionOpen(false);
+            requestAnimationFrame(() => backButton.current?.focus());
+          }
           return;
         }
         if (
@@ -357,25 +425,69 @@ export function ReviewedBriefPresentation({
             {errorText}
           </p>
         ) : null}
-        <div className="button-row">
-          {savedId ? (
-            <Link className="button" href={`/presentation/${savedId}`}>
-              {copy.openDraft}
-            </Link>
-          ) : (
+        {insertionOpen && !savedId ? (
+          <ReviewedPresentationInsertionPicker
+            available={available}
+            canSave={canSave}
+            locale={locale}
+            locked={locked}
+            onCancel={() => {
+              setInsertionOpen(false);
+              if (error !== "stale") setError(null);
+              requestAnimationFrame(() => insertionButton.current?.focus());
+            }}
+            onConfirm={(destination) => void saveDraft(destination)}
+            onIdentityChanged={onIdentityChanged}
+            refresh={refreshDestination}
+            retry={Boolean(attempt?.presentationId)}
+            saving={saving}
+            workspaceId={workspaceId}
+          />
+        ) : (
+          <div className="button-row">
+            {savedId ? (
+              <Link className="button" href={`/presentation/${savedId}`}>
+                {copy.openDraft}
+              </Link>
+            ) : (
+              <button
+                className="button"
+                type="button"
+                disabled={saving || !canSave}
+                onClick={() => void saveDraft()}
+              >
+                {saving
+                  ? briefCopy.creatingDraft
+                  : attempt
+                    ? briefCopy.retryDraft
+                    : copy.createDraft}
+              </button>
+            )}
+            {source && !savedId ? (
+              <button
+                className="button-quiet"
+                type="button"
+                ref={insertionButton}
+                disabled={locked || !canSave}
+                onClick={() => {
+                  setError(null);
+                  setInsertionOpen(true);
+                }}
+              >
+                {insertionCopy.open}
+              </button>
+            ) : null}
             <button
-              className="button"
+              className="button-quiet"
               type="button"
-              disabled={saving || !canSave}
-              onClick={() => void saveDraft()}
+              disabled={locked}
+              ref={backButton}
+              onClick={onBack}
             >
-              {saving ? briefCopy.creatingDraft : attempt ? briefCopy.retryDraft : copy.createDraft}
+              {roundQuestionProposalCopy(locale).back}
             </button>
-          )}
-          <button className="button-quiet" type="button" disabled={locked} onClick={onBack}>
-            {roundQuestionProposalCopy(locale).back}
-          </button>
-        </div>
+          </div>
+        )}
       </footer>
     </section>
   );

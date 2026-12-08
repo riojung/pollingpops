@@ -15,6 +15,7 @@ import {
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
   expectSourcePresentationBriefCreation,
+  expectSourcePresentationBriefInsertion,
   legacySourceProposalImportHash,
   presentationCreationFixture,
   presentationSourceJobFixture,
@@ -208,6 +209,9 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       },
     ]);
     expect(JSON.stringify(result.rows)).not.toContain(f.intent.jobId);
+  });
+  it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
+    await expectSourcePresentationBriefInsertion(repository);
   });
   it.each([
     {

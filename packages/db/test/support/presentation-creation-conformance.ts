@@ -16,6 +16,7 @@ import {
   createRoundBriefJobRepository,
   type Repository,
   type PresentationBriefCreation,
+  type PresentationBriefInsertion,
   type PresentationRecord,
   type CreatorContext,
 } from "../../src/index.js";
@@ -384,7 +385,7 @@ export async function sourcePresentationBriefFixture(repository: Repository) {
     createdAt: now,
   };
   const jobs = createRoundBriefJobRepository(repository);
-  const intent = {
+  const review = {
     jobId,
     sessionId,
     actorId,
@@ -392,9 +393,9 @@ export async function sourcePresentationBriefFixture(repository: Repository) {
     now,
     proposalRevision: presentationBriefProposalRevision(output.presentationProposal!),
     slideIndices: [2, 1],
-    creationRequestId: randomUUID(),
     allowNewCreation: true,
   };
+  const intent = { ...review, creationRequestId: randomUUID() };
   expect(await jobs.admit(job, now, null)).toMatchObject({ created: true });
   async function complete() {
     const claim = await jobs.claim(new Date(), new Date(Date.now() + 60_000));
@@ -408,7 +409,7 @@ export async function sourcePresentationBriefFixture(repository: Repository) {
     expect(await jobs.complete(claim!, output, new Date())).toBe(true);
     expect(await jobs.get(job, new Date())).toMatchObject({ status: "ready", payload: null });
   }
-  return { ...f, jobs, job, output, intent, complete };
+  return { ...f, jobs, job, output, review, intent, complete };
 }
 
 export async function expectSourcePresentationBriefCreation(repository: Repository) {
@@ -528,6 +529,188 @@ export async function expectSourcePresentationBriefCreation(repository: Reposito
     { action: "presentation.create", metadata: { source: "source_presentation_brief" } },
   ]);
   return { ...f, presentation };
+}
+
+export async function expectSourcePresentationBriefInsertion(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository);
+  const target = f.record();
+  const first = target.draft.blocks[0]!;
+  const last = f.record().draft.blocks[0]!;
+  if (last.kind !== "content") throw new Error("Expected an existing content slide");
+  const mediaId = randomUUID();
+  await repository.createMediaAsset({
+    id: mediaId,
+    workspaceId: f.actor.workspaceId,
+    objectKey: `media/${f.actor.workspaceId}/${mediaId}.png`,
+    mimeType: "image/png",
+    sizeBytes: 10,
+    scanStatus: "clean",
+    altText: "Existing diagram",
+    createdAt: new Date(),
+  });
+  delete last.scene;
+  last.mediaId = mediaId;
+  last.mediaAlt = "Existing diagram";
+  last.textElements = [
+    {
+      id: "diagram-title",
+      role: "title",
+      text: "Existing diagram",
+      region: "top_center",
+      order: 0,
+    },
+  ];
+  target.draft.blocks.push(last);
+  await f.presentations.createPresentation(target);
+  const intent: PresentationBriefInsertion = {
+    ...f.review,
+    presentationId: target.id,
+    mutationId: randomUUID(),
+    expectedRevision: target.draftRevision,
+    afterBlockId: first.id,
+  };
+  const insert = (overrides: Partial<typeof intent> = {}) =>
+    f.presentations.insertPresentationBriefProposal({ ...intent, ...overrides });
+
+  await expect(insert()).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  await f.complete();
+  await expect(insert({ sessionId: randomUUID() })).rejects.toMatchObject({
+    code: "SOURCE_NOT_FOUND",
+  });
+  await expect(insert({ proposalRevision: "d".repeat(64) })).rejects.toMatchObject({
+    code: "SOURCE_CONFLICT",
+  });
+  await expect(insert({ slideIndices: [0, 0] })).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  await expect(insert({ afterBlockId: randomUUID() })).rejects.toMatchObject({
+    code: "INSERTION_ANCHOR_NOT_FOUND",
+  });
+  await expect(insert({ workspaceId: randomUUID() })).rejects.toMatchObject({
+    code: "UNAUTHORIZED",
+  });
+  await expect(insert({ presentationId: randomUUID() })).resolves.toBeNull();
+  const editor = await assistanceIdentity(repository);
+  const editorSessionId = randomUUID();
+  await summaryMember(repository, f.actor, editor, "editor");
+  await repository.createCreatorSession({
+    id: editorSessionId,
+    userId: editor.userId,
+    activeWorkspaceId: f.actor.workspaceId,
+    tokenHash: randomUUID(),
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  await expect(
+    insert({ actorId: editor.userId, sessionId: editorSessionId }),
+  ).rejects.toMatchObject({
+    code: "BRIEF_PROPOSAL_UNAVAILABLE",
+  });
+
+  const [saved, replay] = await Promise.all([insert(), insert({ slideIndices: [1, 2] })]);
+  expect(saved).toEqual(replay);
+  expect(saved).toMatchObject({
+    id: target.id,
+    draftRevision: 1,
+    title: target.title,
+    description: target.description,
+    currentVersionId: null,
+    draft: {
+      blocks: [
+        first,
+        {
+          kind: "content",
+          speakerNotes: "Private cue for Information desk",
+          citations: [
+            { locator: "Visitor guide", excerpt: "The information desk is next to the door." },
+          ],
+          scene: { nodes: [{ text: "Information desk", lang: "en" }, { lang: "en" }] },
+        },
+        {
+          kind: "content",
+          speakerNotes: "Private cue for Notices",
+          scene: { nodes: [{ text: "Notices" }, { text: "Notices are on the east wall." }] },
+        },
+        last,
+      ],
+    },
+  });
+  await expect(insert({ afterBlockId: null })).rejects.toMatchObject({
+    name: "PresentationMutationConflictError",
+  });
+  await expect(insert({ mutationId: randomUUID() })).rejects.toMatchObject({
+    name: "PresentationDraftConflictError",
+  });
+
+  const competing = await Promise.allSettled(
+    [randomUUID(), randomUUID()].map((mutationId) =>
+      insert({ mutationId, expectedRevision: 1, afterBlockId: null, slideIndices: [0] }),
+    ),
+  );
+  const front = competing.find((result) => result.status === "fulfilled")?.value;
+  expect(competing.find((result) => result.status === "rejected")?.reason).toMatchObject({
+    name: "PresentationDraftConflictError",
+  });
+  expect(front?.draft.blocks[0]).toMatchObject({
+    speakerNotes: "Private cue for Morning entrance",
+  });
+  expect(front?.draft.blocks.slice(1)).toEqual(saved?.draft.blocks);
+  expect(await repository.listMediaReferences(f.actor.workspaceId, mediaId)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ownerType: "presentation_draft", ownerId: target.id }),
+    ]),
+  );
+  expect(await f.presentations.listPresentations(f.actor.workspaceId)).toHaveLength(1);
+  const full = f.record();
+  full.draft.blocks = Array.from({ length: 199 }, () => f.record().draft.blocks[0]!);
+  await f.presentations.createPresentation(full);
+  const fullAttempt = { presentationId: full.id, mutationId: randomUUID(), afterBlockId: null };
+  await expect(insert(fullAttempt)).rejects.toMatchObject({ code: "INSERTION_LIMIT" });
+  expect(await f.presentations.getPresentation(f.actor.workspaceId, full.id)).toMatchObject({
+    draftRevision: 0,
+  });
+  await f.presentations.archivePresentation(f.actor.workspaceId, full.id, true);
+  await expect(insert(fullAttempt)).rejects.toMatchObject({ name: "PresentationArchivedError" });
+  await f.jobs.cancel(f.job, new Date());
+  const refreshedSessionId = randomUUID();
+  await repository.createCreatorSession({
+    id: refreshedSessionId,
+    userId: f.actor.userId,
+    activeWorkspaceId: f.actor.workspaceId,
+    tokenHash: randomUUID(),
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  await expect(insert({ allowNewCreation: false, sessionId: refreshedSessionId })).resolves.toEqual(
+    front,
+  );
+  await expect(
+    insert({ actorId: editor.userId, sessionId: editorSessionId }),
+  ).rejects.toMatchObject({
+    name: "PresentationMutationConflictError",
+  });
+  await expect(insert({ mutationId: randomUUID(), expectedRevision: 2 })).rejects.toMatchObject({
+    code: "BRIEF_PROPOSAL_UNAVAILABLE",
+  });
+  const archived = await f.presentations.archivePresentation(f.actor.workspaceId, target.id, true);
+  expect(archived).toMatchObject({ status: "archived", draftRevision: 2, draft: front?.draft });
+  await expect(insert({ allowNewCreation: false, sessionId: refreshedSessionId })).resolves.toEqual(
+    archived,
+  );
+  await expect(insert({ afterBlockId: null })).rejects.toMatchObject({
+    name: "PresentationMutationConflictError",
+  });
+  await expect(insert({ mutationId: randomUUID(), expectedRevision: 2 })).rejects.toMatchObject({
+    name: "PresentationArchivedError",
+  });
+  expect(await f.presentations.getPresentation(f.actor.workspaceId, target.id)).toEqual(archived);
+  expect(
+    await f.presentations.listPresentationHistory(f.actor.workspaceId, target.id),
+  ).toMatchObject([{ revision: 2 }, { revision: 1 }, { revision: 0 }]);
+  const insertionAudits = (await repository.listAuditEvents(f.actor.workspaceId, null, 100)).filter(
+    ({ targetId, action }) =>
+      targetId === target.id && action === "presentation.source_brief.insert",
+  );
+  expect(insertionAudits).toHaveLength(2);
+  expect(insertionAudits.map(({ metadata }) => metadata)).toEqual(
+    expect.arrayContaining([{ count: 1 }, { count: 2 }]),
+  );
 }
 
 export async function expectPresentationCreationAuthority(repository: Repository) {

@@ -16,6 +16,7 @@ import {
   createPresentationRepository,
   createRoundBriefJobRepository,
   MemoryRepository,
+  type PresentationRecord,
 } from "@openround/db";
 import { buildApp } from "../src/app.js";
 import { AUTHORING_AI_PAUSE_RETRY_MS } from "../src/authoring-ai-policy.js";
@@ -340,6 +341,193 @@ describe("reviewed sources to a Presentation", () => {
     const replayAfterPurge = await save();
     expect(replayAfterPurge.statusCode, replayAfterPurge.body).toBe(200);
     expect(replayAfterPurge.json()).toEqual(created.json());
+    expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(1);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("gives an actionable insertion response for a valid legacy draft that cannot upgrade", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    f.provider.mockResolvedValueOnce(providerResponse(modelOutput()));
+    const jobId = await start(f);
+    expect(await f.runOnce()).toBe("completed");
+    const { result } = (
+      await f.job(jobId, f.owner, false, presentationAccept)
+    ).json<RoundBriefJob>();
+    const created = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentations",
+      headers: f.owner.headers,
+      payload: { title: "Legacy saved deck" },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { presentation } = created.json<{ presentation: PresentationRecord }>();
+    const block = presentation.draft.blocks[0]!;
+    const lowerId = "abcde123-4567-4def-8abc-123456789abc";
+    const saved = await f.server.inject({
+      method: "PUT",
+      url: `/v1/presentations/${presentation.id}/draft`,
+      headers: f.owner.headers,
+      payload: {
+        schemaVersion: 2,
+        expectedRevision: presentation.draftRevision,
+        mutationId: randomUUID(),
+        draft: {
+          ...presentation.draft,
+          blocks: [
+            { ...block, id: lowerId },
+            { ...block, id: lowerId.toUpperCase() },
+          ],
+        },
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const presentations = createPresentationRepository(f.repository);
+    const read = () => presentations.getPresentation(f.owner.workspaceId, presentation.id);
+    const before = await read();
+    expect(before).toMatchObject({ draftRevision: 1, draft: { schemaVersion: 2 } });
+    const response = await f.server.inject({
+      method: "POST",
+      url: `/v1/presentations/${presentation.id}/blocks/source-brief-proposals`,
+      headers: f.owner.headers,
+      payload: {
+        mutationId: randomUUID(),
+        creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+        jobId,
+        proposalRevision: result?.presentationProposalRevision,
+        slideIndices: [0],
+        reviewed: true,
+        expectedRevision: 1,
+        afterBlockId: lowerId,
+      },
+    });
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json().error.code).toBe("PRESENTATION_BRIEF_TARGET_INCOMPATIBLE");
+    expect(await read()).toEqual(before);
+  });
+
+  it("inserts the approved slides at the reviewed revision, with an exact retry after cancellation", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const model = modelOutput();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const jobId = await start(f);
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(jobId, f.owner, false, presentationAccept);
+    const { result } = ready.json<RoundBriefJob>();
+    const creationContext = { actorId: f.owner.userId, workspaceId: f.owner.workspaceId };
+    const deck = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentations/reviewed-brief-drafts",
+      headers: f.owner.headers,
+      payload: {
+        creationRequestId: randomUUID(),
+        creationContext,
+        title: "Existing deck",
+        description: "Keep the original title and slides.",
+        language,
+        reviewed: true,
+        slides: [
+          { title: "Agenda", body: "Meet the team.", speakerNotes: "Welcome everyone." },
+          { title: "Wrap up", body: "Choose an action.", speakerNotes: "Collect next steps." },
+        ],
+      },
+    });
+    expect(deck.statusCode, deck.body).toBe(201);
+    const { presentation: original } = deck.json();
+    const confirmation = {
+      mutationId: randomUUID(),
+      creationContext,
+      jobId,
+      proposalRevision: result?.presentationProposalRevision,
+      slideIndices: [2, 0],
+      reviewed: true,
+      expectedRevision: original.draftRevision,
+      afterBlockId: original.draft.blocks[0].id,
+    };
+    const insert = (payload: unknown = confirmation, presentationId: string = original.id) =>
+      f.server.inject({
+        method: "POST",
+        url: `/v1/presentations/${presentationId}/blocks/source-brief-proposals`,
+        headers: { ...f.owner.headers, "content-type": "application/json" },
+        payload: JSON.stringify(payload),
+      });
+    const presentations = createPresentationRepository(f.repository);
+    const stored = () => presentations.getPresentation(f.owner.workspaceId, original.id);
+
+    const invalidContext = await insert({
+      ...confirmation,
+      creationContext: { ...creationContext, actorId: randomUUID() },
+    });
+    expect(invalidContext.statusCode, invalidContext.body).toBe(409);
+    expect(invalidContext.json().error.code).toBe("PRESENTATION_BRIEF_IDENTITY_CHANGED");
+    expect((await insert({ ...confirmation, reviewed: false })).statusCode).toBe(400);
+    expect((await insert(confirmation, randomUUID())).statusCode).toBe(404);
+    const stale = await insert({ ...confirmation, expectedRevision: original.draftRevision + 1 });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("STALE_DRAFT");
+    const missingAnchor = await insert({ ...confirmation, afterBlockId: randomUUID() });
+    expect(missingAnchor.statusCode, missingAnchor.body).toBe(422);
+    expect(missingAnchor.json().error.code).toBe("PRESENTATION_BRIEF_ANCHOR_UNAVAILABLE");
+    expect(await stored()).toMatchObject({
+      draftRevision: original.draftRevision,
+      draft: original.draft,
+    });
+    const platform = createPlatformRepository(f.repository);
+    await platform.setWorkerControl("authoring-ai", true);
+    expect((await insert()).statusCode).toBe(503);
+    await platform.setWorkerControl("authoring-ai", false);
+
+    const results = await Promise.all([insert(), insert()]);
+    for (const response of results) {
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({ presentation: { id: original.id } });
+    }
+    const saved = await stored();
+    expect(saved).toMatchObject({
+      title: original.title,
+      description: original.description,
+      draftRevision: original.draftRevision + 1,
+      currentVersionId: original.currentVersionId,
+    });
+    expect(saved?.draft.blocks).toEqual([
+      original.draft.blocks[0],
+      ...[model.slides[0]!, model.slides[2]!].map((slide) =>
+        expect.objectContaining({
+          kind: "content",
+          speakerNotes: slide.speakerNotes,
+          citations: [{ locator: excerpts[0]!.locator, excerpt: slide.citations[0]!.quote }],
+          scene: expect.objectContaining({
+            nodes: [
+              expect.objectContaining({ text: slide.title, lang: "en" }),
+              expect.objectContaining({ text: slide.body, lang: "en" }),
+            ],
+          }),
+        }),
+      ),
+      original.draft.blocks[1],
+    ]);
+    expect((await f.job(jobId, f.owner, true, presentationAccept)).json().status).toBe("canceled");
+    await platform.setWorkerControl("authoring-ai", true);
+    expect((await insert({ ...confirmation, slideIndices: [0, 2] })).statusCode).toBe(200);
+    expect((await insert({ ...confirmation, afterBlockId: null })).statusCode).toBe(409);
+    expect(await stored()).toEqual(saved);
+    await presentations.archivePresentation(f.owner.workspaceId, original.id, true);
+    const archivedRetry = await insert();
+    expect(archivedRetry.statusCode, archivedRetry.body).toBe(200);
+    expect(archivedRetry.json()).toEqual({ presentation: { id: original.id } });
+    const archivedWrite = await insert({
+      ...confirmation,
+      mutationId: randomUUID(),
+      expectedRevision: saved?.draftRevision,
+    });
+    expect(archivedWrite.statusCode, archivedWrite.body).toBe(409);
+    expect(archivedWrite.json().error.code).toBe("PRESENTATION_BRIEF_TARGET_UNAVAILABLE");
+    expect(await stored()).toMatchObject({
+      status: "archived",
+      draftRevision: saved?.draftRevision,
+      draft: saved?.draft,
+    });
+    await presentations.archivePresentation(f.owner.workspaceId, original.id, false);
     expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(1);
     expect(f.provider).toHaveBeenCalledOnce();
   });

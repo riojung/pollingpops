@@ -13,6 +13,7 @@ import {
   createPresentationDesignScene,
   createReviewedBriefPresentationScene,
   InsertAuthoringProposalsIntoPresentationSchema,
+  InsertSourcePresentationBriefSlidesSchema,
   PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
   PresentationContentSchema,
   PresentationDraftSchema,
@@ -602,112 +603,190 @@ export async function registerPresentationRoutes(
     },
     (request, reply) => createPresentation(request, reply, "reviewed-brief"),
   );
-  app.post(
-    "/v1/presentations/source-brief-drafts",
-    {
-      bodyLimit: 4 * 1024,
-      onRequest: async (_request, reply) => {
-        reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
-      },
+  const sourceBriefOptions = {
+    bodyLimit: 4 * 1024,
+    onRequest: async (_request: FastifyRequest, reply: FastifyReply) => {
+      reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
     },
-    async (request, reply) => {
-      const creator = await auth.requireCreator(request, reply);
-      if (!creator) return;
-      if ((await requirePresentationWorkspace(creator, reply, request.id)) !== true) return;
-      if (requireEditor(creator, reply, request.id) !== true) return;
-      const input = CreateSourcePresentationBriefDraftSchema.parse(request.body);
-      const { userId: actorId, workspaceId } = creator;
-      const session = await auth.sessionFromRequest(request);
-      if (
-        input.creationContext.actorId !== actorId ||
-        input.creationContext.workspaceId !== workspaceId ||
-        session?.workspaceId !== workspaceId
-      )
-        return apiError(
-          reply,
-          409,
-          "PRESENTATION_BRIEF_IDENTITY_CHANGED",
-          "The signed-in account or active workspace changed",
-          request.id,
-        );
-      const access = await reviewedBriefWorkspaceAccess(creator);
-      const unavailable = () =>
-        professionalFeatureUnavailable(reply, request.id, "Presentation proposal not found");
-      if (!access) return unavailable();
-      const decision =
-        access.builderEnabled && access.presentationsEnabled
-          ? await sourceBriefGenerationDecision(workspaceId)
-          : "denied";
-      try {
-        // The repository recovers a committed receipt before checking the current generation gate.
-        const { presentation, status } = await presentations.createPresentationFromBriefProposal({
-          workspaceId,
-          actorId,
-          sessionId: session.sessionId,
-          jobId: input.jobId,
-          proposalRevision: input.proposalRevision,
-          slideIndices: input.slideIndices,
-          creationRequestId: input.creationRequestId,
-          allowNewCreation: decision === "allowed",
-          featurePolicyRevision: access.featurePolicyRevision,
-          auditRequestId: request.id,
-          now: new Date(),
-        });
-        return reply.code(status === "created" ? 201 : 200).send({
-          presentation: { id: presentation.id },
-        });
-      } catch (error) {
-        if (!(error instanceof PresentationCreationError)) throw error;
-        switch (error.code) {
-          case "SOURCE_PAUSED":
-            return sendRoundBriefResultPaused(reply);
-          case "UNAVAILABLE":
-            return decision === "paused" ? sendRoundBriefResultPaused(reply) : unavailable();
-          case "SOURCE_NOT_FOUND":
-            return unavailable();
-          case "BRIEF_PROPOSAL_UNAVAILABLE":
-            return apiError(
-              reply,
-              410,
-              "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE",
-              "The reviewed Presentation proposal is no longer available",
-              request.id,
-            );
-          case "UNAUTHORIZED":
-            return apiError(
-              reply,
-              403,
-              "UNAUTHORIZED",
-              "Your current account or workspace cannot create presentations",
-              request.id,
-            );
-          case "DELETED":
-            return apiError(
-              reply,
-              410,
-              "CREATION_TARGET_DELETED",
-              "The draft created by this request was deleted",
-              request.id,
-            );
-          case "SOURCE_CONFLICT":
-            return apiError(
-              reply,
-              409,
-              "CONFLICT",
-              "The reviewed Presentation proposal changed or is no longer available",
-              request.id,
-            );
-          case "CONFLICT":
-            return apiError(
-              reply,
-              409,
-              "CONFLICT",
-              "This creation request belongs to a different confirmation",
-              request.id,
-            );
+  };
+  const applySourceBrief = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    insert: boolean,
+  ) => {
+    const creator = await auth.requireCreator(request, reply);
+    if (!creator) return;
+    if ((await requirePresentationWorkspace(creator, reply, request.id)) !== true) return;
+    if (requireEditor(creator, reply, request.id) !== true) return;
+    const command = insert
+      ? {
+          kind: "insert" as const,
+          presentationId: IdParamsSchema.parse(request.params).id,
+          input: InsertSourcePresentationBriefSlidesSchema.parse(request.body),
         }
+      : {
+          kind: "create" as const,
+          input: CreateSourcePresentationBriefDraftSchema.parse(request.body),
+        };
+    const { input } = command;
+    const { userId: actorId, workspaceId } = creator;
+    const session = await auth.sessionFromRequest(request);
+    if (
+      input.creationContext.actorId !== actorId ||
+      input.creationContext.workspaceId !== workspaceId ||
+      session?.workspaceId !== workspaceId
+    )
+      return apiError(
+        reply,
+        409,
+        "PRESENTATION_BRIEF_IDENTITY_CHANGED",
+        "The signed-in account or active workspace changed",
+        request.id,
+      );
+    const access = await reviewedBriefWorkspaceAccess(creator);
+    const unavailable = () =>
+      professionalFeatureUnavailable(reply, request.id, "Presentation proposal not found");
+    if (!access) return unavailable();
+    const decision =
+      access.builderEnabled && access.presentationsEnabled
+        ? await sourceBriefGenerationDecision(workspaceId)
+        : "denied";
+    const targetUnavailable = (status: 404 | 409) =>
+      apiError(
+        reply,
+        status,
+        "PRESENTATION_BRIEF_TARGET_UNAVAILABLE",
+        status === 409
+          ? "Restore this Presentation before inserting slides"
+          : "Presentation not found",
+        request.id,
+      );
+    try {
+      const confirmation = {
+        workspaceId,
+        actorId,
+        sessionId: session.sessionId,
+        jobId: input.jobId,
+        proposalRevision: input.proposalRevision,
+        slideIndices: input.slideIndices,
+        allowNewCreation: decision === "allowed",
+        featurePolicyRevision: access.featurePolicyRevision,
+        auditRequestId: request.id,
+        now: new Date(),
+      };
+      // Both operations can recover a committed receipt after the generation gate closes.
+      if (command.kind === "insert") {
+        const { mutationId, expectedRevision, afterBlockId } = command.input;
+        const presentation = await presentations.insertPresentationBriefProposal({
+          ...confirmation,
+          presentationId: command.presentationId,
+          mutationId,
+          expectedRevision,
+          afterBlockId,
+        });
+        if (!presentation) return targetUnavailable(404);
+        return reply.send({ presentation: { id: presentation.id } });
       }
-    },
+      const { presentation, status } = await presentations.createPresentationFromBriefProposal({
+        ...confirmation,
+        creationRequestId: command.input.creationRequestId,
+      });
+      return reply.code(status === "created" ? 201 : 200).send({
+        presentation: { id: presentation.id },
+      });
+    } catch (error) {
+      if (command.kind === "insert") {
+        const { presentationId } = command;
+        if (error instanceof PresentationDraftConflictError)
+          return conflict(reply, request.id, presentationId, error);
+        if (error instanceof PresentationMutationConflictError)
+          return mutationConflict(reply, request.id, presentationId, error);
+        if (error instanceof PresentationArchivedError) return targetUnavailable(409);
+      }
+      if (!(error instanceof PresentationCreationError)) throw error;
+      switch (error.code) {
+        case "SOURCE_PAUSED":
+          return sendRoundBriefResultPaused(reply);
+        case "UNAVAILABLE":
+          return decision === "paused" ? sendRoundBriefResultPaused(reply) : unavailable();
+        case "SOURCE_NOT_FOUND":
+          return unavailable();
+        case "BRIEF_PROPOSAL_UNAVAILABLE":
+          return apiError(
+            reply,
+            410,
+            "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE",
+            "The reviewed Presentation proposal is no longer available",
+            request.id,
+          );
+        case "UNAUTHORIZED":
+          return apiError(
+            reply,
+            403,
+            "UNAUTHORIZED",
+            insert
+              ? "Your current account or workspace cannot edit this Presentation"
+              : "Your current account or workspace cannot create presentations",
+            request.id,
+          );
+        case "DELETED":
+          return apiError(
+            reply,
+            410,
+            "CREATION_TARGET_DELETED",
+            "The draft created by this request was deleted",
+            request.id,
+          );
+        case "SOURCE_CONFLICT":
+          return apiError(
+            reply,
+            409,
+            "CONFLICT",
+            "The reviewed Presentation proposal changed or is no longer available",
+            request.id,
+          );
+        case "CONFLICT":
+          return apiError(
+            reply,
+            409,
+            "CONFLICT",
+            "This creation request belongs to a different confirmation",
+            request.id,
+          );
+        case "INSERTION_ANCHOR_NOT_FOUND":
+          return apiError(
+            reply,
+            422,
+            "PRESENTATION_BRIEF_ANCHOR_UNAVAILABLE",
+            "Review the saved Presentation and choose an insertion point",
+            request.id,
+          );
+        case "INSERTION_TARGET_INCOMPATIBLE":
+          return apiError(
+            reply,
+            422,
+            "PRESENTATION_BRIEF_TARGET_INCOMPATIBLE",
+            "This older draft can’t accept cited slides. Choose another Presentation or create a new draft.",
+            request.id,
+          );
+        case "INSERTION_LIMIT":
+          return apiError(
+            reply,
+            422,
+            "PRESENTATION_BRIEF_INSERTION_LIMIT",
+            "The approved slides exceed the available space in this Presentation",
+            request.id,
+          );
+      }
+    }
+  };
+  app.post("/v1/presentations/source-brief-drafts", sourceBriefOptions, (request, reply) =>
+    applySourceBrief(request, reply, false),
+  );
+  app.post(
+    "/v1/presentations/:id/blocks/source-brief-proposals",
+    sourceBriefOptions,
+    (request, reply) => applySourceBrief(request, reply, true),
   );
 
   app.get("/v1/presentations/:id", async (request, reply) => {

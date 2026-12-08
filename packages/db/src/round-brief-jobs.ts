@@ -33,7 +33,10 @@ import {
 } from "./memory.js";
 import { getMemoryPlatformRepository, type MemoryPlatformStore } from "./platform-memory.js";
 import { PostgresRepository } from "./postgres.js";
-import { PresentationCreationError, type PresentationBriefCreation } from "./presentation-types.js";
+import {
+  PresentationCreationError,
+  type PresentationBriefProposalAccess,
+} from "./presentation-types.js";
 import {
   assertReviewedRoundBriefProposal,
   assertRoundBriefProposalDispatchAllowed,
@@ -202,7 +205,7 @@ function proposalReview(output: RoundBriefGeneration, payload: RoundBriefJobPayl
 
 function reviewedPresentationBrief(
   job: Pick<RoundBriefJob, "status"> & { output: unknown },
-  input: PresentationBriefCreation,
+  input: PresentationBriefProposalAccess,
 ) {
   if (job.status === "expired" || job.status === "canceled")
     throw new PresentationCreationError("BRIEF_PROPOSAL_UNAVAILABLE");
@@ -333,7 +336,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     this.memoryStore = getMemoryPlatformRepository(repository).memoryStore;
   }
 
-  readPresentationBriefForCreation(input: PresentationBriefCreation) {
+  readPresentationBriefForCreation(input: PresentationBriefProposalAccess) {
     const { workspaceId, jobId, actorId, sessionId } = input;
     const now = new Date(Math.max(input.now.getTime(), Date.now()));
     const session = this.repository.getCreatorSessionContextById(sessionId, now);
@@ -1245,15 +1248,15 @@ function getMemoryRoundBriefJobs(repository: MemoryRepository) {
 
 export function readMemoryPresentationBriefForCreation(
   repository: MemoryRepository,
-  input: PresentationBriefCreation,
+  input: PresentationBriefProposalAccess,
 ) {
   return getMemoryRoundBriefJobs(repository).readPresentationBriefForCreation(input);
 }
 
-/** Called under the same workspace transaction and actor locks as the creation receipt. */
+/** Called under the same workspace transaction and actor locks as the save receipt. */
 export async function readPostgresPresentationBriefForCreation(
   client: PoolClient,
-  input: PresentationBriefCreation,
+  input: PresentationBriefProposalAccess,
 ) {
   await client.query("SELECT set_config('app.system_access','on',true)");
   const {

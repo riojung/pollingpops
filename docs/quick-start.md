@@ -694,6 +694,14 @@ draft fields. If the save response is lost, **Retry draft creation** checks for 
 before attempting to save again. If the proposal expired or was canceled before the draft was
 saved, choose **Back to brief** to keep your edits and generate another proposal.
 
+To reuse a Presentation, choose to insert the selected slides into an existing draft. Select a
+Presentation in **My workspace** and choose the beginning of the deck or the block the new slides
+should follow. Confirm the insertion to open the saved draft in the editor. If the draft changed
+during review, check the refreshed order and choose the position again. If you lose the save
+response, retry the same insertion from the review. Inserting slides uses zero additional AI
+jobs. Any published version stays available until you publish the edited draft.
+If an older draft can’t accept cited slides, choose another Presentation or create a new draft.
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit

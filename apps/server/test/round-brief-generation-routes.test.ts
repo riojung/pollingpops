@@ -97,8 +97,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function fixture(overrides: Record<string, string> = {}) {
-  const workspaceId = randomUUID();
+async function fixture(overrides: Record<string, string> = {}, workspaceId = randomUUID()) {
   const repository = new MemoryRepository({ initialWorkspaceId: workspaceId });
   const provider = vi.fn<typeof fetch>(async () => providerResponse(output));
   vi.stubGlobal("fetch", provider);
@@ -343,6 +342,179 @@ describe("reviewed sources to a Presentation", () => {
     expect(replayAfterPurge.json()).toEqual(created.json());
     expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(1);
     expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("offers polls only for an opted-in turn and delivers only separately approved polls", async () => {
+    const workspaceId = randomUUID();
+    const f = await fixture(
+      {
+        FEATURE_PRESENTATIONS: "true",
+        FEATURE_PRESENTATION_REALTIME: "true",
+        EVIDENCE_FEATURES_WORKSPACE_ALLOWLIST: workspaceId,
+      },
+      workspaceId,
+    );
+    const poll = {
+      prompt: "Which model would you discuss first?",
+      choices: ["Quarters", "Halves"],
+    };
+    const model = modelOutput();
+    const offered = {
+      slides: model.slides.map((slide, index) =>
+        index < 2 ? { ...slide, interaction: poll } : slide,
+      ),
+    };
+    const invalid = await f.submit({ prompt, language, excerpts, presentationInteractions: true });
+    expect(invalid.statusCode, invalid.body).toBe(400);
+
+    const legacyId = await start(f);
+    f.provider.mockResolvedValueOnce(providerResponse(offered));
+    expect(await f.runOnce()).toBe("failed");
+    expect((await f.job(legacyId, f.owner, false, presentationAccept)).json().status).toBe(
+      "failed",
+    );
+    const legacyRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(legacyRequest.format.properties.slides.items.properties).not.toHaveProperty(
+      "interaction",
+    );
+
+    const approvedTurn = { ...input, presentationInteractions: true, requestId: randomUUID() };
+    const admitted = await f.submit(approvedTurn, f.owner, presentationAccept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(
+      (
+        await f.submit(
+          { ...approvedTurn, presentationInteractions: undefined },
+          f.owner,
+          presentationAccept,
+        )
+      ).statusCode,
+    ).toBe(409);
+    f.provider.mockResolvedValueOnce(providerResponse(offered));
+    expect(await f.runOnce()).toBe("completed");
+    const reviewedRequest = JSON.parse(String(f.provider.mock.calls[1]?.[1]?.body));
+    expect(reviewedRequest.format.properties.slides.items.properties).toHaveProperty("interaction");
+    expect(JSON.parse(reviewedRequest.messages[1].content)).toEqual({
+      presentationBrief,
+      excerpts,
+    });
+    const jobId = admitted.json<RoundBriefJob>().id;
+    const ready = await f.job(jobId, f.owner, false, presentationAccept);
+    expect(ready.statusCode, ready.body).toBe(200);
+    const { result } = ready.json<RoundBriefJob>();
+    expect(result?.presentationProposal?.slides[0]?.interaction).toEqual(poll);
+    expect(result?.presentationProposal?.slides[1]?.interaction).toEqual(poll);
+    const save = {
+      creationRequestId: randomUUID(),
+      creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+      jobId,
+      proposalRevision: result?.presentationProposalRevision,
+      slideIndices: [0, 1],
+      interactionIndices: [1],
+      reviewed: true,
+    };
+    const saved = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentations/source-brief-drafts",
+      headers: f.owner.headers,
+      payload: save,
+    });
+    expect(saved.statusCode, saved.body).toBe(201);
+    const id = saved.json().presentation.id;
+    const published = await f.server.inject({
+      method: "POST",
+      url: `/v1/presentations/${id}/publish`,
+      headers: f.owner.headers,
+      payload: { expectedDraftRevision: 0 },
+    });
+    expect(published.statusCode, published.body).toBe(200);
+    const presentations = createPresentationRepository(f.repository);
+    const record = await presentations.getPresentation(f.owner.workspaceId, id);
+    const version = await presentations.getPresentationVersion(
+      f.owner.workspaceId,
+      record!.currentVersionId!,
+    );
+    expect(version?.content.blocks).toMatchObject([
+      { kind: "content" },
+      { kind: "content" },
+      {
+        kind: "question",
+        question: {
+          type: "poll",
+          prompt: poll.prompt,
+          basePoints: 0,
+          maxSelections: 1,
+          choices: [
+            { label: "Quarters", isCorrect: false },
+            { label: "Halves", isCorrect: false },
+          ],
+        },
+      },
+    ]);
+
+    const hosted = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentation-sessions",
+      headers: f.owner.headers,
+      payload: { presentationId: id },
+    });
+    expect(hosted.statusCode, hosted.body).toBe(201);
+    const { snapshot: lobby, controlToken } = hosted.json();
+    const roomPath = `/v1/presentation-sessions/${lobby.sessionId}`;
+    const joined = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentation-sessions/join",
+      payload: { code: lobby.code, nickname: "River" },
+    });
+    expect(joined.statusCode, joined.body).toBe(201);
+    const stagePass = await f.server.inject({
+      method: "POST",
+      url: `${roomPath}/stage-pass`,
+      headers: f.owner.headers,
+    });
+    expect(stagePass.statusCode, stagePass.body).toBe(201);
+
+    for (const expectedRevision of [0, 1, 2]) {
+      const advanced = await f.server.inject({
+        method: "POST",
+        url: `${roomPath}/command`,
+        payload: {
+          sessionId: lobby.sessionId,
+          controlToken,
+          action: "advance",
+          commandId: randomUUID(),
+          expectedRevision,
+        },
+      });
+      expect(advanced.statusCode, advanced.body).toBe(200);
+    }
+    for (const [view, token] of [
+      ["participant", joined.json().participantToken],
+      ["stage", stagePass.json().stageToken],
+    ]) {
+      const delivered = await f.server.inject({
+        url: `${roomPath}/${view}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(delivered.statusCode, delivered.body).toBe(200);
+      const { snapshot } = delivered.json();
+      expect(snapshot).toMatchObject({
+        phase: "question_open",
+        blockCount: 3,
+        currentBlock: {
+          kind: "question",
+          question: {
+            type: "poll",
+            prompt: poll.prompt,
+            maxSelections: 1,
+            choices: poll.choices.map((label) => ({ label, id: expect.any(String) })),
+          },
+        },
+      });
+      expect(snapshot.currentBlock.question.choices[0]).not.toHaveProperty("isCorrect");
+      expect(snapshot.currentBlock).not.toHaveProperty("citations");
+    }
+    expect(f.provider).toHaveBeenCalledTimes(2);
   });
 
   it("gives an actionable insertion response for a valid legacy draft that cannot upgrade", async () => {

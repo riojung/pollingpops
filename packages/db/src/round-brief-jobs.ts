@@ -162,6 +162,7 @@ function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
     !/^[a-f0-9]{64}$/u.test(turnDigest) ||
     !Number.isFinite(createdAt.getTime()) ||
     Boolean(historyExpiresAt) !== Boolean(history || questionRewrite) ||
+    (payload.presentationInteractions && !presentationBrief) ||
     (presentationBrief && !isSourcePresentationBriefTurn(payload)) ||
     (questionRewrite &&
       (history ||
@@ -219,7 +220,8 @@ function reviewedPresentationBrief(
     parsed.data.questionRewrite ||
     parsed.data.summary.length ||
     presentationBriefProposalRevision(proposal) !== input.proposalRevision ||
-    input.slideIndices.some((index) => !proposal.slides[index])
+    input.slideIndices.some((index) => !proposal.slides[index]) ||
+    input.interactionIndices?.some((index) => !proposal.slides[index]?.interaction)
   )
     throw new PresentationCreationError("SOURCE_CONFLICT");
   return { brief: parsed.data.brief, proposal };

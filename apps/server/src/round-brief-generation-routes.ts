@@ -107,16 +107,29 @@ function turnDigest({
   catalog,
   questionBrief,
   presentationBrief,
+  presentationInteractions,
 }: Pick<
   RoundBriefGenerationRequest,
-  "prompt" | "excerpts" | "catalog" | "questionBrief" | "presentationBrief"
+  | "prompt"
+  | "excerpts"
+  | "catalog"
+  | "questionBrief"
+  | "presentationBrief"
+  | "presentationInteractions"
 >) {
-  if (presentationBrief)
+  if (presentationBrief) {
+    const version = presentationInteractions ? "v2" : "v1";
     return digest(
       catalog
-        ? ["source-presentation-brief-proposal-catalog:v1", presentationBrief, excerpts, catalog]
-        : ["source-presentation-brief-proposal:v1", presentationBrief, excerpts],
+        ? [
+            `source-presentation-brief-proposal-catalog:${version}`,
+            presentationBrief,
+            excerpts,
+            catalog,
+          ]
+        : [`source-presentation-brief-proposal:${version}`, presentationBrief, excerpts],
     );
+  }
   if (questionBrief)
     return digest(["round-question-proposal:v1", questionBrief, excerpts, catalog]);
   return digest(catalog ? [prompt, excerpts, catalog] : [prompt, excerpts]);
@@ -265,6 +278,7 @@ export function registerRoundBriefGenerationRoutes(
       const rewrite = turn.questionRewrite;
       const sourcePresentation = Boolean(turn.presentationBrief);
       if (
+        (turn.presentationInteractions && !sourcePresentation) ||
         (sourcePresentation && !isSourcePresentationBriefTurn(input.data)) ||
         (rewrite && !turn.questionBrief) ||
         (turn.questionBrief &&

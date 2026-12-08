@@ -669,6 +669,7 @@ export async function registerPresentationRoutes(
         jobId: input.jobId,
         proposalRevision: input.proposalRevision,
         slideIndices: input.slideIndices,
+        interactionIndices: input.interactionIndices,
         allowNewCreation: decision === "allowed",
         featurePolicyRevision: access.featurePolicyRevision,
         auditRequestId: request.id,

@@ -2214,9 +2214,14 @@ test("an author reviews the edited brief and selected excerpt before proposing q
   expect(sideEffects).toEqual([]);
 });
 
+const treeObservationPoll = {
+  prompt: "What would you examine first on the observation route?",
+  choices: ["The leaves", "The soil"],
+};
+
 for (const { name, mobile, expired } of [
   { name: "retries saving the approved subset", mobile: false, expired: false },
-  { name: "retries saving the approved subset @mobile", mobile: true, expired: false },
+  { name: "retries saving the approved slide and poll @mobile", mobile: true, expired: false },
   { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
 ]) {
   test(`an author reviews cited Presentation slides and ${name}`, async ({ page }) => {
@@ -2242,6 +2247,7 @@ for (const { name, mobile, expired } of [
           citations: [
             { sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: "young trees" },
           ],
+          interaction: treeObservationPoll,
         },
       ],
     };
@@ -2315,19 +2321,47 @@ for (const { name, mobile, expired } of [
       language: editedBrief.language,
       excerpts: [firstExcerpt],
       presentationBrief: editedBrief,
+      presentationInteractions: true,
     });
     expect(accepts).toEqual([sourcePresentationBriefProposalReviewAccept]);
     const first = review.getByRole("checkbox", { name: /Include slide 1:/u });
     const second = review.getByRole("checkbox", { name: /Include slide 2:/u });
+    const poll = review.getByRole("checkbox", { name: "Include poll for slide 2", exact: true });
     const create = review.getByRole("button", { name: "Create Presentation draft", exact: true });
+    await expect(
+      review.getByRole("heading", { name: "Participant poll", exact: true }),
+    ).toBeVisible();
+    await expect(review.getByText(treeObservationPoll.prompt, { exact: true })).toBeVisible();
+    for (const choice of treeObservationPoll.choices) {
+      await expect(review.getByRole("listitem").filter({ hasText: choice })).toBeVisible();
+    }
+    await expect(poll).toHaveAccessibleDescription(
+      "Participants choose one answer. The poll is unscored. Include this slide to add the poll directly after it.",
+    );
     await expect(first).not.toBeChecked();
     await expect(second).not.toBeChecked();
+    await expect(poll).not.toBeChecked();
+    await expect(poll).toBeDisabled();
     await expect(create).toBeDisabled();
     expect(writes).toEqual([]);
     await second.check();
+    await expect(poll).toBeEnabled();
+    await expect(poll).not.toBeChecked();
+    if (mobile) {
+      await poll.check();
+      await second.uncheck();
+      await expect(poll).toBeDisabled();
+      await expect(poll).not.toBeChecked();
+      await second.check();
+      await expect(poll).not.toBeChecked();
+      await poll.focus();
+      await poll.press("Space");
+      await expect(poll).toBeChecked();
+    }
     await create.click();
     const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });
     await expect(retry).toBeEnabled();
+    await expect(poll).toBeDisabled();
     await retry.click();
     if (expired) {
       await expect(review.getByRole("alert")).toContainText("This proposal can no longer be saved");
@@ -2344,7 +2378,7 @@ for (const { name, mobile, expired } of [
       await expect(inputs.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
       expect(posts).toHaveLength(2);
     } else {
-      await expect(page).toHaveURL(`/presentation/${draftId}`);
+      await expect(page).toHaveURL(`/presentation/${draftId}`, { timeout: 20_000 });
     }
     expect(writes).toHaveLength(2);
     expect(writes[1]).toBe(writes[0]);
@@ -2357,19 +2391,24 @@ for (const { name, mobile, expired } of [
       jobId: requestIds[1],
       proposalRevision,
       slideIndices: [1],
+      ...(mobile ? { interactionIndices: [1] } : {}),
       reviewed: true,
     });
   });
 }
 
-test("cited slide insertion reconfirms a changed deck and retries the same write @mobile", async ({
+test("cited slide and poll insertion reconfirms a changed deck and retries the same write @mobile", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   const result: RoundBriefGenerationResponse = { brief, summary: [] };
-  setCitedPresentationFixture(result, [firstExcerpt], undefined, [
-    { sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote },
-  ]);
+  setCitedPresentationFixture(
+    result,
+    [firstExcerpt],
+    undefined,
+    [{ sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote }],
+    treeObservationPoll,
+  );
   const { posts, requestIds } = await stubGeneration(page, firstGeneration, result);
   await generateBriefWithSource(page);
 
@@ -2435,9 +2474,11 @@ test("cited slide insertion reconfirms a changed deck and retries the same write
   await page.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
   const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
   const include = review.getByRole("checkbox", { name: /Include slide 1:/u });
+  const poll = review.getByRole("checkbox", { name: "Include poll for slide 1", exact: true });
   const open = review.getByRole("button", { name: "Insert into an existing Presentation" });
   await expect(open).toBeDisabled();
   await include.check();
+  await poll.check();
   await open.press("Enter");
   const deck = review.getByRole("combobox", { name: "Presentation draft", exact: true });
   const position = review.getByRole("combobox", { name: "Insertion position", exact: true });
@@ -2479,6 +2520,7 @@ test("cited slide insertion reconfirms a changed deck and retries the same write
   await expect(position).toHaveValue("");
   await expect(insert).toBeDisabled();
   await expect(include).toBeChecked();
+  await expect(poll).toBeChecked();
   await expect(review.getByText(firstQuote, { exact: true })).toBeVisible();
   await position.selectOption({ label: "After 1. Questions" });
   await insert.click();
@@ -2488,6 +2530,7 @@ test("cited slide insertion reconfirms a changed deck and retries the same write
   await expect(deck).toBeDisabled();
   await expect(position).toBeDisabled();
   await expect(include).toBeDisabled();
+  await expect(poll).toBeDisabled();
   await retry.click();
   await expect(page).toHaveURL(`/presentation/${saved.id}`);
   expect(writes).toHaveLength(3);
@@ -2502,6 +2545,7 @@ test("cited slide insertion reconfirms a changed deck and retries the same write
     jobId: requestIds[1],
     proposalRevision: result.presentationProposalRevision,
     slideIndices: [0],
+    interactionIndices: [0],
     reviewed: true,
     expectedRevision: saved.draftRevision,
     afterBlockId: first.id,
@@ -2520,6 +2564,7 @@ function setCitedPresentationFixture(
   excerpts: (typeof firstExcerpt)[],
   catalog: RoundBriefInputs | undefined,
   citations: SourcePresentationBriefProposal["slides"][number]["citations"],
+  interaction?: SourcePresentationBriefProposal["slides"][number]["interaction"],
 ) {
   const proposal: SourcePresentationBriefProposal = {
     sourceDigest: sourcePresentationBriefSourceDigest(excerpts, catalog),
@@ -2531,6 +2576,7 @@ function setCitedPresentationFixture(
         body: "Examine the young trees along the observation route.",
         speakerNotes: "Give the group time to record observations.",
         citations,
+        ...(interaction ? { interaction } : {}),
       },
     ],
   };
@@ -2610,6 +2656,7 @@ test("a stale Presentation source preserves the edited brief and requires fresh 
     language: editedBrief.language,
     excerpts: [],
     presentationBrief: editedBrief,
+    presentationInteractions: true,
     catalog: { round: approved.round?.ref, starter: approved.starter?.ref },
   });
 
@@ -2648,6 +2695,7 @@ test("a stale Presentation source preserves the edited brief and requires fresh 
     language: editedBrief.language,
     excerpts: [],
     presentationBrief: editedBrief,
+    presentationInteractions: true,
     catalog: { round: current.round?.ref, starter: approved.starter?.ref },
   });
 });
@@ -2719,6 +2767,7 @@ test("an archived Presentation source can be removed without rebuilding the brie
     language: editedBrief.language,
     excerpts: [firstExcerpt],
     presentationBrief: editedBrief,
+    presentationInteractions: true,
     catalog: { starter: approved.starter?.ref },
   });
 });
@@ -2824,6 +2873,7 @@ test("a Presentation context limit during admission allows reducing and reviewin
         language: editedBrief.language,
         excerpts: [firstExcerpt, secondExcerpt],
         presentationBrief: editedBrief,
+        presentationInteractions: true,
         catalog: { round: approved.round?.ref, starter: approved.starter?.ref },
       },
     },
@@ -2834,6 +2884,7 @@ test("a Presentation context limit during admission allows reducing and reviewin
         language: editedBrief.language,
         excerpts: [secondExcerpt],
         presentationBrief: editedBrief,
+        presentationInteractions: true,
         catalog: { starter: approved.starter?.ref },
       },
     },

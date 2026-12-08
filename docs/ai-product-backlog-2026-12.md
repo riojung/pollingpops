@@ -5,7 +5,7 @@ The current source-grounded and Presentation capabilities are the baseline for r
 local evaluation slice is implemented. The [release ledger](release-readiness.json) remains the source for hosted
 qualification. The [product delivery plan](product-market-delivery-plan-2026-12.md) records the
 decisions for Recovery Loop research, disclosure, and commercial rollout.
-The chat and visual creation checkpoints were updated December 7, 2026.
+The chat and visual creation checkpoints were updated December 8, 2026.
 
 ## Delivery order
 
@@ -13,7 +13,7 @@ The chat and visual creation checkpoints were updated December 7, 2026.
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
 | First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                 |
-| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review new Presentation drafts or insert approved cited slides into saved drafts. Survey and Idea Board creation are pending.                                                         |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited slides and optional polls when creating or updating a Presentation draft. Survey and Idea Board creation are pending.                                                    |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
 | Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
@@ -353,6 +353,11 @@ the quoted passage, then chooses the slides to save. Citations and facilitator c
 private draft fields. The saved text and layout remain editable, and the original creation
 receipt supports exact retry.
 
+Each cited slide can also offer one unscored opinion poll. The creator reviews its exact
+question and choices, then approves it separately from the slide. Approved polls follow their
+approved slides as native editable interaction blocks in both new drafts and saved-deck
+insertions. Older slide-only proposals remain usable.
+
 From the cited slide review, an editor can also choose a saved Presentation in **My workspace**
 and insert selected slides before the first block or after a specific block. Confirmation binds
 the destination revision and position. If the draft has changed, the editor reviews the updated
@@ -360,7 +365,8 @@ order and confirms a position again. An exact retry recovers the saved insertion
 uses the same draft history and keeps the published version, existing blocks, and media intact.
 
 **Pending.** Qualify whether generated claims accurately reflect their citations across sources
-and languages. Add per-interaction review. Verify generated decks with facilitators and participants before rollout.
+and languages. Verify poll relevance and choice neutrality with facilitators, and check the
+published decks with participants before rollout.
 Original slide preservation uses the editor's visual import. AI-18 tracks richer editable
 visual layouts.
 
@@ -570,8 +576,9 @@ AI-06 has local review, manual editing and per-turn AI rewriting of individual q
 undo, rehearsal of the selected questions, and Apply into a new Library draft. Rewrite
 quality and full Recovery Loop delivery and reporting qualification remain open.
 AI-07 supports prompt-only and cited Presentation draft creation from reviewed Library Round and
-starter metadata or selected excerpts. Cited slides can also be inserted into an existing draft
-at a reviewed position. Source quality qualification and interaction review are pending.
+starter metadata or selected excerpts. Creators can approve cited slides and optional opinion
+polls individually when creating a draft or inserting into an existing one at a reviewed
+position. Citation quality and facilitator and participant qualification remain pending.
 AI-08–AI-20 cover further artifact creation, visuals,
 reusable templates, Help, reporting, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

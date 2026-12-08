@@ -243,6 +243,33 @@ describe("Presentation review from an edited brief", () => {
 });
 
 describe("Presentation review from a source-backed proposal", () => {
+  it("renders poll content as text in the brief language and requires separate approval", () => {
+    const slide = sourceProposal.slides[0]!;
+    const slides = [
+      {
+        ...slide,
+        interaction: {
+          prompt: "Où iriez-vous d’abord ?",
+          choices: ["La terrasse <sud>", "La terrasse nord"],
+        },
+      },
+    ];
+    const markup = renderToStaticMarkup(
+      <ReviewedBriefPresentation
+        {...reviewProps}
+        brief={{ ...brief, language: "fr-FR" }}
+        source={{ ...sourceProposal, slides }}
+      />,
+    );
+    expect(markup).toContain("Participant poll");
+    expect(markup).toMatch(/<p[^>]+lang="fr-FR"[^>]*>Où iriez-vous d’abord \?<\/p>/);
+    expect(markup).toContain("La terrasse &lt;sud&gt;");
+    expect(markup).not.toContain("<sud>");
+    expect(markup.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(markup.match(/<input[^>]+disabled=""[^>]*>/g)).toHaveLength(1);
+    expect(markup).not.toContain('checked=""');
+  });
+
   it("shows the quoted excerpts beside each native preview with separate staff cues", () => {
     const markup = renderToStaticMarkup(
       <ReviewedBriefPresentation {...reviewProps} source={sourceProposal} />,

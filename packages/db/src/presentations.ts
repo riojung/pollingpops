@@ -123,33 +123,41 @@ function draftWriteContent(input: DraftUpdate | BriefDraftUpdate) {
       };
 }
 
-function briefProposalCreationIdentity(
-  input: PresentationBriefCreation,
-): PresentationCreationIdentity {
+function briefProposalCreationWrite(input: PresentationBriefCreation) {
   const parsed = CreateSourcePresentationBriefDraftSchema.safeParse({
     creationRequestId: input.creationRequestId,
     creationContext: { actorId: input.actorId, workspaceId: input.workspaceId },
     jobId: input.jobId,
     proposalRevision: input.proposalRevision,
     slideIndices: input.slideIndices,
+    interactionIndices: input.interactionIndices,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
     throw new PresentationCreationError("SOURCE_CONFLICT");
-  const request = parsed.data;
+  const { creationContext, creationRequestId, jobId, proposalRevision } = parsed.data;
+  const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
+  const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
+    (left, right) => left - right,
+  );
   return {
-    requestId: request.creationRequestId,
-    intentHash: createHash("sha256")
-      .update(
-        JSON.stringify([
-          "presentation-source-brief-creation-v1",
-          request.creationContext,
-          request.jobId,
-          request.proposalRevision,
-          request.slideIndices.toSorted((left, right) => left - right),
-        ]),
-      )
-      .digest("hex"),
+    input: { ...input, slideIndices, interactionIndices },
+    identity: {
+      requestId: creationRequestId,
+      intentHash: createHash("sha256")
+        .update(
+          JSON.stringify([
+            "presentation-source-brief-creation-v1",
+            creationContext,
+            jobId,
+            proposalRevision,
+            slideIndices,
+            // Keep existing receipts valid for slide-only approvals.
+            ...(interactionIndices.length ? [interactionIndices] : []),
+          ]),
+        )
+        .digest("hex"),
+    },
   };
 }
 
@@ -162,6 +170,7 @@ function briefProposalPresentationRecord(
     source.proposal,
     input.slideIndices,
     randomUUID,
+    input.interactionIndices,
   );
   return {
     id: randomUUID(),
@@ -205,6 +214,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
     jobId: input.jobId,
     proposalRevision: input.proposalRevision,
     slideIndices: input.slideIndices,
+    interactionIndices: input.interactionIndices,
     reviewed: true,
     expectedRevision: input.expectedRevision,
     afterBlockId: input.afterBlockId,
@@ -222,6 +232,9 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
   const { creationContext, mutationId, jobId, proposalRevision, expectedRevision, afterBlockId } =
     parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
+  const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
+    (left, right) => left - right,
+  );
   const { workspaceId, actorId } = creationContext;
   const presentationId = target.data;
   return {
@@ -239,6 +252,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
           proposalRevision,
           slideIndices,
           afterBlockId,
+          ...(interactionIndices.length ? [interactionIndices] : []),
         ]),
       )
       .digest("hex"),
@@ -252,6 +266,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
       jobId,
       proposalRevision,
       slideIndices,
+      interactionIndices,
       expectedRevision,
       afterBlockId,
     },
@@ -269,14 +284,15 @@ function insertBriefProposalBlocks(
   const anchorIndex = blocks.findIndex(({ id }) => id.toLowerCase() === input.afterBlockId);
   if (input.afterBlockId !== null && anchorIndex < 0)
     throw new PresentationCreationError("INSERTION_ANCHOR_NOT_FOUND");
-  if (blocks.length + input.slideIndices.length > 200)
-    throw new PresentationCreationError("INSERTION_LIMIT");
   const inserted = createSourcePresentationBriefDraft(
     brief,
     proposal,
     input.slideIndices,
     randomUUID,
+    input.interactionIndices,
   );
+  if (blocks.length + inserted.blocks.length > 200)
+    throw new PresentationCreationError("INSERTION_LIMIT");
   blocks.splice(anchorIndex + 1, 0, ...inserted.blocks);
   const next = { ...draft, schemaVersion, blocks };
   if (Buffer.byteLength(JSON.stringify(next), "utf8") > PRESENTATION_NATIVE_DOCUMENT_MAX_BYTES)
@@ -287,6 +303,7 @@ function insertBriefProposalBlocks(
 function briefProposalInsertionAudit(
   input: PresentationBriefInsertion,
   presentation: PresentationRecord,
+  count: number,
 ): AuditEventRecord {
   return {
     id: randomUUID(),
@@ -296,7 +313,7 @@ function briefProposalInsertionAudit(
     targetType: "presentation",
     targetId: presentation.id,
     requestId: input.auditRequestId ?? input.mutationId,
-    metadata: { count: input.slideIndices.length },
+    metadata: { count },
     createdAt: presentation.updatedAt,
   };
 }
@@ -968,8 +985,8 @@ export class MemoryPresentationRepository
     return identity ? this.serializeCreation(identity.requestId, apply) : apply();
   }
 
-  async createPresentationFromBriefProposal(input: PresentationBriefCreation) {
-    const identity = briefProposalCreationIdentity(input);
+  async createPresentationFromBriefProposal(confirmation: PresentationBriefCreation) {
+    const { identity, input } = briefProposalCreationWrite(confirmation);
     return this.serializeCreation(identity.requestId, () => {
       if (!(this.repository instanceof MemoryRepository))
         throw new PresentationCreationError("UNAUTHORIZED");
@@ -1231,7 +1248,13 @@ export class MemoryPresentationRepository
     });
     const result = finish(clone(normalizePresentationRecord(updated)));
     if (sourceBrief)
-      this.repository!.audits.push(briefProposalInsertionAudit(sourceBrief, updated));
+      this.repository!.audits.push(
+        briefProposalInsertionAudit(
+          sourceBrief,
+          updated,
+          draft.blocks.length - currentDraft.blocks.length,
+        ),
+      );
     await this.repository?.replaceMediaReferences(
       updated.workspaceId,
       "presentation_draft",
@@ -1896,8 +1919,8 @@ export class PostgresPresentationRepository implements PresentationRepository {
     });
   }
 
-  async createPresentationFromBriefProposal(input: PresentationBriefCreation) {
-    const identity = briefProposalCreationIdentity(input);
+  async createPresentationFromBriefProposal(confirmation: PresentationBriefCreation) {
+    const { identity, input } = briefProposalCreationWrite(confirmation);
     return this.transaction(input.workspaceId, async (client) => {
       await this.lockCreationKey(client, identity.requestId);
       await this.lockActiveBriefEditor(client, input.workspaceId, input.actorId);
@@ -2175,15 +2198,14 @@ export class PostgresPresentationRepository implements PresentationRepository {
       }
       let briefSource:
         Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>> | undefined;
+      let briefInsertionCount = 0;
       let draft: PresentationDraft;
       if (sourceBrief) {
         if (!sourceBrief.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
         briefSource = await readPostgresPresentationBriefForCreation(client, sourceBrief);
-        draft = insertBriefProposalBlocks(
-          sourceBrief,
-          mapPresentation(locked.rows[0]).draft,
-          briefSource,
-        );
+        const currentDraft = mapPresentation(locked.rows[0]).draft;
+        draft = insertBriefProposalBlocks(sourceBrief, currentDraft, briefSource);
+        briefInsertionCount = draft.blocks.length - currentDraft.blocks.length;
       } else {
         draft = suppliedDraft;
       }
@@ -2283,7 +2305,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (sourceBrief && briefSource) {
         await this.repository.insertAuditEvent(
           client,
-          briefProposalInsertionAudit(sourceBrief, record),
+          briefProposalInsertionAudit(sourceBrief, record, briefInsertionCount),
         );
         const {
           rows: [clock],

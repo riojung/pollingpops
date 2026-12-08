@@ -359,6 +359,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
   questionBrief: RoundBriefSchema.optional(),
   questionRewrite: RoundQuestionRewriteRequestSchema.optional(),
   presentationBrief: RoundBriefSchema.optional(),
+  presentationInteractions: z.literal(true).optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
@@ -479,12 +480,17 @@ export function roundBriefGenerationMatchesInput(
   result: RoundBriefGeneration,
   input: Pick<
     RoundBriefGenerationRequest,
-    "language" | "excerpts" | "questionBrief" | "questionRewrite" | "presentationBrief"
+    | "language"
+    | "excerpts"
+    | "questionBrief"
+    | "questionRewrite"
+    | "presentationBrief"
+    | "presentationInteractions"
   >,
   presentationCatalog?: RoundBriefInputs,
 ): boolean {
   if (result.brief.language !== input.language) return false;
-  if (input.presentationBrief || result.presentationProposal) {
+  if (input.presentationBrief || input.presentationInteractions || result.presentationProposal) {
     const proposal = result.presentationProposal;
     if (presentationCatalog && !isSourcePresentationBriefCatalogSafe(presentationCatalog))
       return false;
@@ -499,6 +505,7 @@ export function roundBriefGenerationMatchesInput(
       result.proposal ||
       result.questionRewrite ||
       result.summary.length > 0 ||
+      (!input.presentationInteractions && proposal.slides.some(({ interaction }) => interaction)) ||
       !matchesApprovedBrief(result.brief, input.presentationBrief) ||
       proposal.sourceDigest !==
         sourcePresentationBriefSourceDigest(input.excerpts, presentationCatalog)
@@ -6575,6 +6582,20 @@ const SourcePresentationModelCitationSchema = z.strictObject({
     .max(240)
     .refine((quote) => quote === quote.trim() && roundBriefDraftText(quote)),
 });
+const SourcePresentationBriefInteractionSchema = z.strictObject({
+  prompt: z.string().trim().min(1).max(240).refine(roundBriefDraftText),
+  choices: z
+    .array(z.string().trim().min(1).max(80).refine(roundBriefDraftText))
+    .min(2)
+    .max(4)
+    .refine(
+      (choices) =>
+        new Set(
+          choices.map((choice) => choice.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase()),
+        ).size === choices.length,
+      "Use distinct poll choices",
+    ),
+});
 const SourcePresentationBriefSlideSchema = ReviewedBriefPresentationSlideSchema.extend({
   speakerNotes: ReviewedBriefPresentationSlideSchema.shape.speakerNotes.max(400),
   citations: z
@@ -6587,15 +6608,19 @@ const SourcePresentationBriefSlideSchema = ReviewedBriefPresentationSlideSchema.
     )
     .min(1)
     .max(2),
+  interaction: SourcePresentationBriefInteractionSchema.optional(),
 });
 
+const SourcePresentationBriefModelSlideSchema = SourcePresentationBriefSlideSchema.extend({
+  citations: z.array(SourcePresentationModelCitationSchema).min(1).max(2),
+});
 export const SourcePresentationBriefModelOutputSchema = z.strictObject({
+  slides: z.array(SourcePresentationBriefModelSlideSchema).min(1).max(3),
+});
+
+export const SourcePresentationBriefSlidesOnlyModelOutputSchema = z.strictObject({
   slides: z
-    .array(
-      SourcePresentationBriefSlideSchema.extend({
-        citations: z.array(SourcePresentationModelCitationSchema).min(1).max(2),
-      }),
-    )
+    .array(SourcePresentationBriefModelSlideSchema.omit({ interaction: true }))
     .min(1)
     .max(3),
 });
@@ -6664,30 +6689,57 @@ export function presentationBriefProposalRevision(proposal: SourcePresentationBr
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parsed))));
 }
 
-const SourcePresentationBriefSlideIndicesSchema = z
-  .array(z.number().int().min(0).max(2))
+const sourcePresentationBriefIndices = z.array(z.number().int().min(0).max(2)).max(3);
+const SourcePresentationBriefSlideIndicesSchema = sourcePresentationBriefIndices
   .min(1)
-  .max(3)
   .refine((indices) => new Set(indices).size === indices.length, "Select each slide once");
 
-export const CreateSourcePresentationBriefDraftSchema = z.strictObject({
+const SourcePresentationBriefReviewSchema = z.strictObject({
+  slideIndices: SourcePresentationBriefSlideIndicesSchema,
+  interactionIndices: sourcePresentationBriefIndices
+    .refine((indices) => new Set(indices).size === indices.length, "Approve each poll once")
+    .optional(),
+});
+
+function includesInteractionSlides({
+  slideIndices,
+  interactionIndices,
+}: z.infer<typeof SourcePresentationBriefReviewSchema>) {
+  return interactionIndices?.every((index) => slideIndices.includes(index)) ?? true;
+}
+const interactionWithoutSlide = {
+  path: ["interactionIndices"],
+  message: "Approve the slide before including its poll",
+};
+const SourcePresentationBriefSelectionSchema = SourcePresentationBriefReviewSchema.refine(
+  includesInteractionSlides,
+  interactionWithoutSlide,
+);
+
+const SourcePresentationBriefDraftSchema = SourcePresentationBriefReviewSchema.extend({
   creationRequestId: CreateOutlinePresentationSchema.shape.creationRequestId,
   creationContext: CreateOutlinePresentationSchema.shape.creationContext,
   jobId: AuthoringRequestIdSchema,
   proposalRevision: AuthoringContentHashSchema,
-  slideIndices: SourcePresentationBriefSlideIndicesSchema,
   reviewed: z.literal(true),
 });
+export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefDraftSchema.refine(
+  includesInteractionSlides,
+  interactionWithoutSlide,
+);
 export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
 >;
 
-export const InsertSourcePresentationBriefSlidesSchema =
-  CreateSourcePresentationBriefDraftSchema.omit({ creationRequestId: true }).extend({
+export const InsertSourcePresentationBriefSlidesSchema = SourcePresentationBriefDraftSchema.omit({
+  creationRequestId: true,
+})
+  .extend({
     mutationId: AuthoringRequestIdSchema,
     expectedRevision: z.number().int().nonnegative(),
     afterBlockId: AuthoringRequestIdSchema.nullable(),
-  });
+  })
+  .refine(includesInteractionSlides, interactionWithoutSlide);
 export type InsertSourcePresentationBriefSlides = z.infer<
   typeof InsertSourcePresentationBriefSlidesSchema
 >;
@@ -6709,18 +6761,30 @@ export function createSourcePresentationBriefDraft(
   proposal: SourcePresentationBriefProposal,
   slideIndices: readonly number[],
   id: () => string,
+  interactionIndices: readonly number[] = [],
 ): PresentationDraft {
-  const selected = new Set(SourcePresentationBriefSlideIndicesSchema.parse(slideIndices));
-  if (slideIndices.some((index) => !proposal.slides[index]))
-    throw new Error("Select slides from the reviewed proposal");
+  const review = SourcePresentationBriefSelectionSchema.parse({ slideIndices, interactionIndices });
+  const selectedSlides = new Set(review.slideIndices);
+  const selectedInteractions = new Set(review.interactionIndices);
+  if (
+    slideIndices.some((index) => !proposal.slides[index]) ||
+    interactionIndices.some((index) => !proposal.slides[index]?.interaction)
+  )
+    throw new Error("Select slides and polls from the reviewed proposal");
+  const sourceDisclosure = {
+    sourceName: "Reviewed brief sources",
+    sourceDigest: proposal.sourceDigest,
+    provider: proposal.provider,
+    model: proposal.model,
+  };
   return PresentationDraftSchema.parse({
     title: brief.title,
     description: brief.objective,
     experiencePreset: { id: "pops", version: 1 },
     schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
-    blocks: proposal.slides
-      .filter((_, index) => selected.has(index))
-      .map((slide) => ({
+    blocks: proposal.slides.flatMap<PresentationBlockDraft>((slide, index) => {
+      if (!selectedSlides.has(index)) return [];
+      const content: PresentationBlockDraft = {
         id: id(),
         kind: "content",
         layout: "title_body",
@@ -6729,14 +6793,35 @@ export function createSourcePresentationBriefDraft(
         mediaAlt: null,
         speakerNotes: slide.speakerNotes,
         citations: slide.citations.map(({ locator, quote }) => ({ locator, excerpt: quote })),
-        sourceDisclosure: {
-          sourceName: "Reviewed brief sources",
-          sourceDigest: proposal.sourceDigest,
-          provider: proposal.provider,
-          model: proposal.model,
-        },
+        sourceDisclosure,
         scene: createReviewedBriefPresentationScene(slide, id(), id(), brief.language),
-      })),
+      };
+      const interaction = slide.interaction;
+      if (!interaction || !selectedInteractions.has(index)) return [content];
+      return [
+        content,
+        {
+          id: id(),
+          kind: "question",
+          question: {
+            id: id(),
+            type: "poll",
+            prompt: interaction.prompt,
+            choices: interaction.choices.map((label) => ({ id: id(), label, isCorrect: false })),
+            maxSelections: 1,
+            purpose: "opinion",
+            confidence: "off",
+            delivery: "main",
+            linkedRecheckQuestionId: null,
+            timeLimitSeconds: 20,
+            basePoints: 0,
+            explanation: "",
+            mediaId: null,
+            mediaAlt: null,
+          },
+        },
+      ];
+    }),
   });
 }
 

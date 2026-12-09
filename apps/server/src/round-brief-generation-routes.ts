@@ -5,9 +5,13 @@ import {
   CreateRoundBriefJobSchema,
   isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
+  isSourceSurveyBriefCatalogSafe,
+  isSourceSurveyBriefTurn,
   presentationBriefProposalRevision,
   roundQuestionProposalReviewAccept,
   sourcePresentationBriefProposalReviewAccept,
+  sourceSurveyBriefProposalReviewAccept,
+  surveyBriefProposalRevision,
   type RoundBrief,
   type RoundBriefGenerationRequest,
   type RoundBriefJob,
@@ -108,6 +112,7 @@ function turnDigest({
   questionBrief,
   presentationBrief,
   presentationInteractions,
+  surveyBrief,
 }: Pick<
   RoundBriefGenerationRequest,
   | "prompt"
@@ -116,7 +121,10 @@ function turnDigest({
   | "questionBrief"
   | "presentationBrief"
   | "presentationInteractions"
+  | "surveyBrief"
 >) {
+  if (surveyBrief)
+    return digest(["source-survey-brief-proposal:v1", surveyBrief, excerpts, catalog]);
   if (presentationBrief) {
     const version = presentationInteractions ? "v2" : "v1";
     return digest(
@@ -194,7 +202,18 @@ export function registerRoundBriefGenerationRoutes(
     if (job.status === "ready") {
       const { output } = job;
       if (!output) return unavailable(reply);
-      if (output.presentationProposal) {
+      if (output.surveyProposal) {
+        if (request.headers.accept === sourceSurveyBriefProposalReviewAccept) {
+          reply.type(sourceSurveyBriefProposalReviewAccept);
+          view.result = {
+            ...output,
+            surveyProposalRevision: surveyBriefProposalRevision(output.surveyProposal),
+          };
+        } else {
+          const { brief, summary } = output;
+          view.result = { brief, summary };
+        }
+      } else if (output.presentationProposal) {
         if (request.headers.accept === sourcePresentationBriefProposalReviewAccept) {
           reply.type(sourcePresentationBriefProposalReviewAccept);
           view.result = {
@@ -234,18 +253,22 @@ export function registerRoundBriefGenerationRoutes(
     const identity = optionalExpectedIdentity.safeParse(request.query);
     if (!identity.success) return invalidRequest(reply);
     if (!matchesIdentity(creator, identity.data)) return identityChanged(reply);
-    const sourcePresentation =
-      request.headers.accept === sourcePresentationBriefProposalReviewAccept;
+    const purpose =
+      request.headers.accept === sourceSurveyBriefProposalReviewAccept
+        ? "survey"
+        : request.headers.accept === sourcePresentationBriefProposalReviewAccept
+          ? "presentation"
+          : "round";
     return {
       enabled:
         Boolean(localRoundBriefProvider(config)) &&
         canEditRoundBrief(creator) &&
         (await monthlyLimit(creator)) !== 0 &&
-        (await roundBriefWorkspaceEligible(repository, config, creator, sourcePresentation)) &&
+        (await roundBriefWorkspaceEligible(repository, config, creator, purpose)) &&
         (await roundBriefTurnGenerationDecision(
           services,
           creator.workspaceId,
-          sourcePresentation,
+          purpose === "presentation",
         )) === "allowed",
     };
   });
@@ -277,9 +300,13 @@ export function registerRoundBriefGenerationRoutes(
       const { requestId, history, ...turn } = input.data;
       const rewrite = turn.questionRewrite;
       const sourcePresentation = Boolean(turn.presentationBrief);
+      const sourceSurvey = Boolean(turn.surveyBrief);
+      const purpose = sourceSurvey ? "survey" : sourcePresentation ? "presentation" : "round";
       if (
         (turn.presentationInteractions && !sourcePresentation) ||
         (sourcePresentation && !isSourcePresentationBriefTurn(input.data)) ||
+        sourceSurvey !== (request.headers.accept === sourceSurveyBriefProposalReviewAccept) ||
+        (sourceSurvey && !isSourceSurveyBriefTurn(input.data)) ||
         (rewrite && !turn.questionBrief) ||
         (turn.questionBrief &&
           (history ||
@@ -322,7 +349,7 @@ export function registerRoundBriefGenerationRoutes(
           return identityChanged(reply);
         if (
           !canEditRoundBrief(current) ||
-          !(await roundBriefWorkspaceEligible(repository, config, current, sourcePresentation)) ||
+          !(await roundBriefWorkspaceEligible(repository, config, current, purpose)) ||
           (await roundBriefTurnGenerationDecision(
             services,
             identity.workspaceId,
@@ -362,6 +389,8 @@ export function registerRoundBriefGenerationRoutes(
           turn.catalog,
         );
         if (sourcePresentation && catalog && !isSourcePresentationBriefCatalogSafe(catalog))
+          return invalidRequest(reply);
+        if (sourceSurvey && catalog && !isSourceSurveyBriefCatalogSafe(catalog))
           return invalidRequest(reply);
         if (historyExpiresAt && historyExpiresAt.getTime() <= Date.now())
           return historyStale(reply);

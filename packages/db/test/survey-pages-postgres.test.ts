@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  sourceSurveyBriefSourceDigest,
+  surveyBriefProposalRevision,
+  type RoundBrief,
+  type SourceSurveyBriefProposal,
+} from "@openround/contracts";
 import { SurveyContentSchema } from "@openround/contracts/surveys";
 import {
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
   createPlatformRepository,
+  createRoundBriefJobRepository,
   createSurveyRepository,
+  roundBriefCatalogRoundDigest,
 } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
@@ -87,6 +95,164 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Survey page readers with restricted 
   });
   it("creates a reviewed brief once with workspace-scoped receipts under forced RLS", async () => {
     await expectReviewedBriefSurveyCreation(repository, await assistanceIdentity(repository));
+  });
+  it("saves a source brief and replays its receipt independently of the expired job under forced RLS", async () => {
+    const { workspaceId, userId: actorId } = await assistanceIdentity(repository);
+    const now = new Date();
+    const sessionId = randomUUID();
+    const tokenHash = randomUUID();
+    await repository.createCreatorSession({
+      id: sessionId,
+      userId: actorId,
+      activeWorkspaceId: workspaceId,
+      tokenHash,
+      expiresAt: new Date(now.getTime() + 60_000),
+    });
+    const brief: RoundBrief = {
+      title: "Orientation feedback",
+      objective: "Evaluate the orientation resources.",
+      audience: "Staff",
+      language: "en-CA",
+      style: "Self-paced",
+      durationMinutes: 3,
+      assumptions: ["Participants attended orientation."],
+    };
+    const excerpt = {
+      id: "page-1",
+      locator: "Private guide",
+      text: "The reference guide covers the three onboarding stages.",
+    };
+    const roundDraft = { title: "Onboarding resources", description: excerpt.text, questions: [] };
+    const round = await repository.createQuiz({
+      id: randomUUID(),
+      workspaceId,
+      title: roundDraft.title,
+      description: roundDraft.description,
+      draft: roundDraft,
+      status: "draft",
+      currentVersionId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const revision = { id: round.id, revision: round.draftRevision ?? 0 };
+    const ref = {
+      ...revision,
+      digest: roundBriefCatalogRoundDigest(workspaceId, revision, roundDraft),
+    };
+    const catalog = {
+      round: { ref, title: roundDraft.title, description: roundDraft.description },
+    };
+    const proposal: SourceSurveyBriefProposal = {
+      provider: "test-provider",
+      model: "test-model",
+      sourceDigest: sourceSurveyBriefSourceDigest([excerpt], catalog),
+      questions: [
+        {
+          question: {
+            type: "rating",
+            prompt: "How clear were the onboarding resources?",
+            minLabel: "Unclear",
+            maxLabel: "Clear",
+          },
+          required: false,
+          citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text }],
+        },
+      ],
+    };
+    const jobId = randomUUID();
+    const featurePolicyRevision =
+      (await createPlatformRepository(repository).getFeaturePolicy())?.revision ?? 0;
+    const jobs = createRoundBriefJobRepository(repository);
+    await jobs.admit(
+      {
+        id: jobId,
+        actorId,
+        workspaceId,
+        sessionId,
+        requestHash: "a".repeat(64),
+        turnDigest: "b".repeat(64),
+        historyExpiresAt: null,
+        createdAt: now,
+        payload: {
+          prompt: brief.objective,
+          language: brief.language,
+          surveyBrief: brief,
+          excerpts: [excerpt],
+          catalog: { round: ref },
+        },
+      },
+      now,
+      null,
+    );
+    const claim = await jobs.claim(new Date(), new Date(Date.now() + 60_000));
+    expect(claim?.id).toBe(jobId);
+    expect(
+      await jobs.beginDispatch(claim!, () => new Date(), { featurePolicyRevision, catalog }),
+    ).toBeTruthy();
+    expect(
+      await jobs.complete(
+        claim!,
+        { brief, summary: [], surveyProposal: proposal },
+        new Date(),
+        catalog,
+        featurePolicyRevision,
+      ),
+    ).toBe(true);
+
+    const surveys = createSurveyRepository(repository);
+    const input = {
+      id: randomUUID(),
+      requestId: randomUUID(),
+      creationRequestId: randomUUID(),
+      workspaceId,
+      actorId,
+      sessionId,
+      now,
+      jobId,
+      proposalRevision: surveyBriefProposalRevision(proposal),
+      selection: [{ index: 0, required: true }],
+      featurePolicyRevision,
+    };
+    const create = (command = input, allowNew = true) =>
+      surveys.createSourceBrief(command, allowNew, () => undefined);
+    const responses = await Promise.all([create(), create(), create()]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([
+      "created",
+      "replayed",
+      "replayed",
+    ]);
+    expect(responses[0]?.survey).toMatchObject({
+      draft: {
+        items: [
+          {
+            required: true,
+            question: { type: "rating", prompt: proposal.questions[0]!.question.prompt },
+          },
+        ],
+      },
+      provenance: {
+        source: "source_brief",
+        sourceDigest: proposal.sourceDigest,
+        provider: "test-provider",
+        model: "test-model",
+      },
+    });
+    expect(JSON.stringify(responses)).not.toContain(excerpt.text);
+    await repository.updateQuiz(workspaceId, round.id, {
+      ...roundDraft,
+      description: "The source changed.",
+    });
+    await expect(
+      create({ ...input, id: randomUUID(), creationRequestId: randomUUID() }),
+    ).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    await jobs.expire(new Date(Date.now() + 11 * 60_000));
+    await expect(create(input, false)).resolves.toMatchObject({
+      status: "replayed",
+      survey: { id: input.id },
+    });
+    await repository.revokeCreatorSession(tokenHash);
+    await expect(create(input, false)).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
+    expect(await surveys.list(workspaceId)).toHaveLength(1);
   });
   it("fences reviewed Survey writes and replays against current policy and suspensions", async () => {
     const actor = await assistanceIdentity(repository);

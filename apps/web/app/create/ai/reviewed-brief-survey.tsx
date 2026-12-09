@@ -1,7 +1,8 @@
-import type { RoundBrief, SupportedLocale } from "@openround/contracts";
+import type { RoundBrief, SourceSurveyBriefProposal, SupportedLocale } from "@openround/contracts";
 import {
   CreateReviewedBriefSurveyResponseSchema,
   CreateReviewedBriefSurveySchema,
+  CreateSourceSurveyBriefDraftSchema,
   reviewedBriefSurveyRatingRange,
   type CreateReviewedBriefSurvey,
 } from "@openround/contracts/surveys";
@@ -12,6 +13,7 @@ import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
+import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { clientUuid } from "../../../lib/uuid";
@@ -19,8 +21,14 @@ import styles from "./reviewed-brief-survey.module.css";
 import briefStyles from "./round-brief.module.css";
 
 type SurveyItem = CreateReviewedBriefSurvey["items"][number];
-type ReviewItem = SurveyItem & { included: boolean };
-type DraftError = "draftUnconfirmed" | "invalid" | "unavailable";
+type CitedSurveyItem = SourceSurveyBriefProposal["questions"][number];
+type ReviewItem = SurveyItem & { included: boolean; citations?: CitedSurveyItem["citations"] };
+export interface SourceSurveyQuestionReview {
+  jobId: string;
+  proposalRevision: string;
+  questions: CitedSurveyItem[];
+}
+type DraftError = "draftUnconfirmed" | "invalid" | "unavailable" | "paused" | "stale";
 
 export function reviewedBriefSurveyItems({ title, language }: RoundBrief): SurveyItem[] {
   const copy = reviewedSurveyCopy(language);
@@ -51,6 +59,7 @@ export function ReviewedBriefSurvey({
   brief,
   locale,
   available,
+  source,
   onBack,
   onIdentityChanged,
 }: {
@@ -59,6 +68,7 @@ export function ReviewedBriefSurvey({
   brief: RoundBrief;
   locale: SupportedLocale;
   available: boolean;
+  source?: SourceSurveyQuestionReview;
   onBack: () => void;
   onIdentityChanged: () => void;
 }) {
@@ -66,7 +76,10 @@ export function ReviewedBriefSurvey({
   const copy = reviewedSurveyCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const [items, setItems] = useState<ReviewItem[]>(() =>
-    reviewedBriefSurveyItems(brief).map((item) => ({ ...item, included: false })),
+    (source?.questions ?? reviewedBriefSurveyItems(brief)).map((item) => ({
+      ...item,
+      included: false,
+    })),
   );
   const [attempt, setAttempt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -75,20 +88,26 @@ export function ReviewedBriefSurvey({
   const requestRef = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   const availability = useRef(available);
   availability.current = available;
-  const selected = items.filter(({ included }) => included);
-  const canSave = available && selected.length > 0;
+  const selected = items.flatMap(({ included, question, required }, index) =>
+    included ? [{ index, question, required }] : [],
+  );
+  const canSave = available && selected.length > 0 && error !== "stale";
   const locked = Boolean(attempt || savedId);
   const errorText = !available
     ? copy.unavailable
     : error === "draftUnconfirmed"
       ? briefCopy.draftUnconfirmed
-      : error && copy[error];
+      : error === "paused"
+        ? roundBriefGenerationCopy(locale).resultPaused
+        : error && copy[error];
 
   useEffect(() => heading.current?.focus(), []);
   useEffect(() => {
-    if (error && !saving && available) saveButton.current?.focus();
+    if (error && !saving && available)
+      (error === "stale" ? backButton.current : saveButton.current)?.focus();
   }, [available, error, saving]);
   useEffect(() => {
     function stopRequest() {
@@ -121,15 +140,25 @@ export function ReviewedBriefSurvey({
     if (!availability.current || !canSave || requestRef.current || savedId) return;
     let body = attempt;
     if (!body) {
-      const input = CreateReviewedBriefSurveySchema.safeParse({
+      const review = {
         creationRequestId: clientUuid(),
         creationContext: { actorId, workspaceId },
         reviewed: true,
-        title: brief.title,
-        description: brief.objective,
-        language: brief.language,
-        items: selected.map(({ required, question }) => ({ required, question })),
-      });
+      };
+      const input = source
+        ? CreateSourceSurveyBriefDraftSchema.safeParse({
+            ...review,
+            jobId: source.jobId,
+            proposalRevision: source.proposalRevision,
+            selection: selected.map(({ index, required }) => ({ index, required })),
+          })
+        : CreateReviewedBriefSurveySchema.safeParse({
+            ...review,
+            title: brief.title,
+            description: brief.objective,
+            language: brief.language,
+            items: selected.map(({ required, question }) => ({ required, question })),
+          });
       if (!input.success) {
         setError("invalid");
         return;
@@ -143,12 +172,10 @@ export function ReviewedBriefSurvey({
     setSaving(true);
     setError(null);
     try {
-      const response = await apiFetch("/v1/surveys/reviewed-brief-drafts", {
-        method: "POST",
-        body,
-        cache: "no-store",
-        signal: request.signal,
-      });
+      const response = await apiFetch(
+        source ? "/v1/surveys/source-brief-drafts" : "/v1/surveys/reviewed-brief-drafts",
+        { method: "POST", body, cache: "no-store", signal: request.signal },
+      );
       if (requestRef.current !== request || !availability.current) return;
       if (request.signal.aborted) throw new Error("Draft creation timed out");
       const { survey } = CreateReviewedBriefSurveyResponseSchema.parse(response);
@@ -161,10 +188,29 @@ export function ReviewedBriefSurvey({
           onIdentityChanged();
           return;
         }
-        if (caught.code === "VALIDATION_ERROR" || caught.status === 403 || caught.status === 404) {
+        if (
+          source &&
+          (caught.code === "SURVEY_BRIEF_PROPOSAL_UNAVAILABLE" || caught.code === "CONFLICT")
+        ) {
+          setAttempt(null);
+          setError("stale");
+          return;
+        }
+        if (
+          caught.code === "VALIDATION_ERROR" ||
+          caught.status === 403 ||
+          caught.status === 404 ||
+          caught.code === "ROUND_BRIEF_RESULT_PAUSED"
+        ) {
           // A denial during retry can mask an earlier successful write.
           if (!attempt) setAttempt(null);
-          setError(caught.code === "VALIDATION_ERROR" ? "invalid" : "unavailable");
+          setError(
+            caught.code === "VALIDATION_ERROR"
+              ? "invalid"
+              : caught.code === "ROUND_BRIEF_RESULT_PAUSED"
+                ? "paused"
+                : "unavailable",
+          );
           return;
         }
         if (caught.code === "IDEMPOTENCY_CONFLICT") {
@@ -194,6 +240,7 @@ export function ReviewedBriefSurvey({
           {copy.review}
         </h2>
         <p>{copy.guide}</p>
+        {source ? <p>{copy.checkWording}</p> : null}
       </header>
       <dl className={styles.metadata}>
         <div>
@@ -210,11 +257,11 @@ export function ReviewedBriefSurvey({
         </div>
       </dl>
       <ol className={styles.items}>
-        {items.map(({ included, question, required }, index) => (
-          <li key={question.type}>
+        {items.map(({ citations, included, question, required }, index) => (
+          <li key={question.prompt}>
             <fieldset
               className={styles.question}
-              disabled={locked || !available}
+              disabled={locked || !available || error === "stale"}
               lang={brief.language}
             >
               <legend dir="auto">{question.prompt}</legend>
@@ -236,6 +283,21 @@ export function ReviewedBriefSurvey({
                   </div>
                 </dl>
               )}
+              {citations?.length ? (
+                <div className={styles.citations}>
+                  <strong lang={locale}>{copy.citations}</strong>
+                  <ul>
+                    {citations.map(({ sourceId, locator, quote }) => (
+                      <li key={`${sourceId}:${quote}`}>
+                        <span lang="en-CA">{locator}</span>
+                        <blockquote dir="auto" lang="">
+                          {quote}
+                        </blockquote>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <div className={styles.controls} lang={locale}>
                 <label className={styles.check}>
                   <input
@@ -285,7 +347,13 @@ export function ReviewedBriefSurvey({
           </Link>
         ) : (
           <>
-            <button className="button-quiet" type="button" disabled={locked} onClick={onBack}>
+            <button
+              className="button-quiet"
+              type="button"
+              disabled={locked}
+              onClick={onBack}
+              ref={backButton}
+            >
               {roundQuestionProposalCopy(locale).back}
             </button>
             <button

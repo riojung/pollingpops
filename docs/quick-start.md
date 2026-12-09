@@ -719,6 +719,24 @@ edit its questions, options, order, and descriptions before publishing. The draf
 **Retry draft creation** in the same tab to recover the saved Survey. Previewing and saving
 the questions uses zero additional AI jobs.
 
+### Generate cited Survey questions
+
+In the local Ollama pilot, prepare a brief with approved sources. Use selected excerpts from
+pasted text or a scanned document, a Library Round in **My workspace**, or a built-in starter.
+Choose **Review Survey inputs** to check the edited brief and the exact source text for this
+turn. **Generate Survey questions** spends one shared authoring job.
+
+Review the quoted passage and source locator for each suggested poll or rating. Check whether
+the question fits the passage and whether the choices or scale are balanced. Choose each
+question to include and set its response to **Required** or **Optional**. **Create Survey draft**
+saves those editable questions in the usual Survey editor. Exact quotes remain in the private
+review. Saving uses zero additional AI jobs.
+
+If generation needs a smaller or refreshed source selection, return to the brief and review the
+updated inputs before generating again. If a save confirmation is interrupted, use
+**Retry draft creation** to recover the saved Survey. With PostgreSQL, use matching web, API,
+and worker versions after [applying migration 140](runbooks/upgrade.md#source-backed-survey-briefs).
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit
@@ -744,8 +762,9 @@ AUTHORING_AI_PROVIDER_NAME=approved-provider
 ### Manage workspace AI availability
 
 Workspace owners can open **Settings → Overview → AI assistance** to control shared source
-drafting for Rounds, Presentations and Recovery Packs, plus Presentation outlines, text edits,
-and question suggestions. The settings show whether each operation is currently available.
+drafting for Rounds, Presentations, Surveys, and Recovery Packs, plus Presentation outlines,
+text edits, and question suggestions. The settings show whether each operation is currently
+available.
 Provider configuration and credentials stay with the deployment operator. Editors can still
 open existing proposals through their normal access. The worker checks current policy before
 contacting a provider for queued generation. An operator pause holds accepted jobs for retry
@@ -900,8 +919,8 @@ retry allowance. A held job can resume if capacity becomes available before the 
 Creators can continue editing or drafting manually while jobs wait.
 
 In Control, open **Operations → Service controls → Authoring AI provider calls** to pause or resume new
-outbound generation. The pause applies to Round source drafting, including Recovery Pack
-drafting, and Presentation outlines, text, and question suggestions. Visual import conversions
+outbound generation. The pause covers source drafting for Rounds, Recovery Packs, and Surveys,
+as well as Presentation outlines, text, and question suggestions. Visual import conversions
 continue. Calls that already started remain subject to their operation deadline. **Authoring AI
 activity** shows queue age, reserved attempts, uncertain outcomes, and counts by route and
 failure category.

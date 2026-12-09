@@ -7,8 +7,15 @@ import {
   RoundCategorySchema,
   ExperiencePresetRefSchema,
   RoomPasswordSchema,
+  type RoundBrief,
 } from "./index";
-import { AuthoringRequestIdSchema } from "./authoring-ai";
+import { AuthoringContentHashSchema, AuthoringRequestIdSchema } from "./authoring-ai";
+import {
+  ReviewedBriefSurveyQuestionSchema,
+  reviewedBriefSurveyRatingRange,
+} from "./reviewed-survey-question";
+import { sourceBriefTextIsSafe } from "./source-brief-citations";
+import type { SourceSurveyBriefProposal } from "./source-survey-brief";
 
 /** Surveys are separate, unscored artifacts. They never enter the learning engine. */
 export const CURRENT_SURVEY_SCHEMA_VERSION = 2;
@@ -161,34 +168,7 @@ export const SurveyContentSchema = SurveyDraftSchema.superRefine((draft, ctx) =>
     }
 });
 
-export const reviewedBriefSurveyRatingRange = { min: 1, max: 5 } as const;
-
-const validReviewedSurveyText = (value: string) =>
-  !value.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(value);
-const reviewedSurveyLabel = z.string().trim().min(1).max(80).refine(validReviewedSurveyText);
-const reviewedSurveyPrompt = z.string().trim().min(1).max(500).refine(validReviewedSurveyText);
-const distinctSurveyLabels = (labels: readonly string[]) =>
-  new Set(labels.map((label) => label.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase()))
-    .size === labels.length;
-
-const ReviewedBriefSurveyQuestionSchema = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("poll"),
-    prompt: reviewedSurveyPrompt,
-    choices: z.array(reviewedSurveyLabel).min(2).max(4).refine(distinctSurveyLabels),
-  }),
-  z
-    .strictObject({
-      type: z.literal("rating"),
-      prompt: reviewedSurveyPrompt,
-      minLabel: reviewedSurveyLabel,
-      maxLabel: reviewedSurveyLabel,
-    })
-    .refine(({ minLabel, maxLabel }) => distinctSurveyLabels([minLabel, maxLabel]), {
-      path: ["maxLabel"],
-      message: "Use different labels for the two ends of the scale",
-    }),
-]);
+export { reviewedBriefSurveyRatingRange } from "./reviewed-survey-question";
 
 /** A reviewed preview may only add ordinary, unscored Survey questions. */
 export const CreateReviewedBriefSurveySchema = z.strictObject({
@@ -197,8 +177,8 @@ export const CreateReviewedBriefSurveySchema = z.strictObject({
     actorId: AuthoringRequestIdSchema,
     workspaceId: AuthoringRequestIdSchema,
   }),
-  title: RoundBriefSchema.shape.title.refine(validReviewedSurveyText),
-  description: RoundBriefSchema.shape.objective.refine(validReviewedSurveyText),
+  title: RoundBriefSchema.shape.title.refine(sourceBriefTextIsSafe),
+  description: RoundBriefSchema.shape.objective.refine(sourceBriefTextIsSafe),
   language: RoundBriefSchema.shape.language,
   items: z
     .array(z.strictObject({ required: z.boolean(), question: ReviewedBriefSurveyQuestionSchema }))
@@ -211,6 +191,25 @@ export type CreateReviewedBriefSurvey = z.infer<typeof CreateReviewedBriefSurvey
 export const CreateReviewedBriefSurveyResponseSchema = z.object({
   survey: z.object({ id: AuthoringRequestIdSchema }),
 });
+
+const SourceSurveySelectionSchema = z
+  .array(z.strictObject({ index: z.number().int().min(0).max(2), required: z.boolean() }))
+  .min(1)
+  .max(3)
+  .refine((items) => new Set(items.map(({ index }) => index)).size === items.length, {
+    message: "Approve each question at most once",
+  });
+
+export const CreateSourceSurveyBriefDraftSchema = CreateReviewedBriefSurveySchema.pick({
+  creationRequestId: true,
+  creationContext: true,
+  reviewed: true,
+}).extend({
+  jobId: AuthoringRequestIdSchema,
+  proposalRevision: AuthoringContentHashSchema,
+  selection: SourceSurveySelectionSchema,
+});
+export type CreateSourceSurveyBriefDraft = z.infer<typeof CreateSourceSurveyBriefDraftSchema>;
 
 export function createReviewedBriefSurveyDraft(
   { title, description, items }: Pick<CreateReviewedBriefSurvey, "title" | "description" | "items">,
@@ -247,6 +246,26 @@ export function createReviewedBriefSurveyDraft(
       },
     })),
   });
+}
+
+/** Apply the approved questions in proposal order. Citations stay in the private review. */
+export function createSourceSurveyBriefDraft(
+  brief: RoundBrief,
+  proposal: SourceSurveyBriefProposal,
+  selection: CreateSourceSurveyBriefDraft["selection"],
+  id: () => string,
+): SurveyDraft {
+  const items = SourceSurveySelectionSchema.parse(selection)
+    .toSorted((left, right) => left.index - right.index)
+    .map(({ index, required }) => {
+      const item = proposal.questions[index];
+      if (!item) throw new Error("Select questions from the reviewed Survey proposal");
+      return { required, question: item.question };
+    });
+  return createReviewedBriefSurveyDraft(
+    { title: brief.title, description: brief.objective, items },
+    id,
+  );
 }
 
 export interface SurveyPageView {

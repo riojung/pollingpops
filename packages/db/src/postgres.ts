@@ -1270,11 +1270,22 @@ export class PostgresRepository implements Repository {
 
   private async transaction<T>(
     work: (client: PoolClient) => Promise<T>,
-    access: { workspaceId?: string; system?: boolean; readCommitted?: boolean } = {},
+    access: {
+      workspaceId?: string;
+      system?: boolean;
+      readCommitted?: boolean;
+      readOnlySnapshot?: boolean;
+    } = {},
   ): Promise<T> {
     const client = await this.pool.connect();
     try {
-      await client.query(access.readCommitted ? "BEGIN ISOLATION LEVEL READ COMMITTED" : "BEGIN");
+      await client.query(
+        access.readOnlySnapshot
+          ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+          : access.readCommitted
+            ? "BEGIN ISOLATION LEVEL READ COMMITTED"
+            : "BEGIN",
+      );
       if (access.system) {
         await client.query("SELECT set_config('app.system_access', 'on', true)");
       } else if (access.workspaceId) {
@@ -1300,6 +1311,10 @@ export class PostgresRepository implements Repository {
     { readCommitted = false } = {},
   ): Promise<T> {
     return this.transaction(work, { system: true, readCommitted });
+  }
+
+  systemReadSnapshot<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    return this.transaction(work, { system: true, readOnlySnapshot: true });
   }
 
   private async systemQuery(sql: string, values: unknown[] = []) {
@@ -8531,16 +8546,16 @@ export class PostgresRepository implements Repository {
     return result.rowCount === 1;
   }
 
-  async getPlan(workspaceId: string): Promise<Plan> {
-    const platformPlan = await new PostgresPlatformRepository(this).effectiveWorkspacePlan(
-      workspaceId,
-    );
+  async getPlan(workspaceId: string, snapshot?: { client: PoolClient; now: Date }): Promise<Plan> {
+    const platform = snapshot
+      ? new PlatformService(new PostgresPlatformStore(null, snapshot.client))
+      : new PostgresPlatformRepository(this);
+    const platformPlan = await platform.effectiveWorkspacePlan(workspaceId, snapshot?.now);
     if (platformPlan !== null) return platformPlan;
-    const result = await this.workspaceQuery(
-      workspaceId,
-      "SELECT plan FROM subscriptions WHERE workspace_id = $1",
-      [workspaceId],
-    );
+    const query = "SELECT plan FROM subscriptions WHERE workspace_id = $1";
+    const result = snapshot
+      ? await snapshot.client.query(query, [workspaceId])
+      : await this.workspaceQuery(workspaceId, query, [workspaceId]);
     return (result.rows[0]?.plan as Plan | undefined) ?? "free";
   }
 

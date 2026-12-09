@@ -15,6 +15,23 @@ export interface RoundBriefProposalReview {
   catalog?: RoundBriefCatalogRefs;
 }
 
+export function roundBriefCatalogRoundDigest(
+  workspaceId: string,
+  { id, revision }: { id: string; revision: number },
+  { title, description }: { title: string; description: string },
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "round-brief-round-v1",
+        workspaceId,
+        { id, revision },
+        { title, description },
+      ]),
+    )
+    .digest("hex");
+}
+
 export function roundQuestionProposalRevision(proposal: RoundQuestionProposal): string {
   return createHash("sha256")
     .update(

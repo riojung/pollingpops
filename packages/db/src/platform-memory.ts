@@ -9,6 +9,7 @@ import {
   platformMemberKey,
   platformRoomKey,
   stablePlatformJson,
+  workspaceLicenseTerms,
   type PlatformStore,
 } from "./platform-service.js";
 import {
@@ -786,6 +787,16 @@ export class MemoryPlatformRepository extends PlatformService {
     return offer?.entitlements.plan === "team" || (!offer && subscription.legacyPlan === "team")
       ? "team"
       : "pro";
+  }
+  workspaceHasLicenseSync(organization: OrganizationRecord, workspaceId: string, now: Date) {
+    const store = this.memoryStore;
+    const subscription = store.getSync<PlatformSubscription>("subscription", organization.id);
+    const hold = store.getSync<{ held: boolean }>("commercial_hold", organization.id);
+    return Boolean(
+      subscription &&
+      workspaceLicenseTerms(organization, subscription, Boolean(hold?.held), now) &&
+      licensedWorkspaceSync(store, organization, subscription, workspaceId),
+    );
   }
   reserveSync(input: PlatformRoomCoverageInput): PlatformRoomCoverage {
     return this.memoryStore.atomicSync(() => {

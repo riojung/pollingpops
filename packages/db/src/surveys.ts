@@ -1,12 +1,19 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
-import type { ProductFeaturePolicy, SupportedLocale } from "@openround/contracts";
+import type {
+  ProductFeaturePolicy,
+  RoundBriefCatalogRefs,
+  SupportedLocale,
+} from "@openround/contracts";
 import {
+  CreateSourceSurveyBriefDraftSchema,
   SurveyContentSchema,
   SurveyDraftSchema,
   SurveyResponsesSchema,
+  createSourceSurveyBriefDraft,
   surveyAggregate,
   validateSurveyResponses,
+  type CreateSourceSurveyBriefDraft,
   type SurveyDraft,
   type SurveyResponses,
 } from "@openround/contracts/surveys";
@@ -18,6 +25,13 @@ import {
 } from "@openround/contracts/survey-branching";
 import { MemoryRepository, type MemoryRepositoryLifecycleContext } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
+import {
+  assertSurveyBriefCreationUnexpired,
+  readMemorySurveyBriefForCreation,
+  readPostgresSurveyBriefForCreation,
+  SurveyBriefProposalError,
+  type SurveyBriefProposalAccess,
+} from "./round-brief-jobs.js";
 import { assertAudienceAdmissionInMemory, getMemoryPlatformRepository } from "./platform-memory.js";
 import {
   assertAudienceAdmissionForTransaction,
@@ -81,11 +95,16 @@ export interface SurveyRecord {
   folderId?: string | null;
   updatedAt?: string;
   /** Creator Library metadata. Published and participant snapshots carry only the draft. */
-  provenance?: {
-    source: "reviewed_brief";
-    version: 1;
-    language: SupportedLocale;
-  };
+  provenance?:
+    | { source: "reviewed_brief"; version: 1; language: SupportedLocale }
+    | {
+        source: "source_brief";
+        version: 1;
+        language: SupportedLocale;
+        provider: string;
+        model: string;
+        sourceDigest: string;
+      };
 }
 export interface SurveyVersion {
   schemaVersion: 1 | 2 | 3 | 4;
@@ -172,14 +191,22 @@ interface Transaction {
   receipt(ownerId: string, key: string): Promise<Receipt | null>;
   remember(receipt: Receipt): Promise<void>;
   recordAudit(input: AuditInput): Promise<void>;
+  readSourceBrief(
+    input: SurveyBriefProposalAccess,
+  ): ReturnType<typeof readPostgresSurveyBriefForCreation>;
 }
+type SurveyBriefSession = Pick<SurveyBriefProposalAccess, "sessionId" | "now">;
 type Run = <T>(
   workspaceId: string | null,
   work: (tx: Transaction) => Promise<T>,
   publication?: boolean,
   scope?: {
     admissionRoomId?: string;
-    reviewedBrief?: { actorId: string; featurePolicyRevision: number };
+    reviewedBrief?: {
+      actorId: string;
+      featurePolicyRevision: number;
+      sourceSession?: SurveyBriefSession;
+    };
   },
 ) => Promise<T>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -220,17 +247,22 @@ export interface SurveyWritePolicy {
   /** Trusted server-side grant. Unspecified policies keep ordinary writers at version 2. */
   maximumSchemaVersion?: 2 | 3;
 }
-interface ReviewedBriefSurveyCreation {
+interface ReviewedSurveyCreationIdentity {
   workspaceId: string;
   id: string;
   actorId: string;
   creationRequestId: string;
   requestId: string;
-  reviewedIntentDigest: string;
   featurePolicyRevision: number;
+}
+interface ReviewedBriefSurveyCreation extends ReviewedSurveyCreationIdentity {
+  reviewedIntentDigest: string;
   language: SupportedLocale;
   draft: SurveyDraft;
 }
+type SourceBriefSurveyCreation = ReviewedSurveyCreationIdentity &
+  SurveyBriefSession &
+  Pick<CreateSourceSurveyBriefDraft, "jobId" | "proposalRevision" | "selection">;
 
 function requireSurveyWriter(
   content: SurveyReadableDraft,
@@ -345,7 +377,77 @@ export class SurveyRepository {
     );
   }
   createReviewedBrief(input: ReviewedBriefSurveyCreation, allowNewDraft = true) {
-    const { workspaceId, id, actorId, creationRequestId, reviewedIntentDigest, language } = input;
+    const { actorId, reviewedIntentDigest, language } = input;
+    return this.createReviewedDraft(
+      input,
+      { action: "create_reviewed_brief", actorId, reviewedIntentDigest, language },
+      async () => {
+        if (!allowNewDraft) throw reviewedBriefUnavailable();
+        return {
+          draft: input.draft,
+          provenance: { source: "reviewed_brief", version: 1, language },
+        };
+      },
+    );
+  }
+  createSourceBrief(
+    input: SourceBriefSurveyCreation,
+    allowNewDraft: boolean,
+    assertStarterCurrent: (starter: NonNullable<RoundBriefCatalogRefs["starter"]>) => void,
+  ) {
+    const { actorId, workspaceId, sessionId, now } = input;
+    const approval = CreateSourceSurveyBriefDraftSchema.safeParse({
+      creationRequestId: input.creationRequestId,
+      creationContext: { actorId, workspaceId },
+      jobId: input.jobId,
+      proposalRevision: input.proposalRevision,
+      selection: input.selection,
+      reviewed: true,
+    });
+    if (!approval.success || !Number.isFinite(now.getTime()))
+      throw new SurveyBriefProposalError("SOURCE_CONFLICT");
+    const { jobId, proposalRevision, selection } = approval.data;
+    return this.createReviewedDraft(
+      input,
+      ["create_source_brief", workspaceId, actorId, sessionId, jobId, proposalRevision, selection],
+      async (tx) => {
+        if (!allowNewDraft) throw new SurveyBriefProposalError("UNAVAILABLE");
+        const { brief, proposal, catalog } = await tx.readSourceBrief({
+          workspaceId,
+          actorId,
+          sessionId,
+          jobId,
+          proposalRevision,
+          questionIndices: selection.map(({ index }) => index),
+          featurePolicyRevision: input.featurePolicyRevision,
+          now,
+        });
+        if (catalog?.starter) assertStarterCurrent(catalog.starter);
+        const { provider, model, sourceDigest } = proposal;
+        return {
+          draft: createSourceSurveyBriefDraft(brief, proposal, selection, randomUUID),
+          provenance: {
+            source: "source_brief",
+            version: 1,
+            language: brief.language,
+            provider,
+            model,
+            sourceDigest,
+          },
+        };
+      },
+      { sessionId, now },
+    );
+  }
+  private createReviewedDraft(
+    input: ReviewedSurveyCreationIdentity,
+    intent: unknown,
+    build: (
+      tx: Transaction,
+    ) => Promise<{ draft: SurveyDraft; provenance: NonNullable<SurveyRecord["provenance"]> }>,
+    sourceSession?: SurveyBriefSession,
+  ) {
+    const { workspaceId, id, actorId, creationRequestId, featurePolicyRevision } = input;
     return this.run(
       workspaceId,
       async (tx) => {
@@ -356,21 +458,10 @@ export class SurveyRepository {
           tx,
           { workspaceId, surveyId: id, ownerId: id },
           creationRequestId,
-          { action: "create_reviewed_brief", actorId, reviewedIntentDigest, language },
+          intent,
           async () => {
-            if (!allowNewDraft) throw reviewedBriefUnavailable();
-            created = await this.insertDraft(
-              tx,
-              workspaceId,
-              id,
-              input.draft,
-              {},
-              {
-                source: "reviewed_brief",
-                version: 1,
-                language,
-              },
-            );
+            const { draft, provenance } = await build(tx);
+            created = await this.insertDraft(tx, workspaceId, id, draft, {}, provenance);
             await tx.recordAudit({
               workspaceId,
               actorId,
@@ -378,7 +469,11 @@ export class SurveyRepository {
               targetType: "survey",
               targetId: id,
               requestId: input.requestId,
-              metadata: { source: "reviewed_brief", contentLocale: language, contentVersion: 1 },
+              metadata: {
+                source: provenance.source,
+                contentLocale: provenance.language,
+                contentVersion: 1,
+              },
             });
             return { id };
           },
@@ -388,7 +483,7 @@ export class SurveyRepository {
           : { status: "replayed" as const, survey: requireRecord(await tx.get("surveys", id)) };
       },
       false,
-      { reviewedBrief: { actorId, featurePolicyRevision: input.featurePolicyRevision } },
+      { reviewedBrief: { actorId, featurePolicyRevision, sourceSession } },
     );
   }
   list(workspaceId: string) {
@@ -876,6 +971,19 @@ class MemorySurveyStore {
     if ((policy?.revision ?? 0) !== featurePolicyRevision) throw reviewedBriefPolicyChanged();
   }
 
+  private assertSourceBriefSession(
+    workspaceId: string | null,
+    actorId: string,
+    { sessionId, now }: SurveyBriefSession,
+  ) {
+    const creator = this.parent.getCreatorBySessionId(
+      sessionId,
+      new Date(Math.max(now.getTime(), Date.now())),
+    );
+    if (creator?.userId !== actorId || creator.workspaceId !== workspaceId)
+      throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+  }
+
   run: Run = (workspaceId, work, _publication = false, scope = {}) => {
     const { admissionRoomId, reviewedBrief } = scope;
     const execute = async () => {
@@ -886,12 +994,20 @@ class MemorySurveyStore {
             receipts: new Map<string, Receipt>(),
           }
         : null;
-      if (reviewedBrief)
+      if (reviewedBrief) {
         this.assertReviewedBriefAccess(
           workspaceId,
           reviewedBrief.actorId,
           reviewedBrief.featurePolicyRevision,
         );
+        if (reviewedBrief.sourceSession)
+          this.assertSourceBriefSession(
+            workspaceId,
+            reviewedBrief.actorId,
+            reviewedBrief.sourceSession,
+          );
+      }
+      let sourceApproval: SurveyBriefProposalAccess | undefined;
       const rollback =
         staged === null
           ? structuredClone({
@@ -993,6 +1109,10 @@ class MemorySurveyStore {
           );
         },
         recordAudit: (input) => this.parent.recordAudit(input, auditEvents),
+        readSourceBrief: async (input) => {
+          sourceApproval = input;
+          return readMemorySurveyBriefForCreation(this.parent, input);
+        },
       };
       try {
         const result = await work(tx);
@@ -1003,6 +1123,12 @@ class MemorySurveyStore {
             staged.reviewedBrief.actorId,
             staged.reviewedBrief.featurePolicyRevision,
           );
+          const { actorId, sourceSession } = staged.reviewedBrief;
+          // A job or source can change during an awaited draft or audit write.
+          // Re-read the approved job immediately before publishing staged writes.
+          if (sourceApproval) readMemorySurveyBriefForCreation(this.parent, sourceApproval);
+          else if (sourceSession)
+            this.assertSourceBriefSession(workspaceId, actorId, sourceSession);
           for (const [id, row] of staged.surveys) this.surveys.set(id, row);
           for (const [key, receipt] of staged.receipts) this.receipts.set(key, receipt);
         }
@@ -1128,6 +1254,7 @@ function postgresRun(repository: PostgresRepository): Run {
     const client: PoolClient = await repository.pool.connect();
     try {
       await client.query("BEGIN");
+      let sessionExpiresAt: Date | undefined;
       if (reviewedBrief) {
         // Policy writers take the exclusive operator lock. Acquire the shared lock
         // before row locks so even the first policy write is fenced.
@@ -1178,6 +1305,24 @@ function postgresRun(repository: PostgresRepository): Run {
         if (!active) throw reviewedBriefUnavailable();
         if (Number(active.policyRevision) !== reviewedBrief.featurePolicyRevision)
           throw reviewedBriefPolicyChanged();
+        if (reviewedBrief.sourceSession) {
+          // Hold the signed-in session through receipt replay or draft creation.
+          // Workspace selection locks the destination workspace before its session.
+          const { sessionId, now } = reviewedBrief.sourceSession;
+          await client.query("SELECT set_config('app.system_access','on',true)");
+          const {
+            rows: [session],
+          } = await client.query<{ expireAt: Date }>(
+            `SELECT least(expires_at, idle_expires_at) AS "expireAt" FROM creator_sessions
+             WHERE id = $1 AND user_id = $2 AND active_workspace_id = $3 AND revoked_at IS NULL
+               AND least(expires_at, idle_expires_at) > greatest($4::timestamptz, clock_timestamp())
+             FOR SHARE`,
+            [sessionId, reviewedBrief.actorId, workspaceId, now],
+          );
+          await client.query("SELECT set_config('app.system_access','',true)");
+          if (!session) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+          sessionExpiresAt = session.expireAt;
+        }
       }
       if (admissionRoomId) {
         const room = await client.query<{ workspace_id: string }>(
@@ -1191,6 +1336,12 @@ function postgresRun(repository: PostgresRepository): Run {
             room.rows[0].workspace_id,
           ]);
       }
+      let sourceExpiry:
+        | Pick<
+            Awaited<ReturnType<typeof readPostgresSurveyBriefForCreation>>,
+            "expiresAt" | "sessionExpiresAt"
+          >
+        | undefined;
       const tx: Transaction = {
         assertAudienceAdmission: (workspace) =>
           assertAudienceAdmissionForTransaction(client, workspace),
@@ -1357,8 +1508,24 @@ function postgresRun(repository: PostgresRepository): Run {
             id: randomUUID(),
             createdAt: new Date(),
           }),
+        readSourceBrief: async (input) => {
+          // Direct worker-control writes use their own lock, while operator commands
+          // already share the operator scope above.
+          await lockPostgresPlatformScope(client, "write:worker_control", "shared");
+          const source = await readPostgresSurveyBriefForCreation(client, input);
+          const { expiresAt, sessionExpiresAt } = source;
+          sourceExpiry = { expiresAt, sessionExpiresAt };
+          return source;
+        },
       };
       const result = await work(tx);
+      if (sessionExpiresAt) {
+        const {
+          rows: [clock],
+        } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+        if (clock!.now >= sessionExpiresAt) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+        if (sourceExpiry) assertSurveyBriefCreationUnexpired(sourceExpiry, clock!.now);
+      }
       await client.query("COMMIT");
       return result;
     } catch (error) {

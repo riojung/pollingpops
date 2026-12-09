@@ -1,20 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  RoundBriefCatalogRefsSchema,
   RoundBriefGenerationRequestSchema,
   RoundBriefGenerationSchema,
   RoundBriefHistorySchema,
   RoundBriefInputsSchema,
   RoundBriefJobErrorCodeSchema,
   isSourcePresentationBriefTurn,
+  isSourceSurveyBriefTurn,
   presentationBriefProposalRevision,
   roundBriefGenerationMatchesInput,
+  surveyBriefProposalRevision,
+  type Plan,
   type ProductFeaturePolicy,
+  type ProductFeatureRules,
+  type RoundBriefCatalogRefs,
   type RoundBriefGeneration,
   type RoundBriefGenerationRequest,
   type RoundBriefHistory,
   type RoundBriefInputs,
   type RoundBriefJobErrorCode,
+  type SourceSurveyBriefProposal,
 } from "@openround/contracts";
 import type { PoolClient } from "pg";
 import { upcastRoundDraft } from "./artifact-schemas.js";
@@ -32,6 +39,9 @@ import {
   type MemoryRepositoryLifecycleExtension,
 } from "./memory.js";
 import { getMemoryPlatformRepository, type MemoryPlatformStore } from "./platform-memory.js";
+import { PostgresPlatformStore } from "./platform-postgres.js";
+import { PlatformService } from "./platform-service.js";
+import type { OrganizationRecord, OrganizationWorkspaceRecord } from "./platform-types.js";
 import { PostgresRepository } from "./postgres.js";
 import {
   PresentationCreationError,
@@ -40,6 +50,7 @@ import {
 import {
   assertReviewedRoundBriefProposal,
   assertRoundBriefProposalDispatchAllowed,
+  roundBriefCatalogRoundDigest,
   roundBriefJobExtension,
   roundQuestionProposalRevision,
   type RoundBriefProposalReview,
@@ -63,6 +74,31 @@ export class RoundBriefRewriteParentUnavailableError extends Error {
     super("The reviewed Round question proposal is unavailable");
     this.name = "RoundBriefRewriteParentUnavailableError";
   }
+}
+
+export class SurveyBriefProposalError extends Error {
+  constructor(
+    readonly code:
+      | "SOURCE_NOT_FOUND"
+      | "SOURCE_CONFLICT"
+      | "SOURCE_PAUSED"
+      | "BRIEF_PROPOSAL_UNAVAILABLE"
+      | "UNAVAILABLE",
+  ) {
+    super("The reviewed Survey proposal is unavailable");
+    this.name = "SurveyBriefProposalError";
+  }
+}
+
+export interface SurveyBriefProposalAccess {
+  workspaceId: string;
+  actorId: string;
+  sessionId: string;
+  jobId: string;
+  proposalRevision: string;
+  questionIndices: number[];
+  now: Date;
+  featurePolicyRevision: number;
 }
 
 export type RoundBriefJobPayload = Omit<RoundBriefGenerationRequest, "history"> & {
@@ -111,6 +147,17 @@ type CanceledRoundBriefRequest = Pick<RoundBriefJob, "id" | "expiresAt"> & {
 
 export type RoundBriefJobState = RoundBriefJob | CanceledRoundBriefRequest;
 
+type ReadySurveyIdentity = RoundBriefJobIdentity & { sessionId: string; communityMode: boolean };
+type SurveyFeatureCheck = (plan: Plan, rules: ProductFeatureRules) => boolean;
+type ReadySurveyAccess =
+  { state: "readable"; job: RoundBriefJob } | { state: "missing" | "denied" | "paused" };
+
+function surveyJobAtReadTime(job: RoundBriefJob, now: Date): RoundBriefJob {
+  if (job.expiresAt > now || job.status === "expired") return job;
+  // A read-only snapshot can cross expiry before routine cleanup clears the result.
+  return { ...job, status: "expired", output: null, errorCode: null, proposalReview: undefined };
+}
+
 type RoundBriefDispatchGrant = {
   expiresAt: Date;
   checkedAt: Date;
@@ -129,6 +176,10 @@ export interface RoundBriefJobRepository {
   ): Promise<{ job: RoundBriefJobState; created: boolean } | null>;
   recover(input: RequestIdentity, now: Date): Promise<RoundBriefJobState | null>;
   get(identity: RoundBriefJobIdentity, now: Date): Promise<RoundBriefJobState | null>;
+  readReadySurvey(
+    identity: ReadySurveyIdentity,
+    hasFeatures: SurveyFeatureCheck,
+  ): Promise<ReadySurveyAccess>;
   cancel(identity: RoundBriefJobIdentity, now: Date): Promise<RoundBriefJobState | null>;
   claim(now: Date, leaseUntil: Date): Promise<RoundBriefJobClaim | null>;
   isClaimCurrent(claim: RoundBriefJobClaim, now: Date): Promise<boolean>;
@@ -142,6 +193,7 @@ export interface RoundBriefJobRepository {
     output: RoundBriefGeneration,
     now: Date,
     catalog?: RoundBriefInputs,
+    featurePolicyRevision?: number,
   ): Promise<boolean>;
   fail(claim: RoundBriefJobClaim, errorCode: RoundBriefJobErrorCode, now: Date): Promise<boolean>;
   requeueUnsent(claim: RoundBriefJobClaim, availableAt: Date, now: Date): Promise<boolean>;
@@ -156,7 +208,7 @@ const payloadSchema = RoundBriefGenerationRequestSchema.omit({ history: true }).
 function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
   const payload = payloadSchema.parse(input.payload);
   const { requestHash, turnDigest, historyExpiresAt, createdAt } = input;
-  const { history, questionBrief, questionRewrite, presentationBrief } = payload;
+  const { history, questionBrief, questionRewrite, presentationBrief, surveyBrief } = payload;
   if (
     !/^[a-f0-9]{64}$/u.test(requestHash) ||
     !/^[a-f0-9]{64}$/u.test(turnDigest) ||
@@ -164,6 +216,7 @@ function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
     Boolean(historyExpiresAt) !== Boolean(history || questionRewrite) ||
     (payload.presentationInteractions && !presentationBrief) ||
     (presentationBrief && !isSourcePresentationBriefTurn(payload)) ||
+    (surveyBrief && !isSourceSurveyBriefTurn(payload)) ||
     (questionRewrite &&
       (history ||
         questionBrief?.language !== payload.language ||
@@ -190,18 +243,66 @@ function validateResult(
   catalog?: RoundBriefInputs,
 ) {
   const parsed = RoundBriefGenerationSchema.parse(output);
-  const presentationCatalog = payload.presentationBrief ? catalog : undefined;
+  const sourceProposal = payload.presentationBrief || payload.surveyBrief;
+  const proposalCatalog = sourceProposal ? catalog : undefined;
   if (
-    (payload.presentationBrief && !matchesCatalogRefs(payload.catalog, presentationCatalog)) ||
-    !roundBriefGenerationMatchesInput(parsed, payload, presentationCatalog)
+    (sourceProposal && !matchesCatalogRefs(payload.catalog, proposalCatalog)) ||
+    !roundBriefGenerationMatchesInput(parsed, payload, proposalCatalog)
   )
     throw new AuthoringJobRequestConflictError();
   return parsed;
 }
 
 function proposalReview(output: RoundBriefGeneration, payload: RoundBriefJobPayload) {
-  if (!output.proposal) return undefined;
+  if (!output.proposal && !output.surveyProposal) return undefined;
   return payload.catalog ? { catalog: payload.catalog } : {};
+}
+
+function reviewedSurveyBrief(
+  job: Pick<RoundBriefJob, "status" | "output" | "proposalReview">,
+  input: SurveyBriefProposalAccess,
+) {
+  if (job.status === "expired" || job.status === "canceled")
+    throw new SurveyBriefProposalError("BRIEF_PROPOSAL_UNAVAILABLE");
+  const parsed = RoundBriefGenerationSchema.safeParse(job.output);
+  const proposal = parsed.success ? parsed.data.surveyProposal : undefined;
+  const catalog = RoundBriefCatalogRefsSchema.optional().safeParse(job.proposalReview?.catalog);
+  if (
+    job.status !== "ready" ||
+    !parsed.success ||
+    !proposal ||
+    !job.proposalReview ||
+    !catalog.success ||
+    parsed.data.proposal ||
+    parsed.data.questionRewrite ||
+    parsed.data.presentationProposal ||
+    parsed.data.summary.length ||
+    surveyBriefProposalRevision(proposal) !== input.proposalRevision ||
+    !input.questionIndices.length ||
+    new Set(input.questionIndices).size !== input.questionIndices.length ||
+    input.questionIndices.some((index) => !Number.isInteger(index) || !proposal.questions[index])
+  )
+    throw new SurveyBriefProposalError("SOURCE_CONFLICT");
+  return { brief: parsed.data.brief, proposal, catalog: catalog.data };
+}
+
+export function assertSurveyBriefCreationUnexpired(
+  { expiresAt, sessionExpiresAt }: { expiresAt: Date; sessionExpiresAt: Date },
+  now: Date,
+) {
+  if (sessionExpiresAt <= now) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+  if (expiresAt <= now) throw new SurveyBriefProposalError("BRIEF_PROPOSAL_UNAVAILABLE");
+}
+
+function assertSurveyBriefDispatchAllowed(
+  state: ReturnType<typeof readMemoryRoundBriefDispatchState>,
+  currentFeatureRevision: number,
+  expectedFeatureRevision: number,
+) {
+  if (state === "identity_changed") throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+  if (state === "paused") throw new SurveyBriefProposalError("SOURCE_PAUSED");
+  if (state === "unavailable" || currentFeatureRevision !== expectedFeatureRevision)
+    throw new SurveyBriefProposalError("UNAVAILABLE");
 }
 
 function reviewedPresentationBrief(
@@ -286,7 +387,7 @@ function matchesCatalogRoundText(
   return title === round.title && description === round.description;
 }
 
-type JobRow = RoundBriefJob & { dispatchStarted: boolean; presentation: boolean };
+type JobRow = RoundBriefJob & { dispatchStarted: boolean; presentation: boolean; survey: boolean };
 type TerminalStatus = "ready" | "failed" | "expired" | "canceled";
 type TerminalResult =
   | { status: "ready"; output: RoundBriefGeneration; proposalReview?: RoundBriefProposalReview }
@@ -366,6 +467,46 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     };
     assertPresentationBriefCreationUnexpired(expiry, now);
     return { ...reviewedPresentationBrief(job, input), ...expiry, now };
+  }
+
+  readSurveyBriefForCreation(input: SurveyBriefProposalAccess) {
+    const { workspaceId, jobId, actorId, sessionId } = input;
+    const now = new Date(Math.max(input.now.getTime(), Date.now()));
+    const session = this.repository.getCreatorSessionContextById(sessionId, now);
+    if (!session) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+    const state = readMemoryRoundBriefDispatchState(this.memoryStore, session.creator, {
+      ...input,
+      now,
+    });
+    const revision = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+    assertSurveyBriefDispatchAllowed(state, revision?.revision ?? 0, input.featurePolicyRevision);
+    const job = this.rows.get(rowKey({ workspaceId, id: jobId }));
+    if (!job?.survey || job.actorId !== actorId)
+      throw new SurveyBriefProposalError("BRIEF_PROPOSAL_UNAVAILABLE");
+    if (job.sessionId !== sessionId) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+    const expiry = {
+      expiresAt: job.expiresAt,
+      sessionExpiresAt: new Date(
+        Math.min(session.expiresAt.getTime(), session.idleExpiresAt.getTime()),
+      ),
+    };
+    assertSurveyBriefCreationUnexpired(expiry, now);
+    const reviewed = reviewedSurveyBrief(job, input);
+    if (!this.matchesLiveSurveyRound(workspaceId, reviewed.catalog?.round))
+      throw new SurveyBriefProposalError("SOURCE_CONFLICT");
+    return { ...reviewed, ...expiry, now };
+  }
+
+  private matchesLiveSurveyRound(workspaceId: string, round?: RoundBriefCatalogRefs["round"]) {
+    if (!round) return true;
+    const quiz = this.repository.quizzes.get(round.id);
+    return Boolean(
+      quiz &&
+      quiz.workspaceId === workspaceId &&
+      quiz.status !== "archived" &&
+      (quiz.draftRevision ?? 0) === round.revision &&
+      roundBriefCatalogRoundDigest(workspaceId, round, quiz.draft) === round.digest,
+    );
   }
 
   assertRoundBriefProposal(identity: RoundImportIdentity, review: RoundBriefProposalImport) {
@@ -490,6 +631,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
         leaseUntil: null,
         dispatchStarted: false,
         presentation: Boolean(payload.presentationBrief),
+        survey: Boolean(payload.surveyBrief),
       };
       this.rows.set(rowKey(input), structuredClone(job));
       this.repository.recordAuthoringAdmission(
@@ -514,6 +656,59 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
   async get(identity: RoundBriefJobIdentity, now: Date) {
     if (!this.canAccess(identity)) return null;
     return this.resolve(identity, now, false) ?? this.cancellation(identity, now);
+  }
+
+  readReadySurvey(input: ReadySurveyIdentity, hasFeatures: SurveyFeatureCheck) {
+    return this.memoryStore.read((): ReadySurveyAccess => {
+      // All reads and the final projection happen synchronously after any platform write.
+      const now = new Date();
+      const job = this.rows.get(rowKey(input));
+      const creator = this.repository.getCreatorBySessionId(input.sessionId, now);
+      const dispatch = readMemoryRoundBriefDispatchState(this.memoryStore, creator, {
+        ...input,
+        now,
+      });
+      if (
+        !creator ||
+        dispatch === "identity_changed" ||
+        !job?.survey ||
+        job.actorId !== input.actorId ||
+        job.sessionId !== input.sessionId
+      )
+        return { state: "missing" };
+      if (dispatch === "unavailable" || !this.canAccess(input)) return { state: "denied" };
+      const workspace = this.memoryStore.getSync<OrganizationWorkspaceRecord>(
+        "workspace",
+        input.workspaceId,
+      );
+      const organization =
+        workspace &&
+        this.memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
+      if (
+        !input.communityMode &&
+        organization?.licenseUnit === "user" &&
+        !getMemoryPlatformRepository(this.repository).workspaceHasLicenseSync(
+          organization,
+          input.workspaceId,
+          now,
+        )
+      )
+        return { state: "denied" };
+      const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+      if (!hasFeatures(input.communityMode ? "team" : creator.plan, policy?.features ?? {}))
+        return { state: "denied" };
+      const current = surveyJobAtReadTime(job, now);
+      if (current.status !== "ready") return { state: "readable", job: structuredClone(current) };
+      if (!current.output?.surveyProposal || !current.proposalReview) return { state: "missing" };
+      const catalog = RoundBriefCatalogRefsSchema.optional().safeParse(
+        current.proposalReview.catalog,
+      );
+      if (!catalog.success || !this.matchesLiveSurveyRound(input.workspaceId, catalog.data?.round))
+        return { state: "missing" };
+      return dispatch === "paused"
+        ? { state: "paused" }
+        : { state: "readable", job: structuredClone(current) };
+    });
   }
 
   async cancel(identity: RoundBriefJobIdentity, now: Date) {
@@ -650,11 +845,13 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     output: RoundBriefGeneration,
     now: Date,
     catalog?: RoundBriefInputs,
+    featurePolicyRevision?: number,
   ) {
     return this.memoryStore.read(() => {
-      const completedAt = claim.payload.questionRewrite
-        ? new Date(Math.max(now.getTime(), Date.now()))
-        : now;
+      const completedAt =
+        claim.payload.questionRewrite || claim.payload.surveyBrief
+          ? new Date(Math.max(now.getTime(), Date.now()))
+          : now;
       const job = this.current(claim, completedAt);
       if (
         !job?.dispatchStarted ||
@@ -663,6 +860,14 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
         !this.hasLiveRewriteParent(job, completedAt)
       )
         return false;
+      if (job.survey) {
+        const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+        if (
+          (policy?.revision ?? 0) !== featurePolicyRevision ||
+          !this.matchesLiveSurveyRound(job.workspaceId, job.payload.catalog?.round)
+        )
+          return false;
+      }
       const parsed = validateResult(job.payload, output, catalog);
       settle(
         job,
@@ -747,7 +952,8 @@ const jobColumns = `id, workspace_id AS "workspaceId", actor_id AS "actorId",
   status, payload, output, proposal_review AS "proposalReview", error_code AS "errorCode",
   history_expires_at AS "historyExpiresAt", created_at AS "createdAt", updated_at AS "updatedAt",
   expires_at AS "expiresAt",
-  coalesce(presentation_available_at, rewrite_available_at, available_at) AS "availableAt",
+  coalesce(survey_available_at, presentation_available_at, rewrite_available_at, available_at) AS "availableAt",
+  (survey_available_at IS NOT NULL) AS survey,
   lease_token AS "leaseToken",
   lease_until AS "leaseUntil"`;
 const availableWorkspace = `workspace.deletion_started_at IS NULL
@@ -781,12 +987,62 @@ const identityValues = ({ workspaceId, id, actorId }: RoundBriefJobIdentity) =>
   [workspaceId, id, actorId] as const;
 const cancellationColumns = `id, 'canceled' AS status, expires_at AS "expiresAt"`;
 
-type PostgresJobRow = Omit<RoundBriefJob, "proposalReview"> & {
-  proposalReview: RoundBriefProposalReview | null;
+type StoredRoundBriefProposalReview = RoundBriefProposalReview & {
+  surveyProposal?: SourceSurveyBriefProposal;
 };
 
-function unpackJob({ proposalReview, ...job }: PostgresJobRow): RoundBriefJob {
+type PostgresJobRow = Omit<RoundBriefJob, "proposalReview"> & {
+  proposalReview: StoredRoundBriefProposalReview | null;
+  survey: boolean;
+};
+
+function readStoredSurveyOutput(
+  output: RoundBriefGeneration | null,
+  proposalReview: StoredRoundBriefProposalReview | null,
+) {
+  if (!output || !proposalReview?.surveyProposal) return null;
+  const parsed = RoundBriefGenerationSchema.safeParse({
+    ...output,
+    surveyProposal: proposalReview.surveyProposal,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+function unpackJob({ proposalReview, survey, ...job }: PostgresJobRow): RoundBriefJob {
+  if (survey) {
+    return {
+      ...job,
+      output: readStoredSurveyOutput(job.output, proposalReview),
+      ...(proposalReview && { proposalReview: { catalog: proposalReview.catalog } }),
+    };
+  }
   return proposalReview ? { ...job, proposalReview } : job;
+}
+
+async function surveyCatalogRoundCurrent(
+  client: PoolClient,
+  workspaceId: string,
+  round?: RoundBriefCatalogRefs["round"],
+  mode: "lock" | "snapshot" = "lock",
+) {
+  if (!round) return true;
+  const {
+    rows: [quiz],
+  } = await client.query<{ draft: unknown; draftSchemaVersion: number }>(
+    `SELECT draft, draft_schema_version AS "draftSchemaVersion" FROM quizzes
+     WHERE workspace_id = $1 AND id = $2 AND draft_revision = $3
+       AND status IN ('draft', 'published') AND archived_at IS NULL
+       ${mode === "lock" ? "FOR SHARE" : ""}`,
+    [workspaceId, round.id, round.revision],
+  );
+  if (!quiz) return false;
+  return (
+    roundBriefCatalogRoundDigest(
+      workspaceId,
+      round,
+      upcastRoundDraft(quiz.draft, quiz.draftSchemaVersion),
+    ) === round.digest
+  );
 }
 
 class PostgresRoundBriefJobs implements RoundBriefJobRepository {
@@ -889,11 +1145,12 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
           `INSERT INTO round_brief_jobs
            (workspace_id, id, actor_id, session_id, request_hash, turn_digest, payload,
             history_expires_at, created_at, updated_at, expires_at, available_at,
-            rewrite_available_at, presentation_available_at)
+            rewrite_available_at, presentation_available_at, survey_available_at)
          SELECT $1, $2, $3, $4, $5, $6, $7::json, $8::timestamptz, queued_at, queued_at, expires_at,
-           CASE WHEN $10 OR $11 THEN expires_at ELSE queued_at END,
+           CASE WHEN $10 OR $11 OR $12 THEN expires_at ELSE queued_at END,
            CASE WHEN $10 THEN queued_at END,
-           CASE WHEN $11 THEN queued_at END
+           CASE WHEN $11 THEN queued_at END,
+           CASE WHEN $12 THEN queued_at END
          FROM (
            SELECT $9::timestamptz AS queued_at, $9::timestamptz + interval '10 minutes' AS expires_at
          ) schedule
@@ -909,6 +1166,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             input.createdAt,
             Boolean(payload.questionRewrite),
             Boolean(payload.presentationBrief),
+            Boolean(payload.surveyBrief),
           ],
         );
         if (!job) throw new RoundBriefRewriteParentUnavailableError();
@@ -971,6 +1229,56 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     return this.resolve(identity, now, false);
   }
 
+  readReadySurvey(input: ReadySurveyIdentity, hasFeatures: SurveyFeatureCheck) {
+    // The proposal, access checks, and pinned Round must all see the same database state.
+    return this.repository.systemReadSnapshot(async (client): Promise<ReadySurveyAccess> => {
+      const {
+        rows: [stored],
+      } = await client.query<PostgresJobRow & { now: Date }>(
+        `SELECT ${jobColumns}, statement_timestamp() AS now FROM round_brief_jobs
+         WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 AND session_id = $4
+           AND survey_available_at IS NOT NULL AND ${actorAccess}`,
+        [...identityValues(input), input.sessionId],
+      );
+      if (!stored) return { state: "missing" };
+      const { now, ...row } = stored;
+      const dispatch = await readPostgresRoundBriefDispatchState(client, { ...input, now });
+      if (dispatch === "identity_changed") return { state: "missing" };
+      if (dispatch === "unavailable") return { state: "denied" };
+
+      const platform = new PlatformService(new PostgresPlatformStore(null, client));
+      if (!input.communityMode) {
+        const organization = await platform.getOrganizationForWorkspace(input.workspaceId);
+        if (
+          organization?.licenseUnit === "user" &&
+          !(await platform.workspaceHasLicense(input.workspaceId, now))
+        )
+          return { state: "denied" };
+      }
+      const policy = await platform.getFeaturePolicy();
+      const plan = input.communityMode
+        ? "team"
+        : await this.repository.getPlan(input.workspaceId, { client, now });
+      if (!hasFeatures(plan, policy?.features ?? {})) return { state: "denied" };
+
+      const job = surveyJobAtReadTime(unpackJob(row), now);
+      if (job.status !== "ready") return { state: "readable", job };
+      if (!job.output?.surveyProposal || !job.proposalReview) return { state: "missing" };
+      const catalog = RoundBriefCatalogRefsSchema.optional().safeParse(job.proposalReview.catalog);
+      if (
+        !catalog.success ||
+        !(await surveyCatalogRoundCurrent(
+          client,
+          input.workspaceId,
+          catalog.data?.round,
+          "snapshot",
+        ))
+      )
+        return { state: "missing" };
+      return dispatch === "paused" ? { state: "paused" } : { state: "readable", job };
+    });
+  }
+
   cancel(identity: RoundBriefJobIdentity, now: Date) {
     return this.resolve(identity, now, true);
   }
@@ -998,10 +1306,12 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
            SELECT job.workspace_id, job.id FROM round_brief_jobs job
            JOIN workspaces workspace ON workspace.id = job.workspace_id
            WHERE ${availableWorkspace}
-             AND coalesce(job.presentation_available_at, job.rewrite_available_at, job.available_at) <= $1
+             AND coalesce(job.survey_available_at, job.presentation_available_at,
+               job.rewrite_available_at, job.available_at) <= $1
              AND job.expires_at > $1 AND (job.status = 'pending'
                OR (job.status = 'processing' AND job.lease_until <= $1 AND NOT job.dispatch_started))
-           ORDER BY coalesce(job.presentation_available_at, job.rewrite_available_at, job.available_at), job.created_at,
+           ORDER BY coalesce(job.survey_available_at, job.presentation_available_at,
+             job.rewrite_available_at, job.available_at), job.created_at,
              job.workspace_id, job.id
            LIMIT 1 FOR UPDATE OF job SKIP LOCKED
          )
@@ -1063,7 +1373,10 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
   ) {
     return this.repository.systemTransaction(
       async (client) => {
-        if (claim.payload.questionRewrite && !(await this.lockJobScope(client, claim, "FOR SHARE")))
+        if (
+          (claim.payload.questionRewrite || claim.payload.surveyBrief) &&
+          !(await this.lockJobScope(client, claim, "FOR SHARE"))
+        )
           return null;
         // Field extraction in PostgreSQL would decode unrelated prompt escapes.
         const {
@@ -1129,16 +1442,20 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     output: RoundBriefGeneration,
     now: Date,
     catalog?: RoundBriefInputs,
+    featurePolicyRevision?: number,
   ) {
     const presentation = Boolean(claim.payload.presentationBrief);
+    const survey = Boolean(claim.payload.surveyBrief);
     const rewrite = Boolean(claim.payload.questionRewrite);
-    const validatedOutput = presentation ? undefined : validateResult(claim.payload, output);
+    const validatedOutput =
+      presentation || survey ? undefined : validateResult(claim.payload, output);
     return this.repository.systemTransaction(
       async (client) => {
         let payload = claim.payload;
         let completedAt = now;
-        if (rewrite || presentation) {
-          if (rewrite && !(await this.lockJobScope(client, claim, "FOR SHARE"))) return false;
+        if (rewrite || presentation || survey) {
+          if ((rewrite || survey) && !(await this.lockJobScope(client, claim, "FOR SHARE")))
+            return false;
           // Hold the approved payload through validation and keep dispatch's lock order.
           const {
             rows: [job],
@@ -1151,11 +1468,21 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
           if (
             !job ||
             presentation !== Boolean(job.payload.presentationBrief) ||
+            survey !== Boolean(job.payload.surveyBrief) ||
             rewrite !== Boolean(job.payload.questionRewrite)
           )
             return false;
           const { historyExpiresAt } = job;
           if (rewrite && (!historyExpiresAt || !(await this.lockRewriteParent(client, claim, job))))
+            return false;
+          if (
+            survey &&
+            !(await surveyCatalogRoundCurrent(
+              client,
+              claim.workspaceId,
+              job.payload.catalog?.round,
+            ))
+          )
             return false;
 
           const {
@@ -1166,20 +1493,28 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
           );
           completedAt = clock!.sampledAt;
           if (historyExpiresAt && historyExpiresAt <= completedAt) return false;
-          if (presentation) payload = job.payload;
+          if (presentation || survey) payload = job.payload;
         }
         const parsed = validatedOutput ?? validateResult(payload, output, catalog);
+        const review = proposalReview(parsed, payload);
+        // Keep Survey questions and citations private during mixed-version polling.
+        const { surveyProposal, ...legacyOutput } = parsed;
         const { rowCount } = await client.query(
           `UPDATE round_brief_jobs job SET status = 'ready', output = $6, proposal_review = $7,
            ${clearPrivateFields}, updated_at = $5
            WHERE ${leaseFence} AND job.dispatch_started
              AND (job.presentation_available_at IS NOT NULL) = $8
+             AND (job.survey_available_at IS NOT NULL) = $9
+             AND (NOT $9 OR coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
+               WHERE kind = 'feature_policy' AND id = 'global'), 0) = $10::bigint)
              AND ${dispatchAllowed(presentation)}`,
           [
             ...this.fenceValues(claim, completedAt),
-            parsed,
-            proposalReview(parsed, payload) ?? null,
+            legacyOutput,
+            survey ? { ...review, surveyProposal } : (review ?? null),
             presentation,
+            survey,
+            featurePolicyRevision ?? null,
           ],
         );
         return rowCount === 1;
@@ -1208,9 +1543,11 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         client.query(
           `UPDATE round_brief_jobs job SET status = 'pending',
            available_at = CASE WHEN job.rewrite_available_at IS NULL
-             AND job.presentation_available_at IS NULL THEN $6 ELSE job.available_at END,
+             AND job.presentation_available_at IS NULL AND job.survey_available_at IS NULL
+             THEN $6 ELSE job.available_at END,
            rewrite_available_at = CASE WHEN job.rewrite_available_at IS NOT NULL THEN $6 END,
            presentation_available_at = CASE WHEN job.presentation_available_at IS NOT NULL THEN $6 END,
+           survey_available_at = CASE WHEN job.survey_available_at IS NOT NULL THEN $6 END,
            lease_token = NULL, lease_until = NULL, updated_at = $5
          WHERE ${leaseFence} AND NOT job.dispatch_started`,
           [...this.fenceValues(claim, now), availableAt],
@@ -1253,6 +1590,70 @@ export function readMemoryPresentationBriefForCreation(
   input: PresentationBriefProposalAccess,
 ) {
   return getMemoryRoundBriefJobs(repository).readPresentationBriefForCreation(input);
+}
+
+export function readMemorySurveyBriefForCreation(
+  repository: MemoryRepository,
+  input: SurveyBriefProposalAccess,
+) {
+  return getMemoryRoundBriefJobs(repository).readSurveyBriefForCreation(input);
+}
+
+/** Called under the workspace transaction and actor locks for the Survey save. */
+export async function readPostgresSurveyBriefForCreation(
+  client: PoolClient,
+  input: SurveyBriefProposalAccess,
+) {
+  await client.query("SELECT set_config('app.system_access','on',true)");
+  const {
+    rows: [job],
+  } = await client.query<
+    Pick<PostgresJobRow, "status" | "output" | "proposalReview" | "expiresAt" | "sessionId">
+  >(
+    `SELECT status, output, proposal_review AS "proposalReview", expires_at AS "expiresAt",
+       session_id AS "sessionId" FROM round_brief_jobs
+     WHERE workspace_id = $1 AND id = $2 AND actor_id = $3 AND survey_available_at IS NOT NULL
+     FOR SHARE`,
+    [input.workspaceId, input.jobId, input.actorId],
+  );
+  const {
+    rows: [session],
+  } = await client.query<{ sessionExpiresAt: Date }>(
+    `SELECT least(expires_at, idle_expires_at) AS "sessionExpiresAt" FROM creator_sessions
+     WHERE id = $1 AND user_id = $2 AND active_workspace_id = $3 AND revoked_at IS NULL FOR SHARE`,
+    [input.sessionId, input.actorId, input.workspaceId],
+  );
+  if (!session) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+  if (!job) throw new SurveyBriefProposalError("BRIEF_PROPOSAL_UNAVAILABLE");
+  if (job.sessionId !== input.sessionId) throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
+  const reviewed = reviewedSurveyBrief(
+    {
+      ...job,
+      proposalReview: job.proposalReview ?? undefined,
+      output: readStoredSurveyOutput(job.output, job.proposalReview),
+    },
+    input,
+  );
+  if (!(await surveyCatalogRoundCurrent(client, input.workspaceId, reviewed.catalog?.round)))
+    throw new SurveyBriefProposalError("SOURCE_CONFLICT");
+  const {
+    rows: [clock],
+  } = await client.query<{ now: Date; featurePolicyRevision: string }>(
+    `SELECT greatest($1::timestamptz, clock_timestamp()) AS now,
+       coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
+         WHERE kind = 'feature_policy' AND id = 'global'), 0) AS "featurePolicyRevision"`,
+    [input.now],
+  );
+  const state = await readPostgresRoundBriefDispatchState(client, { ...input, now: clock!.now });
+  assertSurveyBriefDispatchAllowed(
+    state,
+    Number(clock!.featurePolicyRevision),
+    input.featurePolicyRevision,
+  );
+  await client.query("SELECT set_config('app.system_access','',true)");
+  const expiry = { expiresAt: job.expiresAt, sessionExpiresAt: session.sessionExpiresAt };
+  assertSurveyBriefCreationUnexpired(expiry, clock!.now);
+  return { ...reviewed, ...expiry, now: clock!.now };
 }
 
 /** Called under the same workspace transaction and actor locks as the save receipt. */

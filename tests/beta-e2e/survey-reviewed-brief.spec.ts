@@ -1,23 +1,52 @@
 import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { sourceSurveyBriefProposalReviewAccept } from "../../packages/contracts/src/index.ts";
 import type { SurveyDraft } from "../../packages/contracts/src/surveys.ts";
 import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
 const api = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
 
-async function openBriefPreview(page: Page) {
+async function openBriefPreview(page: Page, sourceSurveyEnabled = false) {
   // The CI browser suite also runs with the optional provider fixture enabled.
   await page.route("**/v1/authoring/round-brief/generation?*", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
-    await route.fulfill({ response, json: { enabled: false } });
+    const enabled =
+      sourceSurveyEnabled &&
+      route.request().headers().accept === sourceSurveyBriefProposalReviewAccept;
+    await route.fulfill({ response, json: { enabled } });
   });
   await signInBeta(page, undefined, { returnTo: "/create/ai" });
   await specialistLocale(page, "en-CA");
   await page.reload();
 }
+
+test("a source-backed brief shows the exact excerpts before generating Survey questions", async ({
+  page,
+}) => {
+  const excerpt = "The shared garden opens to residents at 9 a.m. on Saturdays.";
+  await openBriefPreview(page, true);
+  await page
+    .getByRole("textbox", { name: "Describe your Round", exact: true })
+    .fill("Ask residents about using a shared garden.");
+  await page.getByRole("button", { name: "Add text or document", exact: true }).click();
+  await page.getByRole("button", { name: "Pasted text", exact: true }).click();
+  await page.getByRole("textbox", { name: "Paste source text", exact: true }).fill(excerpt);
+  await page.getByRole("button", { name: "Inspect text", exact: true }).click();
+  await page.getByRole("checkbox", { name: /^paragraph 1$/iu }).check();
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and preview", exact: true }).click();
+
+  const openReview = page.getByRole("button", { name: "Review Survey inputs", exact: true });
+  await openReview.press("Enter");
+  const review = page.getByRole("region", { name: "Review Survey inputs", exact: true });
+  await expect(review.getByRole("heading", { name: "Review Survey inputs" })).toBeFocused();
+  await expect(review.getByText(excerpt, { exact: true })).toBeVisible();
+  await review.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await expect(openReview).toBeFocused();
+});
 
 for (const mobile of [false, true]) {
   test(`a reviewed brief creates only the selected, editable Survey questions${mobile ? " @mobile" : ""}`, async ({
@@ -188,6 +217,7 @@ test("Survey review is unavailable for a brief with selected source text or disa
 }) => {
   const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
   const review = page.getByRole("button", { name: "Review Survey questions", exact: true });
+  const sourceReview = page.getByRole("button", { name: "Review Survey inputs", exact: true });
   const briefTitle = page.getByRole("textbox", { name: "Title", exact: true });
   await openBriefPreview(page);
   await prompt.fill("Learn what residents think about local events.");
@@ -202,6 +232,7 @@ test("Survey review is unavailable for a brief with selected source text or disa
   await page.getByRole("button", { name: "Approve and preview", exact: true }).click();
   await expect(briefTitle).toBeVisible();
   await expect(review).toHaveCount(0);
+  await expect(sourceReview).toHaveCount(0);
 
   await page.route("**/v1/auth/me", async (route) => {
     const response = await route.fetch();
@@ -216,4 +247,5 @@ test("Survey review is unavailable for a brief with selected source text or disa
   await page.getByRole("button", { name: "Preview Round brief", exact: true }).click();
   await expect(briefTitle).toBeVisible();
   await expect(review).toHaveCount(0);
+  await expect(sourceReview).toHaveCount(0);
 });

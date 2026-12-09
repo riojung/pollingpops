@@ -15,13 +15,19 @@ import {
   type AuthoringAiGenerationDecision,
 } from "./authoring-ai-policy.js";
 import type { AppConfig } from "./config.js";
-import { resolveWorkspaceFeatures } from "./feature-policy.js";
+import { featureResolver, resolveWorkspaceFeatures } from "./feature-policy.js";
+import {
+  assertRoundBriefStarterCurrent,
+  RoundBriefCatalogStaleError,
+} from "./round-brief-catalog.js";
 import { localRoundBriefProvider } from "./round-brief-generation.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 export function canEditRoundBrief(creator: CreatorContext) {
   return creator.role === "owner" || creator.role === "editor";
 }
+
+export type RoundBriefPurpose = "round" | "presentation" | "survey";
 
 export async function roundBriefWorkspaceAccess(
   repository: Repository,
@@ -36,6 +42,7 @@ export async function roundBriefWorkspaceAccess(
     ? {
         builderEnabled: features.enabled("builderV2"),
         presentationsEnabled: features.enabled("presentations"),
+        surveysEnabled: features.enabled("surveys"),
         featurePolicyRevision: features.policyRevision,
       }
     : null;
@@ -45,10 +52,12 @@ async function roundBriefBuilderAuthorization(
   repository: Repository,
   config: AppConfig,
   creator: CreatorContext,
-  requirePresentations = false,
+  purpose: RoundBriefPurpose,
 ) {
   const access = await roundBriefWorkspaceAccess(repository, config, creator);
-  return access?.builderEnabled && (!requirePresentations || access.presentationsEnabled)
+  return access?.builderEnabled &&
+    (purpose !== "presentation" || access.presentationsEnabled) &&
+    (purpose !== "survey" || access.surveysEnabled)
     ? { featurePolicyRevision: access.featurePolicyRevision }
     : null;
 }
@@ -57,24 +66,22 @@ export async function roundBriefWorkspaceEligible(
   repository: Repository,
   config: AppConfig,
   creator: CreatorContext,
-  requirePresentations = false,
+  purpose: RoundBriefPurpose = "round",
 ) {
-  return Boolean(
-    await roundBriefBuilderAuthorization(repository, config, creator, requirePresentations),
-  );
+  return Boolean(await roundBriefBuilderAuthorization(repository, config, creator, purpose));
 }
 
 export async function roundBriefSessionAuthorization(
   repository: Repository,
   config: AppConfig,
   identity: Omit<RoundBriefJobIdentity, "id"> & { sessionId: string; now: Date },
-  requirePresentations = false,
+  purpose: RoundBriefPurpose = "round",
 ) {
   const recorded = await getRoundBriefCreatorBySession(repository, identity);
   if (!recorded) return null;
   const creator = await resolveEffectiveCreator(repository, config, recorded);
   return canEditRoundBrief(creator)
-    ? roundBriefBuilderAuthorization(repository, config, creator, requirePresentations)
+    ? roundBriefBuilderAuthorization(repository, config, creator, purpose)
     : null;
 }
 
@@ -116,14 +123,38 @@ export async function readRoundBriefReadyResult(
   if (session?.sessionId !== sessionId || session.workspaceId !== workspaceId)
     return { state: "missing" };
   const identity = { sessionId, actorId, workspaceId };
-  const sourcePresentation = Boolean(job.output?.presentationProposal);
+  const purpose = job.output?.surveyProposal
+    ? "survey"
+    : job.output?.presentationProposal
+      ? "presentation"
+      : "round";
+  if (!localRoundBriefProvider(config)) return { state: "denied" };
+  if (purpose === "survey") {
+    const decision = await roundBriefTurnGenerationDecision(services, workspaceId, false);
+    if (decision === "denied") return { state: "denied" };
+    const access = await jobs.readReadySurvey(
+      { ...identity, id: job.id, communityMode: config.COMMUNITY_MODE },
+      (plan, rules) => {
+        const features = featureResolver(rules, config, plan, workspaceId);
+        return features.enabled("builderV2") && features.enabled("surveys");
+      },
+    );
+    if (access.state !== "readable") return access;
+    const starter = access.job.proposalReview?.catalog?.starter;
+    try {
+      if (starter) assertRoundBriefStarterCurrent(starter);
+    } catch (error) {
+      if (error instanceof RoundBriefCatalogStaleError) return { state: "missing" };
+      throw error;
+    }
+    return access.job.status === "ready" && decision === "paused" ? { state: "paused" } : access;
+  }
   if (
-    !localRoundBriefProvider(config) ||
     !(await roundBriefSessionAuthorization(
       repository,
       config,
       { ...identity, now: new Date() },
-      sourcePresentation,
+      purpose,
     ))
   )
     return { state: "denied" };
@@ -131,7 +162,7 @@ export async function readRoundBriefReadyResult(
   const decision = await roundBriefTurnGenerationDecision(
     services,
     workspaceId,
-    sourcePresentation,
+    purpose === "presentation",
   );
   // The result may have expired or been canceled while we read the policy.
   const current = await jobs.get(job, new Date());
@@ -139,7 +170,7 @@ export async function readRoundBriefReadyResult(
   const dispatch = await readRoundBriefDispatchState(repository, {
     ...identity,
     now: new Date(),
-    presentation: sourcePresentation,
+    presentation: purpose === "presentation",
   });
   if (dispatch === "identity_changed") return { state: "missing" };
   if (decision === "denied" || dispatch === "unavailable") return { state: "denied" };

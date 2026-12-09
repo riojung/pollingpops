@@ -2,17 +2,23 @@ import { signInFromVerificationResponse, requestPinAndSignIn } from "./support/e
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { ApiErrorSchema } from "@openround/contracts";
+import {
+  ApiErrorSchema,
+  sourceSurveyBriefProposalReviewAccept,
+  type RoundBriefJob,
+} from "@openround/contracts";
 import { SurveyContentSchema, type SurveyResponses } from "@openround/contracts/surveys";
 import {
   MemoryRepository,
   SurveyRepository,
   createPlatformRepository,
+  createRoundBriefJobRepository,
   createSurveyRepository,
 } from "@openround/db";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
+import { hashToken } from "../src/security.js";
 import { instantiateSurveyStarter } from "../src/starters.js";
 
 let app: FastifyInstance | undefined;
@@ -20,6 +26,8 @@ afterEach(async () => {
   await app?.close();
   app = undefined;
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 async function fixture(
   enabled = true,
@@ -28,6 +36,7 @@ async function fixture(
     communityRetentionDays?: number;
     businessEnabled?: boolean;
     betaBuilder?: boolean;
+    sourceBrief?: boolean;
   } = {},
 ) {
   const workspaceId = randomUUID();
@@ -51,10 +60,27 @@ async function fixture(
     FEATURE_UX_BETA: String(options.betaBuilder ?? false),
     UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
     FEATURE_BUILDER_V2: String(options.betaBuilder ?? false),
+    ...(options.sourceBrief
+      ? {
+          OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+          ROUND_BRIEF_LOCAL_GENERATION: "true",
+          AUTHORING_AI_MODE: "openai_compatible",
+          AUTHORING_AI_ENDPOINT: "http://127.0.0.1:11434/v1/chat/completions",
+          AUTHORING_AI_MODEL: "qwen3:8b",
+          AUTHORING_AI_PROVIDER_NAME: "ollama",
+        }
+      : {}),
   });
   const built = await buildApp(config, { repository, cache: new MemorySessionCache() });
   app = built.app;
-  return { app, config, repository, workspaceId, headers: await signIn(app) };
+  return {
+    app,
+    config,
+    repository,
+    workspaceId,
+    roundBrief: built.roundBrief,
+    headers: await signIn(app),
+  };
 }
 async function signIn(app: FastifyInstance, email = "survey-owner@example.com") {
   const magic = await app.inject({
@@ -67,6 +93,7 @@ async function signIn(app: FastifyInstance, email = "survey-owner@example.com") 
   return { cookie };
 }
 const reviewedBriefSurveyPath = "/v1/surveys/reviewed-brief-drafts";
+const sourceBriefSurveyPath = "/v1/surveys/source-brief-drafts";
 
 async function reviewedBriefFixture() {
   const f = await fixture(true, { betaBuilder: true });
@@ -322,6 +349,285 @@ describe("reviewed brief to new Survey", () => {
     } finally {
       policy.mockRestore();
     }
+  });
+});
+
+describe("reviewed source brief to new Survey", () => {
+  it("requires creator authentication and a strict approval before reading a proposal", async () => {
+    const f = await reviewedBriefFixture();
+    const create = (payload: object, headers = {}) =>
+      f.app.inject({ method: "POST", url: sourceBriefSurveyPath, headers, payload });
+
+    expect((await create({})).statusCode).toBe(401);
+    const invalid = await create({ ...f.request, source: "Unapproved question text" }, f.headers);
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.headers["cache-control"]).toBe("private, no-store");
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toEqual([]);
+  });
+
+  async function sourceBriefFixture() {
+    const quote = "The internal guide was reviewed during onboarding.";
+    const citations = [{ sourceId: "page-1", quote }];
+    const questions = [
+      {
+        type: "poll",
+        prompt: "Which resource did you use first?",
+        choices: ["Guide", "Video", "Neither"],
+      },
+      {
+        type: "poll",
+        prompt: "Which resource would you recommend?",
+        choices: ["Guide", "Video", "Neither"],
+      },
+      {
+        type: "rating",
+        prompt: "How clear were the instructions?",
+        minLabel: "Unclear",
+        maxLabel: "Clear",
+      },
+    ];
+    const provider = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        done: true,
+        message: {
+          content: JSON.stringify({
+            questions: questions.map((question) => ({ question, required: false, citations })),
+          }),
+        },
+        prompt_eval_count: 240,
+        eval_count: 98,
+      }),
+    );
+    vi.stubGlobal("fetch", provider);
+    const f = await fixture(true, { betaBuilder: true, sourceBrief: true });
+    const { userId: actorId } = [...f.repository.users.values()][0]!;
+    const creationContext = { actorId, workspaceId: f.workspaceId };
+    const surveyBrief = {
+      title: "Orientation feedback",
+      objective: "Learn how employees use onboarding resources.",
+      audience: "New staff",
+      language: "en-CA",
+      durationMinutes: 3,
+      style: "Self-paced",
+      assumptions: ["Participants attended the orientation."],
+    };
+    const generationPath = "/v1/authoring/round-brief/generation";
+    const query = new URLSearchParams({
+      expectedActorId: actorId,
+      expectedWorkspaceId: f.workspaceId,
+    });
+    const generationHeaders = { ...f.headers, accept: sourceSurveyBriefProposalReviewAccept };
+    const jobId = randomUUID();
+    const admitted = await f.app.inject({
+      method: "POST",
+      url: `${generationPath}?${query}`,
+      headers: generationHeaders,
+      payload: {
+        requestId: jobId,
+        prompt: surveyBrief.objective,
+        language: surveyBrief.language,
+        surveyBrief,
+        excerpts: [{ id: "page-1", locator: "Private document page 1", text: quote }],
+      },
+    });
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.roundBrief.runOnce()).toBe("completed");
+    const ready = await f.app.inject({
+      url: `${generationPath}/${jobId}?${query}`,
+      headers: generationHeaders,
+    });
+    const { result } = ready.json<RoundBriefJob>();
+    expect(result?.surveyProposalRevision, ready.body).toMatch(/^[a-f0-9]{64}$/u);
+    const confirmation = {
+      creationContext,
+      creationRequestId: randomUUID(),
+      jobId,
+      proposalRevision: result!.surveyProposalRevision!,
+      selection: [
+        { index: 2, required: false },
+        { index: 0, required: true },
+      ],
+      reviewed: true,
+    };
+    const create = (payload: unknown = confirmation, headers = f.headers) =>
+      f.app.inject({
+        method: "POST",
+        url: sourceBriefSurveyPath,
+        headers: { ...headers, "content-type": "application/json" },
+        payload: JSON.stringify(payload),
+      });
+    return {
+      ...f,
+      create,
+      actorId,
+      confirmation,
+      provider,
+      quote,
+      questions,
+      proposal: result!.surveyProposal!,
+    };
+  }
+
+  it("saves approved questions once, preserves creator provenance and opens a normal Survey room", async () => {
+    const f = await sourceBriefFixture();
+    const responses = await Promise.all([f.create(), f.create(), f.create()]);
+    expect(responses.map(({ statusCode }) => statusCode).sort(), responses[0]!.body).toEqual([
+      200, 200, 201,
+    ]);
+    const { survey } = responses[0]!.json();
+    expect(survey).toMatchObject({
+      status: "draft",
+      versionId: null,
+      revision: 0,
+      provenance: {
+        source: "source_brief",
+        version: 1,
+        language: "en-CA",
+        model: "qwen3:8b",
+        provider: "ollama",
+        sourceDigest: f.proposal.sourceDigest,
+      },
+      draft: {
+        schemaVersion: 2,
+        items: [
+          {
+            required: true,
+            question: {
+              type: "poll",
+              prompt: f.questions[0]!.prompt,
+              purpose: "opinion",
+              basePoints: 0,
+            },
+          },
+          {
+            required: false,
+            question: { type: "rating", prompt: f.questions[2]!.prompt, min: 1, max: 5 },
+          },
+        ],
+      },
+    });
+    for (const response of responses) {
+      expect(response.json()).toEqual({ survey });
+      expect(response.body).not.toContain(f.quote);
+      expect(response.body).not.toContain("Private document page 1");
+    }
+    expect(SurveyContentSchema.safeParse(survey.draft).success).toBe(true);
+    const surveys = createSurveyRepository(f.repository);
+    expect(await surveys.list(f.workspaceId)).toHaveLength(1);
+    expect(await surveys.listRooms(f.workspaceId)).toEqual([]);
+    expect(await f.repository.countAuthoringJobsSince(f.workspaceId, new Date(0))).toBe(1);
+    const audits = f.repository.audits.filter(({ action }) => action === "survey.created");
+    expect(audits).toMatchObject([
+      { metadata: { source: "source_brief", contentLocale: "en-CA", contentVersion: 1 } },
+    ]);
+    expect(JSON.stringify(audits)).not.toContain(f.quote);
+
+    const saved = await surveys.save(
+      f.workspaceId,
+      survey.id,
+      { ...survey.draft, title: "Updated survey" },
+      0,
+      randomUUID(),
+    );
+    await createRoundBriefJobRepository(f.repository).expire(new Date(Date.now() + 11 * 60_000));
+    const expired = await f.create({ ...f.confirmation, creationRequestId: randomUUID() });
+    expect(expired.statusCode, expired.body).toBe(410);
+    const replay = await f.create();
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual({ survey: saved });
+    expect(f.provider).toHaveBeenCalledOnce();
+
+    await surveys.publish(f.workspaceId, survey.id, 1, randomUUID(), null);
+    const room = await surveys.createRoom(f.workspaceId, survey.id, 1, randomUUID(), {
+      code: "6510910",
+      closesAt: new Date(Date.now() + 86_400_000).toISOString(),
+      expiresAt: new Date(Date.now() + 172_800_000).toISOString(),
+      windowDays: 1,
+      participantLimit: 20,
+    });
+    const joined = await f.app.inject({
+      method: "POST",
+      url: "/v1/survey-rooms/join",
+      headers: { authorization: `Bearer ${randomBytes(32).toString("hex")}` },
+      payload: { code: room.code },
+    });
+    expect(joined.statusCode, joined.body).toBe(200);
+    expect(joined.body).toContain(f.questions[0]!.prompt);
+    expect(joined.body).not.toMatch(
+      /provenance|sourceDigest|Private document page 1|ollama|qwen3/u,
+    );
+    expect(joined.body).not.toContain(f.quote);
+  });
+
+  it("checks the original session and review, including an exact replay during a generation pause", async () => {
+    const f = await sourceBriefFixture();
+    const token = randomUUID();
+    await f.repository.createCreatorSession({
+      id: randomUUID(),
+      userId: f.actorId,
+      activeWorkspaceId: f.workspaceId,
+      tokenHash: hashToken(token),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const otherSession = { cookie: `${f.config.COOKIE_NAME}=${token}` };
+    expect((await f.create(f.confirmation, otherSession)).statusCode).toBe(404);
+    expect(
+      (await f.create({ ...f.confirmation, proposalRevision: "0".repeat(64) })).statusCode,
+    ).toBe(409);
+    expect((await f.create({ ...f.confirmation, selection: [{ index: 0 }] })).statusCode).toBe(400);
+    expect(
+      (
+        await f.create({
+          ...f.confirmation,
+          selection: [
+            { index: 0, required: true },
+            { index: 0, required: false },
+          ],
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect((await f.create()).statusCode).toBe(201);
+    expect((await f.create(f.confirmation, otherSession)).statusCode).toBe(409);
+    for (const selection of [
+      f.confirmation.selection.toReversed(),
+      [
+        { index: 2, required: true },
+        { index: 0, required: true },
+      ],
+    ]) {
+      const conflict = await f.create({ ...f.confirmation, selection });
+      expect(conflict.statusCode, conflict.body).toBe(409);
+      expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    }
+    const platform = createPlatformRepository(f.repository);
+    await platform.setWorkerControl("authoring-ai", true);
+    expect(
+      (await f.create({ ...f.confirmation, creationRequestId: randomUUID() })).statusCode,
+    ).toBe(503);
+    expect((await f.create()).statusCode).toBe(200);
+    await platform.saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { surveys: { enabled: false, plans: [] } },
+    });
+    expect((await f.create()).statusCode).toBe(404);
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(1);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("rolls back the draft and receipt when its signing session is revoked during save", async () => {
+    const f = await sourceBriefFixture();
+    const writeAudit = f.repository.recordAudit.bind(f.repository);
+    vi.spyOn(f.repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      await writeAudit(...args);
+      const token = f.headers.cookie.slice(f.config.COOKIE_NAME.length + 1);
+      await f.repository.revokeCreatorSession(hashToken(token));
+    });
+
+    const response = await f.create();
+    expect(response.statusCode, response.body).toBe(404);
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toEqual([]);
+    expect(f.repository.audits.filter(({ action }) => action === "survey.created")).toEqual([]);
+    expect((await f.create()).statusCode).toBe(401);
   });
 });
 

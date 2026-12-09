@@ -5,6 +5,7 @@ const stepNames = new Set([
   "beta-build",
   "beta-spec-coverage",
   "canvas-chromium",
+  "chromium-beta-mobile-survey-source",
   "ci-runtime-tests",
   "collector-example",
   "collector-single-vm",
@@ -34,6 +35,7 @@ const stepNames = new Set([
   "toolchain",
   "tracing",
   "typecheck",
+  "webkit-beta-mobile-survey-source",
   "whitespace",
   "workspace-static",
 ]);

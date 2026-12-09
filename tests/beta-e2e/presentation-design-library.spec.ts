@@ -24,6 +24,7 @@ import {
   e01Slide,
   enterE01Editor,
   openE01Inspector,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Block,
   type E01Record,
@@ -727,7 +728,8 @@ for (const suffix of ["", " @mobile"]) {
     if (narrow) await closeE01Overlays(page);
     expect((await saved()).blocks).toEqual(applied.blocks);
     const inspector = await openE01Inspector(page, "Layout");
-    const theme = inspector.getByRole("combobox", { name: "Base color theme", exact: true });
+    const design = await openNativeInspectorGroup(inspector, "design");
+    const theme = design.getByRole("combobox", { name: "Base color theme", exact: true });
     await expect(theme).toHaveValue("presentation-design");
     await expect(theme.locator("option:checked")).toHaveText("From presentation design");
     await theme.selectOption("paper");
@@ -1242,10 +1244,12 @@ for (const suffix of ["", " @mobile"]) {
       );
       // A label authored on collection artwork must also reach mobile and assistive readers.
       await expect(current.getByRole("img", { name: markerLabel, exact: true })).toBeVisible();
-      await reader
-        .getByRole("navigation", { name: "Presentation pages", exact: true })
+      const map = reader.getByRole("navigation", { name: "Presentation pages", exact: true });
+      if (!(await map.isVisible()))
+        await reader.getByRole("button", { name: "Slides", exact: true }).click();
+      await map
         .getByRole("button")
-        .filter({ hasText: imageTitle })
+        .filter({ has: reader.getByText(imageTitle, { exact: true }) })
         .click();
       const readerShape = current.locator(`[data-node-id="${placeholder.id}"]`);
       await expect(readerShape.locator("svg path")).toHaveAttribute("fill", "#3b4351");
@@ -1253,10 +1257,9 @@ for (const suffix of ["", " @mobile"]) {
         "color",
         "rgb(255, 255, 255)",
       );
-      await reader
-        .getByRole("navigation", { name: "Presentation pages", exact: true })
+      await map
         .getByRole("button")
-        .filter({ hasText: bodyTitle })
+        .filter({ has: reader.getByText(bodyTitle, { exact: true }) })
         .click();
       const paragraph = current.locator(`[data-node-id="${body.id}"] p`);
       await expect(paragraph).toHaveCSS("color", expected);
@@ -1284,8 +1287,13 @@ for (const suffix of ["", " @mobile"]) {
     const copy = presentationDesignCopy("en-CA");
     await page.getByRole("tab", { name: copy.designs, exact: true }).click();
     const panel = page.locator("#template-panel-designs");
-    while (await panel.getByRole("button", { name: copy.showMoreDesigns, exact: true }).isVisible())
-      await panel.getByRole("button", { name: copy.showMoreDesigns, exact: true }).click();
+    const cards = panel.locator("[data-design-card]");
+    const showMore = panel.getByRole("button", { name: copy.showMoreDesigns, exact: true });
+    await expect(cards).toHaveCount(12);
+    for (const count of [24, 30]) {
+      await showMore.click();
+      await expect(cards).toHaveCount(count);
+    }
     const signatures = new Set<string>();
     const overflow: unknown[] = [];
     for (const [id, family] of Object.entries(designFamilies)) {

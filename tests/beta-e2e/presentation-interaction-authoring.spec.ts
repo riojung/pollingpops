@@ -139,12 +139,16 @@ for (const suffix of ["", " @mobile"]) {
       await selected.selectOption(id);
       await expect(selected).toHaveValue(id);
     };
-    await select("local");
     const explanation = overview.locator("details");
+    const openExplanation = async () => {
+      if ((await explanation.getAttribute("open")) === null)
+        await explanation.getByText("How this interaction works", { exact: true }).click();
+      await expect(explanation).toHaveAttribute("open", "");
+    };
+    await select("local");
     await expect(explanation).not.toHaveAttribute("open", "");
     await expect(tryIt).toBeEnabled();
-    await overview.getByText("How this interaction works", { exact: true }).click();
-    await expect(explanation).toHaveAttribute("open", "");
+    await openExplanation();
     for (const label of ["Trigger", "Result", "Audience"])
       await expect(overview.getByText(label, { exact: true })).toBeVisible();
     await expect(
@@ -152,6 +156,7 @@ for (const suffix of ["", " @mobile"]) {
     ).toBeVisible();
     await expect(tryIt).toBeEnabled();
     await select("broadcast");
+    await openExplanation();
     await expect(
       overview.getByText("The facilitator chooses “Show shared evidence” during a live session.", {
         exact: true,
@@ -163,6 +168,7 @@ for (const suffix of ["", " @mobile"]) {
       }),
     ).toBeVisible();
     await select("navigation");
+    await openExplanation();
     await expect(overview.getByText("Go to “Target context”.", { exact: true })).toBeVisible();
     await expect(
       overview.getByText("Live: move everyone. Preview and shared links: move this reader only.", {
@@ -176,6 +182,7 @@ for (const suffix of ["", " @mobile"]) {
       inspector.getByRole("option", { name: "HIDDEN planning material", exact: true }),
     ).toHaveCount(0);
     await select("link");
+    await openExplanation();
     await expect(
       overview.getByText(`Open ${originalHref} in a new tab.`, { exact: true }),
     ).toBeVisible();

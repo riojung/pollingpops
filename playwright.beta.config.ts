@@ -6,14 +6,19 @@ const betaWorkspaceId = "00000000-0000-4000-8000-00000000b001";
 const productionWeb = process.env.PLAYWRIGHT_PRODUCTION === "true";
 // Opt-in source-authoring tests own a loopback provider; ordinary beta runs stay disabled.
 const visualImportFixture = process.env.BETA_E2E_VISUAL_IMPORTS === "true";
-const serverCommand = visualImportFixture
-  ? "BETA_E2E_VISUAL_IMPORTS=true pnpm exec tsx scripts/presentation-visual-import-fixture.ts"
-  : "pnpm --filter @openround/server dev";
+const sourceSurveyFixture = process.env.BETA_E2E_SURVEY_SOURCE === "true";
+const serverCommand = sourceSurveyFixture
+  ? "pnpm exec tsx scripts/survey-source-brief-fixture.mts"
+  : visualImportFixture
+    ? "BETA_E2E_VISUAL_IMPORTS=true pnpm exec tsx scripts/presentation-visual-import-fixture.ts"
+    : "pnpm --filter @openround/server dev";
 const authoringFixture = process.env.BETA_E2E_AUTHORING === "true";
 const authoringPort = Number(process.env.BETA_E2E_AUTHORING_PORT ?? betaE2eApiPort + 2);
-const authoringEnvironment = authoringFixture
-  ? `ALLOW_INSECURE_LOCAL_HTTP=true AUTHORING_AI_MODE=openai_compatible AUTHORING_AI_ENDPOINT=http://127.0.0.1:${authoringPort}/chat/completions AUTHORING_AI_PROVIDER_NAME=beta-fixture AUTHORING_AI_MODEL=synthetic-source-fixture`
-  : "";
+const authoringEnvironment = sourceSurveyFixture
+  ? "ROUND_BRIEF_LOCAL_GENERATION=true OPENROUND_DEPLOYMENT_ENVIRONMENT=development ALLOW_INSECURE_LOCAL_HTTP=true AUTHORING_AI_MODE=openai_compatible AUTHORING_AI_ENDPOINT=http://127.0.0.1:11434/v1/chat/completions AUTHORING_AI_PROVIDER_NAME=ollama AUTHORING_AI_MODEL=qwen3:8b"
+  : authoringFixture
+    ? `ALLOW_INSECURE_LOCAL_HTTP=true AUTHORING_AI_MODE=openai_compatible AUTHORING_AI_ENDPOINT=http://127.0.0.1:${authoringPort}/chat/completions AUTHORING_AI_PROVIDER_NAME=beta-fixture AUTHORING_AI_MODEL=synthetic-source-fixture`
+    : "";
 const audienceEnvironment = `FEATURE_AUDIENCE_SCOPES=true FEATURE_FEEDBACK_ROOMS=true FEATURE_SURVEYS=true FEATURE_IDEA_BOARDS=${process.env.BETA_E2E_IDEA_BOARDS === "true"} FEATURE_SESSION_SUMMARIES=${process.env.BETA_E2E_SESSION_SUMMARIES === "true"} FEATURE_ROUND_CLIENT_PROTOCOL=${process.env.BETA_E2E_ROUND_PROTOCOL === "true"} CORE_PARITY_WORKSPACE_ALLOWLIST=${betaWorkspaceId}`;
 const nextCommand = `node scripts/build/browser.mjs ${productionWeb ? "start" : "dev"} beta ${betaE2eWebPort} ${betaE2eApiPort}`;
 

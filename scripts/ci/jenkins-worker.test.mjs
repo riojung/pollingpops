@@ -10,7 +10,7 @@ import { fileURLToPath, URL } from "node:url";
 const worker = fileURLToPath(new URL("./jenkins-worker.sh", import.meta.url));
 const dockerfile = new URL("./jenkins-worker.Dockerfile", import.meta.url);
 
-function fixture(t) {
+function fixture(t, reportCopy = "complete") {
   const root = mkdtempSync(join(tmpdir(), "pollingpops-jenkins-worker-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const tools = join(root, "tools");
@@ -49,7 +49,23 @@ case "$1" in
     fi
     printf '%s\n' "$WORKER_STATUS" ;;
   kill) [[ $2 == --signal && $3 == KILL ]]; printf 'kill %s\n' "$4" >> "$CALLS" ;;
-  cp) printf 'copy %s\n' "$2" >> "$CALLS"; printf 'Opaque worker report\n' ;;
+  cp)
+    printf 'copy %s\n' "$2" >> "$CALLS"
+    case "$2" in
+      *:/reports/.)
+        case "$REPORT_COPY" in
+          complete) printf 'Opaque worker report\n' ;;
+          broken) printf 'Incomplete worker report\n'; exit 1 ;;
+          *) exec head -c 135266304 /dev/zero ;;
+        esac ;;
+      *:/reports/junit)
+        case "$REPORT_COPY" in
+          missing-junit) exit 1 ;;
+          oversized-junit) exec head -c 135266304 /dev/zero ;;
+          *) printf 'Opaque JUnit report\n' ;;
+        esac ;;
+      *) exit 2 ;;
+    esac ;;
   rm)
     shift 3
     printf 'remove %s\n' "$*" >> "$CALLS"
@@ -76,6 +92,7 @@ esac
           HANG_AT: hangAt,
           POLLINGPOPS_DOCKER_CONTEXT: "fake-ci",
           REAL_NODE: process.execPath,
+          REPORT_COPY: reportCopy,
           WORKER_STATUS: String(workerStatus),
         },
         timeout: 30_000,
@@ -86,6 +103,37 @@ esac
     reportFiles: () => readdirSync(reports),
   };
 }
+
+test("an oversized worker report falls back to JUnit while preserving the worker status", (t) => {
+  for (const status of [0, 37]) {
+    const runner = fixture(t, "oversized");
+    const outcome = runner.run(status);
+    assert.equal(outcome.status, status, outcome.stderr);
+    assert.match(outcome.stderr, /saving JUnit reports only/i);
+    assert.match(runner.calls(), /copy .*?:\/reports\/\.\ncopy .*?:\/reports\/junit\n/);
+    assert.deepEqual(runner.reportFiles(), ["worker-reports.tar"]);
+    assert.equal(runner.archive(), "Opaque JUnit report\n");
+  }
+});
+
+test("report collection fails when neither archive fits or the JUnit archive is missing", (t) => {
+  for (const reportCopy of ["oversized-junit", "missing-junit"]) {
+    const runner = fixture(t, reportCopy);
+    const outcome = runner.run(0);
+    assert.equal(outcome.status, 1, outcome.stderr);
+    assert.match(outcome.stderr, /could not save the worker report archive/i);
+    assert.match(runner.calls(), /copy .*?:\/reports\/junit\n/);
+    assert.deepEqual(runner.reportFiles(), []);
+  }
+});
+
+test("an interrupted copy below the limit still fails report collection", (t) => {
+  const runner = fixture(t, "broken");
+  const outcome = runner.run(0);
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.doesNotMatch(runner.calls(), /copy .*?:\/reports\/junit\n/);
+  assert.deepEqual(runner.reportFiles(), []);
+});
 
 test("the image makes the privately staged check script readable by its worker user", () => {
   const image = readFileSync(dockerfile, "utf8");

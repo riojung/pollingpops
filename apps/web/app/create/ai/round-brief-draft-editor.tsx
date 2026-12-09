@@ -47,6 +47,7 @@ export function RoundBriefDraftEditor({
   reviseButtonRef,
   revising,
   surveyActionButtonRef,
+  surveyActionLabel,
   workspaceId,
 }: {
   actorId: string;
@@ -70,6 +71,7 @@ export function RoundBriefDraftEditor({
   reviseButtonRef: Ref<HTMLButtonElement>;
   revising: boolean;
   surveyActionButtonRef: Ref<HTMLButtonElement>;
+  surveyActionLabel?: string;
   workspaceId: string;
 }) {
   const router = useRouter();
@@ -304,7 +306,7 @@ export function RoundBriefDraftEditor({
                     ref={surveyActionButtonRef}
                     type="button"
                   >
-                    {reviewedSurveyCopy(locale).review}
+                    {surveyActionLabel ?? reviewedSurveyCopy(locale).review}
                   </button>
                 ) : null}
                 {onReviewQuestions || onViewProposals ? (

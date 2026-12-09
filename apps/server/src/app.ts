@@ -672,6 +672,10 @@ export async function buildApp(
     auth,
     config,
     surveys: createSurveyRepository(repository),
+    sourceBriefGenerationDecision: (workspaceId) =>
+      localRoundBriefProvider(config)
+        ? roundBriefRouteServices.generationDecision(workspaceId)
+        : Promise.resolve("denied"),
     consumeAdmission: cache.consumeRateLimit.bind(cache),
   });
   const ideaBoards = createIdeaBoardRepository(repository);

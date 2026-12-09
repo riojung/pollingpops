@@ -12,6 +12,7 @@ const expectedClientProfile = {
     "response.ranking",
     "response.open_text",
     "response.word_cloud",
+    "response.word_cloud.live",
   ],
 };
 

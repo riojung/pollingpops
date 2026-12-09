@@ -133,6 +133,10 @@ dl.reviewFields,
   padding-inline-start: 1.25rem;
 }
 
+.providerExcerpt {
+  white-space: pre-wrap;
+}
+
 .proposalGroup,
 .proposalList {
   display: grid;

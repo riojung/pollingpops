@@ -371,20 +371,16 @@ export function PresentationReviewPage({ shareId }: { shareId: string }) {
                     <li key={page.id}>
                       <button
                         type="button"
-                        aria-label={`${pageIndex + 1}. ${presentationReviewBlockTitle(page, pageIndex)}`}
                         aria-current={index === pageIndex ? "page" : undefined}
                         disabled={navigationBusy}
                         onClick={() => void changePage(pageIndex)}
                       >
-                        <span className={styles.pageNumber} aria-hidden="true">
-                          {pageIndex + 1}
-                        </span>
+                        <span className={styles.pageNumber}>{pageIndex + 1}</span>
                         <span className={styles.pageLabel}>
-                          <span className="sr-only">{pageIndex + 1}. </span>
                           <span className={styles.pageTitle}>
                             {presentationReviewBlockTitle(page, pageIndex)}
                           </span>
-                          <span className={styles.pageKind} aria-hidden="true">
+                          <span className={styles.pageKind}>
                             <EditorIcon
                               name={page.kind === "content" ? "content" : "interaction"}
                             />

@@ -670,9 +670,14 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
   try {
     const stage = await stageContext.newPage();
     const stageEffects = await observeLiveEffects(stage);
-    const stagePath = `${roomPath}/stage?slideTransition=1&slideTransitionVersion=2&singleChoicePollResults=1`;
+    const stageEndpoint = `${roomPath}/stage`;
+    const isTransitionPoll = (url: URL) =>
+      `${url.origin}${url.pathname}` === stageEndpoint &&
+      url.searchParams.get("slideTransition") === "1" &&
+      url.searchParams.get("slideTransitionVersion") === "2";
     const lobbyPoll = stage.waitForResponse(
-      (response) => response.url() === stagePath && response.request().method() === "GET",
+      (response) =>
+        isTransitionPoll(new URL(response.url())) && response.request().method() === "GET",
     );
     await stage.goto(
       `/presentation-session/${sessionId}/stage#pass=${encodeURIComponent(stageToken)}`,
@@ -686,13 +691,13 @@ test("authored stage transitions autosave, rehearse and freeze at live launch", 
     await expect(
       stage.getByRole("region", { name: "Join this Presentation", exact: true }),
     ).toBeVisible();
-    await stage.route(stagePath, async (route) => {
-      const legacy = await route.fetch({ url: `${roomPath}/stage` });
+    await stage.route(isTransitionPoll, async (route) => {
+      const legacy = await route.fetch({ url: stageEndpoint });
       await route.fulfill({ response: legacy });
     });
     const livePoll = stage.waitForResponse(
       async (response) =>
-        response.url() === stagePath &&
+        isTransitionPoll(new URL(response.url())) &&
         response.request().method() === "GET" &&
         response.ok() &&
         (await response.json()).snapshot.phase === "content",

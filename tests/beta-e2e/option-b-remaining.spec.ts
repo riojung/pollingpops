@@ -296,6 +296,7 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     const round = (await (await page.request.get(`${api}/v1/quizzes/${roundId}`)).json()).quiz;
     expect(round.draft.title).toBe(frenchRound.title);
     expect(round.draft.questions[0].prompt).toBe(frenchRound.questions[0].prompt);
+    await expect(page).toHaveTitle(/Polling Pops/);
     await specialistQuality(page);
 
     const frenchSurveyResponse = await page.request.get(
@@ -350,6 +351,7 @@ for (const suffix of ["desktop", "phone @mobile"]) {
     expect(surveyId).toBe(acceptedSurveyId);
     const survey = (await (await page.request.get(`${api}/v1/surveys/${surveyId}`)).json()).survey;
     expect(survey.draft.title).toBe(frenchSurvey.title);
+    await expect(page).toHaveTitle(/Polling Pops/);
     await specialistQuality(page);
   });
 }

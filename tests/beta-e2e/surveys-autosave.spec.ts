@@ -7,8 +7,11 @@ const api = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
 async function openSurvey(page: Page) {
   await signInBeta(page);
   await page.goto("/surveys/new?start=template");
-  await page.getByLabel("Search templates").fill("Training feedback");
-  await page.getByRole("button", { name: "Use this starter", exact: true }).click();
+  await page.getByLabel("Search templates").fill("Event experience");
+  await page
+    .locator("#starter-preview-event-feedback")
+    .getByRole("button", { name: "Use this starter", exact: true })
+    .click();
   await expect(page).toHaveURL(/\/surveys\/[0-9a-f-]+$/);
   await expect(page.getByLabel("Title", { exact: true })).toBeEnabled();
   return page.url().split("/surveys/")[1]!;

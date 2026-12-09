@@ -13,14 +13,13 @@ for (const mobile of [false, true]) {
     await signInBeta(page);
     await page.goto("/templates");
     const types = page.getByRole("tablist", { name: "Template types", exact: true });
+    const chooser = page.getByRole("combobox", { name: "Choose a template", exact: true });
     await expect(types.getByRole("tab", { name: "Rounds", exact: true })).toHaveAttribute(
       "aria-selected",
       "true",
     );
     if (mobile) {
-      await expect(
-        page.getByLabel("Choose a template", { exact: true }).locator("option:not([disabled])"),
-      ).toHaveCount(36);
+      await expect(chooser.locator("option:not([disabled])")).toHaveCount(36);
     } else await expect(page.getByRole("article")).toHaveCount(36);
     for (const mode of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: mode });
@@ -52,8 +51,7 @@ for (const mobile of [false, true]) {
     const round = page.getByRole("article").filter({
       has: page.getByRole("heading", { name: "Evidence worth trusting", exact: true }),
     });
-    if (mobile)
-      await page.getByLabel("Choose a template", { exact: true }).selectOption("source-evaluation");
+    if (mobile) await chooser.selectOption("source-evaluation");
     else {
       await expect(round).toBeVisible();
       await round.getByRole("button", { name: "Preview questions", exact: true }).click();
@@ -100,8 +98,7 @@ for (const mobile of [false, true]) {
     const survey = page.getByRole("article").filter({
       has: page.getByRole("heading", { name: "Event experience", exact: true }),
     });
-    if (mobile)
-      await page.getByLabel("Choose a template", { exact: true }).selectOption("event-feedback");
+    if (mobile) await chooser.selectOption("event-feedback");
     else await survey.getByRole("button", { name: "Preview questionnaire", exact: true }).click();
     const surveyPreview = page.locator("#starter-preview-event-feedback");
     const questionnaireResponse = await page.request.get(

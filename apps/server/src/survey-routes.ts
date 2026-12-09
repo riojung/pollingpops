@@ -12,6 +12,7 @@ import {
 } from "@openround/contracts";
 import {
   CreateReviewedBriefSurveySchema,
+  CreateSourceSurveyBriefDraftSchema,
   createReviewedBriefSurveyDraft,
   SurveyDraftSchema,
   SurveyMutationSchema,
@@ -22,6 +23,7 @@ import {
 import {
   PublishedQuizLimitError,
   SessionCodeConflictError,
+  SurveyBriefProposalError,
   SurveyError,
   createPlatformRepository,
   type Repository,
@@ -30,6 +32,7 @@ import {
 } from "@openround/db";
 import type { AppConfig } from "./config.js";
 import type { AuthService } from "./auth.js";
+import type { AuthoringAiGenerationDecision } from "./authoring-ai-policy.js";
 import { requireExpectedWorkspace } from "./customer-account.js";
 import {
   entitlementsFor,
@@ -47,6 +50,11 @@ import {
 import { STARTER_CONTENT_VERSION, surveyCreationCopy } from "./starter-localization.js";
 import { StarterLocaleRequestSchema } from "./starter-locale-request.js";
 import { HistoryDateRangeQuery, HistoryPaginationQuery, historyCursor } from "./history-query.js";
+import { sendRoundBriefResultPaused } from "./round-brief-access.js";
+import {
+  assertRoundBriefStarterCurrent,
+  RoundBriefCatalogStaleError,
+} from "./round-brief-catalog.js";
 
 const Id = z.object({ id: z.string().uuid() }).strict();
 const Key = z
@@ -127,6 +135,7 @@ export async function registerSurveyRoutes(
     config: AppConfig;
     repository: Repository;
     surveys: SurveyRepository;
+    sourceBriefGenerationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
     consumeAdmission: (key: string, maximum: number, windowMs: number) => Promise<boolean>;
   },
 ) {
@@ -363,6 +372,77 @@ export async function registerSurveyRoutes(
           features.enabled("builderV2"),
         );
         return reply.code(status === "created" ? 201 : 200).send({ survey });
+      },
+    );
+    scoped.post(
+      "/v1/surveys/source-brief-drafts",
+      { bodyLimit: 4 * 1024 },
+      async (request, reply) => {
+        const actor = await creator(request, reply, true);
+        if (!actor) return;
+        const { userId: actorId, workspaceId } = actor;
+        const { creationContext, creationRequestId, jobId, proposalRevision, selection } =
+          CreateSourceSurveyBriefDraftSchema.parse(request.body);
+        const session = await deps.auth.sessionFromRequest(request);
+        if (
+          creationContext.actorId !== actorId.toLowerCase() ||
+          creationContext.workspaceId !== workspaceId.toLowerCase() ||
+          session?.workspaceId !== workspaceId
+        )
+          throw new SurveyError(
+            "SURVEY_BRIEF_IDENTITY_CHANGED",
+            "This creation request belongs to a different account or workspace",
+          );
+
+        const features = await resolveWorkspaceFeatures(deps.repository, deps.config, workspaceId);
+        const unavailable = () => new SurveyError("NOT_FOUND", "Survey creation is unavailable");
+        if (!features.enabled("surveys")) throw unavailable();
+        const decision = features.enabled("builderV2")
+          ? await deps.sourceBriefGenerationDecision(workspaceId)
+          : "denied";
+        try {
+          const { status, survey } = await deps.surveys.createSourceBrief(
+            {
+              id: stableId(`${workspaceId}:source-brief-survey:${creationRequestId}`),
+              workspaceId,
+              actorId,
+              sessionId: session.sessionId,
+              creationRequestId,
+              jobId,
+              proposalRevision,
+              selection,
+              featurePolicyRevision: features.policyRevision,
+              requestId: request.id,
+              now: new Date(),
+            },
+            decision === "allowed",
+            assertRoundBriefStarterCurrent,
+          );
+          return reply.code(status === "created" ? 201 : 200).send({ survey });
+        } catch (error) {
+          if (!(
+            error instanceof SurveyBriefProposalError ||
+            error instanceof RoundBriefCatalogStaleError
+          ))
+            throw error;
+          const code = error instanceof SurveyBriefProposalError ? error.code : "SOURCE_CONFLICT";
+          if (code === "SOURCE_PAUSED" || (code === "UNAVAILABLE" && decision === "paused"))
+            return sendRoundBriefResultPaused(reply);
+          if (code === "SOURCE_NOT_FOUND" || code === "UNAVAILABLE") throw unavailable();
+          return reply.code(code === "BRIEF_PROPOSAL_UNAVAILABLE" ? 410 : 409).send({
+            error: {
+              code:
+                code === "BRIEF_PROPOSAL_UNAVAILABLE"
+                  ? "SURVEY_BRIEF_PROPOSAL_UNAVAILABLE"
+                  : "CONFLICT",
+              message:
+                code === "BRIEF_PROPOSAL_UNAVAILABLE"
+                  ? "The reviewed Survey proposal is no longer available"
+                  : "The reviewed Survey proposal or its source changed. Review the proposal again.",
+              requestId: request.id,
+            },
+          });
+        }
       },
     );
     scoped.get("/v1/surveys/templates", async (request, reply) => {

@@ -1002,6 +1002,7 @@ export function StarterGallery({
         <div
           className={compact ? galleryStyles.starterGrid : previewStyles.summaryList}
           data-compact={compact || undefined}
+          role="group"
           aria-label={copy.templates}
         >
           {orderedStarters.map((starter) => {

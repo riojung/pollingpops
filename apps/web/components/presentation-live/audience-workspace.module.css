@@ -519,6 +519,11 @@
   overflow-wrap: anywhere;
 }
 
+.theaterResults :global(.word-cloud) > svg {
+  /* Reserve room for the prompt and the first rows of the count table. */
+  max-block-size: max(7.5rem, calc(100cqh - 15rem));
+}
+
 .theaterFooter {
   width: min(1440px, 100%);
   flex: 0 0 auto;

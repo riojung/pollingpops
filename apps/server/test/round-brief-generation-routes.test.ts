@@ -7,6 +7,7 @@ import {
   roundBriefLimits,
   roundQuestionProposalReviewAccept,
   sourcePresentationBriefProposalReviewAccept as presentationAccept,
+  sourceSurveyBriefProposalReviewAccept as surveyAccept,
   type RoundBriefInputs,
   type RoundBriefJob,
 } from "@openround/contracts";
@@ -218,6 +219,219 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
     restart,
   };
 }
+
+describe("approved sources to a Survey", () => {
+  const accept = surveyAccept;
+  const surveyBrief = output.brief;
+  const input = { prompt: surveyBrief.objective, language, excerpts, surveyBrief };
+  const model = {
+    questions: [
+      {
+        question: {
+          type: "poll",
+          prompt: "Which fraction example would you discuss first?",
+          choices: ["Quarters", "Halves"],
+        },
+        required: true,
+        citations: [{ sourceId: excerpts[0]!.id, quote: "Two quarters equal one half." }],
+      },
+      {
+        question: {
+          type: "rating",
+          prompt: "How clear was the example comparing quarters and halves?",
+          minLabel: "Very unclear",
+          maxLabel: "Very clear",
+        },
+        required: false,
+        citations: [{ sourceId: excerpts[0]!.id, quote: "Two quarters equal one half." }],
+      },
+    ],
+  };
+  async function surveyFixture(enabled = true) {
+    const workspaceId = randomUUID();
+    return fixture(
+      {
+        FEATURE_AUDIENCE_SCOPES: "true",
+        FEATURE_FEEDBACK_ROOMS: "true",
+        FEATURE_SURVEYS: String(enabled),
+        CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
+      },
+      workspaceId,
+    );
+  }
+
+  it("requires the Survey review media type, enabled Surveys and an approved source", async () => {
+    const f = await surveyFixture(false);
+    const status = await f.server.inject({
+      url: f.owner.url,
+      headers: { ...f.owner.headers, accept },
+    });
+    expect(status.json()).toEqual({ enabled: false });
+    expect((await f.submit(input, f.owner, accept)).statusCode).toBe(404);
+    expect((await f.submit(input)).statusCode).toBe(400);
+    expect((await f.submit({ ...input, excerpts: [] }, f.owner, accept)).statusCode).toBe(400);
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it("sends the reviewed inputs and exposes cited editable questions only to opted-in readers", async () => {
+    const f = await surveyFixture();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const admitted = await f.submit(input, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const id = admitted.json<RoundBriefJob>().id;
+    expect(await f.runOnce()).toBe("completed");
+    expect(f.provider).toHaveBeenCalledOnce();
+    const rawRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(rawRequest.messages[1].content)).toEqual({ surveyBrief, excerpts });
+    const ready = await f.job(id, f.owner, false, accept);
+    expect(ready.headers["content-type"]).toContain("pollingpops-source-survey-brief-v1");
+    expect(ready.json().result).toEqual({
+      brief: surveyBrief,
+      summary: [],
+      surveyProposal: {
+        provider: "ollama",
+        model: "qwen3:8b",
+        sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        questions: model.questions.map(({ citations, ...question }) => ({
+          ...question,
+          citations: citations.map((citation) => ({ ...citation, locator: excerpts[0]!.locator })),
+        })),
+      },
+      surveyProposalRevision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
+    expect((await f.job(id)).json().result).toEqual({ brief: surveyBrief, summary: [] });
+    expect((await f.job(id, await f.newOwnerSession(), false, accept)).statusCode).toBe(404);
+  });
+
+  it("rejects a fabricated quotation and withholds the failed proposal", async () => {
+    const f = await surveyFixture();
+    f.provider.mockResolvedValueOnce(
+      providerResponse({
+        questions: [
+          { ...model.questions[0], citations: [{ sourceId: "page-2", quote: "Wrong." }] },
+        ],
+      }),
+    );
+    const admitted = await f.submit(input, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+    expect(
+      (await f.job(admitted.json<RoundBriefJob>().id, f.owner, false, accept)).json(),
+    ).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+    });
+  });
+
+  it.each(["during generation", "after generation"] as const)(
+    "withholds a Survey proposal when approved catalog metadata changes %s",
+    async (phase) => {
+      const f = await surveyFixture();
+      const { round, refs, metadata } = await reviewedCatalog(f);
+      const revoke = () =>
+        f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+          ...round.draft,
+          description: "This Round metadata has changed.",
+        });
+      const citation = { sourceId: "catalog:round:description", quote: metadata.round.description };
+      f.provider.mockImplementationOnce(async () => {
+        if (phase === "during generation") await revoke();
+        return providerResponse({ questions: [{ ...model.questions[0], citations: [citation] }] });
+      });
+      const admitted = await f.submit({ ...input, excerpts: [], catalog: refs }, f.owner, accept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      const id = admitted.json<RoundBriefJob>().id;
+      if (phase === "during generation") {
+        expect(await f.runOnce()).toBe("failed");
+        expect((await f.job(id, f.owner, false, accept)).json()).toMatchObject({
+          status: "failed",
+          errorCode: "ROUND_BRIEF_CATALOG_STALE",
+        });
+      } else {
+        expect(await f.runOnce()).toBe("completed");
+        expect(
+          (await f.job(id, f.owner, false, accept)).json().result.surveyProposal.questions[0]
+            .citations,
+        ).toEqual([{ ...citation, locator: "Library Round description" }]);
+        await revoke();
+        expect((await f.job(id, f.owner, false, accept)).statusCode).toBe(404);
+      }
+      expect(f.provider).toHaveBeenCalledOnce();
+      expect(String(f.provider.mock.calls[0]?.[1]?.body)).not.toContain("PRIVATE_QUESTION");
+    },
+  );
+
+  it.each(["Round edit", "Round archival", "Survey rollout change"] as const)(
+    "withholds a ready Survey proposal after a %s during the status request",
+    async (change) => {
+      const f = await surveyFixture();
+      const { round, refs, metadata } = await reviewedCatalog(f);
+      const citation = { sourceId: "catalog:round:description", quote: metadata.round.description };
+      f.provider.mockResolvedValueOnce(
+        providerResponse({ questions: [{ ...model.questions[0], citations: [citation] }] }),
+      );
+      const admitted = await f.submit({ ...input, excerpts: [], catalog: refs }, f.owner, accept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      const { id } = admitted.json<RoundBriefJob>();
+      expect(await f.runOnce()).toBe("completed");
+
+      const readOperations = f.repository.getWorkspaceAuthoringAiDisabledOperations.bind(
+        f.repository,
+      );
+      const policyRead = vi
+        .spyOn(f.repository, "getWorkspaceAuthoringAiDisabledOperations")
+        .mockImplementationOnce(async (workspaceId) => {
+          const operations = await readOperations(workspaceId);
+          if (change === "Round archival") {
+            await f.repository.archiveQuiz(workspaceId, round.id, true);
+          } else if (change === "Round edit") {
+            await f.repository.updateQuiz(workspaceId, round.id, {
+              ...round.draft,
+              description: "This Round metadata has changed.",
+            });
+          } else {
+            await createPlatformRepository(f.repository).saveFeaturePolicy({
+              expectedRevision: 0,
+              features: { surveys: { enabled: false, plans: [] } },
+            });
+          }
+          return operations;
+        });
+
+      const response = await f.job(id, f.owner, false, accept);
+      expect(policyRead).toHaveBeenCalledWith(f.owner.workspaceId);
+      expect({
+        statusCode: response.statusCode,
+        containsQuote: response.body.includes(citation.quote),
+      }).toEqual({ statusCode: 404, containsQuote: false });
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({
+        error: {
+          code: "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+          message: "Round brief generation is unavailable",
+          requestId: expect.any(String),
+        },
+      });
+    },
+  );
+
+  it("rechecks the Survey rollout after the provider returns", async () => {
+    const f = await surveyFixture();
+    f.provider.mockImplementationOnce(async () => {
+      await createPlatformRepository(f.repository).saveFeaturePolicy({
+        expectedRevision: 0,
+        features: { surveys: { enabled: false, plans: [] } },
+      });
+      return providerResponse(model);
+    });
+    const admitted = await f.submit(input, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+    expect(
+      (await f.job(admitted.json<RoundBriefJob>().id, f.owner, false, accept)).json(),
+    ).toMatchObject({ status: "failed", errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE" });
+  });
+});
 
 describe("reviewed sources to a Presentation", () => {
   const presentationBrief = output.brief;

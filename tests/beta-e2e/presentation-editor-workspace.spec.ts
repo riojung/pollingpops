@@ -16,6 +16,7 @@ import {
   enterE01Editor,
   openE01Inspector,
   openE01Navigator,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Block,
   type E01Record,
@@ -79,7 +80,10 @@ async function expectIcon(control: Locator) {
 
 async function expectLargeTextArea(input: Locator) {
   await expect(input).toBeEditable();
-  await input.scrollIntoViewIfNeeded();
+  // The compact inspector scrolls as a panel. Center the editor before checking its bounds.
+  await input.evaluate((element) =>
+    element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }),
+  );
   await expect
     .poll(async () => {
       const bounds = await input.boundingBox();
@@ -114,11 +118,13 @@ async function expectCompactTabs(inspector: Locator, sections: Array<[string, st
   for (const [id, label] of sections) {
     const tab = tabs.locator(`#inspector-tab-${id}`);
     await expect(tab).toHaveAccessibleName(label);
-    await expect(tab).toHaveAttribute("aria-label", label);
+    const accessibleLabel = tab.locator(".sr-only");
+    await expect(accessibleLabel).toHaveText(label);
+    await expect(accessibleLabel).toHaveCSS("width", "1px");
+    await expect(accessibleLabel).toHaveCSS("height", "1px");
     await expect(tab).toHaveAttribute("title", label);
     await expect(tab).toHaveAttribute("aria-controls", "inspector-panel");
     await expectIcon(tab);
-    expect((await tab.innerText()).trim()).toBe(id === "readiness" ? "1" : "");
   }
   const geometry = await tabs.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
@@ -229,14 +235,21 @@ for (const suffix of ["", " @mobile"]) {
       ["recover", "Recover"],
       ["readiness", "Ready (1)"],
     ];
+    const mapToggle = page.locator('button[aria-controls="presentation-slide-navigator"]');
+    const inspectorToggle = page.locator('button[aria-controls="presentation-object-inspector"]');
     for (const width of [narrow ? 390 : 1280, 320]) {
       await page.setViewportSize({ width, height: width === 1280 ? 720 : 844 });
+      if (!narrow && width === 320) {
+        // The resize observer closes both desktop panels before they become drawers.
+        await expect(mapToggle).toHaveAttribute("aria-expanded", "false");
+        await expect(inspectorToggle).toHaveAttribute("aria-expanded", "false");
+      }
       await selectE01Block(page, "Release plan", width <= 920);
       const inspector = await openE01Inspector(page, "Content");
       await expectCompactTabs(inspector, contentSections);
       await selectE01Block(page, "Release checkpoint", width <= 920);
-      const toggle = page.locator('button[aria-controls="presentation-object-inspector"]');
-      if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+      if ((await inspectorToggle.getAttribute("aria-expanded")) === "false")
+        await inspectorToggle.click();
       await expectCompactTabs(inspector, activitySections);
       await noOverflow(page);
     }
@@ -326,12 +339,13 @@ for (const suffix of ["", " @mobile"]) {
       .poll(() =>
         input.evaluate((element) => {
           const textarea = element as HTMLTextAreaElement;
-          // Firefox reveals the last text line without scrolling its trailing padding into view.
+          // The caret can show the last line before the browser scrolls through
+          // trailing padding and the fractional end of the line box.
           const paddingBottom = Number.parseFloat(getComputedStyle(textarea).paddingBottom);
           return textarea.scrollHeight - textarea.clientHeight - textarea.scrollTop - paddingBottom;
         }),
       )
-      .toBeLessThanOrEqual(2);
+      .toBeLessThanOrEqual(3);
     const expectedRichText = {
       paragraphs: paragraphs.map((text, index) => ({
         kind: "paragraph",
@@ -404,8 +418,9 @@ for (const suffix of ["", " @mobile"]) {
     await selected.selectOption(body.id);
     const content = inspector.getByRole("group", { name: "Selected object", exact: true });
     const input = content.getByRole("textbox", { name: "Node text", exact: true });
-    const assistance = content.getByRole("region", { name: "Writing assistance", exact: true });
     await expect(input).toHaveValue("Choose one action");
+    const writing = await openNativeInspectorGroup(content, "writing-assistance");
+    const assistance = writing.getByRole("region", { name: "Writing assistance", exact: true });
     await expect(assistance).toBeVisible();
     const [inputBounds, assistanceBounds] = await Promise.all([
       input.boundingBox(),
@@ -435,14 +450,14 @@ for (const suffix of ["", " @mobile"]) {
       .toBe(revised);
 
     await openE01Inspector(page, "Layout");
-    const design = inspector.getByRole("group", { name: "Design", exact: true });
+    const design = await openNativeInspectorGroup(inspector, "design");
     await design
       .getByRole("combobox", { name: "Base color theme", exact: true })
       .selectOption("midnight");
     await expect(
       design.getByRole("button", { name: "Use Midnight theme", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
-    const layouts = inspector.getByRole("group", { name: "Native layouts", exact: true });
+    const layouts = await openNativeInspectorGroup(inspector, "layouts");
     const layout = layouts.getByRole("button", { name: "Title and body", exact: true });
     await expectIcon(layout);
     const schematic = await layout.locator('svg[aria-hidden="true"]').boundingBox();
@@ -472,7 +487,8 @@ for (const suffix of ["", " @mobile"]) {
     });
 
     await openE01Inspector(page, "Media");
-    await inspector
+    const image = await openNativeInspectorGroup(inspector, "add-image");
+    await image
       .getByRole("textbox", { name: "New image description", exact: true })
       .fill("A release timeline");
     await page.screenshot({ scale: "css", path: info.outputPath("media-inspector-cards.png") });

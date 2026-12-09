@@ -12,6 +12,7 @@ import {
   enterE01Editor,
   openE01Inspector,
   openEditorActions,
+  openNativeInspectorGroup,
   readE01Record,
 } from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
@@ -206,11 +207,14 @@ for (const suffix of ["", " @mobile"]) {
       drawing.fillRect(40, 10, 40, 60);
       return canvas.toDataURL("image/png").split(",")[1]!;
     });
-    await openE01Inspector(page, "Media");
-    await page
+    const media = await openNativeInspectorGroup(
+      await openE01Inspector(page, "Media"),
+      "add-image",
+    );
+    await media
       .getByRole("textbox", { name: "New image description", exact: true })
       .fill("Export diagram");
-    await page.getByLabel("Add native image", { exact: true }).setInputFiles({
+    await media.getByLabel("Add native image", { exact: true }).setInputFiles({
       name: "synthetic-export-diagram.png",
       mimeType: "image/png",
       buffer: Buffer.from(imageBytes, "base64"),

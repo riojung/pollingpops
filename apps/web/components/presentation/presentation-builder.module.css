@@ -2063,10 +2063,32 @@
   .commandActions {
     gap: 4px;
   }
+  .commandBar .designLibraryButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    min-width: 36px;
+    padding-inline: 0;
+  }
+  .designLibraryButton > span {
+    display: none;
+  }
   .commandBar .presentButton,
   .commandBar .publishButton,
   .commandBar .shareButton {
     padding-inline: 9px;
+  }
+}
+
+@container (min-width: 340px) and (max-width: 420px) {
+  .documentIdentity {
+    padding-inline-end: 84px;
+  }
+  .commandBar .designLibraryButton {
+    position: absolute;
+    inset-block-start: 8px;
+    inset-inline-end: 56px;
   }
 }
 

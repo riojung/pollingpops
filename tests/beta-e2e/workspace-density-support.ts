@@ -5,10 +5,12 @@ import { expect, type Locator, type Page, type TestInfo } from "@playwright/test
 import {
   FollowupSummarySchema,
   PresentationBlockDraftSchema,
+  PresentationResultsPageSchema,
   QuizDraftSchema,
   ReportSummarySchema,
   SessionSummarySchema,
   StarterSummarySchema,
+  SurveyResultsPageSchema,
   type StarterSummary,
 } from "../../packages/contracts/src/index.ts";
 import { SurveyDraftSchema } from "../../packages/contracts/src/surveys.ts";
@@ -221,6 +223,22 @@ export async function installDensityFixtures(page: Page) {
     closesAt: createdAt,
     expiresAt,
   }));
+  const presentationResults = PresentationResultsPageSchema.parse({
+    items: presentationSessions.map((session) => ({ ...session, reportStatus: "ready" })),
+    nextCursor: null,
+  });
+  const surveyResults = SurveyResultsPageSchema.parse({
+    items: rooms.map(({ id, surveyId, title, code, closesAt, expiresAt }) => ({
+      id,
+      surveyId,
+      title,
+      code,
+      closesAt,
+      expiresAt,
+    })),
+    nextCursor: null,
+    sampledAt: new Date().toISOString(),
+  });
   const followups = rounds.map((round, index) =>
     FollowupSummarySchema.parse({
       id: randomUUID(),
@@ -266,7 +284,9 @@ export async function installDensityFixtures(page: Page) {
       "/v1/sessions/counts": { counts: { rounds: 8, presentations: 8, surveys: 8 } },
       "/v1/sessions": { items: sessions, nextCursor: null },
       "/v1/presentation-sessions": { sessions: presentationSessions },
+      "/v1/presentation-sessions/results": presentationResults,
       "/v1/survey-rooms": { rooms, nextCursor: null },
+      "/v1/survey-rooms/results": surveyResults,
       "/v1/reports": { items: reports, nextCursor: null },
       "/v1/followups": { items: followups, nextCursor: null },
       "/v1/folders": { folders: folders[url.searchParams.get("artifactType") ?? "round"] ?? [] },

@@ -1,11 +1,13 @@
 import type { ReactNode, Ref } from "react";
-import type {
-  RoundBrief,
-  RoundBriefInputs,
-  RoundQuestionRevision,
-  SupportedLocale,
+import {
+  sourceSurveyBriefSources,
+  type RoundBrief,
+  type RoundBriefInputs,
+  type RoundQuestionRevision,
+  type SupportedLocale,
 } from "@openround/contracts";
 import { localeOptions } from "../../../lib/i18n/config";
+import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
@@ -66,6 +68,7 @@ export function RoundBriefInputReview({
   generate,
   presentationBrief,
   questionBrief,
+  surveyBrief,
   rewriteQuestion,
   revision,
   headingRef,
@@ -80,6 +83,7 @@ export function RoundBriefInputReview({
   generate: boolean;
   presentationBrief?: RoundBrief;
   questionBrief?: RoundBrief;
+  surveyBrief?: RoundBrief;
   rewriteQuestion?: RoundQuestionRevision;
   revision: boolean;
   headingRef?: Ref<HTMLHeadingElement>;
@@ -91,12 +95,21 @@ export function RoundBriefInputReview({
   const revisionCopy = roundBriefRevisionCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
   const rewriteCopy = roundQuestionRewriteCopy(locale);
-  const brief = presentationBrief ?? questionBrief;
+  const brief = presentationBrief ?? questionBrief ?? surveyBrief;
   const slideCopy = sourcePresentationCopy(locale);
-  const draftHeading = presentationBrief ? slideCopy.reviewInputs : proposalCopy.review;
-  const draftConsent = presentationBrief ? slideCopy.consent : proposalCopy.consent;
-  const round = inputs?.round;
-  const starter = inputs?.starter;
+  const surveyCopy = reviewedSurveyCopy(locale);
+  const draftHeading = surveyBrief
+    ? surveyCopy.reviewInputs
+    : presentationBrief
+      ? slideCopy.reviewInputs
+      : proposalCopy.review;
+  const draftConsent = surveyBrief
+    ? surveyCopy.consent
+    : presentationBrief
+      ? slideCopy.consent
+      : proposalCopy.consent;
+  const round = surveyBrief ? undefined : inputs?.round;
+  const starter = surveyBrief ? undefined : inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
 
   return (
@@ -204,7 +217,27 @@ export function RoundBriefInputReview({
           ) : null}
         </div>
       ) : null}
-      {excerpts ? (
+      {surveyBrief ? (
+        <div className={styles.inputCard}>
+          <h4>{surveyCopy.approvedSources}</h4>
+          <ol className={styles.reviewExcerpts}>
+            {sourceSurveyBriefSources(excerpts?.sections ?? [], inputs).map(
+              ({ id, locator, text }) => (
+                <li key={id}>
+                  <strong lang="en-CA">{locator}</strong>
+                  <span dir="ltr">
+                    {" "}
+                    · <code>{id}</code>
+                  </span>
+                  <p className={styles.providerExcerpt} dir="auto" lang="">
+                    {text}
+                  </p>
+                </li>
+              ),
+            )}
+          </ol>
+        </div>
+      ) : excerpts ? (
         <RoundBriefExcerptReview
           excerpts={excerpts}
           locale={locale}

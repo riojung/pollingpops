@@ -138,7 +138,7 @@ export function PresentationShareDialog({
       }}
       lang="en-CA"
     >
-      <header className={styles.header}>
+      <div className={styles.header}>
         <span className={styles.headerIcon}>
           <EditorIcon name="link" />
         </span>
@@ -147,7 +147,7 @@ export function PresentationShareDialog({
           <EditorIcon name="close" />
           <span className={styles.srOnly}>Close</span>
         </button>
-      </header>
+      </div>
       <div className={styles.body}>
         <div className={styles.publication}>
           <span className={styles.publicationLabel}>

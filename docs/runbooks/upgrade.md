@@ -165,6 +165,15 @@ rollback. Pending source-backed jobs can finish on a compatible worker or expire
 existing private job cleanup. Saved native drafts use existing document and scene versions, and
 their creation receipts stay recoverable through the matching API.
 
+## Source-backed Survey briefs
+
+Apply `140_round_brief_survey_queue.sql` before deploying the matching API and jobs images.
+The migration gives source-backed Survey turns a dedicated availability timestamp. Older
+workers skip them, and older API readers receive only the brief. Keep the migration applied
+during rollback. Pending turns can finish on a compatible worker or expire through the
+existing cleanup. Created Surveys use the existing v2 draft format and keep generation
+provenance with creator-only metadata.
+
 ## Library discovery compatibility
 
 WX-03 adds the metadata-only `GET /v1/library/items` reader and additive shared-list query filters

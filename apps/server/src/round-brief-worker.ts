@@ -6,6 +6,7 @@ import {
 } from "@openround/db";
 import {
   isSourcePresentationBriefCatalogSafe,
+  isSourceSurveyBriefCatalogSafe,
   type RoundBriefGeneration,
   type RoundBriefInputs,
   type RoundBriefJobErrorCode,
@@ -70,12 +71,14 @@ export function createRoundBriefWorker({
       workspaceId: job.workspaceId,
     };
     const sourcePresentation = Boolean(job.payload.presentationBrief);
+    const sourceSurvey = Boolean(job.payload.surveyBrief);
+    const purpose = sourceSurvey ? "survey" : sourcePresentation ? "presentation" : "round";
     const sessionAuthorization = () =>
       roundBriefSessionAuthorization(
         repository,
         config,
         { ...dispatchIdentity, now: currentTime() },
-        sourcePresentation,
+        purpose,
       );
     const turnDecision = () =>
       roundBriefTurnGenerationDecision(
@@ -89,6 +92,21 @@ export function createRoundBriefWorker({
     const rewrite = job.payload.questionRewrite;
     let rewriteParent: RoundQuestionRewriteParent | null | undefined;
     let providerInput = roundBriefProviderInput(job.payload);
+    const recheckCatalog = async () => {
+      try {
+        catalog = await resolveRoundBriefCatalog(repository, job.workspaceId, job.payload.catalog);
+      } catch (error) {
+        if (error instanceof RoundBriefCatalogStaleError) return fail(catalogStale);
+        throw error;
+      }
+      if (
+        catalog &&
+        ((sourcePresentation && !isSourcePresentationBriefCatalogSafe(catalog)) ||
+          (sourceSurvey && !isSourceSurveyBriefCatalogSafe(catalog)))
+      )
+        return fail(unavailable);
+      return null;
+    };
     const beforeSend = async () => {
       if (!(await jobs.isClaimCurrent(job, currentTime()))) return "superseded" as const;
       if (approvalExpired()) return fail(stale);
@@ -110,18 +128,8 @@ export function createRoundBriefWorker({
         if (!rewriteParent || rewriteParent.turnDigest !== job.turnDigest) return fail(stale);
       }
       if (job.payload.catalog) {
-        try {
-          catalog = await resolveRoundBriefCatalog(
-            repository,
-            job.workspaceId,
-            job.payload.catalog,
-          );
-        } catch (error) {
-          if (error instanceof RoundBriefCatalogStaleError) return fail(catalogStale);
-          throw error;
-        }
-        if (sourcePresentation && catalog && !isSourcePresentationBriefCatalogSafe(catalog))
-          return fail(unavailable);
+        const blocked = await recheckCatalog();
+        if (blocked) return blocked;
       }
       if (job.payload.catalog || rewrite) {
         providerInput = roundBriefProviderInput(job.payload, catalog, rewriteParent?.question);
@@ -198,9 +206,14 @@ export function createRoundBriefWorker({
       }
       return fail(unsentFailure ?? failed);
     }
+    if (sourceSurvey && job.payload.catalog) {
+      const blocked = await recheckCatalog();
+      if (blocked) return blocked;
+    }
+    const authorization = await sessionAuthorization();
     if (
       !localRoundBriefProvider(config) ||
-      !(await sessionAuthorization()) ||
+      !authorization ||
       (await turnDecision()) !== "allowed" ||
       (await readRoundBriefDispatchState(repository, {
         ...dispatchIdentity,
@@ -214,7 +227,8 @@ export function createRoundBriefWorker({
         job,
         execution.proposal,
         currentTime(),
-        sourcePresentation ? catalog : undefined,
+        sourcePresentation || sourceSurvey ? catalog : undefined,
+        sourceSurvey ? authorization.featurePolicyRevision : undefined,
       )
     )
       return "completed";

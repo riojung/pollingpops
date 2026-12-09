@@ -1,11 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { authoringDraftContentHash, PresentationSessionSettingsSchema } from "@openround/contracts";
+import {
+  authoringDraftContentHash,
+  PresentationSessionSettingsSchema,
+  sourceSurveyBriefSourceDigest,
+  surveyBriefProposalRevision,
+  type RoundBriefGeneration,
+} from "@openround/contracts";
 import {
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
+  createPlatformRepository,
   createPresentationSessionRepository,
+  createRoundBriefJobRepository,
+  readPostgresSurveyBriefForCreation,
+  roundBriefCatalogRoundDigest,
   type PresentationSessionCreateInput,
 } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
@@ -330,6 +340,196 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
     const following = new Date(now.getTime() + 101);
     expect((await f.jobs.claim(following, new Date(Date.now() + 60_000)))?.id).toBe(f.job.id);
     await f.jobs.cancel(f.job, new Date());
+  });
+  it("fences Survey work from earlier schedules and keeps Survey proposals outside legacy output", async () => {
+    const { userId: actorId, workspaceId } = await assistanceIdentity(repository);
+    const id = randomUUID();
+    const sessionId = randomUUID();
+    const createdAt = new Date();
+    await repository.createCreatorSession({
+      id: sessionId,
+      userId: actorId,
+      activeWorkspaceId: workspaceId,
+      tokenHash: randomUUID(),
+      expiresAt: new Date(createdAt.getTime() + 15 * 60_000),
+    });
+    const brief = {
+      title: "Library orientation",
+      audience: "Visitors",
+      style: "Accessible",
+      durationMinutes: 5,
+      objective: "Measure how easy it was to find the entrance.",
+      language: "en-CA" as const,
+      assumptions: ["Visitors have seen the orientation guide."],
+    };
+    const excerpt = {
+      id: "guide",
+      locator: "Guide, page 2",
+      text: "Use the Pine Street entrance.",
+    };
+    const roundMetadata = {
+      title: "Orientation workshop",
+      description: "Find the library entrance.",
+    };
+    const round = await repository.createQuiz({
+      id: randomUUID(),
+      workspaceId,
+      ...roundMetadata,
+      draft: { ...roundMetadata, questions: [] },
+      currentVersionId: null,
+      status: "draft",
+      createdAt,
+      updatedAt: createdAt,
+    });
+    const roundRef = { id: round.id, revision: round.draftRevision ?? 0 };
+    const ref = {
+      ...roundRef,
+      digest: roundBriefCatalogRoundDigest(workspaceId, roundRef, roundMetadata),
+    };
+    const catalog = { round: { ...roundMetadata, ref } };
+    const policy = await createPlatformRepository(repository).getFeaturePolicy();
+    const featurePolicyRevision = policy?.revision ?? 0;
+    const job = { id, workspaceId, actorId };
+    const jobs = createRoundBriefJobRepository(repository);
+    expect(
+      await jobs.admit(
+        {
+          ...job,
+          sessionId,
+          createdAt,
+          historyExpiresAt: null,
+          requestHash: "a".repeat(64),
+          turnDigest: "b".repeat(64),
+          payload: {
+            prompt: brief.objective,
+            language: brief.language,
+            surveyBrief: brief,
+            excerpts: [excerpt],
+            catalog: { round: ref },
+          },
+        },
+        createdAt,
+        null,
+      ),
+    ).toMatchObject({ created: true });
+    const schedules = () =>
+      repository.systemTransaction((client) =>
+        client.query(
+          `SELECT available_at = expires_at AS original_hidden,
+         coalesce(rewrite_available_at, available_at) = expires_at AS rewrite_worker_hidden,
+         coalesce(presentation_available_at, rewrite_available_at, available_at) = expires_at
+           AS presentation_worker_hidden,
+         survey_available_at < expires_at AS survey_worker_visible
+       FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2`,
+          [workspaceId, id],
+        ),
+      );
+    const expected = [
+      {
+        original_hidden: true,
+        rewrite_worker_hidden: true,
+        presentation_worker_hidden: true,
+        survey_worker_visible: true,
+      },
+    ];
+    expect((await schedules()).rows).toEqual(expected);
+    const leaseUntil = new Date(Date.now() + 60_000);
+    const claim = await jobs.claim(new Date(), leaseUntil);
+    expect(claim?.id).toBe(id);
+    const now = new Date();
+    const retryAt = new Date(now.getTime() + 100);
+    expect(await jobs.requeueUnsent(claim!, retryAt, now)).toBe(true);
+    expect((await schedules()).rows).toEqual(expected);
+    const following = await jobs.claim(retryAt, leaseUntil);
+    expect(following?.id).toBe(id);
+    expect(
+      await jobs.beginDispatch(following!, () => retryAt, { featurePolicyRevision, catalog }),
+    ).toBeTruthy();
+    const output: RoundBriefGeneration = {
+      brief,
+      summary: [],
+      surveyProposal: {
+        provider: "ollama",
+        model: "qwen3:8b",
+        sourceDigest: sourceSurveyBriefSourceDigest([excerpt], catalog),
+        questions: [
+          {
+            question: {
+              type: "rating",
+              prompt: "How easy was it to find the Pine Street entrance?",
+              minLabel: "Very difficult",
+              maxLabel: "Very easy",
+            },
+            required: true,
+            citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text }],
+          },
+        ],
+      },
+    };
+    expect(await jobs.complete(following!, output, retryAt, catalog, featurePolicyRevision)).toBe(
+      true,
+    );
+    expect(await jobs.get(job, retryAt)).toMatchObject({ output });
+    const readReadySurvey = () =>
+      jobs.readReadySurvey({ ...job, sessionId, communityMode: false }, () => true);
+    expect(await readReadySurvey()).toMatchObject({
+      state: "readable",
+      job: { ...job, status: "ready", output },
+    });
+    const preference = { workspaceId, actorId, operation: "round_brief" as const };
+    expect(
+      await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false }),
+    ).toBe(true);
+    expect(await readReadySurvey()).toEqual({ state: "denied" });
+    expect(
+      await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true }),
+    ).toBe(true);
+    const legacy = await repository.systemTransaction((client) =>
+      client.query("SELECT output FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2", [
+        workspaceId,
+        id,
+      ]),
+    );
+    expect(legacy.rows).toEqual([{ output: { brief, summary: [] } }]);
+    const review = {
+      workspaceId,
+      actorId,
+      sessionId,
+      jobId: id,
+      now: retryAt,
+      featurePolicyRevision,
+      questionIndices: [0],
+      proposalRevision: surveyBriefProposalRevision(output.surveyProposal!),
+    };
+    expect(
+      await repository.systemTransaction((client) =>
+        readPostgresSurveyBriefForCreation(client, review),
+      ),
+    ).toMatchObject({ brief, proposal: output.surveyProposal, catalog: { round: ref } });
+    await expect(
+      repository.systemTransaction((client) =>
+        readPostgresSurveyBriefForCreation(client, {
+          ...review,
+          questionIndices: [1],
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    await repository.updateQuiz(workspaceId, round.id, {
+      ...round.draft,
+      description: "Unapproved change.",
+    });
+    expect(await readReadySurvey()).toEqual({ state: "missing" });
+    await expect(
+      repository.systemTransaction((client) => readPostgresSurveyBriefForCreation(client, review)),
+    ).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    await jobs.cancel(job, new Date());
+    expect(await readReadySurvey()).toMatchObject({
+      state: "readable",
+      job: { status: "canceled", output: null },
+    });
+    await expect(
+      repository.systemTransaction((client) => readPostgresSurveyBriefForCreation(client, review)),
+    ).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
   });
   it("binds current author/workspace and keeps receipts after account erasure", async () => {
     const f = await expectPresentationCreationAuthority(repository);

@@ -3,7 +3,13 @@ import type { PresentationScene } from "../../packages/contracts/src/index.ts";
 import { nativeEditorCopy } from "../../apps/web/components/presentation/native-editor-copy";
 import { nativeTextVideoCopy } from "../../apps/web/components/presentation/native-text-video-copy";
 import { nativeDataCopy } from "../../apps/web/components/presentation/native-data-copy";
-import { createE01Deck, e01ApiUrl, e01Slide, readE01Record } from "./presentation-e01-support";
+import {
+  createE01Deck,
+  e01ApiUrl,
+  e01Slide,
+  openNativeInspectorGroup,
+  readE01Record,
+} from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
 import {
   specialistInspector,
@@ -135,7 +141,8 @@ for (const suffix of ["desktop", "@mobile"]) {
         exact: true,
       });
       await expect(table).toHaveAttribute("lang", "ko-KR");
-      const paste = table.getByRole("textbox", {
+      const importData = await openNativeInspectorGroup(table, "data-paste");
+      const paste = importData.getByRole("textbox", {
         name: dataCopy("Paste CSV or TSV data"),
         exact: true,
       });
@@ -255,6 +262,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       await inspector.screenshot({ path: info.outputPath("korean-chart-editor.png") });
 
       await specialistInspector(page, "media");
+      await openNativeInspectorGroup(inspector, "video");
       const video = inspector.getByRole("group", { name: textCopy("External video"), exact: true });
       await video
         .getByRole("textbox", { name: textCopy("Video title"), exact: true })
@@ -330,12 +338,14 @@ for (const suffix of ["desktop", "@mobile"]) {
         inspector.getByRole("button", { name: textCopy("Bold"), exact: true }),
       ).toBeDisabled();
       await picker.selectOption("raw-table");
+      await openNativeInspectorGroup(table, "data-paste");
       await expect(paste).toBeDisabled();
       await expect(
         table.getByRole("button", { name: dataCopy("Apply table changes"), exact: true }),
       ).toBeDisabled();
       await specialistQuality(page);
       await specialistInspector(page, "media");
+      await openNativeInspectorGroup(inspector, "video");
       await expect(videoUrl).toBeDisabled();
       await specialistQuality(page);
       expect(await saved()).toEqual(finalScene);

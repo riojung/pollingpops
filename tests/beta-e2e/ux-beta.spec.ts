@@ -1865,8 +1865,9 @@ test("every remaining response type requires explicit Submit before it is saved"
     await clickHostCommand(page, "Start round");
 
     const answeredCount = page
-      .locator(".room-readiness span")
-      .filter({ hasText: "answered" })
+      .getByRole("region", { name: "Room readiness", exact: true })
+      .getByText("answered", { exact: true })
+      .locator("..")
       .locator("strong");
     const responseCases: Array<{
       prompt: string;

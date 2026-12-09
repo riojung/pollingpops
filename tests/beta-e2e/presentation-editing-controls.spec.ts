@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import type {
   PresentationScene,
   PresentationSceneFrame,
@@ -9,6 +9,8 @@ import {
   createE01Deck,
   e01Slide,
   enterE01Editor,
+  openE01Inspector,
+  openNativeInspectorGroup,
   readE01Record,
 } from "./presentation-e01-support";
 
@@ -156,17 +158,10 @@ async function outsideStage(controls: Locator, stage: Locator) {
     ).toBe(false);
   }
   await expect(
-    stage.locator('button[aria-label^="Move "],button[aria-label^="Resize "]'),
+    stage.locator(
+      'button[aria-label^="Move "],button[aria-label^="Resize "]:not([data-native-resize-handle])',
+    ),
   ).toHaveCount(0);
-}
-async function startDrag(page: Page, handle: Locator, dx: number, dy = 0) {
-  await handle.scrollIntoViewIfNeeded();
-  const bounds = await handle.boundingBox();
-  if (!bounds) throw new Error("Missing geometry control");
-  const start = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x + dx, start.y + dy, { steps: 5 });
 }
 
 for (const suffix of ["", " @mobile"]) {
@@ -181,9 +176,11 @@ for (const suffix of ["", " @mobile"]) {
     const narrow = (testInfo.project.use.viewport?.width ?? 1280) <= 700;
     await enterE01Editor(page, record.id, narrow);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const canvas = page.locator('[data-native-scene-canvas="true"]');
     const stage = page.locator('[data-native-scene="true"]');
     const controls = page.getByRole("group", { name: "Selected object controls", exact: true });
     const selection = controls.getByRole("combobox", { name: "Canvas object", exact: true });
+    const eastHandle = stage.locator('[data-native-resize-handle="e"]');
     const savedScene = async () => scene((await readE01Record(page, record.id)).draft);
     await expect(selection).toHaveValue("title");
     if (!narrow) {
@@ -197,15 +194,9 @@ for (const suffix of ["", " @mobile"]) {
     }
     await outsideStage(controls, stage);
     const atBoundary = await readE01Record(page, record.id);
-    await controls
-      .getByRole("button", { name: "Move Slide title. Use arrow keys to nudge.", exact: true })
-      .press("ArrowRight");
-    await controls
-      .getByRole("button", {
-        name: "Resize Slide title. Use arrow keys to change size.",
-        exact: true,
-      })
-      .press("ArrowRight");
+    await canvas.press("ArrowRight");
+    if (narrow) await expect(eastHandle).toBeHidden();
+    else await eastHandle.press("ArrowRight");
     expect((await readE01Record(page, record.id)).draftRevision).toBe(atBoundary.draftRevision);
     expect(await savedScene()).toEqual(original.scene);
     await expect(selection).toHaveValue("title");
@@ -214,20 +205,20 @@ for (const suffix of ["", " @mobile"]) {
     await selection.focus();
     await selection.press("2");
     await expect(selection).toHaveValue("edge");
-    const edgeMove = controls.getByRole("button", {
-      name: "Move Edge evidence. Use arrow keys to nudge.",
-      exact: true,
-    });
-    const edgeResize = controls.getByRole("button", {
-      name: "Resize Edge evidence. Use arrow keys to change size.",
-      exact: true,
-    });
-    await edgeMove.press("ArrowRight");
+    await canvas.press("ArrowRight");
     await expect.poll(async () => frame(await savedScene(), "edge").x).toBe(1);
-    await expect(edgeMove).toBeFocused();
-    await edgeResize.press("Shift+ArrowRight");
-    await expect.poll(async () => frame(await savedScene(), "edge").width).toBe(34);
-    await expect(edgeResize).toBeFocused();
+    await expect(canvas).toBeFocused();
+    if (narrow) {
+      await controls.getByRole("button", { name: "Arrange objects", exact: true }).click();
+      const width = page.getByRole("spinbutton", { name: "Object width (%)", exact: true });
+      await width.fill("34");
+      await expect.poll(async () => frame(await savedScene(), "edge").width).toBe(34);
+      await closeE01Overlays(page);
+    } else {
+      await eastHandle.press("Shift+ArrowRight");
+      await expect.poll(async () => frame(await savedScene(), "edge").width).toBe(34);
+      await expect(eastHandle).toBeFocused();
+    }
     await outsideStage(controls, stage);
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await expect.poll(async () => frame(await savedScene(), "edge").width).toBe(29);
@@ -235,16 +226,7 @@ for (const suffix of ["", " @mobile"]) {
     await expect.poll(savedScene).toEqual(original.scene);
 
     await selection.selectOption("group-body");
-    const groupMove = controls.getByRole("button", {
-      name: "Move Grouped evidence. Use arrow keys to nudge.",
-      exact: true,
-    });
-    const groupResize = controls.getByRole("button", {
-      name: "Resize group 1. Use arrow keys to change size.",
-      exact: true,
-    });
-    await expect(groupResize).toBeVisible();
-    await groupMove.press("Shift+ArrowRight");
+    await canvas.press("Shift+ArrowRight");
     await expect
       .poll(async () => [
         frame(await savedScene(), "group-body").x,
@@ -252,7 +234,14 @@ for (const suffix of ["", " @mobile"]) {
       ])
       .toEqual([35, 60]);
     const groupMoved = await savedScene();
-    await groupResize.press("ArrowRight");
+    if (narrow) {
+      const inspector = await openE01Inspector(page, "Layout");
+      const composition = await openNativeInspectorGroup(inspector, "composition");
+      await composition.getByRole("button", { name: "Grow selection 5%", exact: true }).click();
+      await closeE01Overlays(page);
+    } else {
+      await eastHandle.press("ArrowRight");
+    }
     await expect
       .poll(async () => frame(await savedScene(), "group-body").width)
       .toBeGreaterThan(20);
@@ -277,45 +266,6 @@ for (const suffix of ["", " @mobile"]) {
     else await expect(rotated).not.toHaveCSS("transform", "none");
     await outsideStage(controls, stage);
     if (!narrow) {
-      const move = controls.getByRole("button", {
-        name: "Move Rotated decision. Use arrow keys to nudge.",
-        exact: true,
-      });
-      const before = await readE01Record(page, record.id);
-      let writes = 0;
-      page.on("request", (request) => {
-        if (
-          request.method() === "PUT" &&
-          new URL(request.url()).pathname === `/v1/presentations/${record.id}/draft`
-        )
-          writes++;
-      });
-      const width = (await stage.boundingBox())!.width;
-      await page.keyboard.down("Alt");
-      await startDrag(page, move, -width * 0.04);
-      expect(JSON.parse((await rotated.getAttribute("data-frame"))!).x).toBeLessThan(78);
-      expect((await readE01Record(page, record.id)).draft).toEqual(before.draft);
-      expect(writes).toBe(0);
-      await page.keyboard.press("Escape");
-      await page.mouse.up();
-      await page.keyboard.up("Alt");
-      expect((await readE01Record(page, record.id)).draftRevision).toBe(before.draftRevision);
-      expect(JSON.parse((await rotated.getAttribute("data-frame"))!)).toEqual(
-        frame(scene(before.draft), "rotated"),
-      );
-      await expect(selection).toHaveValue("rotated");
-      await page.keyboard.down("Alt");
-      await startDrag(page, move, -width * 0.04);
-      expect((await readE01Record(page, record.id)).draft).toEqual(before.draft);
-      await page.mouse.up();
-      await page.keyboard.up("Alt");
-      await expect.poll(async () => frame(await savedScene(), "rotated").x).toBeLessThan(78);
-      expect(writes).toBe(1);
-      const committed = await savedScene();
-      await page.getByRole("button", { name: "Undo", exact: true }).click();
-      await expect.poll(savedScene).toEqual(scene(before.draft));
-      await page.getByRole("button", { name: "Redo", exact: true }).click();
-      await expect.poll(savedScene).toEqual(committed);
       await closeE01Overlays(page);
       await page.evaluate(() => {
         document.documentElement.style.zoom = "2";

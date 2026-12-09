@@ -19,12 +19,13 @@ import type {
   PresentationTextResponseResults,
 } from "../../packages/contracts/src/index.ts";
 import {
-  openE01Inspector,
   clickNavigatorAction,
   closeE01Overlays,
   createE01Deck,
   e01ApiUrl,
   enterE01Editor,
+  openE01Inspector,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Block,
 } from "./presentation-e01-support";
@@ -1139,8 +1140,9 @@ for (const suffix of ["", " @mobile"]) {
       .poll(async () => (await readE01Record(page, destination.id)).draft.schemaVersion)
       .toBe(10);
     await expect(page.getByRole("combobox", { name: "Points", exact: true })).toBeDisabled();
+    const settings = page.getByRole("region", { name: "Activity settings", exact: true });
     await expect(
-      page.getByText(/Participants submit plain text up to 1000 characters/),
+      settings.getByText("Up to 1,000 characters per response", { exact: true }),
     ).toBeVisible();
     if (narrow) await page.getByRole("button", { name: "Hide inspector", exact: true }).click();
     await page.getByRole("button", { name: "Undo", exact: true }).click();
@@ -1243,11 +1245,11 @@ for (const suffix of ["", " @mobile"]) {
       .poll(async () => (await readE01Record(page, destination.id)).draft.blocks.length)
       .toBe(3);
     await clickNavigatorAction(page, "New slide");
-    await openE01Inspector(page, "Layout");
-    await page
+    const design = await openNativeInspectorGroup(await openE01Inspector(page, "Layout"), "design");
+    await design
       .getByRole("combobox", { name: "Base color theme", exact: true })
       .selectOption("midnight");
-    await page.getByRole("button", { name: "Apply style to native slides", exact: true }).click();
+    await design.getByRole("button", { name: "Apply style to native slides", exact: true }).click();
     await expect
       .poll(async () => {
         const saved = (await readE01Record(page, destination.id)).draft;

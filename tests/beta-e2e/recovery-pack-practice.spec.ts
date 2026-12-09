@@ -499,9 +499,8 @@ async function fullSequenceWorkflow(page: Page, browser: Browser, testInfo: Test
     await expect(
       participant.getByRole("heading", { name: "Review the frozen evidence", level: 1 }),
     ).toBeFocused();
-    await expect(
-      participant.getByRole("region", { name: "Review the frozen evidence" }).locator('p[lang=""]'),
-    ).toHaveText(version.content.interventions[0].body);
+    const guidance = participant.getByRole("region", { name: "Review the frozen evidence" });
+    await expect(guidance.locator('p[lang=""]')).toHaveText(version.content.interventions[0].body);
     await expect(
       participant.getByText("Frozen field notes, p. 2 — Use observable evidence.", { exact: true }),
     ).toBeVisible();
@@ -509,7 +508,12 @@ async function fullSequenceWorkflow(page: Page, browser: Browser, testInfo: Test
       participant.getByRole("heading", { name: "Hidden immediate recheck?" }),
     ).toHaveCount(0);
     await expect(participant.getByText(/Second frozen card/)).toHaveCount(0);
-    await expect(participant.getByText("No countdown", { exact: true })).toBeVisible();
+    await expect(
+      guidance.getByText(
+        "No countdown while you review this guidance. Continue when you are ready.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     const cardFrame = frames.find((frame) => frame.phase === "intervention")!;
     expect(cardFrame).toMatchObject({
       question: null,
@@ -613,9 +617,16 @@ async function fullSequenceWorkflow(page: Page, browser: Browser, testInfo: Test
     await participantContext.close();
   }
   await page.getByRole("link", { name: "Manage practice", exact: true }).click();
-  await expect(page.getByRole("heading", { name: title, level: 2 })).toBeVisible();
-  await expect(page.getByText(/Frozen Recovery Pack full sequence/)).toBeVisible();
-  await expect(page.getByText("completed", { exact: true }).locator("..")).toContainText("1");
+  const source = page.getByRole("region", { name: title, exact: true });
+  await expect(source.getByRole("heading", { name: title, level: 2 })).toBeVisible();
+  await expect(
+    source.getByText(
+      /^Full frozen Pack sequence: diagnostic, intervention cards, and linked recheck\./,
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Completed", { exact: true }).locator("..").getByRole("definition"),
+  ).toHaveText("1");
 }
 
 test("Full-sequence Pack practice freezes active private frames, replays lost answer/card receipts, and resumes after source deletion", async ({

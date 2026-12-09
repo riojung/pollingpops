@@ -29,6 +29,7 @@ const hiddenMarker = "HIDDEN E10 planning secret";
 const rationale = "UNREVEALED E10 answer rationale";
 const spatialPanel = (page: Page) =>
   page.getByRole("region", { name: "Presentation spatial path", exact: true });
+const spatialDiagramSelector = "[data-spatial-view] > svg";
 
 function checkpoint(prompt: string): InteractiveQuestionBlockDraft {
   return {
@@ -529,9 +530,11 @@ for (const suffix of ["", " @mobile"]) {
         "LATER E10 publication text",
       ];
       for (const surface of [page, fixture.companion, fixture.stage, guest.page]) {
-        await expect(spatialPanel(surface)).toContainText("Overview · 4 pages");
-        await expect(spatialPanel(surface).locator("svg")).toHaveAttribute("aria-hidden", "true");
-        await expect(spatialPanel(surface).locator("svg")).toHaveAttribute("focusable", "false");
+        const panel = spatialPanel(surface);
+        const diagram = panel.locator(spatialDiagramSelector);
+        await expect(panel).toContainText("Overview · 4 pages");
+        await expect(diagram).toHaveAttribute("aria-hidden", "true");
+        await expect(diagram).toHaveAttribute("focusable", "false");
         await noOverflow(surface);
       }
       expect((await hostSnapshot(page, fixture.sessionId)).spatial).toEqual(fixture.frozen);
@@ -630,25 +633,22 @@ for (const suffix of ["", " @mobile"]) {
         }),
       ).toBeDisabled();
       // Motion is bounded on ordinary displays and removed by the actual reduced-motion media rule.
+      const camera = spatialPanel(fixture.stage).locator(`${spatialDiagramSelector} > g`);
       await fixture.stage.emulateMedia({ reducedMotion: "no-preference" });
       expect(
-        await spatialPanel(fixture.stage)
-          .locator("svg > g")
-          .evaluate((element) =>
-            getComputedStyle(element)
-              .transitionDuration.split(",")
-              .every((duration) => parseFloat(duration) > 0 && parseFloat(duration) <= 0.35),
-          ),
+        await camera.evaluate((element) =>
+          getComputedStyle(element)
+            .transitionDuration.split(",")
+            .every((duration) => parseFloat(duration) > 0 && parseFloat(duration) <= 0.35),
+        ),
       ).toBe(true);
       await fixture.stage.emulateMedia({ reducedMotion: "reduce" });
       expect(
-        await spatialPanel(fixture.stage)
-          .locator("svg > g")
-          .evaluate((element) =>
-            getComputedStyle(element)
-              .transitionDuration.split(",")
-              .every((duration) => parseFloat(duration) === 0),
-          ),
+        await camera.evaluate((element) =>
+          getComputedStyle(element)
+            .transitionDuration.split(",")
+            .every((duration) => parseFloat(duration) === 0),
+        ),
       ).toBe(true);
       for (const surface of [guest.page, fixture.companion]) {
         await surface.setViewportSize({

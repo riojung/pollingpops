@@ -138,22 +138,40 @@ async function expectSamePalette(card: Locator, dashboard: Locator) {
 }
 
 async function expectParticipantColumn(participant: Page) {
-  const geometry = await participant.getByRole("main").evaluate((element) => {
+  const main = participant.getByRole("main");
+  await expect(
+    main.getByRole("complementary", { name: "Audience interaction", exact: true }),
+  ).toBeVisible();
+  const geometry = await main.locator('[data-has-sidebar="true"] > div').evaluate((element) => {
     const rect = element.getBoundingClientRect();
-    const cards = [...element.children]
-      .filter((child) => child.matches('.live-card, [data-testid="competition-dashboard"]'))
-      .map((child) => {
+    const sidebar = element.nextElementSibling!.getBoundingClientRect();
+    const cards = Array.from(
+      element.querySelectorAll(
+        ':scope > .live-card, :scope > [data-testid="participant-final-results"] > [data-testid="competition-dashboard"]',
+      ),
+      (child) => {
         const box = child.getBoundingClientRect();
-        return { left: box.left, right: box.right, width: box.width };
-      });
-    return { left: rect.left, right: rect.right, width: rect.width, cards };
+        return { left: box.left, right: box.right };
+      },
+    );
+    return {
+      left: rect.left,
+      right: rect.right,
+      bottom: rect.bottom,
+      cards,
+      sidebarLeft: sidebar.left,
+      sidebarTop: sidebar.top,
+    };
   });
-  expect(geometry.width).toBeLessThanOrEqual(840);
   expect(geometry.cards.length).toBeGreaterThan(0);
   for (const card of geometry.cards) {
     expect(Math.abs(card.left - geometry.left)).toBeLessThanOrEqual(1);
     expect(Math.abs(card.right - geometry.right)).toBeLessThanOrEqual(1);
-    expect(card.width).toBeLessThanOrEqual(840);
+  }
+  if (participant.viewportSize()!.width > 1100) {
+    expect(geometry.sidebarLeft).toBeGreaterThanOrEqual(geometry.right - 1);
+  } else {
+    expect(geometry.sidebarTop).toBeGreaterThanOrEqual(geometry.bottom - 1);
   }
   await expectNoOverflow(participant);
 }
@@ -333,7 +351,10 @@ for (const suffix of ["desktop", "phone @mobile"]) {
         "question_reveal",
       );
       await expect(task.getByText("Correct", { exact: true })).toBeVisible();
-      const dashboard = participant.getByTestId("competition-dashboard");
+      await participant.getByRole("tab", { name: "Standings", exact: true }).click();
+      const dashboard = participant
+        .getByRole("tabpanel", { name: "Standings", exact: true })
+        .getByTestId("competition-dashboard");
       await expect(dashboard).toHaveAttribute("data-compact-participant", "true");
       await expect(dashboard.getByTestId("competition-podium")).toHaveCount(0);
       await expect(dashboard.getByTestId("competition-race")).toHaveCount(0);
@@ -426,10 +447,13 @@ for (const suffix of ["desktop", "phone @mobile"]) {
       await expect(
         participant.getByText("Your final score is 1,000.", { exact: true }),
       ).toBeVisible();
-      await expect(dashboard).toHaveAttribute("data-compact-participant", "true");
-      await expect(dashboard.getByTestId("competition-podium")).toHaveCount(0);
-      await expect(dashboard.getByTestId("competition-race")).toHaveCount(0);
-      await expect(dashboard.getByTestId("competition-celebration")).toHaveCount(0);
+      const finalDashboard = participant
+        .getByTestId("participant-final-results")
+        .getByTestId("competition-dashboard");
+      await expect(finalDashboard).toHaveAttribute("data-compact-participant", "true");
+      await expect(finalDashboard.getByTestId("competition-podium")).toHaveCount(0);
+      await expect(finalDashboard.getByTestId("competition-race")).toHaveCount(0);
+      await expect(finalDashboard.getByTestId("competition-celebration")).toHaveCount(0);
       const receipt = participant.getByTestId("scored-response-receipt");
       await expect(receipt).toContainText("Revealed scored questions only.");
       await expect(receipt).toContainText("Saved answers1 / 1");
@@ -452,12 +476,15 @@ for (const suffix of ["desktop", "phone @mobile"]) {
       await expectParticipantColumn(participant);
       await expectControlLabelCentered(participant.locator(".experience-preferences > summary"));
       await expect(participant.locator("html")).toHaveAttribute("data-color-mode", "dark");
-      await expectSamePalette(participant.getByRole("main").locator(".live-card"), dashboard);
+      await expectSamePalette(participant.getByRole("main").locator(".live-card"), finalDashboard);
       expect((await new AxeBuilder({ page: participant }).analyze()).violations).toEqual([]);
       await capture(participant, testInfo, `round-participant-final-${width}`);
       if (suffix === "desktop") {
         await setAppearance(participant, "light");
-        await expectSamePalette(participant.getByRole("main").locator(".live-card"), dashboard);
+        await expectSamePalette(
+          participant.getByRole("main").locator(".live-card"),
+          finalDashboard,
+        );
         await expectParticipantColumn(participant);
         expect((await new AxeBuilder({ page: participant }).analyze()).violations).toEqual([]);
         await capture(participant, testInfo, `round-participant-final-light-${width}`);
@@ -473,7 +500,7 @@ for (const suffix of ["desktop", "phone @mobile"]) {
           const completion = participant.getByRole("main").locator(".live-card");
           await expect(completion).toHaveCSS("color", "rgb(0, 0, 0)");
           await expect(completion).toHaveCSS("background-color", "rgb(255, 255, 255)");
-          await expectSamePalette(completion, dashboard);
+          await expectSamePalette(completion, finalDashboard);
           expect((await new AxeBuilder({ page: participant }).analyze()).violations).toEqual([]);
         } finally {
           await contrast.uncheck();

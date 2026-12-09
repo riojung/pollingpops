@@ -163,12 +163,13 @@ for (const surface of ["", "@mobile "]) {
     await expect(page.getByRole("radio", { name: /^Number/ })).toHaveCount(0);
     await page.goto("/templates");
     await page.getByLabel("Search templates").fill("api retries");
-    await expect(page.getByRole("article")).toHaveCount(1);
-    await page.getByRole("button", { name: "Preview questions" }).click();
+    await expect(page.getByText("Matching templates: 1", { exact: true })).toBeVisible();
+    const preview = page.getByRole("region", { name: "Safe API retries", exact: true });
     await expect(
-      page.getByText("A client times out after submitting a payment.", { exact: false }),
+      preview.getByRole("heading", { name: /^A client times out after submitting a payment\./ }),
     ).toBeVisible();
     await page.getByLabel("All categories").selectOption("education");
+    await expect(page.getByText("Matching templates: 0", { exact: true })).toBeVisible();
     await expect(page.getByText("No templates match these filters.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   });
@@ -189,9 +190,17 @@ for (const surface of ["", "@mobile "]) {
       .getByRole("link")
       .filter({ has: page.getByRole("heading", { name: "Survey", exact: true }) })
       .click();
-    await page.getByLabel("Search templates").fill("Training feedback");
-    await page.getByRole("button", { name: "Use this starter", exact: true }).click();
+    await page.getByRole("link", { name: "Survey templates", exact: true }).click();
+    await page.getByLabel("Search templates").fill("Event experience");
+    await page
+      .locator("#starter-preview-event-feedback")
+      .getByRole("button", { name: "Use this starter", exact: true })
+      .click();
     await expect(page).toHaveURL(/\/surveys\/[0-9a-f-]+$/);
+    // Keep the first required rating and poll so both distributions reach the threshold.
+    for (let question = 8; question > 2; question--) {
+      await page.getByRole("button", { name: `Remove question ${question}`, exact: true }).click();
+    }
     await page.getByLabel("Title", { exact: true }).fill("Synthetic Survey browser fixture");
     await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Publish Survey", exact: true }).click();
@@ -226,14 +235,12 @@ for (const surface of ["", "@mobile "]) {
       await expect(participant).toHaveURL(new RegExp(`/survey/${room.id}$`));
       await participant.getByRole("button", { name: "Submit Survey", exact: true }).click();
       await expect(participant.getByRole("main").getByRole("alert")).toContainText("Question 1");
-      await participant.getByRole("radio", { name: "More practice", exact: true }).check();
+      await participant.getByRole("radio", { name: "Practice", exact: true }).check();
       await participant.getByRole("radio", { name: "4", exact: true }).check();
       await participant.getByRole("button", { name: "Save progress", exact: true }).click();
       await expect(participant.getByRole("status")).toContainText("Progress saved");
       await participant.reload();
-      await expect(
-        participant.getByRole("radio", { name: "More practice", exact: true }),
-      ).toBeChecked();
+      await expect(participant.getByRole("radio", { name: "Practice", exact: true })).toBeChecked();
       expect((await new AxeBuilder({ page: participant }).analyze()).violations).toEqual([]);
       await participant.getByRole("button", { name: "Submit Survey", exact: true }).click();
       await expect(participant.getByRole("heading", { name: "Thank you" })).toBeVisible();

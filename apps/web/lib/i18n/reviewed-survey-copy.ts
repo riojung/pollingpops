@@ -31,6 +31,8 @@ const keys = [
   "checkWording",
   "inputTooLarge",
   "stale",
+  "startPage",
+  "pagesUnavailable",
 ] as const;
 
 type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
@@ -66,6 +68,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Compare each question with its sources. Check that the wording is neutral and the response options are balanced before including it.",
     "These inputs are too large for the local model. Shorten the brief or select fewer sources.",
     "This proposal can no longer be saved. Go back to the brief to review the sources and generate new questions.",
+    "Start a new page before this question",
+    "Survey pages are unavailable. To keep this layout, try again when page editing is available.",
   ],
   "fr-FR": [
     "Vérifier les questions du sondage",
@@ -98,6 +102,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Comparez chaque question à ses sources. Vérifiez la neutralité de la formulation et l’équilibre des réponses avant de l’inclure.",
     "Ces données sont trop volumineuses pour le modèle local. Raccourcissez le plan ou sélectionnez moins de sources.",
     "Cette proposition ne peut plus être enregistrée. Revenez au plan pour vérifier les sources et générer de nouvelles questions.",
+    "Commencer une nouvelle page avant cette question",
+    "Les pages du sondage sont indisponibles. Pour conserver cette structure, réessayez lorsque les pages seront modifiables.",
   ],
   "de-DE": [
     "Umfragefragen prüfen",
@@ -130,6 +136,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vergleiche jede Frage mit ihren Quellen. Prüfe vor der Übernahme, ob sie neutral formuliert ist und ausgewogene Antwortmöglichkeiten bietet.",
     "Diese Eingaben sind zu umfangreich für das lokale Modell. Kürze den Plan oder wähle weniger Quellen aus.",
     "Dieser Vorschlag kann nicht mehr gespeichert werden. Kehre zum Plan zurück, um die Quellen zu prüfen und neue Fragen zu generieren.",
+    "Vor dieser Frage eine neue Seite beginnen",
+    "Umfrageseiten sind nicht verfügbar. Versuche es erneut, sobald du Seiten bearbeiten kannst, um diese Aufteilung zu behalten.",
   ],
   "es-ES": [
     "Revisar las preguntas de la encuesta",
@@ -162,6 +170,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Compara cada pregunta con sus fuentes. Antes de incluirla, verifica que la redacción sea neutral y las opciones de respuesta sean equilibradas.",
     "Estos datos son demasiado extensos para el modelo local. Acorta el plan o selecciona menos fuentes.",
     "Ya no se puede guardar esta propuesta. Vuelve al plan para revisar las fuentes y generar nuevas preguntas.",
+    "Empezar una página nueva antes de esta pregunta",
+    "Las páginas de la encuesta no están disponibles. Para mantener esta estructura, vuelve a intentarlo cuando puedas editar las páginas.",
   ],
   "it-IT": [
     "Rivedi le domande del sondaggio",
@@ -194,6 +204,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Confronta ogni domanda con le sue fonti. Prima di includerla, controlla che la formulazione sia neutrale e le risposte siano bilanciate.",
     "Questi dati sono troppo estesi per il modello locale. Accorcia il piano o seleziona meno fonti.",
     "Non è più possibile salvare questa proposta. Torna al piano per rivedere le fonti e generare nuove domande.",
+    "Inizia una nuova pagina prima di questa domanda",
+    "Le pagine del sondaggio non sono disponibili. Per mantenere questa struttura, riprova quando potrai modificare le pagine.",
   ],
   "pt-PT": [
     "Rever as perguntas do inquérito",
@@ -226,6 +238,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Compara cada pergunta com as respetivas fontes. Antes de a incluíres, verifica se a formulação é neutra e se as opções de resposta são equilibradas.",
     "Estes dados são demasiado extensos para o modelo local. Encurta o plano ou seleciona menos fontes.",
     "Já não é possível guardar esta proposta. Volta ao plano para rever as fontes e gerar novas perguntas.",
+    "Iniciar uma nova página antes desta pergunta",
+    "As páginas do inquérito estão indisponíveis. Para manter esta estrutura, tenta novamente quando for possível editar as páginas.",
   ],
   "ja-JP": [
     "アンケートの質問を確認",
@@ -258,6 +272,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "各質問を資料と照合してください。含める前に、表現が中立で、回答の選択肢に偏りがないことを確認してください。",
     "ローカルモデルで扱える入力サイズを超えています。計画を短くするか、資料を減らしてください。",
     "この提案は保存できなくなりました。計画に戻り、資料を確認して質問を生成し直してください。",
+    "この質問の前で新しいページを開始",
+    "アンケートのページ機能は利用できません。この構成を保持するには、ページ編集が再開してからお試しください。",
   ],
   "ko-KR": [
     "설문조사 질문 검토",
@@ -290,6 +306,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "각 질문을 출처와 비교하세요. 질문을 포함하기 전에 표현이 중립적이고 응답 선택지가 균형을 이루는지 확인하세요.",
     "로컬 모델에서 처리하기에는 입력 내용이 너무 많습니다. 계획을 줄이거나 자료를 적게 선택하세요.",
     "이 제안은 더 이상 저장할 수 없습니다. 계획으로 돌아가 자료를 검토하고 새 질문을 생성하세요.",
+    "이 질문 앞에서 새 페이지 시작",
+    "설문 페이지를 사용할 수 없습니다. 이 구성을 유지하려면 페이지를 다시 편집할 수 있을 때 시도하세요.",
   ],
   "zh-CN": [
     "审阅调查问题",
@@ -322,6 +340,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "将每个问题与其来源进行比较。纳入问题前，请确认措辞中立、作答选项均衡。",
     "这些输入超出了本地模型的处理范围。请缩短方案或减少所选来源。",
     "此提案已无法保存。请返回方案，检查来源并重新生成问题。",
+    "在此题前开启新页面",
+    "问卷页面暂不可用。若要保留这种分组，请在页面可编辑时重试。",
   ],
   "zh-TW": [
     "檢閱問卷問題",
@@ -354,6 +374,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "請將各題與其來源比對。納入問題前，請確認措辭中立且作答選項均衡。",
     "這些輸入內容超出本機模型的處理範圍。請縮短計畫或減少選取的來源。",
     "此提案已無法儲存。請返回計畫，檢閱來源並重新產生問題。",
+    "在這一題前新增頁面",
+    "問卷頁面暫時無法使用。若要保留這個分組，請在頁面可編輯時再試一次。",
   ],
 };
 

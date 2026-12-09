@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { surveyPagesCopy } from "../../apps/web/lib/i18n/survey-pages-copy";
 import {
   sourceSurveyBriefProposalReviewAccept,
   type RoundBrief,
@@ -97,7 +98,7 @@ test.afterAll(async () => {
     );
 });
 
-test("a source-backed Survey uses one approved job and saves only accepted questions @mobile", async ({
+test("a source-backed Survey groups only approved questions into editable pages @mobile", async ({
   browser,
   browserName,
   page,
@@ -112,6 +113,7 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
   const savings: string[] = [];
   const saveStatuses: number[] = [];
   const providerBefore = providerInputs.length;
+  const pageCopy = surveyPagesCopy();
 
   await page.route(`**${generationPath}?*`, async (route) => {
     const request = route.request();
@@ -137,6 +139,10 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
   await signInBeta(page, undefined, { returnTo: "/create/ai" });
   await specialistLocale(page, "en-CA");
   await page.reload();
+  const account = await page.request.get(`${api}/v1/auth/me`);
+  expect(account.ok()).toBe(true);
+  const { productFeatures } = await account.json();
+  expect(productFeatures.surveyPages).toBe(true);
   await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(objective);
   await page.getByRole("button", { name: "Add sources", exact: true }).click();
   await page
@@ -209,6 +215,17 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
   await poll.getByRole("combobox", { name: "Response", exact: true }).selectOption("required");
   await rating.getByRole("checkbox", include).check();
   await rating.getByRole("combobox", { name: "Response", exact: true }).selectOption("optional");
+  const breakLabel = { name: "Start a new page before this question", exact: true };
+  await expect(poll.getByRole("checkbox", breakLabel)).toHaveCount(0);
+  await expect(omitted.getByRole("checkbox", breakLabel)).toHaveCount(0);
+  const pageBreak = rating.getByRole("checkbox", breakLabel);
+  await expect(pageBreak).toBeEnabled();
+  await expect(pageBreak).not.toBeChecked();
+  await expect(rating.getByText("Page 1", { exact: true })).toBeVisible();
+  await pageBreak.press("Space");
+  await expect(pageBreak).toBeChecked();
+  await expect(poll.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(rating.getByText("Page 2", { exact: true })).toBeVisible();
   await expect(review.getByText("About 1 minute", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
   expect(
@@ -224,6 +241,7 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
   const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });
   await expect(retry).toBeEnabled();
   await expect(poll.getByRole("checkbox", include)).toBeDisabled();
+  await expect(pageBreak).toBeDisabled();
   await retry.click();
   await expect(page).toHaveURL(/\/surveys\/[0-9a-f-]+$/u);
   expect(savings).toEqual([savings[0], savings[0]]);
@@ -237,6 +255,7 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
       { index: 0, required: true },
       { index: 2, required: false },
     ],
+    pageBreaks: [1],
     reviewed: true,
   });
   expect(providerInputs).toHaveLength(providerBefore + 1);
@@ -247,12 +266,18 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
   };
   expect(result.ok()).toBe(true);
   expect(survey.status).toBe("draft");
+  expect(survey.draft.schemaVersion).toBe(3);
+  if (survey.draft.schemaVersion !== 3) throw new Error("Expected a paged Survey draft");
   expect(survey.provenance).toMatchObject({ source: "source_brief", language: "fr-FR" });
   expect(survey.draft.items.map(({ question, required }) => [question.prompt, required])).toEqual([
     [pollPrompt, true],
     [ratingPrompt, false],
   ]);
+  expect(survey.draft.pages.map(({ questionIds }) => questionIds)).toEqual(
+    survey.draft.items.map(({ question }) => [question.id]),
+  );
   const updatedRating = "Les horaires actuels vous conviennent-ils ?";
+  await page.getByRole("button", { name: "Page 2", exact: true }).click();
   await page
     .getByRole("group", { name: "Rating question", exact: true })
     .getByRole("textbox", { name: "Question", exact: true })
@@ -276,12 +301,31 @@ test("a source-backed Survey uses one approved job and saves only accepted quest
     );
     await participant.getByRole("button", { name: "Open survey", exact: true }).click();
     const { attempt } = await (await admission).json();
+    expect(attempt.content.schemaVersion).toBe(3);
     expect(JSON.stringify(attempt)).not.toContain("sourceDigest");
     expect(JSON.stringify(attempt)).not.toContain(approvedText);
+    expect(JSON.stringify(attempt)).not.toContain("9 a.m. on Saturdays");
     expect(attempt.content).not.toHaveProperty("provenance");
+    await expect(participant).toHaveURL(new URL(`/survey/${room.id}`, participant.url()).href, {
+      timeout: 30_000,
+    });
+    await expect(participant.getByRole("heading", { name: "Page 1", exact: true })).toBeFocused();
+    await expect(participant.getByText(pollPrompt, { exact: true })).toBeVisible();
+    await expect(participant.getByText(updatedRating, { exact: true })).toHaveCount(0);
+    const next = participant.getByRole("button", { name: pageCopy.next, exact: true });
+    await next.click();
+    await expect(participant.getByText(pageCopy.requiredError, { exact: true })).toBeVisible();
+    const pollAnswer = participant.getByRole("radio", { name: "Avant 9 h", exact: true });
+    await expect(pollAnswer).toBeFocused();
+    await pollAnswer.check();
+    await next.click();
+    await expect(participant.getByRole("heading", { name: "Page 2", exact: true })).toBeFocused();
     await expect(participant.getByText(updatedRating, { exact: true })).toBeVisible();
-    await participant.getByRole("radio", { name: "Avant 9 h", exact: true }).check();
-    await participant.getByRole("button", { name: "Submit Survey", exact: true }).click();
+    await expect(participant.getByText(pollPrompt, { exact: true })).toHaveCount(0);
+    await participant.getByRole("button", { name: pageCopy.back, exact: true }).click();
+    await expect(pollAnswer).toBeChecked();
+    await next.click();
+    await participant.getByRole("button", { name: pageCopy.submit, exact: true }).click();
     await expect(participant.getByRole("heading", { name: "Thank you" })).toBeVisible();
   } finally {
     await context.close();

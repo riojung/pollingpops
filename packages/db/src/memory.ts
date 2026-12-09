@@ -6117,6 +6117,10 @@ export class MemoryRepository implements Repository {
   }
 
   async getPlan(workspaceId: string) {
+    return this.getPlanSync(workspaceId);
+  }
+
+  getPlanSync(workspaceId: string): Plan {
     return (
       getMemoryPlatformRepository(this).effectivePlanSync(workspaceId) ??
       this.plans.get(workspaceId) ??

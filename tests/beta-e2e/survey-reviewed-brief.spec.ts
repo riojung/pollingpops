@@ -23,6 +23,16 @@ async function openBriefPreview(page: Page, sourceSurveyEnabled = false) {
   await page.reload();
 }
 
+async function previewPromptOnlyBrief(page: Page, objective: string) {
+  const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
+  const preview = page.getByRole("button", { name: "Preview Round brief", exact: true });
+  await expect(async () => {
+    await prompt.fill(objective);
+    await expect(preview).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+  await preview.click();
+}
+
 test("a source-backed brief shows the exact excerpts before generating Survey questions", async ({
   page,
 }) => {
@@ -80,8 +90,7 @@ for (const mobile of [false, true]) {
       return route.fulfill({ response });
     });
     await openBriefPreview(page);
-    await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(objective);
-    await page.getByRole("button", { name: "Preview Round brief", exact: true }).click();
+    await previewPromptOnlyBrief(page, objective);
     await page.getByRole("textbox", { name: "Title", exact: true }).fill(title);
     await page.getByRole("textbox", { name: "Learning objective", exact: true }).fill(objective);
     await page.getByRole("combobox", { name: "Language", exact: true }).selectOption(language);
@@ -127,6 +136,15 @@ for (const mobile of [false, true]) {
         .getByRole("combobox", { name: "Response", exact: true })
         .selectOption("optional");
     }
+    if (process.env.BETA_E2E_SURVEY_SOURCE !== "true") {
+      await expect(rating.getByText("Page 1", { exact: true })).toHaveCount(0);
+      await expect(
+        rating.getByRole("checkbox", {
+          name: "Start a new page before this question",
+          exact: true,
+        }),
+      ).toHaveCount(0);
+    }
     await expect(page.getByText("About 1 minute", { exact: true })).toBeVisible();
     const accessibility = await new AxeBuilder({ page })
       .include('section[aria-labelledby="reviewed-survey-heading"]')
@@ -157,6 +175,7 @@ for (const mobile of [false, true]) {
       survey: { draft: SurveyDraft; status: string; provenance: unknown };
     };
     expect(survey.status).toBe("draft");
+    expect(survey.draft.schemaVersion).toBe(2);
     expect(survey.provenance).toMatchObject({ source: "reviewed_brief", language });
     expect(survey.draft.items.map(({ question, required }) => [question.type, required])).toEqual(
       mobile
@@ -211,6 +230,77 @@ for (const mobile of [false, true]) {
     }
   });
 }
+
+test("a confirmed Survey page denial unlocks the review and keeps the creation ID", async ({
+  page,
+}) => {
+  test.skip(process.env.BETA_E2E_SURVEY_SOURCE === "true", "Needs the default page grant off");
+  // Represent a review that still has its earlier page grant after the server pauses page creation.
+  await page.route("**/v1/auth/me", async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const account = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...account, productFeatures: { ...account.productFeatures, surveyPages: true } },
+    });
+  });
+  const attempts: string[] = [];
+  await page.route("**/v1/surveys/reviewed-brief-drafts", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    attempts.push(route.request().postData()!);
+    if (attempts.length === 1) return route.abort("failed");
+    return route.continue();
+  });
+
+  await openBriefPreview(page);
+  await previewPromptOnlyBrief(page, "Learn how residents feel about a shared garden.");
+  await page.getByRole("button", { name: "Review Survey questions", exact: true }).click();
+  const review = page.getByRole("region", { name: "Review Survey questions", exact: true });
+  const approved = review.getByRole("checkbox", { name: "Include question", exact: true });
+  await approved.nth(0).check();
+  await approved.nth(1).check();
+  const pageBreak = review.getByRole("checkbox", {
+    name: "Start a new page before this question",
+    exact: true,
+  });
+  await pageBreak.check();
+  const create = review.getByRole("button", { name: "Create Survey draft", exact: true });
+  await create.click();
+  const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });
+  await expect(pageBreak).toBeDisabled();
+  const denial = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/v1/surveys/reviewed-brief-drafts",
+  );
+  await retry.click();
+  expect(await (await denial).json()).toMatchObject({
+    error: { code: "SURVEY_PAGES_NOT_ENABLED" },
+  });
+  await expect(review.getByRole("alert")).toContainText("Survey pages are unavailable");
+  await expect(review.getByRole("button", { name: "Back to brief", exact: true })).toBeEnabled();
+  await expect(pageBreak).toBeChecked();
+  await pageBreak.uncheck();
+  await expect(approved.nth(0)).toBeChecked();
+  await expect(approved.nth(1)).toBeChecked();
+  await create.click();
+  await expect(page).toHaveURL(/\/surveys\/[0-9a-f-]+$/u);
+
+  expect(attempts).toHaveLength(3);
+  expect(attempts[1]).toBe(attempts[0]);
+  const grouped = JSON.parse(attempts[0]!);
+  expect(grouped.pageBreaks).toEqual([1]);
+  const flat = JSON.parse(attempts[2]!);
+  expect(flat).toMatchObject({
+    creationRequestId: grouped.creationRequestId,
+    items: grouped.items,
+  });
+  expect(flat).not.toHaveProperty("pageBreaks");
+  const saved = await page.request.get(`${api}/v1${new URL(page.url()).pathname}`);
+  expect(saved.ok()).toBe(true);
+  expect(await saved.json()).toMatchObject({ survey: { draft: { schemaVersion: 2 } } });
+});
 
 test("Survey review is unavailable for a brief with selected source text or disabled Surveys", async ({
   page,

@@ -28,4 +28,19 @@ globalThis.fetch = (input, init) => {
   );
 };
 
-await import("../apps/server/src/index.js");
+const [{ loadConfig }, { startServer }, { MemoryRepository, createPlatformRepository }] =
+  await Promise.all([
+    import("../apps/server/src/config.js"),
+    import("../apps/server/src/start-server.js"),
+    import("../packages/db/src/index.js"),
+  ]);
+const config = loadConfig({ ...process.env, HOST: "127.0.0.1" });
+const repository = new MemoryRepository({
+  initialWorkspaceId: config.TEST_INITIAL_WORKSPACE_ID,
+  initialPlan: config.TEST_INITIAL_PLAN,
+});
+await createPlatformRepository(repository).saveFeaturePolicy({
+  expectedRevision: 0,
+  features: { surveyPages: { enabled: true, plans: ["pro"] } },
+});
+await startServer(config, repository);

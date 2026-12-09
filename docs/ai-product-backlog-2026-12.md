@@ -400,9 +400,14 @@ shared authoring job. Saving uses zero additional jobs. Creator provenance recor
 and reviewed source digest. Quotes stay in the private review.
 [Generate cited Survey questions](quick-start.md#generate-cited-survey-questions)
 
+When Survey pages are enabled, creators can place page breaks between approved questions in
+either review. They see each question's page before saving, and the draft opens in the regular
+page editor. This uses the existing ordered pages and keeps the approved question order.
+
 **Pending.** Evaluate question neutrality, source relevance, and language quality across
-representative briefs. Qualify Survey page grouping, respondent completion, and reporting
-disclosure before broader rollout. Branch authoring and wider formats remain separate work.
+representative briefs. Validate page grouping and respondent completion with facilitators and
+participants, and qualify reporting disclosure before broader rollout. Branch authoring and
+wider formats remain separate work.
 
 ### AI-09 Create a facilitated Idea Board
 
@@ -601,8 +606,9 @@ starter metadata or selected excerpts. Creators can approve cited slides and opt
 polls individually when creating a draft or inserting into an existing one at a reviewed
 position. Citation quality and facilitator and participant qualification remain pending.
 AI-08 supports editable Survey creation from a prompt-only brief and local provider generation
-from approved sources. Creators approve questions individually. Page grouping, multilingual
-question quality, and rollout qualification remain open.
+from approved sources. Creators approve questions individually and can group them into pages
+when the workspace has page authoring enabled. Multilingual question quality, facilitator and
+respondent validation, and rollout qualification remain open.
 AI-09–AI-20 cover further artifact creation, visuals,
 reusable templates, Help, reporting, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

@@ -1,7 +1,7 @@
 import { roundBriefLimits, supportedLocales, type RoundBrief } from "@openround/contracts";
 import { CreateReviewedBriefSurveySchema } from "@openround/contracts/surveys";
 import { describe, expect, it } from "vitest";
-import { reviewedBriefSurveyItems } from "./reviewed-brief-survey";
+import { reviewedBriefSurveyItems, reviewedSurveyPageLayout } from "./reviewed-brief-survey";
 
 describe("Survey suggestions from a reviewed brief", () => {
   it.each(supportedLocales)(
@@ -40,4 +40,30 @@ describe("Survey suggestions from a reviewed brief", () => {
       ).toBe(true);
     },
   );
+});
+
+describe("grouping the approved Survey questions into pages", () => {
+  it("numbers only included questions and records page breaks in their final order", () => {
+    expect(
+      reviewedSurveyPageLayout([
+        { included: true, startsPage: false },
+        { included: false, startsPage: true },
+        { included: true, startsPage: true },
+      ]),
+    ).toEqual({ pageBreaks: [1], questionPages: [1, null, 2] });
+    expect(
+      reviewedSurveyPageLayout([
+        { included: false, startsPage: false },
+        { included: true, startsPage: true },
+        { included: true, startsPage: false },
+      ]),
+    ).toEqual({ pageBreaks: [], questionPages: [null, 1, 1] });
+    expect(
+      reviewedSurveyPageLayout([
+        { included: true, startsPage: false },
+        { included: true, startsPage: true },
+        { included: true, startsPage: true },
+      ]),
+    ).toEqual({ pageBreaks: [1, 2], questionPages: [1, 2, 3] });
+  });
 });

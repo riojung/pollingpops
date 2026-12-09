@@ -15,6 +15,7 @@ import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { surveyPagesCopy } from "../../../lib/i18n/survey-pages-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./reviewed-brief-survey.module.css";
@@ -22,13 +23,18 @@ import briefStyles from "./round-brief.module.css";
 
 type SurveyItem = CreateReviewedBriefSurvey["items"][number];
 type CitedSurveyItem = SourceSurveyBriefProposal["questions"][number];
-type ReviewItem = SurveyItem & { included: boolean; citations?: CitedSurveyItem["citations"] };
+type ReviewItem = SurveyItem & {
+  included: boolean;
+  startsPage: boolean;
+  citations?: CitedSurveyItem["citations"];
+};
 export interface SourceSurveyQuestionReview {
   jobId: string;
   proposalRevision: string;
   questions: CitedSurveyItem[];
 }
-type DraftError = "draftUnconfirmed" | "invalid" | "unavailable" | "paused" | "stale";
+type DraftError =
+  "draftUnconfirmed" | "invalid" | "unavailable" | "pagesUnavailable" | "paused" | "stale";
 
 export function reviewedBriefSurveyItems({ title, language }: RoundBrief): SurveyItem[] {
   const copy = reviewedSurveyCopy(language);
@@ -53,12 +59,28 @@ export function reviewedBriefSurveyItems({ title, language }: RoundBrief): Surve
   ];
 }
 
+export function reviewedSurveyPageLayout(
+  items: readonly Pick<ReviewItem, "included" | "startsPage">[],
+) {
+  const pageBreaks: number[] = [];
+  let approvedCount = 0;
+  // Number the approved sequence, which can have gaps in the original proposal.
+  const questionPages = items.map(({ included, startsPage }) => {
+    if (!included) return null;
+    if (approvedCount > 0 && startsPage) pageBreaks.push(approvedCount);
+    approvedCount++;
+    return pageBreaks.length + 1;
+  });
+  return { pageBreaks, questionPages };
+}
+
 export function ReviewedBriefSurvey({
   actorId,
   workspaceId,
   brief,
   locale,
   available,
+  pagesEnabled,
   source,
   onBack,
   onIdentityChanged,
@@ -68,6 +90,7 @@ export function ReviewedBriefSurvey({
   brief: RoundBrief;
   locale: SupportedLocale;
   available: boolean;
+  pagesEnabled: boolean;
   source?: SourceSurveyQuestionReview;
   onBack: () => void;
   onIdentityChanged: () => void;
@@ -75,16 +98,19 @@ export function ReviewedBriefSurvey({
   const router = useRouter();
   const copy = reviewedSurveyCopy(locale);
   const briefCopy = roundBriefCopy(locale);
+  const pageCopy = surveyPagesCopy(locale);
   const [items, setItems] = useState<ReviewItem[]>(() =>
     (source?.questions ?? reviewedBriefSurveyItems(brief)).map((item) => ({
       ...item,
       included: false,
+      startsPage: false,
     })),
   );
   const [attempt, setAttempt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<DraftError | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  const creationRequestId = useRef<string | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
@@ -94,21 +120,26 @@ export function ReviewedBriefSurvey({
   const selected = items.flatMap(({ included, question, required }, index) =>
     included ? [{ index, question, required }] : [],
   );
-  const canSave = available && selected.length > 0 && error !== "stale";
+  const { pageBreaks, questionPages } = reviewedSurveyPageLayout(items);
+  const grouped = pageBreaks.length > 0;
+  const pagesBlocked = grouped && !pagesEnabled && !attempt && !savedId;
+  const canSave = available && selected.length > 0 && error !== "stale" && !pagesBlocked;
   const locked = Boolean(attempt || savedId);
-  const errorText = !available
-    ? copy.unavailable
-    : error === "draftUnconfirmed"
+  const displayError = !available
+    ? "unavailable"
+    : (error ?? (pagesBlocked ? "pagesUnavailable" : null));
+  const errorText =
+    displayError === "draftUnconfirmed"
       ? briefCopy.draftUnconfirmed
-      : error === "paused"
+      : displayError === "paused"
         ? roundBriefGenerationCopy(locale).resultPaused
-        : error && copy[error];
+        : displayError && copy[displayError];
 
   useEffect(() => heading.current?.focus(), []);
   useEffect(() => {
     if (error && !saving && available)
-      (error === "stale" ? backButton.current : saveButton.current)?.focus();
-  }, [available, error, saving]);
+      (error === "stale" || !canSave ? backButton.current : saveButton.current)?.focus();
+  }, [available, canSave, error, saving]);
   useEffect(() => {
     function stopRequest() {
       requestRef.current?.abort();
@@ -130,20 +161,26 @@ export function ReviewedBriefSurvey({
     }
   }, [available]);
 
-  function updateItem(index: number, changes: Partial<Pick<ReviewItem, "included" | "required">>) {
+  function updateItem(
+    index: number,
+    changes: Partial<Pick<ReviewItem, "included" | "required" | "startsPage">>,
+  ) {
     setItems((current) =>
       current.map((item, offset) => (offset === index ? { ...item, ...changes } : item)),
     );
+    if (error === "pagesUnavailable") setError(null);
   }
 
   async function saveDraft() {
     if (!availability.current || !canSave || requestRef.current || savedId) return;
     let body = attempt;
     if (!body) {
+      const id = creationRequestId.current ?? clientUuid();
       const review = {
-        creationRequestId: clientUuid(),
+        creationRequestId: id,
         creationContext: { actorId, workspaceId },
         reviewed: true,
+        ...(grouped ? { pageBreaks } : {}),
       };
       const input = source
         ? CreateSourceSurveyBriefDraftSchema.safeParse({
@@ -163,6 +200,8 @@ export function ReviewedBriefSurvey({
         setError("invalid");
         return;
       }
+      // A revised layout still uses the same creation ID in case an earlier write arrives late.
+      creationRequestId.current = id;
       body = JSON.stringify(input.data);
     }
     const request = new AbortController();
@@ -194,6 +233,12 @@ export function ReviewedBriefSurvey({
         ) {
           setAttempt(null);
           setError("stale");
+          return;
+        }
+        if (caught.code === "SURVEY_PAGES_NOT_ENABLED") {
+          // The page grant is checked after exact receipt recovery for this operation.
+          setAttempt(null);
+          setError("pagesUnavailable");
           return;
         }
         if (
@@ -257,7 +302,7 @@ export function ReviewedBriefSurvey({
         </div>
       </dl>
       <ol className={styles.items}>
-        {items.map(({ citations, included, question, required }, index) => (
+        {items.map(({ citations, included, question, required, startsPage }, index) => (
           <li key={question.prompt}>
             <fieldset
               className={styles.question}
@@ -303,7 +348,14 @@ export function ReviewedBriefSurvey({
                   <input
                     type="checkbox"
                     checked={included}
-                    onChange={(event) => updateItem(index, { included: event.target.checked })}
+                    onChange={(event) =>
+                      updateItem(
+                        index,
+                        event.target.checked
+                          ? { included: true }
+                          : { included: false, startsPage: false },
+                      )
+                    }
                   />
                   <span>{copy.include}</span>
                 </label>
@@ -321,6 +373,28 @@ export function ReviewedBriefSurvey({
                   </select>
                 </label>
               </div>
+              {included && (pagesEnabled || grouped) ? (
+                <div className={styles.pagePlacement} lang={locale}>
+                  <strong>
+                    {pageCopy.untitledPage.replace(
+                      "{page}",
+                      formatNumber(locale, questionPages[index]!),
+                    )}
+                  </strong>
+                  {index !== selected[0]?.index && (pagesEnabled || startsPage) ? (
+                    <label className={styles.check}>
+                      <input
+                        type="checkbox"
+                        checked={startsPage}
+                        onChange={(event) =>
+                          updateItem(index, { startsPage: event.target.checked })
+                        }
+                      />
+                      <span>{copy.startPage}</span>
+                    </label>
+                  ) : null}
+                </div>
+              ) : null}
             </fieldset>
           </li>
         ))}

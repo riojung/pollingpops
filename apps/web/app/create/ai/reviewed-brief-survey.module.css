@@ -94,6 +94,20 @@
   min-block-size: 44px;
 }
 
+.pagePlacement {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1rem;
+  margin-block-start: 0.5rem;
+  padding-block-start: 0.25rem;
+  border-block-start: 1px solid var(--ui-border);
+}
+
+.pagePlacement > strong {
+  color: var(--ui-text-muted);
+}
+
 .check {
   display: flex;
   align-items: center;

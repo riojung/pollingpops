@@ -1,4 +1,8 @@
-import { resolveWorkspaceFeatures, workspaceFeatureEnabled } from "./feature-policy.js";
+import {
+  featureResolver,
+  resolveWorkspaceFeatures,
+  workspaceFeatureEnabled,
+} from "./feature-policy.js";
 import { randomInt, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -9,6 +13,7 @@ import {
   SurveyResultsAnalyticsSchema,
   SurveyResultsPageSchema,
   SurveyResultsSourcesSchema,
+  type Plan,
 } from "@openround/contracts";
 import {
   CreateReviewedBriefSurveySchema,
@@ -236,6 +241,19 @@ export async function registerSurveyRoutes(
         ? 3
         : 2,
     });
+    const reviewedBriefPagePolicy = (
+      workspaceId: string,
+      features: Awaited<ReturnType<typeof resolveWorkspaceFeatures>>,
+    ) =>
+      features.enabled("surveyPages")
+        ? {
+            communityMode: deps.config.COMMUNITY_MODE,
+            allowsPlan: (plan: Plan) =>
+              featureResolver(features.rules, deps.config, plan, workspaceId).enabled(
+                "surveyPages",
+              ),
+          }
+        : undefined;
     const guestHash = async (request: Parameters<AuthService["requireCreator"]>[0]) => {
       if (!(await deps.consumeAdmission(`survey-ip:${request.ip}`, 600, 60000)))
         throw new SurveyError("RATE_LIMITED", "Too many requests. Wait a minute and retry");
@@ -365,6 +383,7 @@ export async function registerSurveyRoutes(
             creationRequestId,
             requestId: request.id,
             featurePolicyRevision: features.policyRevision,
+            pagePolicy: reviewedBriefPagePolicy(actor.workspaceId, features),
             reviewedIntentDigest: hashToken(JSON.stringify(reviewedIntent)),
             language: input.language,
             draft: createReviewedBriefSurveyDraft(input, randomUUID),
@@ -381,8 +400,14 @@ export async function registerSurveyRoutes(
         const actor = await creator(request, reply, true);
         if (!actor) return;
         const { userId: actorId, workspaceId } = actor;
-        const { creationContext, creationRequestId, jobId, proposalRevision, selection } =
-          CreateSourceSurveyBriefDraftSchema.parse(request.body);
+        const {
+          creationContext,
+          creationRequestId,
+          jobId,
+          proposalRevision,
+          selection,
+          pageBreaks,
+        } = CreateSourceSurveyBriefDraftSchema.parse(request.body);
         const session = await deps.auth.sessionFromRequest(request);
         if (
           creationContext.actorId !== actorId.toLowerCase() ||
@@ -411,7 +436,9 @@ export async function registerSurveyRoutes(
               jobId,
               proposalRevision,
               selection,
+              pageBreaks,
               featurePolicyRevision: features.policyRevision,
+              pagePolicy: reviewedBriefPagePolicy(workspaceId, features),
               requestId: request.id,
               now: new Date(),
             },

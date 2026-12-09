@@ -95,6 +95,18 @@ async function signIn(app: FastifyInstance, email = "survey-owner@example.com") 
 const reviewedBriefSurveyPath = "/v1/surveys/reviewed-brief-drafts";
 const sourceBriefSurveyPath = "/v1/surveys/source-brief-drafts";
 
+async function setSurveyPages(repository: MemoryRepository, enabled: boolean) {
+  const platform = createPlatformRepository(repository);
+  const current = await platform.getFeaturePolicy();
+  await platform.saveFeaturePolicy({
+    expectedRevision: current?.revision ?? 0,
+    features: {
+      ...current?.features,
+      surveyPages: { enabled, plans: ["free", "pro", "team"] },
+    },
+  });
+}
+
 async function reviewedBriefFixture() {
   const f = await fixture(true, { betaBuilder: true });
   const actor = [...f.repository.users.values()][0]!;
@@ -241,6 +253,78 @@ describe("reviewed brief to new Survey", () => {
       expect(conflict.statusCode, conflict.body).toBe(409);
       expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
     }
+  });
+
+  it("creates prompt-reviewed pages only with the grant and recovers the exact receipt after pause", async () => {
+    const f = await reviewedBriefFixture();
+    const flat = await f.create();
+    expect(flat.statusCode, flat.body).toBe(201);
+    const paged = { ...f.request, creationRequestId: randomUUID(), pageBreaks: [1] };
+    const denied = await f.create(paged);
+    expect(denied.statusCode, denied.body).toBe(409);
+    expect(denied.json().error.code).toBe("SURVEY_PAGES_NOT_ENABLED");
+    expect((await f.create({ ...paged, pageBreaks: [2] })).statusCode).toBe(400);
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(1);
+
+    await setSurveyPages(f.repository, true);
+    expect((await f.create()).json()).toEqual(flat.json());
+    const created = await f.create(paged);
+    expect(created.statusCode, created.body).toBe(201);
+    const { survey } = created.json();
+    const draft = SurveyContentSchema.parse(survey.draft);
+    expect(draft.schemaVersion).toBe(3);
+    if (draft.schemaVersion !== 3) throw new Error("Expected an ordered Survey");
+    expect(draft.pages.map((page) => page.questionIds)).toEqual(
+      draft.items.map((item) => [item.question.id]),
+    );
+    expect(draft.items.map(({ question, required }) => [question.prompt, required])).toEqual(
+      f.request.items.map(({ question, required }) => [question.prompt, required]),
+    );
+    expect(survey).toMatchObject({ schemaVersion: 3, status: "draft", versionId: null });
+    expect(await f.repository.countAuthoringJobsSince(f.workspaceId, new Date(0))).toBe(0);
+
+    await setSurveyPages(f.repository, false);
+    const replay = await f.create(paged);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(created.json());
+    const changed = await f.create({ ...paged, pageBreaks: undefined });
+    expect(changed.statusCode, changed.body).toBe(409);
+    expect(changed.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+  });
+
+  it("rechecks the workspace plan after resolving a reviewed Survey page grant", async () => {
+    const f = await reviewedBriefFixture();
+    await f.repository.setPlan(f.workspaceId, "pro");
+    const platform = createPlatformRepository(f.repository);
+    const policy = await platform.saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { surveyPages: { enabled: true, plans: ["pro"] } },
+    });
+    const paged = { ...f.request, pageBreaks: [1] };
+    const accepted = await f.create(paged);
+    expect(accepted.statusCode, accepted.body).toBe(201);
+
+    const createReviewedBrief = SurveyRepository.prototype.createReviewedBrief;
+    vi.spyOn(SurveyRepository.prototype, "createReviewedBrief").mockImplementationOnce(
+      async function (this: SurveyRepository, ...args) {
+        await f.repository.setPlan(f.workspaceId, "free");
+        return createReviewedBrief.apply(this, args);
+      },
+    );
+    const fresh = { ...paged, creationRequestId: randomUUID() };
+    const denied = await f.create(fresh);
+    expect(denied.statusCode, denied.body).toBe(409);
+    expect(denied.json().error.code).toBe("SURVEY_PAGES_NOT_ENABLED");
+    expect((await platform.getFeaturePolicy())?.revision).toBe(policy.revision);
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(1);
+    expect(f.repository.audits.filter(({ action }) => action === "survey.created")).toHaveLength(1);
+
+    const replay = await f.create(paged);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(accepted.json());
+
+    await f.repository.setPlan(f.workspaceId, "pro");
+    expect((await f.create(fresh)).statusCode).toBe(201);
   });
 
   it("checks the current editor and workspace, including on a replay", async () => {
@@ -612,6 +696,53 @@ describe("reviewed source brief to new Survey", () => {
     expect((await f.create()).statusCode).toBe(404);
     expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(1);
     expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("groups only the approved cited questions in proposal order and preserves receipts after page pause", async () => {
+    const f = await sourceBriefFixture();
+    const malformed = await f.create({ ...f.confirmation, pageBreaks: [2] });
+    expect(malformed.statusCode, malformed.body).toBe(400);
+    const paged = { ...f.confirmation, pageBreaks: [1] };
+    const denied = await f.create(paged);
+    expect(denied.statusCode, denied.body).toBe(409);
+    expect(denied.json().error.code).toBe("SURVEY_PAGES_NOT_ENABLED");
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toEqual([]);
+
+    await setSurveyPages(f.repository, true);
+    const wrongRevision = await f.create({ ...paged, proposalRevision: "0".repeat(64) });
+    expect(wrongRevision.statusCode, wrongRevision.body).toBe(409);
+    const created = await f.create(paged);
+    expect(created.statusCode, created.body).toBe(201);
+    const { survey } = created.json();
+    const draft = SurveyContentSchema.parse(survey.draft);
+    expect(draft.schemaVersion).toBe(3);
+    if (draft.schemaVersion !== 3) throw new Error("Expected an ordered Survey");
+    expect(draft.pages.map((page) => page.questionIds)).toEqual(
+      draft.items.map((item) => [item.question.id]),
+    );
+    expect(draft.items.map(({ question, required }) => [question.prompt, required])).toEqual([
+      [f.questions[0]!.prompt, true],
+      [f.questions[2]!.prompt, false],
+    ]);
+    expect(survey.provenance).toMatchObject({
+      source: "source_brief",
+      sourceDigest: f.proposal.sourceDigest,
+    });
+    expect(created.body).not.toContain(f.quote);
+    expect(created.body).not.toContain("Private document page 1");
+
+    await setSurveyPages(f.repository, false);
+    const replay = await f.create(paged);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(created.json());
+    const fresh = await f.create({ ...paged, creationRequestId: randomUUID() });
+    expect(fresh.statusCode, fresh.body).toBe(409);
+    expect(fresh.json().error.code).toBe("SURVEY_PAGES_NOT_ENABLED");
+    const changed = await f.create(f.confirmation);
+    expect(changed.statusCode, changed.body).toBe(409);
+    expect(changed.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(1);
   });
 
   it("rolls back the draft and receipt when its signing session is revoked during save", async () => {

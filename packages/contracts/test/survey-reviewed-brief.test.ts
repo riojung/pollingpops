@@ -34,6 +34,21 @@ const review = {
 describe("reviewed Survey brief", () => {
   it("renders the reviewed copy and order as publishable, unscored Survey content", () => {
     const approved = CreateReviewedBriefSurveySchema.parse(review);
+    // The prompt endpoint hashes the serialized review fields in their parsed order.
+    const { creationContext, creationRequestId, ...intent } = approved;
+    expect({ creationContext, creationRequestId }).toEqual({
+      creationContext: review.creationContext,
+      creationRequestId: review.creationRequestId,
+    });
+    expect(JSON.stringify(intent)).toBe(
+      JSON.stringify({
+        title: review.title,
+        description: review.description,
+        language: review.language,
+        items: review.items,
+        reviewed: review.reviewed,
+      }),
+    );
     const draft = createReviewedBriefSurveyDraft(approved, randomUUID);
     expect(SurveyContentSchema.safeParse(draft).success).toBe(true);
     expect(draft).toMatchObject({
@@ -94,5 +109,37 @@ describe("reviewed Survey brief", () => {
     ]) {
       expect(CreateReviewedBriefSurveySchema.safeParse(request).success).toBe(false);
     }
+  });
+
+  it("creates publishable pages from breaks in the reviewed question order", () => {
+    const third = {
+      required: false,
+      question: { type: "poll", prompt: "Quel moment préférez-vous ?", choices: ["Matin", "Soir"] },
+    };
+    const items = [...review.items, third];
+    const approved = CreateReviewedBriefSurveySchema.parse({
+      ...review,
+      items,
+      pageBreaks: [1, 2],
+    });
+    const draft = createReviewedBriefSurveyDraft(approved, randomUUID);
+    expect(draft.schemaVersion).toBe(3);
+    if (draft.schemaVersion !== 3) throw new Error("Expected an ordered Survey");
+    expect(draft.pages.map(({ questionIds }) => questionIds)).toEqual(
+      draft.items.map(({ question }) => [question.id]),
+    );
+    expect(new Set(draft.pages.map(({ id }) => id)).size).toBe(3);
+    expect(draft.items.map(({ question, required }) => [question.prompt, required])).toEqual(
+      items.map(({ question, required }) => [question.prompt, required]),
+    );
+    expect(SurveyContentSchema.parse(draft)).toEqual(draft);
+
+    for (const pageBreaks of [[], [0], [-1], [3], [1, 1], [2, 1], [1, 2, 3], [1.5], ["1"], null])
+      expect(
+        CreateReviewedBriefSurveySchema.safeParse({ ...review, items, pageBreaks }).success,
+      ).toBe(false);
+    expect(CreateReviewedBriefSurveySchema.safeParse({ ...review, pageBreaks: [2] }).success).toBe(
+      false,
+    );
   });
 });

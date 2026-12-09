@@ -713,6 +713,11 @@ prompt-only brief. Review the title, objective, and output language, then select
 1–5 rating. Choose the questions to include and set each response to **Required** or **Optional**.
 Use the estimated response time as a guide.
 
+If Survey pages are enabled for your workspace, select **Start a new page before this question**
+on any included question after the first. The review shows which page each question will
+appear on. This works for both prompt-only and cited questions. You can rename, reorder, or
+edit the pages in the Survey editor.
+
 Select **Create Survey draft** to open an unpublished Survey in the normal editor. You can
 edit its questions, options, order, and descriptions before publishing. The draft appears in
 **Library → My workspace → Surveys**. If the save confirmation is interrupted, use

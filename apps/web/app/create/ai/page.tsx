@@ -244,6 +244,7 @@ function RoundBriefPreview({
   workspaceId,
   presentationsEnabled,
   surveysEnabled,
+  surveyPagesEnabled,
   onIdentityChanged,
 }: {
   locale: SupportedLocale;
@@ -251,6 +252,7 @@ function RoundBriefPreview({
   workspaceId: string;
   presentationsEnabled: boolean;
   surveysEnabled: boolean;
+  surveyPagesEnabled: boolean;
   onIdentityChanged: () => void;
 }) {
   const router = useRouter();
@@ -1965,6 +1967,7 @@ function RoundBriefPreview({
           locale={locale}
           onBack={backToSurveyBrief}
           onIdentityChanged={onIdentityChanged}
+          pagesEnabled={surveyPagesEnabled}
           source={surveyReview.source}
           workspaceId={workspaceId}
         />
@@ -2072,6 +2075,7 @@ function CreateAiContent() {
       locale={locale}
       presentationsEnabled={productFeatures?.presentations === true}
       surveysEnabled={!loading && !error && productFeatures?.surveys === true}
+      surveyPagesEnabled={!loading && !error && productFeatures?.surveyPages === true}
       onIdentityChanged={invalidate}
     />
   );

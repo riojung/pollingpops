@@ -170,8 +170,18 @@ export const SurveyContentSchema = SurveyDraftSchema.superRefine((draft, ctx) =>
 
 export { reviewedBriefSurveyRatingRange } from "./reviewed-survey-question";
 
+// Each break is the index of the next page's first approved question.
+const reviewedSurveyPageBreaksSchema = z.array(z.number().int().positive()).min(1).max(2);
+const pageBreaksFit = (pageBreaks: number[] | undefined, questionCount: number) =>
+  !pageBreaks ||
+  pageBreaks.every((start, index) => start < questionCount && start > (pageBreaks[index - 1] ?? 0));
+const invalidPageBreaks = {
+  path: ["pageBreaks"],
+  message: "Each page break must start a new page within the approved question order",
+};
+
 /** A reviewed preview may only add ordinary, unscored Survey questions. */
-export const CreateReviewedBriefSurveySchema = z.strictObject({
+const reviewedBriefSurveySchema = z.strictObject({
   creationRequestId: AuthoringRequestIdSchema,
   creationContext: z.strictObject({
     actorId: AuthoringRequestIdSchema,
@@ -185,7 +195,12 @@ export const CreateReviewedBriefSurveySchema = z.strictObject({
     .min(1)
     .max(3),
   reviewed: z.literal(true),
+  pageBreaks: reviewedSurveyPageBreaksSchema.optional(),
 });
+export const CreateReviewedBriefSurveySchema = reviewedBriefSurveySchema.refine(
+  ({ pageBreaks, items }) => pageBreaksFit(pageBreaks, items.length),
+  invalidPageBreaks,
+);
 export type CreateReviewedBriefSurvey = z.infer<typeof CreateReviewedBriefSurveySchema>;
 
 export const CreateReviewedBriefSurveyResponseSchema = z.object({
@@ -200,22 +215,29 @@ const SourceSurveySelectionSchema = z
     message: "Approve each question at most once",
   });
 
-export const CreateSourceSurveyBriefDraftSchema = CreateReviewedBriefSurveySchema.pick({
-  creationRequestId: true,
-  creationContext: true,
-  reviewed: true,
-}).extend({
-  jobId: AuthoringRequestIdSchema,
-  proposalRevision: AuthoringContentHashSchema,
-  selection: SourceSurveySelectionSchema,
-});
+export const CreateSourceSurveyBriefDraftSchema = reviewedBriefSurveySchema
+  .pick({ creationRequestId: true, creationContext: true, reviewed: true, pageBreaks: true })
+  .extend({
+    jobId: AuthoringRequestIdSchema,
+    proposalRevision: AuthoringContentHashSchema,
+    selection: SourceSurveySelectionSchema,
+  })
+  .refine(
+    ({ pageBreaks, selection }) => pageBreaksFit(pageBreaks, selection.length),
+    invalidPageBreaks,
+  );
 export type CreateSourceSurveyBriefDraft = z.infer<typeof CreateSourceSurveyBriefDraftSchema>;
 
 export function createReviewedBriefSurveyDraft(
-  { title, description, items }: Pick<CreateReviewedBriefSurvey, "title" | "description" | "items">,
+  {
+    title,
+    description,
+    items,
+    pageBreaks,
+  }: Pick<CreateReviewedBriefSurvey, "title" | "description" | "items" | "pageBreaks">,
   id: () => string,
 ): SurveyDraft {
-  return SurveyContentSchema.parse({
+  const draft = {
     schemaVersion: CURRENT_SURVEY_SCHEMA_VERSION,
     title,
     description,
@@ -245,6 +267,19 @@ export function createReviewedBriefSurveyDraft(
             }),
       },
     })),
+  };
+  if (!pageBreaks) return SurveyContentSchema.parse(draft);
+
+  const pageStarts = [0, ...reviewedSurveyPageBreaksSchema.parse(pageBreaks)];
+  return SurveyContentSchema.parse({
+    ...draft,
+    schemaVersion: 3,
+    pages: pageStarts.map((start, index) => ({
+      id: id(),
+      questionIds: draft.items
+        .slice(start, pageStarts[index + 1])
+        .map(({ question }) => question.id),
+    })),
   });
 }
 
@@ -254,6 +289,7 @@ export function createSourceSurveyBriefDraft(
   proposal: SourceSurveyBriefProposal,
   selection: CreateSourceSurveyBriefDraft["selection"],
   id: () => string,
+  pageBreaks?: CreateSourceSurveyBriefDraft["pageBreaks"],
 ): SurveyDraft {
   const items = SourceSurveySelectionSchema.parse(selection)
     .toSorted((left, right) => left.index - right.index)
@@ -263,7 +299,7 @@ export function createSourceSurveyBriefDraft(
       return { required, question: item.question };
     });
   return createReviewedBriefSurveyDraft(
-    { title: brief.title, description: brief.objective, items },
+    { title: brief.title, description: brief.objective, items, pageBreaks },
     id,
   );
 }

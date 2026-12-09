@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import type {
+  Plan,
   ProductFeaturePolicy,
   RoundBriefCatalogRefs,
   SupportedLocale,
@@ -191,6 +192,10 @@ interface Transaction {
   receipt(ownerId: string, key: string): Promise<Receipt | null>;
   remember(receipt: Receipt): Promise<void>;
   recordAudit(input: AuditInput): Promise<void>;
+  assertReviewedBriefPageAccess(
+    workspaceId: string,
+    policy: ReviewedBriefPagePolicy,
+  ): Promise<void>;
   readSourceBrief(
     input: SurveyBriefProposalAccess,
   ): ReturnType<typeof readPostgresSurveyBriefForCreation>;
@@ -247,6 +252,10 @@ export interface SurveyWritePolicy {
   /** Trusted server-side grant. Unspecified policies keep ordinary writers at version 2. */
   maximumSchemaVersion?: 2 | 3;
 }
+interface ReviewedBriefPagePolicy {
+  communityMode: boolean;
+  allowsPlan(plan: Plan): boolean;
+}
 interface ReviewedSurveyCreationIdentity {
   workspaceId: string;
   id: string;
@@ -254,6 +263,7 @@ interface ReviewedSurveyCreationIdentity {
   creationRequestId: string;
   requestId: string;
   featurePolicyRevision: number;
+  pagePolicy?: ReviewedBriefPagePolicy;
 }
 interface ReviewedBriefSurveyCreation extends ReviewedSurveyCreationIdentity {
   reviewedIntentDigest: string;
@@ -262,7 +272,7 @@ interface ReviewedBriefSurveyCreation extends ReviewedSurveyCreationIdentity {
 }
 type SourceBriefSurveyCreation = ReviewedSurveyCreationIdentity &
   SurveyBriefSession &
-  Pick<CreateSourceSurveyBriefDraft, "jobId" | "proposalRevision" | "selection">;
+  Pick<CreateSourceSurveyBriefDraft, "jobId" | "proposalRevision" | "selection" | "pageBreaks">;
 
 function requireSurveyWriter(
   content: SurveyReadableDraft,
@@ -274,10 +284,13 @@ function requireSurveyWriter(
       "Creating or changing conditional Surveys is not enabled yet",
     );
   if (content.schemaVersion === 3 && policy.maximumSchemaVersion !== 3)
-    throw new SurveyError(
-      "SURVEY_PAGES_NOT_ENABLED",
-      "Creating or changing paged Surveys is not enabled yet",
-    );
+    throw surveyPagesNotEnabled();
+}
+function surveyPagesNotEnabled() {
+  return new SurveyError(
+    "SURVEY_PAGES_NOT_ENABLED",
+    "Creating or changing paged Surveys is not enabled yet",
+  );
 }
 function requireSurveyReader(room: SurveyRoom, maximumSchemaVersion: 2 | 3 | 4) {
   if (room.schemaVersion > maximumSchemaVersion)
@@ -402,14 +415,25 @@ export class SurveyRepository {
       jobId: input.jobId,
       proposalRevision: input.proposalRevision,
       selection: input.selection,
+      pageBreaks: input.pageBreaks,
       reviewed: true,
     });
     if (!approval.success || !Number.isFinite(now.getTime()))
       throw new SurveyBriefProposalError("SOURCE_CONFLICT");
-    const { jobId, proposalRevision, selection } = approval.data;
+    const { jobId, proposalRevision, selection, pageBreaks } = approval.data;
+    // Accepted flat creations predate page grouping and retain their original receipt hash.
+    const intent = [
+      "create_source_brief",
+      workspaceId,
+      actorId,
+      sessionId,
+      jobId,
+      proposalRevision,
+      selection,
+    ];
     return this.createReviewedDraft(
       input,
-      ["create_source_brief", workspaceId, actorId, sessionId, jobId, proposalRevision, selection],
+      pageBreaks ? [...intent, pageBreaks] : intent,
       async (tx) => {
         if (!allowNewDraft) throw new SurveyBriefProposalError("UNAVAILABLE");
         const { brief, proposal, catalog } = await tx.readSourceBrief({
@@ -425,7 +449,7 @@ export class SurveyRepository {
         if (catalog?.starter) assertStarterCurrent(catalog.starter);
         const { provider, model, sourceDigest } = proposal;
         return {
-          draft: createSourceSurveyBriefDraft(brief, proposal, selection, randomUUID),
+          draft: createSourceSurveyBriefDraft(brief, proposal, selection, randomUUID, pageBreaks),
           provenance: {
             source: "source_brief",
             version: 1,
@@ -461,7 +485,16 @@ export class SurveyRepository {
           intent,
           async () => {
             const { draft, provenance } = await build(tx);
-            created = await this.insertDraft(tx, workspaceId, id, draft, {}, provenance);
+            const pagePolicy = draft.schemaVersion === 3 ? input.pagePolicy : undefined;
+            if (pagePolicy) await tx.assertReviewedBriefPageAccess(workspaceId, pagePolicy);
+            created = await this.insertDraft(
+              tx,
+              workspaceId,
+              id,
+              draft,
+              pagePolicy ? { maximumSchemaVersion: 3 } : {},
+              provenance,
+            );
             await tx.recordAudit({
               workspaceId,
               actorId,
@@ -984,6 +1017,11 @@ class MemorySurveyStore {
       throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
   }
 
+  private assertReviewedBriefPageAccess(workspaceId: string, policy: ReviewedBriefPagePolicy) {
+    const plan = policy.communityMode ? "team" : this.parent.getPlanSync(workspaceId);
+    if (!policy.allowsPlan(plan)) throw surveyPagesNotEnabled();
+  }
+
   run: Run = (workspaceId, work, _publication = false, scope = {}) => {
     const { admissionRoomId, reviewedBrief } = scope;
     const execute = async () => {
@@ -1008,6 +1046,7 @@ class MemorySurveyStore {
           );
       }
       let sourceApproval: SurveyBriefProposalAccess | undefined;
+      let pageApproval: { workspaceId: string; policy: ReviewedBriefPagePolicy } | undefined;
       const rollback =
         staged === null
           ? structuredClone({
@@ -1109,6 +1148,10 @@ class MemorySurveyStore {
           );
         },
         recordAudit: (input) => this.parent.recordAudit(input, auditEvents),
+        assertReviewedBriefPageAccess: async (workspaceId, policy) => {
+          this.assertReviewedBriefPageAccess(workspaceId, policy);
+          pageApproval = { workspaceId, policy };
+        },
         readSourceBrief: async (input) => {
           sourceApproval = input;
           return readMemorySurveyBriefForCreation(this.parent, input);
@@ -1129,6 +1172,8 @@ class MemorySurveyStore {
           if (sourceApproval) readMemorySurveyBriefForCreation(this.parent, sourceApproval);
           else if (sourceSession)
             this.assertSourceBriefSession(workspaceId, actorId, sourceSession);
+          if (pageApproval)
+            this.assertReviewedBriefPageAccess(pageApproval.workspaceId, pageApproval.policy);
           for (const [id, row] of staged.surveys) this.surveys.set(id, row);
           for (const [key, receipt] of staged.receipts) this.receipts.set(key, receipt);
         }
@@ -1508,6 +1553,26 @@ function postgresRun(repository: PostgresRepository): Run {
             id: randomUUID(),
             createdAt: new Date(),
           }),
+        assertReviewedBriefPageAccess: async (workspaceId, policy) => {
+          let plan: Plan = "team";
+          if (!policy.communityMode) {
+            // Lock the legacy workspace subscription through the write. The workspace lock
+            // above already fences insertion of the first subscription row.
+            await client.query(
+              "SELECT workspace_id FROM subscriptions WHERE workspace_id = $1 FOR SHARE",
+              [workspaceId],
+            );
+            // Authoritative organization subscriptions and offers require system read scope.
+            const {
+              rows: [clock],
+            } = await client.query<{ now: Date }>(
+              "SELECT clock_timestamp() AS now, set_config('app.system_access','on',true)",
+            );
+            plan = await repository.getPlan(workspaceId, { client, now: clock!.now });
+            await client.query("SELECT set_config('app.system_access','',true)");
+          }
+          if (!policy.allowsPlan(plan)) throw surveyPagesNotEnabled();
+        },
         readSourceBrief: async (input) => {
           // Direct worker-control writes use their own lock, while operator commands
           // already share the operator scope above.

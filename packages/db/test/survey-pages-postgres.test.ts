@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   sourceSurveyBriefSourceDigest,
   surveyBriefProposalRevision,
+  type Plan,
   type RoundBrief,
   type SourceSurveyBriefProposal,
 } from "@openround/contracts";
@@ -96,7 +97,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Survey page readers with restricted 
   it("creates a reviewed brief once with workspace-scoped receipts under forced RLS", async () => {
     await expectReviewedBriefSurveyCreation(repository, await assistanceIdentity(repository));
   });
-  it("saves a source brief and replays its receipt independently of the expired job under forced RLS", async () => {
+  it("saves grouped source questions and replays their receipt after page policy pause and job expiry under forced RLS", async () => {
     const { workspaceId, userId: actorId } = await assistanceIdentity(repository);
     const now = new Date();
     const sessionId = randomUUID();
@@ -157,11 +158,28 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Survey page readers with restricted 
           required: false,
           citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text }],
         },
+        {
+          question: {
+            type: "poll",
+            prompt: "Which onboarding resource would you use first?",
+            choices: ["Guide", "Walkthrough", "Neither or unsure"],
+          },
+          required: false,
+          citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text }],
+        },
       ],
     };
     const jobId = randomUUID();
-    const featurePolicyRevision =
-      (await createPlatformRepository(repository).getFeaturePolicy())?.revision ?? 0;
+    const platform = createPlatformRepository(repository);
+    const previous = await platform.getFeaturePolicy();
+    await repository.setPlan(workspaceId, "pro");
+    const { revision: featurePolicyRevision } = await platform.saveFeaturePolicy({
+      expectedRevision: previous?.revision ?? 0,
+      features: {
+        ...previous?.features,
+        surveyPages: { enabled: true, plans: ["pro"] },
+      },
+    });
     const jobs = createRoundBriefJobRepository(repository);
     await jobs.admit(
       {
@@ -213,20 +231,55 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Survey page readers with restricted 
       selection: [{ index: 0, required: true }],
       featurePolicyRevision,
     };
-    const create = (command = input, allowNew = true) =>
+    const paged = {
+      ...input,
+      id: randomUUID(),
+      creationRequestId: randomUUID(),
+      selection: [{ index: 1, required: false }, ...input.selection],
+      pageBreaks: [1],
+      pagePolicy: { communityMode: false, allowsPlan: (plan: Plan) => plan === "pro" },
+    };
+    const create = (command: Parameters<typeof surveys.createSourceBrief>[0], allowNew = true) =>
       surveys.createSourceBrief(command, allowNew, () => undefined);
-    const responses = await Promise.all([create(), create(), create()]);
+    const flat = await create(input);
+    expect(flat.survey.schemaVersion).toBe(2);
+    const legacyHash = createHash("sha256")
+      .update(
+        JSON.stringify([
+          "create_source_brief",
+          workspaceId,
+          actorId,
+          sessionId,
+          jobId,
+          input.proposalRevision,
+          input.selection,
+        ]),
+      )
+      .digest("hex");
+    const legacyReceipt = await administrator.pool.query(
+      "SELECT request_hash, receipt FROM survey_mutation_receipts WHERE owner_id=$1 AND idempotency_key=$2",
+      [input.id, input.creationRequestId],
+    );
+    expect(legacyReceipt.rows).toEqual([{ request_hash: legacyHash, receipt: { id: input.id } }]);
+
+    const responses = await Promise.all([create(paged), create(paged), create(paged)]);
     expect(responses.map(({ status }) => status).sort()).toEqual([
       "created",
       "replayed",
       "replayed",
     ]);
-    expect(responses[0]?.survey).toMatchObject({
+    const survey = responses[0]!.survey;
+    expect(survey).toMatchObject({
       draft: {
+        schemaVersion: 3,
         items: [
           {
             required: true,
             question: { type: "rating", prompt: proposal.questions[0]!.question.prompt },
+          },
+          {
+            required: false,
+            question: { type: "poll", prompt: proposal.questions[1]!.question.prompt },
           },
         ],
       },
@@ -237,22 +290,56 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Survey page readers with restricted 
         model: "test-model",
       },
     });
+    const draft = SurveyContentSchema.parse(survey.draft);
+    if (draft.schemaVersion !== 3) throw new Error("Expected an ordered Survey");
+    expect(draft.pages.map((page) => page.questionIds)).toEqual(
+      draft.items.map((item) => [item.question.id]),
+    );
     expect(JSON.stringify(responses)).not.toContain(excerpt.text);
+
+    // The authoritative organization plan can change without touching the legacy plan
+    // or the operator policy revision used to approve the request.
+    const organization = (await platform.getOrganizationForWorkspace(workspaceId))!;
+    const subscription = await platform.getSubscription(organization.id);
+    await platform.applySubscriptionSnapshot({ ...subscription, status: "canceled" });
+    expect(await repository.getPlan(workspaceId)).toBe("free");
+    expect((await repository.getBillingProfile(workspaceId)).plan).toBe("pro");
+    expect((await platform.getFeaturePolicy())?.revision).toBe(featurePolicyRevision);
+    await expect(
+      create({ ...paged, id: randomUUID(), creationRequestId: randomUUID() }),
+    ).rejects.toMatchObject({ code: "SURVEY_PAGES_NOT_ENABLED" });
+    await expect(create(paged)).resolves.toEqual({ status: "replayed", survey });
+
+    const policy = await platform.saveFeaturePolicy({
+      expectedRevision: featurePolicyRevision,
+      features: {
+        ...previous?.features,
+        surveyPages: { enabled: false, plans: ["free", "pro", "team"] },
+      },
+    });
+    const paused = {
+      ...paged,
+      featurePolicyRevision: policy.revision,
+      pagePolicy: undefined,
+    };
+    const fresh = { ...paused, id: randomUUID(), creationRequestId: randomUUID() };
+    await expect(create(fresh)).rejects.toMatchObject({ code: "SURVEY_PAGES_NOT_ENABLED" });
     await repository.updateQuiz(workspaceId, round.id, {
       ...roundDraft,
       description: "The source changed.",
     });
-    await expect(
-      create({ ...input, id: randomUUID(), creationRequestId: randomUUID() }),
-    ).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    await expect(create(fresh)).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
     await jobs.expire(new Date(Date.now() + 11 * 60_000));
-    await expect(create(input, false)).resolves.toMatchObject({
+    await expect(create(paused, false)).resolves.toEqual({ status: "replayed", survey });
+    await expect(
+      create({ ...input, featurePolicyRevision: policy.revision }, false),
+    ).resolves.toMatchObject({
       status: "replayed",
       survey: { id: input.id },
     });
     await repository.revokeCreatorSession(tokenHash);
-    await expect(create(input, false)).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
-    expect(await surveys.list(workspaceId)).toHaveLength(1);
+    await expect(create(paused, false)).rejects.toMatchObject({ code: "SOURCE_NOT_FOUND" });
+    expect(await surveys.list(workspaceId)).toHaveLength(2);
   });
   it("fences reviewed Survey writes and replays against current policy and suspensions", async () => {
     const actor = await assistanceIdentity(repository);

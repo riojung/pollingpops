@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import type { Plan } from "@openround/contracts";
 import {
   MemoryRepository,
   SurveyError,
@@ -7,6 +8,7 @@ import {
   createSurveyRepository,
 } from "../src/index.js";
 import { expectReviewedBriefSurveyCreation } from "./support/reviewed-brief-survey-conformance.js";
+import { surveyPagesFixture } from "./support/survey-pages-conformance.js";
 import {
   expectSurveyLibraryConformance,
   expectFeedbackConformance,
@@ -70,6 +72,29 @@ describe("self-paced Survey storage", () => {
     expect(await repository.listAuditEvents(creator.workspaceId, null, 10)).toEqual([]);
     expect(await surveys.createReviewedBrief(input)).toMatchObject({ status: "created" });
     expect(audit).toHaveBeenCalledTimes(2);
+  });
+  it("discards reviewed Survey pages when the plan changes while the audit is staged", async () => {
+    const { repository, creator, surveys } = await fixture();
+    const { workspaceId, userId } = creator;
+    await repository.setPlan(workspaceId, "pro");
+    const input = {
+      ...reviewedBriefInput(workspaceId, userId),
+      draft: surveyPagesFixture(),
+      pagePolicy: { communityMode: false, allowsPlan: (plan: Plan) => plan === "pro" },
+    };
+    const writeAudit = repository.recordAudit.bind(repository);
+    vi.spyOn(repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      await writeAudit(...args);
+      await repository.setPlan(workspaceId, "free");
+    });
+
+    await expect(surveys.createReviewedBrief(input)).rejects.toMatchObject({
+      code: "SURVEY_PAGES_NOT_ENABLED",
+    });
+    expect(await surveys.list(workspaceId)).toEqual([]);
+    expect(await repository.listAuditEvents(workspaceId, null, 10)).toEqual([]);
+    await repository.setPlan(workspaceId, "pro");
+    expect(await surveys.createReviewedBrief(input)).toMatchObject({ status: "created" });
   });
   it("rejects reviewed creation when the editor becomes a viewer while the audit is staged", async () => {
     const { repository, creator, surveys } = await fixture();

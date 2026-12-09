@@ -33,6 +33,18 @@ test("discards oversized log lines, unknown steps, invalid results, and duplicat
   assert.deepEqual(updates.at(-1), [{ name: "core-webkit-mobile", seconds: 3, status: 0 }]);
 });
 
+test("reports the dedicated mobile cited Survey stages", () => {
+  const updates = [];
+  const observe = observeWorkerStages((steps) => updates.push(structuredClone(steps)));
+  const names = ["chromium-beta-mobile-survey-source", "webkit-beta-mobile-survey-source"];
+  for (const name of names)
+    observe(Buffer.from(`--- ${name} ---\n${name} completed in 8s (exit 0)\n`));
+  assert.deepEqual(
+    updates.at(-1),
+    names.map((name) => ({ name, seconds: 8, status: 0 })),
+  );
+});
+
 test("keeps reporting later checks after a missing completion marker", () => {
   const updates = [];
   const observe = observeWorkerStages((steps) => updates.push(structuredClone(steps)));

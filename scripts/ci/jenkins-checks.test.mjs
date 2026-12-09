@@ -102,9 +102,11 @@ else
 TASKS
     exit
   fi
-  printf '%s CI=%s workers=%s db=%s restricted=%s redis=%s visual=%s authoring=%s pnpm %s\n' \
+  printf '%s CI=%s workers=%s db=%s restricted=%s redis=%s app-redis=%s survey-source=%s visual=%s authoring=%s pnpm %s\n' \
     "$(node --version)" "$CI" "${"${VITEST_MAX_WORKERS:-}"}" "${"${DATABASE_URL:-}"}" \
-    "${"${TEST_DATABASE_URL:-}"}" "${"${TEST_REDIS_URL:-}"}" "${"${BETA_E2E_VISUAL_IMPORTS:-}"}" \
+    "${"${TEST_DATABASE_URL:-}"}" "${"${TEST_REDIS_URL:-}"}" "${"${REDIS_URL:-}"}" \
+    "${"${BETA_E2E_SURVEY_SOURCE:-}"}" \
+    "${"${BETA_E2E_VISUAL_IMPORTS:-}"}" \
     "${"${BETA_E2E_AUTHORING:-}"}" "$*" >> "$CALLS"
   if [[ -n "${"${PLAYWRIGHT_JSON_OUTPUT_FILE:-}"}" ]]; then
     "$REAL_NODE" "$COVERAGE_FIXTURE" "$@"
@@ -149,7 +151,9 @@ const specs = args
   .map(file => ({
     file,
     tests: [{ results: [{
-      status: file === process.env.SKIPPED_SPEC ? "skipped" : "passed",
+      status: file === process.env.SKIPPED_SPEC ||
+        (file === "survey-source-brief.spec.ts" && process.env.BETA_E2E_SURVEY_SOURCE !== "true")
+        ? "skipped" : "passed",
       workerIndex: 0,
     }] }],
   }));
@@ -386,6 +390,39 @@ test("a focused spec is covered even when it has tests on mobile only", (t) => {
   assert.match(runner.steps(), /beta-spec-coverage\t0\n/);
 });
 
+test("a changed cited Survey spec runs only with the synthetic source fixture", (t) => {
+  const source = "tests/beta-e2e/survey-source-brief.spec.ts";
+  const ordinary = "tests/beta-e2e/survey-reviewed-brief.spec.ts";
+  const runner = fixture(t, [source, ordinary]);
+  const outcome = runner.run(
+    "pr",
+    {
+      BETA_E2E_SURVEY_SOURCE: "true",
+      DATABASE_URL: "synthetic-database",
+      REDIS_URL: "synthetic-redis",
+    },
+    ["beta-smoke", "beta-specs"],
+  );
+  assert.equal(outcome.status, 0, outcome.stdout);
+  const browserCalls = runner
+    .calls()
+    .split("\n")
+    .filter((line) => line.includes("pnpm test:e2e:beta"));
+  const sourceCalls = browserCalls.filter((line) =>
+    line.includes("/survey-source-brief[.]spec[.]ts$"),
+  );
+  assert.equal(sourceCalls.length, 1);
+  assert.match(
+    sourceCalls[0],
+    / db= restricted=.* app-redis= survey-source=true .*--project=chromium-beta-mobile /,
+  );
+  for (const line of browserCalls.filter((line) => !sourceCalls.includes(line)))
+    assert.match(line, / survey-source=false /);
+  assert.match(runner.steps(), /^chromium-beta-mobile-survey-source\t0$/m);
+  assert.match(runner.steps(), /^beta-spec-coverage\t0$/m);
+  assert.match(runner.junit("chromium-beta-mobile-survey-source", "playwright"), /<testcase/);
+});
+
 test("a fully skipped focused spec fails even when another spec and smoke run", (t) => {
   const runner = fixture(t, ["tests/beta-e2e/covered.spec.ts", "tests/beta-e2e/skipped.spec.ts"], {
     skippedSpec: "skipped.spec.ts",
@@ -415,7 +452,7 @@ test("rejects unsupported PR lanes instead of reporting success", (t) => {
 });
 
 test("full checks retain failures and run every browser fixture separately", (t) => {
-  const runner = fixture(t);
+  const runner = fixture(t, ["tests/beta-e2e/survey-source-brief.spec.ts"]);
   const outcome = runner.run("full", { FAIL_CHECK: "audit --audit-level low" });
   assert.equal(outcome.status, 1, outcome.stderr);
   const calls = runner.calls();
@@ -434,9 +471,21 @@ test("full checks retain failures and run every browser fixture separately", (t)
   assert.match(calls, /v22.13.0 scripts\/build\/browser.mjs build core/);
   assert.match(calls, /v26.10.0 scripts\/build\/browser.mjs build beta/);
   assert.equal(calls.match(/pnpm test:e2e --project=/g)?.length, 4);
-  assert.equal(calls.match(/pnpm test:e2e:beta --project=/g)?.length, 24);
+  assert.equal(calls.match(/pnpm test:e2e:beta --project=/g)?.length, 26);
   assert.equal(calls.match(/visual=true authoring= pnpm test:e2e:beta/g)?.length, 4);
   assert.equal(calls.match(/visual= authoring=true pnpm test:e2e:beta/g)?.length, 20);
+  for (const project of ["chromium-beta-mobile", "webkit-beta-mobile"])
+    assert.ok(
+      calls
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes("survey-source=true ") &&
+            line.includes(`--project=${project} `) &&
+            line.includes("/survey-source-brief[.]spec[.]ts$"),
+        ),
+      project,
+    );
   assert.equal(runner.diagnostics("webkit-beta-mobile-visual-import"), "{}\n");
   assert.match(runner.steps(), /dependency-audit\t1\n/);
   assert.match(runner.steps(), /third-party-notices\t0\n/);

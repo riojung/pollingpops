@@ -35,6 +35,14 @@ pnpm readiness:check
 pnpm research:check
 ```
 
+Run the cited Survey review and paged submission with the synthetic provider on both mobile
+browser engines. The opt-in fixture enables Survey pages in its isolated workspace.
+
+```bash
+BETA_E2E_SURVEY_SOURCE=true pnpm test:e2e:beta tests/beta-e2e/survey-source-brief.spec.ts \
+  --project=chromium-beta-mobile --project=webkit-beta-mobile
+```
+
 Retain the required CI, PostgreSQL, browser, and security results described in
 [repository governance](repository-governance.md). A valid readiness ledger can still contain
 pending gates; `research:check` without an input validates the deliberately pending example.

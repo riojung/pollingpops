@@ -63,6 +63,19 @@ const workspaceRow = (row: QueryResultRow): OrganizationWorkspaceRecord => ({
   status: row.platform_status,
 });
 
+export function lockPostgresPlatformScope(
+  client: PoolClient,
+  scope: string,
+  mode: "exclusive" | "shared" = "exclusive",
+) {
+  return client.query(
+    mode === "shared"
+      ? "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 73501))"
+      : "SELECT pg_advisory_xact_lock(hashtextextended($1, 73501))",
+    [scope],
+  );
+}
+
 export class PostgresPlatformStore implements PlatformStore {
   constructor(
     private readonly pool: Pool | null,
@@ -70,10 +83,7 @@ export class PostgresPlatformStore implements PlatformStore {
   ) {}
   async transaction<T>(scope: string, work: (store: PlatformStore) => Promise<T>): Promise<T> {
     if (this.client) {
-      if (scope !== "read")
-        await this.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 73501))", [
-          scope,
-        ]);
+      if (scope !== "read") await lockPostgresPlatformScope(this.client, scope);
       return work(this);
     }
     const client = await this.pool!.connect();

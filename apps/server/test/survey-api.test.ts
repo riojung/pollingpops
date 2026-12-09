@@ -27,6 +27,7 @@ async function fixture(
     plan?: "free" | "pro";
     communityRetentionDays?: number;
     businessEnabled?: boolean;
+    betaBuilder?: boolean;
   } = {},
 ) {
   const workspaceId = randomUUID();
@@ -47,21 +48,283 @@ async function fixture(
     FEATURE_SURVEYS: String(enabled),
     BUSINESS_PLATFORM_ENABLED: String(options.businessEnabled ?? false),
     CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
+    FEATURE_UX_BETA: String(options.betaBuilder ?? false),
+    UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
+    FEATURE_BUILDER_V2: String(options.betaBuilder ?? false),
   });
   const built = await buildApp(config, { repository, cache: new MemorySessionCache() });
   app = built.app;
   return { app, config, repository, workspaceId, headers: await signIn(app) };
 }
-async function signIn(app: FastifyInstance) {
+async function signIn(app: FastifyInstance, email = "survey-owner@example.com") {
   const magic = await app.inject({
     method: "POST",
     url: "/v1/auth/magic-link",
-    payload: { email: "survey-owner@example.com", segment: "workplace", acceptPolicies: true },
+    payload: { email, segment: "workplace", acceptPolicies: true },
   });
-  const verified = await signInFromVerificationResponse(app, magic, "survey-owner@example.com");
+  const verified = await signInFromVerificationResponse(app, magic, email);
   const cookie = String(verified.headers["set-cookie"]).split(";")[0]!;
   return { cookie };
 }
+const reviewedBriefSurveyPath = "/v1/surveys/reviewed-brief-drafts";
+
+async function reviewedBriefFixture() {
+  const f = await fixture(true, { betaBuilder: true });
+  const actor = [...f.repository.users.values()][0]!;
+  const request = {
+    creationRequestId: randomUUID(),
+    creationContext: { actorId: actor.userId, workspaceId: f.workspaceId },
+    reviewed: true,
+    title: "New employee orientation",
+    description: "Gather private impressions after the orientation.",
+    language: "en-CA",
+    items: [
+      {
+        required: true,
+        question: {
+          type: "poll",
+          prompt: "Which resource would you use first?",
+          choices: ["Written guide", "Video walkthrough", "Neither or unsure"],
+        },
+      },
+      {
+        required: false,
+        question: {
+          type: "rating",
+          prompt: "How clear were the next steps?",
+          minLabel: "Very unclear",
+          maxLabel: "Very clear",
+        },
+      },
+    ],
+  };
+  const create = (payload: unknown = request, headers = f.headers) =>
+    f.app.inject({
+      method: "POST",
+      url: reviewedBriefSurveyPath,
+      headers: { ...headers, "content-type": "application/json" },
+      payload: JSON.stringify(payload),
+    });
+  return { ...f, actor, request, create };
+}
+
+describe("reviewed brief to new Survey", () => {
+  it("creates one unpublished Survey from the reviewed questions and replays current edits", async () => {
+    const f = await reviewedBriefFixture();
+    const responses = await Promise.all([f.create(), f.create(), f.create()]);
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([200, 200, 201]);
+    const { survey } = responses[0]!.json();
+    expect(survey).toMatchObject({
+      status: "draft",
+      versionId: null,
+      publishedRevision: null,
+      revision: 0,
+      provenance: { source: "reviewed_brief", version: 1, language: "en-CA" },
+      draft: {
+        title: f.request.title,
+        description: f.request.description,
+        schemaVersion: 2,
+        items: [
+          {
+            required: true,
+            question: {
+              type: "poll",
+              prompt: f.request.items[0]!.question.prompt,
+              purpose: "opinion",
+              basePoints: 0,
+              choices: ["Written guide", "Video walkthrough", "Neither or unsure"].map((label) => ({
+                label,
+                isCorrect: false,
+              })),
+            },
+          },
+          {
+            required: false,
+            question: {
+              type: "rating",
+              prompt: f.request.items[1]!.question.prompt,
+              purpose: "opinion",
+              basePoints: 0,
+              min: 1,
+              max: 5,
+              minLabel: "Very unclear",
+              maxLabel: "Very clear",
+            },
+          },
+        ],
+      },
+    });
+    for (const response of responses) {
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json().survey).toEqual(survey);
+    }
+    expect(SurveyContentSchema.safeParse(survey.draft).success).toBe(true);
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(1);
+    expect(await createSurveyRepository(f.repository).listRooms(f.workspaceId)).toHaveLength(0);
+    expect(await f.repository.countAuthoringJobsSince(f.workspaceId, new Date(0))).toBe(0);
+    const audits = f.repository.audits.filter((event) => event.action === "survey.created");
+    expect(audits).toHaveLength(1);
+    expect(JSON.stringify(audits)).not.toContain(f.request.description);
+
+    const saved = await f.app.inject({
+      method: "PUT",
+      url: `/v1/surveys/${survey.id}`,
+      headers: f.headers,
+      payload: {
+        idempotencyKey: randomUUID(),
+        expectedRevision: 0,
+        draft: { ...survey.draft, title: "Edited in the Survey editor" },
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const replay = await f.create({
+      ...f.request,
+      title: ` ${f.request.title} `,
+      creationRequestId: f.request.creationRequestId.toUpperCase(),
+    });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+  });
+
+  it("requires review, accepts only Survey inputs, and rejects changed intent on the same key", async () => {
+    const f = await reviewedBriefFixture();
+    for (const payload of [
+      { ...f.request, reviewed: false },
+      { ...f.request, creationContext: undefined },
+      { ...f.request, items: [] },
+      { ...f.request, prompt: "Private brief prompt" },
+      { ...f.request, responses: [] },
+      {
+        ...f.request,
+        items: [{ required: false, question: { type: "open_text", prompt: "Why?" } }],
+      },
+    ]) {
+      const invalid = await f.create(payload);
+      expect(invalid.statusCode, invalid.body).toBe(400);
+      expect(invalid.headers["cache-control"]).toBe("private, no-store");
+    }
+    expect((await f.create()).statusCode).toBe(201);
+    for (const change of [
+      { title: "Another title" },
+      { language: "fr-FR" },
+      { items: [...f.request.items].reverse() },
+      { items: f.request.items.map((item) => ({ ...item, required: !item.required })) },
+    ]) {
+      const conflict = await f.create({ ...f.request, ...change });
+      expect(conflict.statusCode, conflict.body).toBe(409);
+      expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    }
+  });
+
+  it("checks the current editor and workspace, including on a replay", async () => {
+    const f = await reviewedBriefFixture();
+    const member = f.repository.workspaceMembers.get(`${f.workspaceId}:${f.actor.userId}`)!;
+    for (const creationContext of [
+      { ...f.request.creationContext, actorId: randomUUID() },
+      { ...f.request.creationContext, workspaceId: randomUUID() },
+    ]) {
+      const stale = await f.create({ ...f.request, creationContext });
+      expect(stale.statusCode, stale.body).toBe(409);
+      expect(stale.json().error.code).toBe("SURVEY_BRIEF_IDENTITY_CHANGED");
+    }
+    expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toHaveLength(0);
+    expect((await f.create()).statusCode).toBe(201);
+    member.role = "viewer";
+    f.actor.role = "viewer";
+    expect((await f.create()).statusCode).toBe(403);
+    member.role = "owner";
+    f.actor.role = "owner";
+
+    const otherEmail = "other-survey-editor@example.com";
+    const otherHeaders = await signIn(f.app, otherEmail);
+    const other = [...f.repository.users.values()].find((user) => user.email === otherEmail)!;
+    const addEditor = (workspaceId: string, userId: string) =>
+      f.repository.workspaceMembers.set(`${workspaceId}:${userId}`, {
+        workspaceId,
+        userId,
+        role: "editor",
+        joinedAt: new Date(),
+      });
+    const selectWorkspace = (workspaceId: string, headers = f.headers) =>
+      f.app.inject({ method: "POST", url: `/v1/workspaces/${workspaceId}/select`, headers });
+
+    addEditor(f.workspaceId, other.userId);
+    expect((await selectWorkspace(f.workspaceId, otherHeaders)).statusCode).toBe(200);
+    const wrongActor = await f.create(f.request, otherHeaders);
+    expect(wrongActor.statusCode, wrongActor.body).toBe(409);
+    expect(wrongActor.json().error.code).toBe("SURVEY_BRIEF_IDENTITY_CHANGED");
+    const changedActor = await f.create(
+      { ...f.request, creationContext: { ...f.request.creationContext, actorId: other.userId } },
+      otherHeaders,
+    );
+    expect(changedActor.statusCode, changedActor.body).toBe(409);
+    expect(changedActor.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+
+    addEditor(other.workspaceId, f.actor.userId);
+    expect((await selectWorkspace(other.workspaceId)).statusCode).toBe(200);
+    const wrongWorkspace = await f.create();
+    expect(wrongWorkspace.statusCode, wrongWorkspace.body).toBe(409);
+    expect(wrongWorkspace.json().error.code).toBe("SURVEY_BRIEF_IDENTITY_CHANGED");
+    expect(await createSurveyRepository(f.repository).list(other.workspaceId)).toEqual([]);
+    expect((await selectWorkspace(f.workspaceId)).statusCode).toBe(200);
+    expect((await f.create()).statusCode).toBe(200);
+
+    await createPlatformRepository(f.repository).saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { surveys: { enabled: false, plans: ["team"] } },
+    });
+    expect((await f.create()).statusCode).toBe(404);
+    expect((await f.create({ ...f.request, creationRequestId: randomUUID() })).statusCode).toBe(
+      404,
+    );
+  });
+
+  it("recovers an accepted retry after the brief builder rollout closes", async () => {
+    const f = await reviewedBriefFixture();
+    expect((await f.create()).statusCode).toBe(201);
+    await createPlatformRepository(f.repository).saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { builderV2: { enabled: false, plans: ["team"] } },
+    });
+    expect((await f.create()).statusCode).toBe(200);
+    expect((await f.create({ ...f.request, creationRequestId: randomUUID() })).statusCode).toBe(
+      404,
+    );
+  });
+
+  it("does not combine Survey and builder grants from different operator revisions", async () => {
+    const f = await reviewedBriefFixture();
+    const platform = createPlatformRepository(f.repository);
+    const plans = ["free", "pro", "team"] as const;
+    const first = await platform.saveFeaturePolicy({
+      expectedRevision: 0,
+      features: {
+        surveys: { enabled: true, plans: [...plans] },
+        builderV2: { enabled: false, plans: [] },
+      },
+    });
+    const policy = vi
+      .spyOn(platform, "getFeaturePolicy")
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({
+        ...first,
+        revision: first.revision + 1,
+        features: {
+          surveys: { enabled: false, plans: [] },
+          builderV2: { enabled: true, plans: [...plans] },
+        },
+      });
+    try {
+      const response = await f.create();
+      expect(response.statusCode, response.body).toBe(404);
+      expect(policy).toHaveBeenCalledOnce();
+      expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toEqual([]);
+    } finally {
+      policy.mockRestore();
+    }
+  });
+});
+
 describe("Survey creator and participant APIs", () => {
   it("fences Survey Results history by creator workspace and returns only retained room metadata", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

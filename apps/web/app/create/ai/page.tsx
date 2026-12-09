@@ -51,6 +51,7 @@ import {
   ReviewedBriefPresentation,
   type SourcePresentationSlideReview,
 } from "./reviewed-brief-presentation";
+import { ReviewedBriefSurvey } from "./reviewed-brief-survey";
 import { RoundBriefDraftEditor } from "./round-brief-draft-editor";
 import { RoundBriefExcerptChoices, RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefExcerptReview, RoundBriefInputReview } from "./round-brief-input-review";
@@ -223,12 +224,14 @@ function RoundBriefPreview({
   actorId,
   workspaceId,
   presentationsEnabled,
+  surveysEnabled,
   onIdentityChanged,
 }: {
   locale: SupportedLocale;
   actorId: string;
   workspaceId: string;
   presentationsEnabled: boolean;
+  surveysEnabled: boolean;
   onIdentityChanged: () => void;
 }) {
   const router = useRouter();
@@ -252,6 +255,7 @@ function RoundBriefPreview({
     brief: RoundBrief;
     source?: SourcePresentationSlideReview;
   } | null>(null);
+  const [surveyReview, setSurveyReview] = useState<RoundBrief | null>(null);
   const [presentationSourceSelection, setPresentationSourceSelection] =
     useState<PresentationSourceSelection | null>(null);
   const [questionRewriteDraft, setQuestionRewriteDraft] = useState<QuestionRewriteDraft | null>(
@@ -279,10 +283,12 @@ function RoundBriefPreview({
   const approveButton = useRef<HTMLButtonElement>(null);
   const questionActionButton = useRef<HTMLButtonElement>(null);
   const presentationActionButton = useRef<HTMLButtonElement>(null);
+  const surveyActionButton = useRef<HTMLButtonElement>(null);
   const restorePromptFocus = useRef(false);
   const restoreReviseButtonFocus = useRef(false);
   const restoreQuestionReviewFocus = useRef(false);
   const restorePresentationReviewFocus = useRef(false);
+  const restoreSurveyReviewFocus = useRef(false);
   const restoreRewriteFocus = useRef<string | null>(null);
   const rewriteButtons = useRef(new Map<string, HTMLButtonElement>());
   const questionBrief = review?.questionBrief;
@@ -357,6 +363,9 @@ function RoundBriefPreview({
   const sourcePresentationEnabled =
     sourcePresentationAccess?.turn === sourcePresentationTurn &&
     sourcePresentationAccess?.enabled === true;
+  const canReviewSurvey = Boolean(
+    surveysEnabled && accepted && !accepted.turn.inputs && !accepted.turn.excerpts,
+  );
   const generationParams = new URLSearchParams({
     expectedActorId: actorId,
     expectedWorkspaceId: workspaceId,
@@ -435,6 +444,11 @@ function RoundBriefPreview({
     restorePresentationReviewFocus.current = false;
     (presentationActionButton.current ?? previewHeading.current)?.focus();
   }, [pending, presentationBrief, presentationReview]);
+  useEffect(() => {
+    if (surveyReview || !restoreSurveyReviewFocus.current) return;
+    restoreSurveyReviewFocus.current = false;
+    (surveyActionButton.current ?? previewHeading.current)?.focus();
+  }, [surveyReview]);
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
@@ -1033,6 +1047,16 @@ function RoundBriefPreview({
     } else reviewPresentationTurn();
   }
 
+  function startSurveyReview(brief: RoundBrief) {
+    if (!canReviewSurvey || activeRequest.current || generationAttempt.current) return;
+    setSurveyReview(brief);
+  }
+
+  function backToSurveyBrief() {
+    restoreSurveyReviewFocus.current = true;
+    setSurveyReview(null);
+  }
+
   function presentationSourcesChanged(
     reason: CatalogInputError | "presentationInputTooLarge" = "catalogStale",
   ) {
@@ -1444,7 +1468,9 @@ function RoundBriefPreview({
       <section
         aria-labelledby="round-brief-chat"
         className={styles.chatPanel}
-        hidden={Boolean(presentationReview || (visibleQuestionProposal && !questionRewrite))}
+        hidden={Boolean(
+          surveyReview || presentationReview || (visibleQuestionProposal && !questionRewrite),
+        )}
       >
         <header className={styles.panelHeader}>
           <h2 id="round-brief-chat">{copy.chat}</h2>
@@ -1701,7 +1727,11 @@ function RoundBriefPreview({
         aria-labelledby="round-brief-preview"
         className={styles.previewPanel}
         hidden={Boolean(
-          presentationReview || presentationBrief || questionBrief || visibleQuestionProposal,
+          surveyReview ||
+          presentationReview ||
+          presentationBrief ||
+          questionBrief ||
+          visibleQuestionProposal,
         )}
       >
         <header className={styles.panelHeader}>
@@ -1729,6 +1759,7 @@ function RoundBriefPreview({
                 : undefined
             }
             onReviewQuestions={generationEnabled ? startQuestionReview : undefined}
+            onReviewSurvey={canReviewSurvey ? startSurveyReview : undefined}
             onRevise={accepted.turn.generate ? startRevision : undefined}
             onViewProposals={questionProposal ? () => openQuestionProposal("review") : undefined}
             questionActionButtonRef={questionActionButton}
@@ -1740,6 +1771,7 @@ function RoundBriefPreview({
             questionReviewPending={!revisionDraft && !review && pending && !visibleQuestionProposal}
             reviseButtonRef={focusReviseButton}
             revising={Boolean(revisionDraft)}
+            surveyActionButtonRef={surveyActionButton}
             workspaceId={workspaceId}
           >
             {presentationSourceSelection && !revisionDraft ? (
@@ -1788,6 +1820,17 @@ function RoundBriefPreview({
           onBack={backToPresentationBrief}
           onIdentityChanged={onIdentityChanged}
           source={presentationReview.source}
+          workspaceId={workspaceId}
+        />
+      ) : null}
+      {surveyReview ? (
+        <ReviewedBriefSurvey
+          actorId={actorId}
+          available={surveysEnabled}
+          brief={surveyReview}
+          locale={locale}
+          onBack={backToSurveyBrief}
+          onIdentityChanged={onIdentityChanged}
           workspaceId={workspaceId}
         />
       ) : null}
@@ -1870,7 +1913,7 @@ function RoundBriefPreview({
 
 function CreateAiContent() {
   const { locale } = useLocale();
-  const { creator, canEdit, productFeatures } = useWorkspace();
+  const { creator, canEdit, productFeatures, loading, error } = useWorkspace();
   const identity = creator ? `${creator.userId}:${creator.workspaceId}` : null;
   const [invalidatedIdentity, setInvalidatedIdentity] = useState<string | null>(null);
   const invalidate = useCallback(() => setInvalidatedIdentity(identity), [identity]);
@@ -1893,6 +1936,7 @@ function CreateAiContent() {
       workspaceId={creator.workspaceId}
       locale={locale}
       presentationsEnabled={productFeatures?.presentations === true}
+      surveysEnabled={!loading && !error && productFeatures?.surveys === true}
       onIdentityChanged={invalidate}
     />
   );

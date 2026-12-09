@@ -3,10 +3,12 @@ import { isTextOpinionQuestion } from "./text-opinions";
 import {
   QuestionDraftSchema,
   QuizContentSchema,
+  RoundBriefSchema,
   RoundCategorySchema,
   ExperiencePresetRefSchema,
   RoomPasswordSchema,
 } from "./index";
+import { AuthoringRequestIdSchema } from "./authoring-ai";
 
 /** Surveys are separate, unscored artifacts. They never enter the learning engine. */
 export const CURRENT_SURVEY_SCHEMA_VERSION = 2;
@@ -158,6 +160,94 @@ export const SurveyContentSchema = SurveyDraftSchema.superRefine((draft, ctx) =>
       });
     }
 });
+
+export const reviewedBriefSurveyRatingRange = { min: 1, max: 5 } as const;
+
+const validReviewedSurveyText = (value: string) =>
+  !value.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(value);
+const reviewedSurveyLabel = z.string().trim().min(1).max(80).refine(validReviewedSurveyText);
+const reviewedSurveyPrompt = z.string().trim().min(1).max(500).refine(validReviewedSurveyText);
+const distinctSurveyLabels = (labels: readonly string[]) =>
+  new Set(labels.map((label) => label.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase()))
+    .size === labels.length;
+
+const ReviewedBriefSurveyQuestionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("poll"),
+    prompt: reviewedSurveyPrompt,
+    choices: z.array(reviewedSurveyLabel).min(2).max(4).refine(distinctSurveyLabels),
+  }),
+  z
+    .strictObject({
+      type: z.literal("rating"),
+      prompt: reviewedSurveyPrompt,
+      minLabel: reviewedSurveyLabel,
+      maxLabel: reviewedSurveyLabel,
+    })
+    .refine(({ minLabel, maxLabel }) => distinctSurveyLabels([minLabel, maxLabel]), {
+      path: ["maxLabel"],
+      message: "Use different labels for the two ends of the scale",
+    }),
+]);
+
+/** A reviewed preview may only add ordinary, unscored Survey questions. */
+export const CreateReviewedBriefSurveySchema = z.strictObject({
+  creationRequestId: AuthoringRequestIdSchema,
+  creationContext: z.strictObject({
+    actorId: AuthoringRequestIdSchema,
+    workspaceId: AuthoringRequestIdSchema,
+  }),
+  title: RoundBriefSchema.shape.title.refine(validReviewedSurveyText),
+  description: RoundBriefSchema.shape.objective.refine(validReviewedSurveyText),
+  language: RoundBriefSchema.shape.language,
+  items: z
+    .array(z.strictObject({ required: z.boolean(), question: ReviewedBriefSurveyQuestionSchema }))
+    .min(1)
+    .max(3),
+  reviewed: z.literal(true),
+});
+export type CreateReviewedBriefSurvey = z.infer<typeof CreateReviewedBriefSurveySchema>;
+
+export const CreateReviewedBriefSurveyResponseSchema = z.object({
+  survey: z.object({ id: AuthoringRequestIdSchema }),
+});
+
+export function createReviewedBriefSurveyDraft(
+  { title, description, items }: Pick<CreateReviewedBriefSurvey, "title" | "description" | "items">,
+  id: () => string,
+): SurveyDraft {
+  return SurveyContentSchema.parse({
+    schemaVersion: CURRENT_SURVEY_SCHEMA_VERSION,
+    title,
+    description,
+    items: items.map(({ required, question }) => ({
+      required,
+      question: {
+        id: id(),
+        purpose: "opinion",
+        confidence: "off",
+        delivery: "main",
+        timeLimitSeconds: 30,
+        basePoints: 0,
+        explanation: "",
+        mediaId: null,
+        mediaAlt: null,
+        type: question.type,
+        prompt: question.prompt,
+        ...(question.type === "poll"
+          ? {
+              choices: question.choices.map((label) => ({ id: id(), label, isCorrect: false })),
+              maxSelections: 1,
+            }
+          : {
+              ...reviewedBriefSurveyRatingRange,
+              minLabel: question.minLabel,
+              maxLabel: question.maxLabel,
+            }),
+      },
+    })),
+  });
+}
 
 export interface SurveyPageView {
   /** Null identifies the virtual single page of a legacy Survey; it is never stored. */

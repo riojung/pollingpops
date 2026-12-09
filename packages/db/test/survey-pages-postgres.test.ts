@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
+import { SurveyContentSchema } from "@openround/contracts/surveys";
+import {
+  PostgresRepository,
+  assertRestrictedRuntimeDatabasePrincipal,
+  createPlatformRepository,
+  createSurveyRepository,
+} from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
   expectSurveyPagesAudience,
@@ -11,8 +17,10 @@ import {
 import {
   expectSurveyConformance,
   expectSurveyCreationUpgradeConformance,
+  surveyFixture,
 } from "./support/survey-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
+import { expectReviewedBriefSurveyCreation } from "./support/reviewed-brief-survey-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL,
   runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -76,6 +84,82 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Survey page readers with restricted 
         await cluster.close();
       }
     }
+  });
+  it("creates a reviewed brief once with workspace-scoped receipts under forced RLS", async () => {
+    await expectReviewedBriefSurveyCreation(repository, await assistanceIdentity(repository));
+  });
+  it("fences reviewed Survey writes and replays against current policy and suspensions", async () => {
+    const actor = await assistanceIdentity(repository);
+    const platform = createPlatformRepository(repository);
+    const surveys = createSurveyRepository(repository);
+    const organization = (await platform.getOrganizationForWorkspace(actor.workspaceId))!;
+    const input = {
+      id: randomUUID(),
+      workspaceId: actor.workspaceId,
+      actorId: actor.userId,
+      creationRequestId: randomUUID(),
+      requestId: randomUUID(),
+      reviewedIntentDigest: "a".repeat(64),
+      featurePolicyRevision: (await platform.getFeaturePolicy())?.revision ?? 0,
+      language: "en-CA" as const,
+      draft: SurveyContentSchema.parse({ ...surveyFixture(), schemaVersion: 2 }),
+    };
+    const createAnother = (featurePolicyRevision = input.featurePolicyRevision) =>
+      surveys.createReviewedBrief({
+        ...input,
+        featurePolicyRevision,
+        id: randomUUID(),
+        creationRequestId: randomUUID(),
+      });
+    await expect(surveys.createReviewedBrief(input)).resolves.toMatchObject({ status: "created" });
+
+    const suspender = await administrator.pool.connect();
+    try {
+      await suspender.query("BEGIN");
+      await suspender.query("UPDATE workspaces SET platform_status = 'suspended' WHERE id = $1", [
+        actor.workspaceId,
+      ]);
+      const waitingReplay = surveys.createReviewedBrief(input).catch((error: unknown) => error);
+      await expect
+        .poll(async () => {
+          const { rows } = await suspender.query<{ blocked: boolean }>(
+            `SELECT EXISTS(SELECT 1 FROM pg_locks
+               WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`,
+          );
+          return rows[0]?.blocked;
+        })
+        .toBe(true);
+      await suspender.query("COMMIT");
+      expect(await waitingReplay).toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      await suspender.query("ROLLBACK");
+      suspender.release();
+    }
+    await expect(createAnother()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await platform.updateWorkspaceStatus(actor.workspaceId, "active");
+
+    await platform.updateOrganizationStatus(organization.id, "suspended");
+    await expect(surveys.createReviewedBrief(input)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(createAnother()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await platform.updateOrganizationStatus(organization.id, "active");
+
+    const current = await platform.saveFeaturePolicy({
+      expectedRevision: input.featurePolicyRevision,
+      features: { builderV2: { enabled: false, plans: [] } },
+    });
+    await expect(surveys.createReviewedBrief(input)).rejects.toMatchObject({
+      code: "SURVEY_BRIEF_POLICY_CHANGED",
+    });
+    await expect(createAnother()).rejects.toMatchObject({ code: "SURVEY_BRIEF_POLICY_CHANGED" });
+    await expect(
+      surveys.createReviewedBrief({ ...input, featurePolicyRevision: current.revision }, false),
+    ).resolves.toMatchObject({ status: "replayed" });
+    expect(await surveys.list(actor.workspaceId)).toHaveLength(1);
+    expect(
+      (await repository.listAuditEvents(actor.workspaceId, null, 20)).filter(
+        ({ action }) => action === "survey.created",
+      ),
+    ).toHaveLength(1);
   });
   it("preserves v3 snapshots and exact author receipts while disabling fresh page writers", () =>
     expectSurveyPagesWriterBoundary(repository));

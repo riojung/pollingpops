@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { MemoryRepository, createSurveyRepository } from "../src/index.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  MemoryRepository,
+  SurveyError,
+  createPlatformRepository,
+  createSurveyRepository,
+} from "../src/index.js";
+import { expectReviewedBriefSurveyCreation } from "./support/reviewed-brief-survey-conformance.js";
 import {
   expectSurveyLibraryConformance,
   expectFeedbackConformance,
@@ -28,7 +34,126 @@ async function fixture() {
   const creator = (await repository.consumeMagicToken(tokenHash, new Date()))!;
   return { repository, creator, surveys: createSurveyRepository(repository) };
 }
+
+function reviewedBriefInput(workspaceId: string, actorId: string) {
+  return {
+    id: randomUUID(),
+    workspaceId,
+    actorId,
+    creationRequestId: randomUUID(),
+    requestId: randomUUID(),
+    reviewedIntentDigest: "a".repeat(64),
+    language: "en-CA" as const,
+    draft: { ...surveyFixture(), schemaVersion: 2 as const },
+    featurePolicyRevision: 0,
+  };
+}
+
 describe("self-paced Survey storage", () => {
+  it("creates a reviewed brief once and preserves its provenance only on the Survey", async () => {
+    const { repository, creator } = await fixture();
+    await expectReviewedBriefSurveyCreation(repository, creator);
+  });
+  it("creates no Survey or receipt when the reviewed creation audit fails", async () => {
+    const { repository, creator, surveys } = await fixture();
+    const input = reviewedBriefInput(creator.workspaceId, creator.userId);
+    const writeAudit = repository.recordAudit.bind(repository);
+    let visibleBeforeAudit = false;
+    const audit = vi.spyOn(repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      await writeAudit(...args);
+      visibleBeforeAudit = repository.hasLibraryArtifact(creator.workspaceId, "survey", input.id);
+      throw new Error("Audit unavailable");
+    });
+    await expect(surveys.createReviewedBrief(input)).rejects.toThrow("Audit unavailable");
+    expect(visibleBeforeAudit).toBe(false);
+    expect(await surveys.list(creator.workspaceId)).toEqual([]);
+    expect(await repository.listAuditEvents(creator.workspaceId, null, 10)).toEqual([]);
+    expect(await surveys.createReviewedBrief(input)).toMatchObject({ status: "created" });
+    expect(audit).toHaveBeenCalledTimes(2);
+  });
+  it("rejects reviewed creation when the editor becomes a viewer while the audit is staged", async () => {
+    const { repository, creator, surveys } = await fixture();
+    const { workspaceId } = creator;
+    const now = new Date();
+    const tokenHash = randomUUID();
+    await repository.createWorkspaceInvitation({
+      id: randomUUID(),
+      workspaceId,
+      email: `editor-${randomUUID()}@example.com`,
+      role: "editor",
+      tokenHash,
+      invitedBy: creator.userId,
+      expiresAt: new Date(now.getTime() + 60_000),
+      acceptedAt: null,
+      revokedAt: null,
+      createdAt: now,
+    });
+    const editor = (await repository.acceptWorkspaceInvitation(tokenHash, now, "test"))!;
+    const input = reviewedBriefInput(workspaceId, editor.userId);
+    const writeAudit = repository.recordAudit.bind(repository);
+    vi.spyOn(repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      await writeAudit(...args);
+      await repository.updateWorkspaceMemberRole(workspaceId, editor.userId, "viewer");
+    });
+
+    await expect(surveys.createReviewedBrief(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await repository.getCreatorByUserId(editor.userId, workspaceId)).toMatchObject({
+      role: "viewer",
+    });
+    expect(await surveys.list(workspaceId)).toEqual([]);
+    expect(await repository.listAuditEvents(workspaceId, null, 10)).toEqual([]);
+    await repository.updateWorkspaceMemberRole(workspaceId, editor.userId, "editor");
+    expect(await surveys.createReviewedBrief(input)).toMatchObject({ status: "created" });
+  });
+  it.each(["feature policy", "workspace status", "organization status"])(
+    "rejects reviewed creation when the %s changes while the audit is staged",
+    async (changed) => {
+      const { repository, creator, surveys } = await fixture();
+      const { workspaceId, userId } = creator;
+      const input = reviewedBriefInput(workspaceId, userId);
+      const platform = createPlatformRepository(repository);
+      const organization = (await platform.getOrganizationForWorkspace(workspaceId))!;
+      const writeAudit = repository.recordAudit.bind(repository);
+      vi.spyOn(repository, "recordAudit").mockImplementationOnce(async (...args) => {
+        await writeAudit(...args);
+        if (changed === "feature policy") {
+          await platform.saveFeaturePolicy({
+            expectedRevision: 0,
+            features: { surveys: { enabled: false, plans: [] } },
+          });
+        } else if (changed === "workspace status") {
+          await platform.updateWorkspaceStatus(workspaceId, "suspended");
+        } else {
+          await platform.updateOrganizationStatus(organization.id, "suspended");
+        }
+      });
+
+      await expect(surveys.createReviewedBrief(input)).rejects.toBeInstanceOf(SurveyError);
+      expect(await surveys.list(workspaceId)).toEqual([]);
+      expect(await repository.listAuditEvents(workspaceId, null, 10)).toEqual([]);
+    },
+  );
+  it("releases reviewed creation when a platform transaction is waiting on a Survey read", async () => {
+    const { repository, creator, surveys } = await fixture();
+    const { workspaceId, userId } = creator;
+    const input = reviewedBriefInput(workspaceId, userId);
+    const platform = createPlatformRepository(repository);
+    const writeAudit = repository.recordAudit.bind(repository);
+    let read: Promise<unknown> | undefined;
+    vi.spyOn(repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      await writeAudit(...args);
+      await new Promise<void>((started) => {
+        read = platform.withTransaction(async () => {
+          started();
+          return surveys.get(workspaceId, input.id);
+        });
+      });
+    });
+
+    await expect(surveys.createReviewedBrief(input)).rejects.toBeInstanceOf(SurveyError);
+    await expect(read).resolves.toBeNull();
+    expect(await surveys.createReviewedBrief(input)).toMatchObject({ status: "created" });
+  });
   it("persists room passwords and replays matching protected and legacy open creations", async () => {
     const { repository, creator } = await fixture();
     await expectSurveyPasswordConformance(repository, creator.workspaceId);

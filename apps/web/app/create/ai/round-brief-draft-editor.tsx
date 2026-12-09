@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ApiClientError, apiFetch } from "../../../lib/api";
 import { localeOptions } from "../../../lib/i18n/config";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
+import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
@@ -35,6 +36,7 @@ export function RoundBriefDraftEditor({
   onIdentityChanged,
   onReviewPresentation,
   onReviewQuestions,
+  onReviewSurvey,
   onRevise,
   onViewProposals,
   questionActionButtonRef,
@@ -44,6 +46,7 @@ export function RoundBriefDraftEditor({
   presentationActionButtonRef,
   reviseButtonRef,
   revising,
+  surveyActionButtonRef,
   workspaceId,
 }: {
   actorId: string;
@@ -56,6 +59,7 @@ export function RoundBriefDraftEditor({
   onIdentityChanged: () => void;
   onReviewPresentation?: (brief: RoundBrief) => void;
   onReviewQuestions?: (brief: RoundBrief) => void;
+  onReviewSurvey?: (brief: RoundBrief) => void;
   onRevise?: () => void;
   onViewProposals?: () => void;
   questionActionButtonRef: Ref<HTMLButtonElement>;
@@ -65,6 +69,7 @@ export function RoundBriefDraftEditor({
   presentationActionButtonRef: Ref<HTMLButtonElement>;
   reviseButtonRef: Ref<HTMLButtonElement>;
   revising: boolean;
+  surveyActionButtonRef: Ref<HTMLButtonElement>;
   workspaceId: string;
 }) {
   const router = useRouter();
@@ -82,7 +87,7 @@ export function RoundBriefDraftEditor({
   const draftHref = savedId ? `/quiz/${savedId}` : null;
   const { title, objective } = fields;
   const validBrief =
-    onReviewPresentation || (onReviewQuestions && !onViewProposals)
+    onReviewPresentation || onReviewSurvey || (onReviewQuestions && !onViewProposals)
       ? RoundBriefSchema.safeParse({ ...fields, durationMinutes: Number(duration) }).data
       : undefined;
   const questionAction =
@@ -289,6 +294,17 @@ export function RoundBriefDraftEditor({
                     type="button"
                   >
                     {presentationActionLabel ?? reviewedPresentationCopy(locale).review}
+                  </button>
+                ) : null}
+                {onReviewSurvey ? (
+                  <button
+                    className="button-quiet"
+                    disabled={locked || questionReviewPending || !validBrief}
+                    onClick={() => validBrief && onReviewSurvey(validBrief)}
+                    ref={surveyActionButtonRef}
+                    type="button"
+                  >
+                    {reviewedSurveyCopy(locale).review}
                   </button>
                 ) : null}
                 {onReviewQuestions || onViewProposals ? (

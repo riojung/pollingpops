@@ -122,10 +122,7 @@ for (const suffix of ["desktop", "@mobile"]) {
         guest.getByText("참여해 주셔서 감사합니다. 접수된 답변이 기록되었습니다.", { exact: true }),
       ).toBeVisible();
       await expect(guest.getByText(/최종 점수/)).toHaveCount(0);
-      await host
-        .getByTestId("host-stage")
-        .getByRole("link", { name: "보고서 열기", exact: true })
-        .click();
+      await host.getByRole("link", { name: "보고서 열기", exact: true }).click();
       const questions = host.getByRole("tab", { name: "질문", exact: true });
       await expect(questions).toBeVisible({ timeout: 20_000 });
       await expect(host.getByRole("tab", { name: "데이터 관리", exact: true })).toBeVisible();

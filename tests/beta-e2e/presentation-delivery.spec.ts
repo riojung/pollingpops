@@ -731,10 +731,12 @@ for (const suffix of ["", " @mobile"]) {
             .then(
               (headers) =>
                 !headers.cookie &&
-                address.searchParams.size === 3 &&
+                address.searchParams.size === 5 &&
                 address.searchParams.get("slideTransition") === "1" &&
                 address.searchParams.get("slideTransitionVersion") === "2" &&
-                address.searchParams.get("singleChoicePollResults") === "1",
+                address.searchParams.get("singleChoicePollResults") === "1" &&
+                address.searchParams.get("finalStandings") === "1" &&
+                address.searchParams.get("qnaSpotlight") === "1",
             ),
         );
       }

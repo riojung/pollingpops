@@ -263,11 +263,24 @@ for (const suffix of ["", " @mobile"]) {
       await expect(prompt).toBeVisible();
       await expect(prompt).toHaveText(prompts[promptIndex]!);
       expect(
-        await prompt.evaluate(
-          (element) =>
-            element.scrollHeight <= element.clientHeight + 1 &&
-            element.scrollWidth <= element.clientWidth + 1,
-        ),
+        await prompt.evaluate((element) => {
+          // Font metrics can extend beyond the heading's line box. Check the
+          // rendered text against the surface that actually clips the artwork.
+          const surface = element.closest("article")!.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const lines = Array.from(range.getClientRects());
+          return (
+            lines.length > 0 &&
+            lines.every(
+              (line) =>
+                line.left >= surface.left - 1 &&
+                line.right <= surface.right + 1 &&
+                line.top >= surface.top - 1 &&
+                line.bottom <= surface.bottom + 1,
+            )
+          );
+        }),
         "The full prompt remains visible in the shared slide artwork",
       ).toBe(true);
       await expectUnobscuredChoices(thumbnail, mediaState);

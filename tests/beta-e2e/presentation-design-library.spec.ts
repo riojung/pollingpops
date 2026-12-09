@@ -24,6 +24,7 @@ import {
   e01Slide,
   enterE01Editor,
   openE01Inspector,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Block,
   type E01Record,
@@ -727,7 +728,8 @@ for (const suffix of ["", " @mobile"]) {
     if (narrow) await closeE01Overlays(page);
     expect((await saved()).blocks).toEqual(applied.blocks);
     const inspector = await openE01Inspector(page, "Layout");
-    const theme = inspector.getByRole("combobox", { name: "Base color theme", exact: true });
+    const design = await openNativeInspectorGroup(inspector, "design");
+    const theme = design.getByRole("combobox", { name: "Base color theme", exact: true });
     await expect(theme).toHaveValue("presentation-design");
     await expect(theme.locator("option:checked")).toHaveText("From presentation design");
     await theme.selectOption("paper");

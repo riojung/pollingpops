@@ -254,15 +254,28 @@ fi
 # Keep Docker's tar stream opaque. No paths from the container are extracted on the Mac.
 report_limit=$((128 * 1024 * 1024))
 report_archive="$report_dir/worker-reports.tar"
-report_status=1
-if docker_ci cp "$worker:/reports/." - | head -c "$((report_limit + 1))" >"$report_tmp"; then
-  if [[ $(wc -c <"$report_tmp") -le "$report_limit" && ! -d "$report_archive" ]]; then
-    mv -f -- "$report_tmp" "$report_archive"
-    report_status=0
-  fi
+report_too_large=2
+copy_report_archive() {
+  local copy_status=0 report_bytes
+  docker_ci cp "$worker:$1" - | head -c "$((report_limit + 1))" >"$report_tmp" || copy_status=$?
+  report_bytes=$(wc -c <"$report_tmp") || return 1
+  # The size check comes first because Docker can receive SIGPIPE when head reaches the limit.
+  if ((report_bytes > report_limit)); then return "$report_too_large"; fi
+  if ((copy_status != 0 || report_bytes == 0)) || [[ -d "$report_archive" ]]; then return 1; fi
+  mv -f -- "$report_tmp" "$report_archive" || return 1
+}
+
+report_status=0
+copy_report_archive /reports/. || report_status=$?
+if [[ "$report_status" == "$report_too_large" ]]; then
+  echo 'The full worker report exceeds 128 MiB. Saving JUnit reports only.' >&2
+  report_status=0
+  # Copy the directory itself so the importer receives junit/<step>/<report>.xml.
+  copy_report_archive /reports/junit || report_status=$?
 fi
 if [[ "$report_status" != 0 ]]; then
   echo 'Could not save the worker report archive within the 128 MiB limit.' >&2
+  report_status=1
 fi
 
 if [[ "$worker_status" != 0 ]]; then

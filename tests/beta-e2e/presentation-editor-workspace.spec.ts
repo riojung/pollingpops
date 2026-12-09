@@ -235,14 +235,21 @@ for (const suffix of ["", " @mobile"]) {
       ["recover", "Recover"],
       ["readiness", "Ready (1)"],
     ];
+    const mapToggle = page.locator('button[aria-controls="presentation-slide-navigator"]');
+    const inspectorToggle = page.locator('button[aria-controls="presentation-object-inspector"]');
     for (const width of [narrow ? 390 : 1280, 320]) {
       await page.setViewportSize({ width, height: width === 1280 ? 720 : 844 });
+      if (!narrow && width === 320) {
+        // The resize observer closes both desktop panels before they become drawers.
+        await expect(mapToggle).toHaveAttribute("aria-expanded", "false");
+        await expect(inspectorToggle).toHaveAttribute("aria-expanded", "false");
+      }
       await selectE01Block(page, "Release plan", width <= 920);
       const inspector = await openE01Inspector(page, "Content");
       await expectCompactTabs(inspector, contentSections);
       await selectE01Block(page, "Release checkpoint", width <= 920);
-      const toggle = page.locator('button[aria-controls="presentation-object-inspector"]');
-      if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+      if ((await inspectorToggle.getAttribute("aria-expanded")) === "false")
+        await inspectorToggle.click();
       await expectCompactTabs(inspector, activitySections);
       await noOverflow(page);
     }

@@ -478,6 +478,7 @@ for (const suffix of ["", " @mobile"]) {
     await input.fill(title);
     await page.setViewportSize({ width: 320, height: 760 });
     await noOverflow(page);
+    await expect(page).toHaveTitle(/Polling Pops/);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.screenshot({ path: info.outputPath("e12-outline-start-320.png"), fullPage: true });
     await page.getByRole("button", { name: "Create draft and continue", exact: true }).click();

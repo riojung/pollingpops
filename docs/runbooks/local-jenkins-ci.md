@@ -47,6 +47,8 @@ If setup, lint, compilation, or a browser startup fails before a suite writes re
 the failed stage. The archived worker report bundle contains `plan.txt`, `steps.tsv`, per-step
 logs, and browser diagnostics. Focused browser runs also save Playwright JSON reports. Each
 selected spec must execute at least one test across the applicable profiles.
+When the full bundle exceeds 128 MiB, Jenkins saves only the JUnit reports and shows the
+individual tests in the usual view. Check the Jenkins console for other diagnostics.
 
 Selected PR checks stop after the first failure and publish results available at that point.
 Full runs continue through independent checks to collect release diagnostics. One worker build

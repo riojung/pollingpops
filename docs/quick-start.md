@@ -705,6 +705,20 @@ selections uses zero additional AI jobs. Any published version stays available u
 the edited draft.
 If an older draft can’t accept cited slides, choose another Presentation or create a new draft.
 
+### Create a Survey from a reviewed brief
+
+With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a
+prompt-only brief. Review the title, objective, and output language, then select
+**Review Survey questions**. The preview offers a single-choice opinion poll and a labelled
+1–5 rating. Choose the questions to include and set each response to **Required** or **Optional**.
+Use the estimated response time as a guide.
+
+Select **Create Survey draft** to open an unpublished Survey in the normal editor. You can
+edit its questions, options, order, and descriptions before publishing. The draft appears in
+**Library → My workspace → Surveys**. If the save confirmation is interrupted, use
+**Retry draft creation** in the same tab to recover the saved Survey. Previewing and saving
+the questions uses zero additional AI jobs.
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit

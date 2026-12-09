@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
+import type { ProductFeaturePolicy, SupportedLocale } from "@openround/contracts";
 import {
   SurveyContentSchema,
   SurveyDraftSchema,
@@ -18,8 +19,15 @@ import {
 import { MemoryRepository, type MemoryRepositoryLifecycleContext } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { assertAudienceAdmissionInMemory, getMemoryPlatformRepository } from "./platform-memory.js";
-import { assertAudienceAdmissionForTransaction } from "./platform-postgres.js";
-import { PlatformError } from "./platform-types.js";
+import {
+  assertAudienceAdmissionForTransaction,
+  lockPostgresPlatformScope,
+} from "./platform-postgres.js";
+import {
+  PlatformError,
+  type OrganizationRecord,
+  type OrganizationWorkspaceRecord,
+} from "./platform-types.js";
 import {
   MemorySurveyResultsHistory,
   PostgresSurveyResultsHistory,
@@ -28,6 +36,8 @@ import {
 import {
   PublishedQuizLimitError,
   SessionCodeConflictError,
+  type AuditEventRecord,
+  type AuditInput,
   type Repository,
   type LiveRoomCodeRecord,
 } from "./types.js";
@@ -37,10 +47,13 @@ export class SurveyError extends Error {
     public readonly code:
       | "SURVEY_CLIENT_UPDATE_REQUIRED"
       | "SURVEY_PAGES_NOT_ENABLED"
+      | "SURVEY_BRIEF_IDENTITY_CHANGED"
+      | "SURVEY_BRIEF_POLICY_CHANGED"
       | "SURVEY_BRANCHING_NOT_ENABLED"
       | "SURVEY_BRANCHING_RESULTS_NOT_AVAILABLE"
       | "NOT_FOUND"
       | "UNAUTHORIZED"
+      | "FORBIDDEN"
       | "STALE_DRAFT"
       | "IDEMPOTENCY_CONFLICT"
       | "ROOM_CLOSED"
@@ -67,6 +80,12 @@ export interface SurveyRecord {
   publishedRevision: number | null;
   folderId?: string | null;
   updatedAt?: string;
+  /** Creator Library metadata. Published and participant snapshots carry only the draft. */
+  provenance?: {
+    source: "reviewed_brief";
+    version: 1;
+    language: SupportedLocale;
+  };
 }
 export interface SurveyVersion {
   schemaVersion: 1 | 2 | 3 | 4;
@@ -152,12 +171,16 @@ interface Transaction {
   countPublished(workspaceId: string): Promise<number>;
   receipt(ownerId: string, key: string): Promise<Receipt | null>;
   remember(receipt: Receipt): Promise<void>;
+  recordAudit(input: AuditInput): Promise<void>;
 }
 type Run = <T>(
   workspaceId: string | null,
   work: (tx: Transaction) => Promise<T>,
   publication?: boolean,
-  admissionRoomId?: string,
+  scope?: {
+    admissionRoomId?: string;
+    reviewedBrief?: { actorId: string; featurePolicyRevision: number };
+  },
 ) => Promise<T>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function roomDocument(room: SurveyRoom) {
@@ -197,6 +220,18 @@ export interface SurveyWritePolicy {
   /** Trusted server-side grant. Unspecified policies keep ordinary writers at version 2. */
   maximumSchemaVersion?: 2 | 3;
 }
+interface ReviewedBriefSurveyCreation {
+  workspaceId: string;
+  id: string;
+  actorId: string;
+  creationRequestId: string;
+  requestId: string;
+  reviewedIntentDigest: string;
+  featurePolicyRevision: number;
+  language: SupportedLocale;
+  draft: SurveyDraft;
+}
+
 function requireSurveyWriter(
   content: SurveyReadableDraft,
   policy: SurveyWritePolicy,
@@ -260,6 +295,30 @@ export class SurveyRepository {
     await tx.remember({ ...owner, roomId: owner.roomId ?? null, key, requestHash, receipt });
     return receipt;
   }
+  private async insertDraft(
+    tx: Transaction,
+    workspaceId: string,
+    id: string,
+    draft: SurveyDraft,
+    policy: SurveyWritePolicy,
+    provenance?: SurveyRecord["provenance"],
+  ) {
+    requireSurveyWriter(draft, policy);
+    const record: SurveyRecord = {
+      schemaVersion: draft.schemaVersion,
+      id,
+      workspaceId,
+      draft: SurveyDraftSchema.parse(draft),
+      revision: 0,
+      status: "draft",
+      versionId: null,
+      publishedRevision: null,
+      folderId: null,
+      ...(provenance ? { provenance } : {}),
+    };
+    await tx.put("surveys", record, true);
+    return record;
+  }
   create(
     workspaceId: string,
     id: string,
@@ -280,24 +339,56 @@ export class SurveyRepository {
         { workspaceId, surveyId: id, ownerId: id },
         key,
         { action: "create", draft },
-        async () => {
-          requireSurveyWriter(draft, policy);
-          const record: SurveyRecord = {
-            schemaVersion: draft.schemaVersion,
-            id,
-            workspaceId,
-            draft: SurveyDraftSchema.parse(draft),
-            revision: 0,
-            status: "draft",
-            versionId: null,
-            publishedRevision: null,
-            folderId: null,
-          };
-          await tx.put("surveys", record, true);
-          return record;
-        },
+        () => this.insertDraft(tx, workspaceId, id, draft, policy),
         compatibleRetryInput,
       ),
+    );
+  }
+  createReviewedBrief(input: ReviewedBriefSurveyCreation, allowNewDraft = true) {
+    const { workspaceId, id, actorId, creationRequestId, reviewedIntentDigest, language } = input;
+    return this.run(
+      workspaceId,
+      async (tx) => {
+        let created: SurveyRecord | undefined;
+        // Keep only the new Survey ID in the receipt. An exact replay reads the current
+        // Survey so edits, publication and archiving after creation are preserved.
+        await this.mutate(
+          tx,
+          { workspaceId, surveyId: id, ownerId: id },
+          creationRequestId,
+          { action: "create_reviewed_brief", actorId, reviewedIntentDigest, language },
+          async () => {
+            if (!allowNewDraft) throw reviewedBriefUnavailable();
+            created = await this.insertDraft(
+              tx,
+              workspaceId,
+              id,
+              input.draft,
+              {},
+              {
+                source: "reviewed_brief",
+                version: 1,
+                language,
+              },
+            );
+            await tx.recordAudit({
+              workspaceId,
+              actorId,
+              action: "survey.created",
+              targetType: "survey",
+              targetId: id,
+              requestId: input.requestId,
+              metadata: { source: "reviewed_brief", contentLocale: language, contentVersion: 1 },
+            });
+            return { id };
+          },
+        );
+        return created
+          ? { status: "created" as const, survey: created }
+          : { status: "replayed" as const, survey: requireRecord(await tx.get("surveys", id)) };
+      },
+      false,
+      { reviewedBrief: { actorId, featurePolicyRevision: input.featurePolicyRevision } },
     );
   }
   list(workspaceId: string) {
@@ -597,7 +688,7 @@ export class SurveyRepository {
         return this.attemptView(room, guest);
       },
       false,
-      id,
+      { admissionRoomId: id },
     );
   }
   private attemptView(room: SurveyRoom, guest: Guest) {
@@ -755,15 +846,63 @@ class MemorySurveyStore {
     };
   }
   constructor(private readonly parent: MemoryRepository) {}
-  run: Run = (workspaceId, work, _publication = false, admissionRoomId) => {
+
+  private assertReviewedBriefAccess(
+    workspaceId: string | null,
+    actorId: string,
+    featurePolicyRevision: number,
+  ) {
+    const { memoryStore } = getMemoryPlatformRepository(this.parent);
+    // A platform transaction can be waiting on a queued Survey read.
+    if (memoryStore.busy) throw reviewedBriefPolicyChanged();
+    const actor = this.parent.users.get(actorId);
+    const member = this.parent.workspaceMembers.get(`${workspaceId}:${actorId}`);
+    if (
+      !actor ||
+      actor.deletedAt ||
+      (member?.role !== "owner" && member?.role !== "editor") ||
+      !workspaceId ||
+      !this.parent.workspaces.has(workspaceId) ||
+      this.parent.workspaceMediaDeletionClaims.has(workspaceId)
+    )
+      throw reviewedBriefEditorRequired();
+    const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
+    const organization =
+      workspace &&
+      memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
+    if (workspace?.status !== "active" || organization?.status !== "active")
+      throw reviewedBriefUnavailable();
+    const policy = memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+    if ((policy?.revision ?? 0) !== featurePolicyRevision) throw reviewedBriefPolicyChanged();
+  }
+
+  run: Run = (workspaceId, work, _publication = false, scope = {}) => {
+    const { admissionRoomId, reviewedBrief } = scope;
     const execute = async () => {
-      const maps = structuredClone({
-        surveys: this.surveys,
-        survey_versions: this.survey_versions,
-        survey_feedback_rooms: this.survey_feedback_rooms,
-        survey_guests: this.survey_guests,
-        receipts: this.receipts,
-      });
+      const staged = reviewedBrief
+        ? {
+            reviewedBrief,
+            surveys: new Map<string, SurveyRecord>(),
+            receipts: new Map<string, Receipt>(),
+          }
+        : null;
+      if (reviewedBrief)
+        this.assertReviewedBriefAccess(
+          workspaceId,
+          reviewedBrief.actorId,
+          reviewedBrief.featurePolicyRevision,
+        );
+      const rollback =
+        staged === null
+          ? structuredClone({
+              surveys: this.surveys,
+              survey_versions: this.survey_versions,
+              survey_feedback_rooms: this.survey_feedback_rooms,
+              survey_guests: this.survey_guests,
+              receipts: this.receipts,
+            })
+          : null;
+      const auditEvents: AuditEventRecord[] = [];
       const reservedClaims: Array<{
         code: string;
         artifactId: string;
@@ -776,7 +915,8 @@ class MemorySurveyStore {
           this.parent.folders.get(id)?.workspaceId === workspaceId &&
           this.parent.folders.get(id)?.artifactType === "survey",
         get: async (table, id) => {
-          const row = this[table].get(id);
+          const row =
+            (table === "surveys" ? staged?.surveys.get(id) : undefined) ?? this[table].get(id);
           return row && (!workspaceId || row.workspaceId === workspaceId)
             ? (compatibleDocument(table, structuredClone(row)) as never)
             : null;
@@ -790,6 +930,8 @@ class MemorySurveyStore {
             )
             .map((r) => compatibleDocument(table, structuredClone(r))) as never,
         put: async (table, row, insert) => {
+          if (staged && (table !== "surveys" || !insert))
+            throw new Error("Reviewed brief creation can only insert Surveys");
           if (table === "surveys") {
             const survey = row as SurveyRecord;
             if (survey.folderId) {
@@ -824,11 +966,13 @@ class MemorySurveyStore {
             });
             this.parent.assertNewRoomLaunchAllowed(room.workspaceId);
           }
-          if (insert && this[table].has(row.id))
+          if (insert && (this[table].has(row.id) || staged?.surveys.has(row.id)))
             throw new SurveyError("IDEMPOTENCY_CONFLICT", "This identifier is already used");
-          (this[table] as Map<string, Documents[Table]>).set(row.id, structuredClone(row));
+          if (staged) staged.surveys.set(row.id, structuredClone(row as SurveyRecord));
+          else (this[table] as Map<string, Documents[Table]>).set(row.id, structuredClone(row));
         },
         remove: async (table, id) => {
+          if (staged) throw new Error("Reviewed brief creation cannot remove Survey records");
           const row = this[table].get(id);
           this[table].delete(id);
           if (table === "survey_feedback_rooms" && row) this.deleteRoomData(id, row.workspaceId);
@@ -838,16 +982,34 @@ class MemorySurveyStore {
             (q) => q.workspaceId === ws && q.status === "published",
           ).length + this.publishedSurveyCount(ws),
         receipt: async (owner, key) => {
-          const r = this.receipts.get(`${owner}:${key}`);
+          const receiptKey = `${owner}:${key}`;
+          const r = staged?.receipts.get(receiptKey) ?? this.receipts.get(receiptKey);
           return r && (!workspaceId || r.workspaceId === workspaceId) ? structuredClone(r) : null;
         },
         remember: async (receipt) => {
-          this.receipts.set(`${receipt.ownerId}:${receipt.key}`, structuredClone(receipt));
+          (staged?.receipts ?? this.receipts).set(
+            `${receipt.ownerId}:${receipt.key}`,
+            structuredClone(receipt),
+          );
         },
+        recordAudit: (input) => this.parent.recordAudit(input, auditEvents),
       };
       try {
-        return await work(tx);
+        const result = await work(tx);
+        // Publish all reviewed creation writes in the same turn as the access check.
+        if (staged) {
+          this.assertReviewedBriefAccess(
+            workspaceId,
+            staged.reviewedBrief.actorId,
+            staged.reviewedBrief.featurePolicyRevision,
+          );
+          for (const [id, row] of staged.surveys) this.surveys.set(id, row);
+          for (const [key, receipt] of staged.receipts) this.receipts.set(key, receipt);
+        }
+        this.parent.audits.push(...auditEvents);
+        return result;
       } catch (error) {
+        if (!rollback) throw error;
         for (const table of [
           "surveys",
           "survey_versions",
@@ -855,7 +1017,7 @@ class MemorySurveyStore {
           "survey_guests",
         ] as const) {
           this[table].clear();
-          for (const [id, row] of maps[table])
+          for (const [id, row] of rollback[table])
             (this[table] as Map<string, Documents[Table]>).set(id, row);
         }
         // Folder deletion can occur while an asynchronous Survey transaction is running.
@@ -863,7 +1025,7 @@ class MemorySurveyStore {
         for (const survey of this.surveys.values()) {
           if (survey.folderId && !this.parent.folders.has(survey.folderId)) survey.folderId = null;
         }
-        this.receipts = maps.receipts;
+        this.receipts = rollback.receipts;
         // Roll back only this extension's claims; unrelated Round/Presentation claims remain intact.
         for (const { code, artifactId, previous } of reservedClaims) {
           if (this.parent.liveRoomCodes.get(code)?.artifactId !== artifactId) continue;
@@ -945,17 +1107,78 @@ class MemorySurveyStore {
   }
 }
 
+function reviewedBriefEditorRequired() {
+  return new SurveyError("FORBIDDEN", "Your workspace role does not allow creating this Survey");
+}
+
+function reviewedBriefUnavailable() {
+  return new SurveyError("NOT_FOUND", "Survey creation is unavailable");
+}
+
+function reviewedBriefPolicyChanged() {
+  return new SurveyError(
+    "SURVEY_BRIEF_POLICY_CHANGED",
+    "Survey creation settings changed. Retry the draft",
+  );
+}
+
 function postgresRun(repository: PostgresRepository): Run {
-  return async (workspaceId, work, _publication, admissionRoomId) => {
+  return async (workspaceId, work, _publication, scope = {}) => {
+    const { admissionRoomId, reviewedBrief } = scope;
     const client: PoolClient = await repository.pool.connect();
     try {
       await client.query("BEGIN");
+      if (reviewedBrief) {
+        // Policy writers take the exclusive operator lock. Acquire the shared lock
+        // before row locks so even the first policy write is fenced.
+        await lockPostgresPlatformScope(client, "operator", "shared");
+        // Account erasure locks the actor before the workspace. Lock in the same
+        // order before the creation audit takes a foreign-key lock on the actor.
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        const actor = await client.query(
+          "SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+          [reviewedBrief.actorId],
+        );
+        await client.query("SELECT set_config('app.system_access','',true)");
+        if (!actor.rowCount) throw reviewedBriefEditorRequired();
+      }
       await client.query("SELECT set_config($1, $2, true)", [
         workspaceId ? "app.workspace_id" : "app.system_access",
         workspaceId ?? "on",
       ]);
       if (workspaceId)
         await client.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
+      if (reviewedBrief) {
+        const editor = await client.query(
+          `SELECT member.user_id FROM workspace_members member
+           JOIN workspaces workspace ON workspace.id = member.workspace_id
+           WHERE member.workspace_id = $1 AND member.user_id = $2
+             AND member.role IN ('owner','editor') AND workspace.deletion_started_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM workspace_media_deletion_jobs deletion
+               WHERE deletion.workspace_id = workspace.id)
+           FOR SHARE OF member`,
+          [workspaceId, reviewedBrief.actorId],
+        );
+        if (!editor.rowCount) throw reviewedBriefEditorRequired();
+        // The workspace is already locked. Hold the organization status through
+        // receipt lookup or creation, then return to workspace-scoped access.
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        const {
+          rows: [active],
+        } = await client.query<{ policyRevision: string }>(
+          `SELECT coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
+                     WHERE kind = 'feature_policy' AND id = 'global'), 0) AS "policyRevision"
+           FROM workspaces workspace
+           JOIN organizations organization ON organization.id = workspace.organization_id
+           WHERE workspace.id = $1 AND workspace.platform_status = 'active'
+             AND organization.status = 'active' FOR SHARE OF organization`,
+          [workspaceId],
+        );
+        await client.query("SELECT set_config('app.system_access','',true)");
+        if (!active) throw reviewedBriefUnavailable();
+        if (Number(active.policyRevision) !== reviewedBrief.featurePolicyRevision)
+          throw reviewedBriefPolicyChanged();
+      }
       if (admissionRoomId) {
         const room = await client.query<{ workspace_id: string }>(
           "SELECT workspace_id FROM survey_feedback_rooms WHERE id = $1",
@@ -1128,6 +1351,12 @@ function postgresRun(repository: PostgresRepository): Run {
             [r.workspaceId, r.surveyId, r.roomId, r.ownerId, r.key, r.requestHash, r.receipt],
           );
         },
+        recordAudit: (input) =>
+          repository.insertAuditEvent(client, {
+            ...input,
+            id: randomUUID(),
+            createdAt: new Date(),
+          }),
       };
       const result = await work(tx);
       await client.query("COMMIT");
@@ -1139,10 +1368,13 @@ function postgresRun(repository: PostgresRepository): Run {
         error &&
         "code" in error &&
         error.code === "23505" &&
-        "constraint" in error &&
-        error.constraint === "live_room_codes_pkey"
-      )
-        throw new SessionCodeConflictError("reserved");
+        "constraint" in error
+      ) {
+        if (error.constraint === "live_room_codes_pkey")
+          throw new SessionCodeConflictError("reserved");
+        if (error.constraint === "surveys_pkey")
+          throw new SurveyError("IDEMPOTENCY_CONFLICT", "This identifier is already used");
+      }
       throw error;
     } finally {
       client.release();

@@ -1,5 +1,5 @@
-import { workspaceFeatureEnabled } from "./feature-policy.js";
-import { randomInt } from "node:crypto";
+import { resolveWorkspaceFeatures, workspaceFeatureEnabled } from "./feature-policy.js";
+import { randomInt, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
@@ -11,6 +11,8 @@ import {
   SurveyResultsSourcesSchema,
 } from "@openround/contracts";
 import {
+  CreateReviewedBriefSurveySchema,
+  createReviewedBriefSurveyDraft,
   SurveyDraftSchema,
   SurveyMutationSchema,
   SurveyRoomCreateSchema,
@@ -142,7 +144,7 @@ export async function registerSurveyRoutes(
                 ? 401
                 : code === "ENTITLEMENT_LIMIT"
                   ? 402
-                  : code === "ADMISSION_RESTRICTED"
+                  : code === "ADMISSION_RESTRICTED" || code === "FORBIDDEN"
                     ? 403
                     : code === "RATE_LIMITED"
                       ? 429
@@ -321,6 +323,48 @@ export async function registerSurveyRoutes(
       });
       return reply.code(201).send({ survey });
     });
+    scoped.post(
+      "/v1/surveys/reviewed-brief-drafts",
+      { bodyLimit: 64 * 1024 },
+      async (request, reply) => {
+        const actor = await creator(request, reply, true);
+        if (!actor) return;
+        const input = CreateReviewedBriefSurveySchema.parse(request.body);
+        if (
+          input.creationContext.actorId !== actor.userId.toLowerCase() ||
+          input.creationContext.workspaceId !== actor.workspaceId.toLowerCase()
+        )
+          throw new SurveyError(
+            "SURVEY_BRIEF_IDENTITY_CHANGED",
+            "This creation request belongs to a different account or workspace",
+          );
+        const features = await resolveWorkspaceFeatures(
+          deps.repository,
+          deps.config,
+          actor.workspaceId,
+        );
+        if (!features.enabled("surveys"))
+          throw new SurveyError("NOT_FOUND", "Survey creation is unavailable");
+        const { creationRequestId, creationContext, ...reviewedIntent } = input;
+        // Scope the durable creation ID and receipt to this workspace and creation mode.
+        const id = stableId(`${actor.workspaceId}:reviewed-brief-survey:${creationRequestId}`);
+        const { status, survey } = await deps.surveys.createReviewedBrief(
+          {
+            workspaceId: actor.workspaceId,
+            actorId: creationContext.actorId,
+            id,
+            creationRequestId,
+            requestId: request.id,
+            featurePolicyRevision: features.policyRevision,
+            reviewedIntentDigest: hashToken(JSON.stringify(reviewedIntent)),
+            language: input.language,
+            draft: createReviewedBriefSurveyDraft(input, randomUUID),
+          },
+          features.enabled("builderV2"),
+        );
+        return reply.code(status === "created" ? 201 : 200).send({ survey });
+      },
+    );
     scoped.get("/v1/surveys/templates", async (request, reply) => {
       if (!(await creator(request, reply))) return;
       const { locale } = StarterLocaleRequestSchema.parse(request.query);

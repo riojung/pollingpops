@@ -1287,8 +1287,13 @@ for (const suffix of ["", " @mobile"]) {
     const copy = presentationDesignCopy("en-CA");
     await page.getByRole("tab", { name: copy.designs, exact: true }).click();
     const panel = page.locator("#template-panel-designs");
-    while (await panel.getByRole("button", { name: copy.showMoreDesigns, exact: true }).isVisible())
-      await panel.getByRole("button", { name: copy.showMoreDesigns, exact: true }).click();
+    const cards = panel.locator("[data-design-card]");
+    const showMore = panel.getByRole("button", { name: copy.showMoreDesigns, exact: true });
+    await expect(cards).toHaveCount(12);
+    for (const count of [24, 30]) {
+      await showMore.click();
+      await expect(cards).toHaveCount(count);
+    }
     const signatures = new Set<string>();
     const overflow: unknown[] = [];
     for (const [id, family] of Object.entries(designFamilies)) {

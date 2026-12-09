@@ -118,16 +118,19 @@ for (const suffix of ["", " @mobile"]) {
       const counter = current.getByRole("status").filter({ hasText: /^Page \d+ of \d+$/ });
       const toggle = reader.getByRole("button", { name: "Slides", exact: true });
       const map = reader.locator("#review-page-outline");
+      const currentPage = map.locator('button[aria-current="page"]');
+      async function expectCurrentPage(number: number, title: string) {
+        await expect(currentPage).toHaveCount(1);
+        await expect(currentPage.getByText(String(number), { exact: true })).toHaveCount(1);
+        await expect(currentPage.getByText(title, { exact: true })).toHaveCount(1);
+      }
       await expect(toggle).toHaveAttribute("aria-controls", "review-page-outline");
       await expect(toggle).toHaveAttribute("aria-expanded", String(!narrow));
       await expect(map).toHaveAttribute("aria-label", "Presentation pages");
       if (narrow) await expect(map).toBeHidden();
       else await expect(map).toBeVisible();
       await expect(counter).toHaveText("Page 1 of 11");
-      await expect(map.locator('button[aria-current="page"]')).toHaveAttribute(
-        "aria-label",
-        "1. A focused plan for the next quarter",
-      );
+      await expectCurrentPage(1, "A focused plan for the next quarter");
       await expect(stage).toBeVisible();
       const initialStage = (await stage.boundingBox())!;
       expect((await current.boundingBox())!.y).toBeLessThan(narrow ? 340 : 250);
@@ -178,10 +181,7 @@ for (const suffix of ["", " @mobile"]) {
       expect(verified.status()).toBe(200);
       expect(verified.request().headers().authorization).toBe(`Bearer ${token}`);
       await expect(counter).toHaveText("Page 2 of 11");
-      await expect(map.locator('button[aria-current="page"]')).toHaveAttribute(
-        "aria-label",
-        "2. Review slide 2: evidence and next steps",
-      );
+      await expectCurrentPage(2, "Review slide 2: evidence and next steps");
       await expect(readable).not.toHaveAttribute("open", "");
       await readableToggle.click();
       await expect(readable.getByText(bodies[1]!, { exact: true })).toBeVisible();
@@ -189,14 +189,14 @@ for (const suffix of ["", " @mobile"]) {
 
       if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
       await expect(map.getByRole("button")).toHaveCount(11);
-      await map
-        .getByRole("button", { name: "11. Review slide 11: evidence and next steps", exact: true })
-        .click();
+      const lastPageTitle = "Review slide 11: evidence and next steps";
+      const lastPage = map.getByRole("button").filter({
+        has: reader.getByText(lastPageTitle, { exact: true }),
+      });
+      await expect(lastPage).toHaveAccessibleName(/Review slide 11: evidence and next steps/);
+      await lastPage.click();
       await expect(counter).toHaveText("Page 11 of 11");
-      await expect(map.locator('button[aria-current="page"]')).toHaveAttribute(
-        "aria-label",
-        "11. Review slide 11: evidence and next steps",
-      );
+      await expectCurrentPage(11, lastPageTitle);
       await expect(current.getByRole("button", { name: "Next page", exact: true })).toBeDisabled();
       await expect(readable).toHaveAttribute("open", "");
       await expect(readable.getByText(bodies[10]!, { exact: true })).toBeVisible();

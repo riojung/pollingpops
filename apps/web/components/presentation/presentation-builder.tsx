@@ -3083,14 +3083,17 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
         <div className={styles.commandActions}>
           <button
             ref={designLibraryTrigger}
+            className={styles.designLibraryButton}
             aria-expanded={designLibraryOpen}
             aria-controls="presentation-design-library"
+            aria-label={designLibraryCopy.title}
+            title={designLibraryCopy.title}
             onClick={() => setDesignLibraryOpen((open) => !open)}
             type="button"
             data-presentation-designs
             lang={locale}
           >
-            <EditorIcon name="palette" /> {designLibraryCopy.title}
+            <EditorIcon name="palette" /> <span>{designLibraryCopy.title}</span>
           </button>
           <div className={styles.historyActions} data-editor-history>
             <button

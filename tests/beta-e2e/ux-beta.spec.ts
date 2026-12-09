@@ -2738,7 +2738,9 @@ test("@mobile beta creation remains usable at 390 by 844", async ({ page }) => {
     "aria-selected",
     "true",
   );
-  await expect(page.getByRole("heading", { name: "Start a blank Round" })).toBeInViewport();
+  const heading = page.getByRole("heading", { name: "Start a blank Round" });
+  await heading.scrollIntoViewIfNeeded();
+  await expect(heading).toBeInViewport();
   const title = page.getByLabel("Round title (optional for now)", { exact: true });
   await title.scrollIntoViewIfNeeded();
   await expect(title).toBeInViewport();

@@ -1244,10 +1244,12 @@ for (const suffix of ["", " @mobile"]) {
       );
       // A label authored on collection artwork must also reach mobile and assistive readers.
       await expect(current.getByRole("img", { name: markerLabel, exact: true })).toBeVisible();
-      await reader
-        .getByRole("navigation", { name: "Presentation pages", exact: true })
+      const map = reader.getByRole("navigation", { name: "Presentation pages", exact: true });
+      if (!(await map.isVisible()))
+        await reader.getByRole("button", { name: "Slides", exact: true }).click();
+      await map
         .getByRole("button")
-        .filter({ hasText: imageTitle })
+        .filter({ has: reader.getByText(imageTitle, { exact: true }) })
         .click();
       const readerShape = current.locator(`[data-node-id="${placeholder.id}"]`);
       await expect(readerShape.locator("svg path")).toHaveAttribute("fill", "#3b4351");
@@ -1255,10 +1257,9 @@ for (const suffix of ["", " @mobile"]) {
         "color",
         "rgb(255, 255, 255)",
       );
-      await reader
-        .getByRole("navigation", { name: "Presentation pages", exact: true })
+      await map
         .getByRole("button")
-        .filter({ hasText: bodyTitle })
+        .filter({ has: reader.getByText(bodyTitle, { exact: true }) })
         .click();
       const paragraph = current.locator(`[data-node-id="${body.id}"] p`);
       await expect(paragraph).toHaveCSS("color", expected);

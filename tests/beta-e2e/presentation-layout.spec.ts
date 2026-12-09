@@ -263,7 +263,13 @@ for (const suffix of ["", " @mobile"]) {
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await expectImageClear(slide);
     await page.setViewportSize({ width: 390, height: 844 });
-    await closeE01Overlays(page);
+    // The responsive editor closes the drawers when it enters the compact layout.
+    await expect(
+      page.locator('button[aria-controls="presentation-object-inspector"]'),
+    ).toHaveAttribute("aria-expanded", "false");
+    await expect(
+      page.locator('button[aria-controls="presentation-slide-navigator"]'),
+    ).toHaveAttribute("aria-expanded", "false");
     await expectImageClear(slide);
     await expectReadableSlide(slide, true);
   });

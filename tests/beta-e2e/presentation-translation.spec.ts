@@ -7,6 +7,7 @@ import {
   e01ApiUrl,
   e01Slide,
   enterE01Editor,
+  openNativeInspectorGroup,
   readE01Record,
   selectE01Body,
   type E01Record,
@@ -114,7 +115,11 @@ async function openTranslation(page: Page, recover = false) {
   else {
     await closeDrawers(page);
     await selectE01Body(page);
-    await page.getByRole("button", { name: "Translate text", exact: true }).click();
+    const writing = await openNativeInspectorGroup(
+      page.locator("#presentation-object-inspector"),
+      "writing-assistance",
+    );
+    await writing.getByRole("button", { name: "Translate text", exact: true }).click();
   }
   const dialog = page.getByRole("dialog", { name: "Translate text", exact: true });
   await expect(dialog).toBeVisible();

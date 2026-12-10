@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import {
+  sourceIdeaBoardBriefSources,
   sourceSurveyBriefSources,
   type RoundBrief,
   type RoundBriefInputs,
@@ -7,6 +8,7 @@ import {
   type SupportedLocale,
 } from "@openround/contracts";
 import { localeOptions } from "../../../lib/i18n/config";
+import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
@@ -66,6 +68,7 @@ export function RoundBriefInputReview({
   briefLocale,
   approved,
   generate,
+  boardBrief,
   presentationBrief,
   questionBrief,
   surveyBrief,
@@ -81,6 +84,7 @@ export function RoundBriefInputReview({
   briefLocale: SupportedLocale;
   approved: boolean;
   generate: boolean;
+  boardBrief?: RoundBrief;
   presentationBrief?: RoundBrief;
   questionBrief?: RoundBrief;
   surveyBrief?: RoundBrief;
@@ -95,33 +99,36 @@ export function RoundBriefInputReview({
   const revisionCopy = roundBriefRevisionCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
   const rewriteCopy = roundQuestionRewriteCopy(locale);
-  const brief = presentationBrief ?? questionBrief ?? surveyBrief;
+  const brief = presentationBrief ?? questionBrief ?? surveyBrief ?? boardBrief;
   const slideCopy = sourcePresentationCopy(locale);
   const surveyCopy = reviewedSurveyCopy(locale);
-  const draftHeading = surveyBrief
-    ? surveyCopy.reviewInputs
-    : presentationBrief
-      ? slideCopy.reviewInputs
-      : proposalCopy.review;
-  const draftConsent = surveyBrief
-    ? surveyCopy.consent
-    : presentationBrief
-      ? slideCopy.consent
-      : proposalCopy.consent;
-  const round = surveyBrief ? undefined : inputs?.round;
-  const starter = surveyBrief ? undefined : inputs?.starter;
+  const boardCopy = reviewedIdeaBoardCopy(locale);
+  const draftCopy = boardBrief
+    ? boardCopy
+    : surveyBrief
+      ? surveyCopy
+      : presentationBrief
+        ? slideCopy
+        : { reviewInputs: proposalCopy.review, consent: proposalCopy.consent };
+  const projectSources = boardBrief
+    ? sourceIdeaBoardBriefSources
+    : surveyBrief
+      ? sourceSurveyBriefSources
+      : undefined;
+  const round = projectSources ? undefined : inputs?.round;
+  const starter = projectSources ? undefined : inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
 
   return (
     <section aria-labelledby="round-brief-review-title" className={styles.turnReview}>
       <h3 id="round-brief-review-title" ref={headingRef} tabIndex={-1}>
-        {rewriteQuestion ? rewriteCopy.reviewTitle : brief ? draftHeading : copy.review}
+        {rewriteQuestion ? rewriteCopy.reviewTitle : brief ? draftCopy.reviewInputs : copy.review}
       </h3>
       <p className="muted">
         {rewriteQuestion
           ? rewriteCopy.consent
           : brief
-            ? draftConsent
+            ? draftCopy.consent
             : approved
               ? copy.approved
               : revision
@@ -217,24 +224,22 @@ export function RoundBriefInputReview({
           ) : null}
         </div>
       ) : null}
-      {surveyBrief ? (
+      {projectSources ? (
         <div className={styles.inputCard}>
-          <h4>{surveyCopy.approvedSources}</h4>
+          <h4>{boardBrief ? boardCopy.approvedSources : surveyCopy.approvedSources}</h4>
           <ol className={styles.reviewExcerpts}>
-            {sourceSurveyBriefSources(excerpts?.sections ?? [], inputs).map(
-              ({ id, locator, text }) => (
-                <li key={id}>
-                  <strong lang="en-CA">{locator}</strong>
-                  <span dir="ltr">
-                    {" "}
-                    · <code>{id}</code>
-                  </span>
-                  <p className={styles.providerExcerpt} dir="auto" lang="">
-                    {text}
-                  </p>
-                </li>
-              ),
-            )}
+            {projectSources(excerpts?.sections ?? [], inputs).map(({ id, locator, text }) => (
+              <li key={id}>
+                <strong lang="en-CA">{locator}</strong>
+                <span dir="ltr">
+                  {" "}
+                  · <code>{id}</code>
+                </span>
+                <p className={styles.providerExcerpt} dir="auto" lang="">
+                  {text}
+                </p>
+              </li>
+            ))}
           </ol>
         </div>
       ) : excerpts ? (

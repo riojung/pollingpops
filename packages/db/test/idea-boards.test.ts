@@ -168,6 +168,7 @@ describe("standalone idea board durable state", () => {
     const boards = new IdeaBoardRepository(async (_workspace, _id, work) =>
       work({
         get: async () => IdeaBoardStoredSchema.parse(structuredClone(legacy)),
+        getByCreationKey: async () => null,
         list: async () => [],
         put: async () => {
           throw new Error("A retry rewrote legacy state");

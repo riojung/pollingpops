@@ -1,6 +1,7 @@
 /** Use the beta API and replace the local model for the browser test. */
 if (
-  process.env.BETA_E2E_SURVEY_SOURCE !== "true" ||
+  (process.env.BETA_E2E_SURVEY_SOURCE !== "true" &&
+    process.env.BETA_E2E_IDEA_BOARD_SOURCE !== "true") ||
   process.env.NODE_ENV !== "test" ||
   process.env.ALLOW_IN_MEMORY !== "true" ||
   process.env.DATABASE_URL ||
@@ -39,8 +40,10 @@ const repository = new MemoryRepository({
   initialWorkspaceId: config.TEST_INITIAL_WORKSPACE_ID,
   initialPlan: config.TEST_INITIAL_PLAN,
 });
-await createPlatformRepository(repository).saveFeaturePolicy({
-  expectedRevision: 0,
-  features: { surveyPages: { enabled: true, plans: ["pro"] } },
-});
+if (process.env.BETA_E2E_SURVEY_SOURCE === "true") {
+  await createPlatformRepository(repository).saveFeaturePolicy({
+    expectedRevision: 0,
+    features: { surveyPages: { enabled: true, plans: ["pro"] } },
+  });
+}
 await startServer(config, repository);

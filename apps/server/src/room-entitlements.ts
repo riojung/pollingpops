@@ -53,13 +53,13 @@ export async function roomCreationPolicy(
   if (licensed) {
     const subscription = await platform.getSubscription(organization.id);
     const offer = subscription.offerId ? await platform.getOffer(subscription.offerId) : null;
-    const entitlements =
-      offer?.entitlements ?? entitlementsFor(plan === "free" ? "pro" : plan, config);
     return {
-      entitlements: {
-        ...(await grantRoomFeatures(repository, config, workspaceId, entitlements)),
-        maxParticipants: Math.min(entitlements.maxParticipants, config.MAX_SESSION_PARTICIPANTS),
-      },
+      entitlements: await grantRoomFeatures(
+        repository,
+        config,
+        workspaceId,
+        subscriptionRoomEntitlements(plan, config, offer?.entitlements),
+      ),
       funding: "subscription" as const,
     };
   }
@@ -71,6 +71,18 @@ export async function roomCreationPolicy(
       entitlementsFor(useEventCredit ? "pro" : "free", config),
     ),
     funding: useEventCredit ? ("credit" as const) : ("free" as const),
+  };
+}
+
+export function subscriptionRoomEntitlements(
+  plan: Entitlements["plan"],
+  config: RoomEntitlementConfig,
+  offer?: Entitlements,
+) {
+  const entitlements = offer ?? entitlementsFor(plan === "free" ? "pro" : plan, config);
+  return {
+    ...entitlements,
+    maxParticipants: Math.min(entitlements.maxParticipants, config.MAX_SESSION_PARTICIPANTS),
   };
 }
 

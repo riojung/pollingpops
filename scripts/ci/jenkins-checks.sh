@@ -356,6 +356,7 @@ beta_profile() {
   local advanced_interactions='tests/beta-e2e/presentation-advanced-interactions.spec.ts'
   local interaction_map='tests/beta-e2e/presentation-interaction-map.spec.ts'
   local survey_source='tests/beta-e2e/survey-source-brief.spec.ts'
+  local board_source='tests/beta-e2e/idea-board-source-brief.spec.ts'
   local -a authoring=(
     env BETA_E2E_AUTHORING=true BETA_E2E_ROUND_PROTOCOL=true
     BETA_E2E_SESSION_SUMMARIES=true BETA_E2E_IDEA_BOARDS=true
@@ -366,16 +367,19 @@ beta_profile() {
     pnpm test:e2e:beta "--project=$project"
   )
   local -a main_specs=() visual_specs=()
-  local translation_spec='' suggestions_spec='' text_spec='' survey_source_spec=''
+  local translation_spec='' suggestions_spec='' text_spec='' survey_source_spec='' board_source_spec=''
   local file exact record_beta_coverage=false
   if (($# == 0)); then
-    main_specs=(--grep-invert='(?:presentation-(translation|question-suggestions|private-sharing|text-assistance)|survey-source-brief)\.spec\.ts')
+    main_specs=(--grep-invert='(?:presentation-(translation|question-suggestions|private-sharing|text-assistance)|survey-source-brief|idea-board-source-brief)\.spec\.ts')
     visual_specs=("$visual_import" "$static_export" "$sharing")
     translation_spec=$translation
     suggestions_spec=$suggestions
     text_spec=$text
     if [[ -f $survey_source && ! -L $survey_source ]]; then
       survey_source_spec="${survey_source%.spec.ts}[.]spec[.]ts$"
+    fi
+    if [[ -f $board_source && ! -L $board_source ]]; then
+      board_source_spec="${board_source%.spec.ts}[.]spec[.]ts$"
     fi
   else
     record_beta_coverage=true
@@ -389,6 +393,7 @@ beta_profile() {
         "$suggestions") suggestions_spec=$exact ;;
         "$text") text_spec=$exact ;;
         "$survey_source") survey_source_spec=$exact ;;
+        "$board_source") board_source_spec=$exact ;;
         "$visual_import"|"$static_export"|"$sharing"|"$localized_visual"|"$advanced_interactions"|"$interaction_map")
           visual_specs+=("$exact") ;;
         *) main_specs+=("$exact") ;;
@@ -413,10 +418,14 @@ beta_profile() {
   if ((${#visual_specs[@]})); then
     run_browser "$project-visual-import" "${visuals[@]}" "${visual_specs[@]}"
   fi
-  # The cited Survey spec has mobile cases and requires its own in-memory provider fixture.
+  # Cited artifact specs run only on mobile and use isolated in-memory provider fixtures.
   if [[ -n $survey_source_spec && $project == *-mobile ]]; then
     run_browser "$project-survey-source" env -u DATABASE_URL -u REDIS_URL \
       BETA_E2E_SURVEY_SOURCE=true pnpm test:e2e:beta "--project=$project" "$survey_source_spec"
+  fi
+  if [[ -n $board_source_spec && $project == *-mobile ]]; then
+    run_browser "$project-board-source" env -u DATABASE_URL -u REDIS_URL \
+      BETA_E2E_IDEA_BOARD_SOURCE=true pnpm test:e2e:beta "--project=$project" "$board_source_spec"
   fi
 }
 
@@ -425,6 +434,7 @@ beta_browsers() {
   shift
   local project file
   local -x BETA_E2E_SURVEY_SOURCE=false
+  local -x BETA_E2E_IDEA_BOARD_SOURCE=false
   local -a specs=()
   # run_browser collects focused reports from the nested beta_profile calls.
   local -a beta_coverage_reports=()

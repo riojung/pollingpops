@@ -35,11 +35,14 @@ pnpm readiness:check
 pnpm research:check
 ```
 
-Run the cited Survey review and paged submission with the synthetic provider on both mobile
-browser engines. The opt-in fixture enables Survey pages in its isolated workspace.
+Run the cited Survey review and paged submission and the cited Idea Board setup review on
+both mobile browser engines. Each opt-in run uses a synthetic provider and an isolated workspace.
+The Survey run enables Survey pages.
 
 ```bash
 BETA_E2E_SURVEY_SOURCE=true pnpm test:e2e:beta tests/beta-e2e/survey-source-brief.spec.ts \
+  --project=chromium-beta-mobile --project=webkit-beta-mobile
+BETA_E2E_IDEA_BOARD_SOURCE=true pnpm test:e2e:beta tests/beta-e2e/idea-board-source-brief.spec.ts \
   --project=chromium-beta-mobile --project=webkit-beta-mobile
 ```
 

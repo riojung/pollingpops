@@ -6,6 +6,7 @@ import {
   roundBriefExcerptLimits,
   roundBriefLimits,
   roundQuestionProposalReviewAccept,
+  sourceIdeaBoardBriefProposalReviewAccept as boardAccept,
   sourcePresentationBriefProposalReviewAccept as presentationAccept,
   sourceSurveyBriefProposalReviewAccept as surveyAccept,
   type RoundBriefInputs,
@@ -430,6 +431,160 @@ describe("approved sources to a Survey", () => {
     expect(
       (await f.job(admitted.json<RoundBriefJob>().id, f.owner, false, accept)).json(),
     ).toMatchObject({ status: "failed", errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE" });
+  });
+});
+
+describe("approved sources to an Idea Board", () => {
+  const accept = boardAccept;
+  const boardBrief = output.brief;
+  const input = { prompt: boardBrief.objective, language, excerpts, boardBrief };
+  const citation = { sourceId: "page-2", quote: "Two quarters equal one half." };
+  const suggestion = {
+    kind: "agenda",
+    text: "Compare quarters and halves together.",
+    citations: [citation],
+  };
+
+  async function boardFixture(enabled = true) {
+    const workspaceId = randomUUID();
+    return fixture(
+      {
+        FEATURE_IDEA_BOARDS: String(enabled),
+        CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
+      },
+      workspaceId,
+    );
+  }
+
+  it("requires an enabled Board rollout, the Board media type and reviewed sources", async () => {
+    const f = await boardFixture(false);
+    expect(
+      (
+        await f.server.inject({
+          url: f.owner.url,
+          headers: { ...f.owner.headers, accept },
+        })
+      ).json(),
+    ).toEqual({ enabled: false });
+    expect((await f.submit(input, f.owner, accept)).statusCode).toBe(404);
+    expect((await f.submit(input)).statusCode).toBe(400);
+    expect((await f.submit({ ...input, excerpts: [] }, f.owner, accept)).statusCode).toBe(400);
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["DEL", "Garden\u007f planning"],
+    ["an interior control character", "Garden\u0007 planning"],
+    ["an NFC expansion past the Board title limit", `${"q".repeat(159)}\u0344`],
+  ])("rejects a Board title with %s before queuing a model turn", async (_label, title) => {
+    const f = await boardFixture();
+    const requestId = randomUUID();
+    const response = await f.submit(
+      { ...input, requestId, boardBrief: { ...boardBrief, title } },
+      f.owner,
+      accept,
+    );
+    expect(response.statusCode, response.body).toBe(400);
+    expect((await f.job(requestId, f.owner, false, accept)).statusCode).toBe(404);
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it("sends a single reviewed turn and exposes cited suggestions only to the originating session", async () => {
+    const f = await boardFixture();
+    f.provider.mockResolvedValueOnce(providerResponse({ suggestions: [suggestion] }));
+    const requestId = randomUUID();
+    const admitted = await f.submit({ ...input, requestId }, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("completed");
+    const rawRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(rawRequest.messages[1].content)).toEqual({ boardBrief, excerpts });
+    const recovered = await f.submit({ ...input, requestId }, f.owner, accept);
+    expect(recovered.statusCode, recovered.body).toBe(202);
+    expect(recovered.headers["content-type"]).toContain("pollingpops-source-idea-board-brief-v1");
+    expect(recovered.headers["cache-control"]).toBe("private, no-store");
+    expect(recovered.json().result).toEqual({
+      brief: boardBrief,
+      summary: [],
+      boardProposal: {
+        provider: "ollama",
+        model: "qwen3:8b",
+        sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        suggestions: [
+          { ...suggestion, citations: [{ ...citation, locator: excerpts[0]!.locator }] },
+        ],
+      },
+      boardProposalRevision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect((await f.job(requestId)).json().result).toEqual({ brief: boardBrief, summary: [] });
+    expect((await f.job(requestId, await f.newOwnerSession(), false, accept)).statusCode).toBe(404);
+  });
+
+  it.each(["during generation", "during status"] as const)(
+    "withholds a Board proposal when its Library Round is edited %s",
+    async (phase) => {
+      const f = await boardFixture();
+      const { round, refs, metadata } = await reviewedCatalog(f);
+      const revoke = () =>
+        f.repository.updateQuiz(f.owner.workspaceId, round.id, {
+          ...round.draft,
+          description: "This Round metadata has changed.",
+        });
+      const citation = { sourceId: "catalog:round:description", quote: metadata.round.description };
+      f.provider.mockImplementationOnce(async () => {
+        if (phase === "during generation") await revoke();
+        return providerResponse({ suggestions: [{ ...suggestion, citations: [citation] }] });
+      });
+      const admitted = await f.submit({ ...input, excerpts: [], catalog: refs }, f.owner, accept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      const { id } = admitted.json<RoundBriefJob>();
+      if (phase === "during generation") {
+        expect(await f.runOnce()).toBe("failed");
+        expect((await f.job(id, f.owner, false, accept)).json()).toMatchObject({
+          status: "failed",
+          errorCode: "ROUND_BRIEF_CATALOG_STALE",
+        });
+      } else {
+        expect(await f.runOnce()).toBe("completed");
+        const readOperations = f.repository.getWorkspaceAuthoringAiDisabledOperations.bind(
+          f.repository,
+        );
+        vi.spyOn(f.repository, "getWorkspaceAuthoringAiDisabledOperations").mockImplementationOnce(
+          async (workspaceId) => {
+            const operations = await readOperations(workspaceId);
+            await revoke();
+            return operations;
+          },
+        );
+        const response = await f.job(id, f.owner, false, accept);
+        expect(response.statusCode, response.body).toBe(404);
+        expect(response.body).not.toContain(citation.quote);
+      }
+      expect(f.provider).toHaveBeenCalledOnce();
+      expect(String(f.provider.mock.calls[0]?.[1]?.body)).not.toContain("PRIVATE_QUESTION");
+    },
+  );
+
+  it("checks the Board feature policy again after dispatch", async () => {
+    const f = await boardFixture();
+    f.provider.mockImplementationOnce(async () => {
+      await createPlatformRepository(f.repository).saveFeaturePolicy({
+        expectedRevision: 0,
+        features: { ideaBoards: { enabled: false, plans: [] } },
+      });
+      return providerResponse({ suggestions: [suggestion] });
+    });
+    const admitted = await f.submit(input, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+    const response = await f.job(admitted.json<RoundBriefJob>().id, f.owner, false, accept);
+    expect(response.json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_UNAVAILABLE",
+    });
+    expect(response.body).not.toContain(citation.quote);
   });
 });
 

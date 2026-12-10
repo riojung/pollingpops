@@ -1,24 +1,32 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { PoolClient } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
   authoringDraftContentHash,
+  ideaBoardBriefProposalRevision,
   PresentationSessionSettingsSchema,
+  sourceIdeaBoardBriefSourceDigest,
   sourceSurveyBriefSourceDigest,
   surveyBriefProposalRevision,
   type RoundBriefGeneration,
 } from "@openround/contracts";
 import {
+  IdeaBoardBriefProposalError,
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
+  createIdeaBoardRepository,
   createPlatformRepository,
   createPresentationSessionRepository,
   createRoundBriefJobRepository,
+  readPostgresIdeaBoardBriefForCreation,
   readPostgresSurveyBriefForCreation,
   roundBriefCatalogRoundDigest,
+  type IdeaBoardSourcePolicy,
   type PresentationSessionCreateInput,
 } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import { lockPostgresPlatformScope } from "../src/platform-postgres.js";
 import {
   expectPresentationCreationRecovery,
   expectPresentationCreationAuthority,
@@ -37,6 +45,7 @@ import { presentationSharingFixture } from "./support/presentation-sharing-confo
 import { summaryMember } from "./support/session-summary-conformance.js";
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL,
   runtimeUrl = process.env.TEST_DATABASE_URL;
+const citedBriefPurposes = ["Survey", "Idea Board"] as const;
 describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", () => {
   const database = `presentation_creation_${randomUUID().replaceAll("-", "")}`;
   let created = false,
@@ -341,7 +350,8 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
     expect((await f.jobs.claim(following, new Date(Date.now() + 60_000)))?.id).toBe(f.job.id);
     await f.jobs.cancel(f.job, new Date());
   });
-  it("fences Survey work from earlier schedules and keeps Survey proposals outside legacy output", async () => {
+  it.each(citedBriefPurposes)("protects %s work and output", async (purpose) => {
+    const board = purpose === "Idea Board";
     const { userId: actorId, workspaceId } = await assistanceIdentity(repository);
     const id = randomUUID();
     const sessionId = randomUUID();
@@ -403,7 +413,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
           payload: {
             prompt: brief.objective,
             language: brief.language,
-            surveyBrief: brief,
+            ...(board ? { boardBrief: brief } : { surveyBrief: brief }),
             excerpts: [excerpt],
             catalog: { round: ref },
           },
@@ -419,7 +429,10 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
          coalesce(rewrite_available_at, available_at) = expires_at AS rewrite_worker_hidden,
          coalesce(presentation_available_at, rewrite_available_at, available_at) = expires_at
            AS presentation_worker_hidden,
-         survey_available_at < expires_at AS survey_worker_visible
+         coalesce(survey_available_at, presentation_available_at, rewrite_available_at,
+           available_at) = expires_at AS survey_worker_hidden,
+         coalesce(board_available_at, survey_available_at, presentation_available_at,
+           rewrite_available_at, available_at) < expires_at AS current_worker_visible
        FROM round_brief_jobs WHERE workspace_id = $1 AND id = $2`,
           [workspaceId, id],
         ),
@@ -429,7 +442,8 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         original_hidden: true,
         rewrite_worker_hidden: true,
         presentation_worker_hidden: true,
-        survey_worker_visible: true,
+        survey_worker_hidden: board,
+        current_worker_visible: true,
       },
     ];
     expect((await schedules()).rows).toEqual(expected);
@@ -445,34 +459,49 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
     expect(
       await jobs.beginDispatch(following!, () => retryAt, { featurePolicyRevision, catalog }),
     ).toBeTruthy();
-    const output: RoundBriefGeneration = {
-      brief,
-      summary: [],
-      surveyProposal: {
-        provider: "ollama",
-        model: "qwen3:8b",
-        sourceDigest: sourceSurveyBriefSourceDigest([excerpt], catalog),
-        questions: [
-          {
-            question: {
-              type: "rating",
-              prompt: "How easy was it to find the Pine Street entrance?",
-              minLabel: "Very difficult",
-              maxLabel: "Very easy",
-            },
-            required: true,
-            citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text }],
+    const citations = [{ sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text }];
+    const output: RoundBriefGeneration = board
+      ? {
+          brief,
+          summary: [],
+          boardProposal: {
+            provider: "ollama",
+            model: "qwen3:8b",
+            sourceDigest: sourceIdeaBoardBriefSourceDigest([excerpt], catalog),
+            suggestions: [{ kind: "agenda", text: "Discuss the Pine Street entrance.", citations }],
           },
-        ],
-      },
-    };
+        }
+      : {
+          brief,
+          summary: [],
+          surveyProposal: {
+            provider: "ollama",
+            model: "qwen3:8b",
+            sourceDigest: sourceSurveyBriefSourceDigest([excerpt], catalog),
+            questions: [
+              {
+                question: {
+                  type: "rating",
+                  prompt: "How easy was it to find the Pine Street entrance?",
+                  minLabel: "Very difficult",
+                  maxLabel: "Very easy",
+                },
+                required: true,
+                citations,
+              },
+            ],
+          },
+        };
     expect(await jobs.complete(following!, output, retryAt, catalog, featurePolicyRevision)).toBe(
       true,
     );
     expect(await jobs.get(job, retryAt)).toMatchObject({ output });
-    const readReadySurvey = () =>
-      jobs.readReadySurvey({ ...job, sessionId, communityMode: false }, () => true);
-    expect(await readReadySurvey()).toMatchObject({
+    const readyIdentity = { ...job, sessionId, communityMode: false };
+    const readReady = () =>
+      board
+        ? jobs.readReadyCitedProposal({ ...readyIdentity, purpose: "board" }, () => true)
+        : jobs.readReadySurvey(readyIdentity, () => true);
+    expect(await readReady()).toMatchObject({
       state: "readable",
       job: { ...job, status: "ready", output },
     });
@@ -480,7 +509,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
     expect(
       await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: false }),
     ).toBe(true);
-    expect(await readReadySurvey()).toEqual({ state: "denied" });
+    expect(await readReady()).toEqual({ state: "denied" });
     expect(
       await repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true }),
     ).toBe(true);
@@ -499,37 +528,138 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       now: retryAt,
       featurePolicyRevision,
       questionIndices: [0],
-      proposalRevision: surveyBriefProposalRevision(output.surveyProposal!),
+      proposalRevision: board
+        ? ideaBoardBriefProposalRevision(output.boardProposal!)
+        : surveyBriefProposalRevision(output.surveyProposal!),
     };
-    expect(
-      await repository.systemTransaction((client) =>
-        readPostgresSurveyBriefForCreation(client, review),
-      ),
-    ).toMatchObject({ brief, proposal: output.surveyProposal, catalog: { round: ref } });
+    const readSource = (override: Partial<typeof review> = {}) =>
+      repository.systemTransaction(async (client) => {
+        const input = { ...review, ...override };
+        return board
+          ? readPostgresIdeaBoardBriefForCreation(client, input)
+          : readPostgresSurveyBriefForCreation(client, input);
+      });
+    expect(await readSource()).toMatchObject({
+      brief,
+      proposal: output.boardProposal ?? output.surveyProposal,
+      catalog: { round: ref },
+    });
     await expect(
-      repository.systemTransaction((client) =>
-        readPostgresSurveyBriefForCreation(client, {
-          ...review,
-          questionIndices: [1],
-        }),
-      ),
+      readSource(board ? { proposalRevision: "f".repeat(64) } : { questionIndices: [1] }),
     ).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    const boards = createIdeaBoardRepository(repository);
+    const key = randomUUID();
+    const authorize = vi.fn(({ plan }: IdeaBoardSourcePolicy) => {
+      if (plan !== "pro") throw new IdeaBoardBriefProposalError("UNAVAILABLE");
+      return { participantLimit: 15, reportRetentionDays: 30 };
+    });
+    const apply = (idempotencyKey = key) =>
+      boards.createSourceBrief(
+        {
+          ...review,
+          requestId: randomUUID(),
+          idempotencyKey,
+          selection: [0],
+          policy: {
+            communityMode: false,
+            authorize,
+          },
+        },
+        () => new Date(),
+        () => {},
+      );
+    const queries = new Map<PoolClient, MockInstance<PoolClient["query"]>>();
+    const observeQueries = (client: PoolClient) => {
+      if (!queries.has(client)) queries.set(client, vi.spyOn(client, "query"));
+    };
+    const boardReads: unknown[][] = [];
+    if (board) await repository.setPlan(workspaceId, "pro");
+    if (board) repository.pool.on("acquire", observeQueries);
+    const applied = board
+      ? await Promise.all([apply(), apply()]).finally(() => {
+          repository.pool.removeListener("acquire", observeQueries);
+          for (const query of queries.values()) {
+            boardReads.push(
+              ...query.mock.calls.filter(
+                ([sql]) => typeof sql === "string" && /\bSELECT data FROM idea_boards\b/.test(sql),
+              ),
+            );
+            query.mockRestore();
+          }
+        })
+      : [];
+    if (board) {
+      const targetedRead = [
+        expect.stringMatching(/\bworkspace_id\s*=\s*\$1\s+AND\s+creation_key\s*=\s*\$2\b/),
+        [workspaceId, key],
+      ];
+      expect(boardReads).toEqual([targetedRead, targetedRead]);
+      expect(applied.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+      expect(applied[0]!.board.id).toBe(applied[1]!.board.id);
+      expect(applied[0]!.board).toMatchObject({
+        status: "draft",
+        facilitatorSetup: { agenda: "Discuss the Pine Street entrance." },
+      });
+      expect(JSON.stringify(applied)).not.toContain(excerpt.text);
+      await repository.setPlan(workspaceId, "free");
+      await expect(apply(randomUUID())).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      expect(authorize.mock.lastCall?.[0].plan).toBe("free");
+      authorize.mockClear();
+      expect(await apply()).toEqual({ status: "duplicate", board: applied[0]!.board });
+      expect(authorize).not.toHaveBeenCalled();
+      await repository.setPlan(workspaceId, "pro");
+
+      const organization =
+        await createPlatformRepository(repository).getOrganizationForWorkspace(workspaceId);
+      let markLocked!: () => void;
+      let releaseWriter!: () => void;
+      const locked = new Promise<void>((resolve) => {
+        markLocked = resolve;
+      });
+      const release = new Promise<void>((resolve) => {
+        releaseWriter = resolve;
+      });
+      const writer = administrator.systemTransaction(async (client) => {
+        await lockPostgresPlatformScope(client, `org:${organization!.id}`);
+        markLocked();
+        await release;
+      });
+      await Promise.race([locked, writer]);
+      const pendingKey = randomUUID();
+      let save: Promise<string> | undefined;
+      try {
+        expect(await apply()).toEqual({ status: "duplicate", board: applied[0]!.board });
+        save = apply(pendingKey).then(
+          () => "saved",
+          (error: { code: string }) => error.code,
+        );
+        expect(await Promise.race([save, delay(1_000, "waiting")])).toBe("POLICY_BUSY");
+      } finally {
+        releaseWriter();
+        await writer;
+        await save;
+      }
+      expect(await apply(pendingKey)).toMatchObject({ status: "created" });
+    }
     await repository.updateQuiz(workspaceId, round.id, {
       ...round.draft,
       description: "Unapproved change.",
     });
-    expect(await readReadySurvey()).toEqual({ state: "missing" });
-    await expect(
-      repository.systemTransaction((client) => readPostgresSurveyBriefForCreation(client, review)),
-    ).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    expect(await readReady()).toEqual({ state: "missing" });
+    await expect(readSource()).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    if (board) {
+      expect(await apply()).toMatchObject({
+        status: "duplicate",
+        board: { id: applied[0]!.board.id },
+      });
+      await expect(apply(randomUUID())).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    }
     await jobs.cancel(job, new Date());
-    expect(await readReadySurvey()).toMatchObject({
+    expect(await readReady()).toMatchObject({
       state: "readable",
       job: { status: "canceled", output: null },
     });
-    await expect(
-      repository.systemTransaction((client) => readPostgresSurveyBriefForCreation(client, review)),
-    ).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
+    await expect(readSource()).rejects.toMatchObject({ code: "BRIEF_PROPOSAL_UNAVAILABLE" });
   });
   it("binds current author/workspace and keeps receipts after account erasure", async () => {
     const f = await expectPresentationCreationAuthority(repository);

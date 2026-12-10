@@ -13,7 +13,7 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
 | First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                 |
-| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides and Survey questions, or approve a prompt-only Idea Board setup.                                                                                     |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help remains pending.                                                                |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
 | Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
@@ -430,8 +430,19 @@ notes. They stay outside shared Board views, participant submissions, and ballot
 and save use zero additional AI jobs.
 [Create an Idea Board from a reviewed brief](quick-start.md#create-an-idea-board-from-a-reviewed-brief)
 
-**Pending.** Generate and review cited setup suggestions from approved sources. Qualify
-suggestion quality and moderation and voting outcomes with facilitators before broader rollout.
+The local Ollama pilot also proposes a contribution prompt, agenda, suggested groups, and
+starter ideas from a reviewed brief and approved excerpts, a Library Round, or a built-in
+starter. The review shows exact quotes for every suggestion and requires per-suggestion
+approval. Saving checks the proposal revision and current source access. It adds only the
+approved setup to an editable Board and records approval in the creation audit. Citations
+stay in the private review. Generation uses one shared authoring job and saving uses zero.
+[Generate Idea Board setup with citations](quick-start.md#generate-idea-board-setup-with-citations)
+
+A Qwen3 8B smoke run returned seven suggestions with exact citations from one synthetic
+source. The Chromium and WebKit checks exercised selection, private review, and save recovery.
+
+**Pending.** Qualify source relevance, suggestion quality across supported languages, and
+moderation and voting outcomes with facilitators before broader rollout.
 
 ### AI-10 Contextual editing and product Help
 

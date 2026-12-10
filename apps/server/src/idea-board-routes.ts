@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import {
   CreateReviewedBriefIdeaBoardSchema,
+  CreateSourceIdeaBoardBriefDraftSchema,
   IdeaBoardCreateSchema,
   IdeaBoardHostCommandSchema,
   IdeaBoardJoinSchema,
@@ -17,24 +18,33 @@ import {
 } from "@openround/contracts";
 import {
   IdeaBoardError,
+  IdeaBoardBriefProposalError,
   PlatformError,
   type CreatorContext,
   type IdeaBoardRepository,
+  type IdeaBoardSourcePolicy,
   type Repository,
 } from "@openround/db";
 import type { AppConfig } from "./config.js";
 import type { AuthService } from "./auth.js";
-import { workspaceFeatureEnabled } from "./feature-policy.js";
+import { featureResolver, workspaceFeatureEnabled } from "./feature-policy.js";
 import {
   BoardLaunchUnavailableError,
   boardLaunchOrganizationRestricted,
   ideaBoardLaunchRequiresActiveOrganization,
 } from "./board-launch-availability.js";
-import { roomCreationPolicy } from "./room-entitlements.js";
+import { roomCreationPolicy, subscriptionRoomEntitlements } from "./room-entitlements.js";
+import { entitlementsFor } from "./entitlements.js";
 import { cleanPlainText, hashToken } from "./security.js";
 import type { StorageService } from "./storage.js";
 import type { MetricsService } from "./metrics.js";
 import { completeMediaFinalization, MediaFinalizationConflictError } from "./media-finalization.js";
+import { sendRoundBriefResultPaused } from "./round-brief-access.js";
+import { localRoundBriefProvider } from "./round-brief-generation.js";
+import {
+  assertRoundBriefStarterCurrent,
+  RoundBriefCatalogStaleError,
+} from "./round-brief-catalog.js";
 
 const Id = z.object({ id: z.string().uuid() }).strict();
 const MediaParams = z.object({ id: z.string().uuid(), mediaId: z.string().uuid() }).strict();
@@ -78,14 +88,56 @@ function verifySetupContext(
 ) {
   if (!context || (context.userId === actor.userId && context.workspaceId === actor.workspaceId))
     return true;
-  reply.code(409).send({
+  setupContextChanged(reply);
+  return false;
+}
+
+function setupContextChanged(reply: FastifyReply) {
+  return reply.code(409).send({
     error: {
       code: "SETUP_CONTEXT_CHANGED",
       message: "Restore the account and active workspace used for this saved setup before retrying",
       requestId: reply.request.id,
     },
   });
-  return false;
+}
+
+function sourceDraftAllowance(
+  config: AppConfig,
+  workspaceId: string,
+  policy: IdeaBoardSourcePolicy,
+) {
+  const { plan, rules, sessionCreation, organization, licensed, offerEntitlements } = policy;
+  const features = featureResolver(rules, config, plan, workspaceId);
+  if (
+    !localRoundBriefProvider(config) ||
+    !features.enabled("builderV2") ||
+    !features.enabled("ideaBoards")
+  )
+    throw new IdeaBoardBriefProposalError("UNAVAILABLE");
+  if (!config.COMMUNITY_MODE && organization?.licenseUnit === "user" && !licensed)
+    throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+  if (!sessionCreation)
+    throw new BoardLaunchUnavailableError(
+      "ROOM_CLOSED",
+      "New board launches are temporarily paused",
+      "operational_pause",
+    );
+  const commercial = ideaBoardLaunchRequiresActiveOrganization(config);
+  if (commercial && organization?.status !== "active")
+    throw new BoardLaunchUnavailableError(
+      "ROOM_CLOSED",
+      "New board launches are paused for this workspace",
+      "organization_restricted",
+    );
+  const limits =
+    commercial && licensed
+      ? subscriptionRoomEntitlements(plan, config, offerEntitlements)
+      : entitlementsFor(commercial ? "free" : plan, config);
+  return {
+    participantLimit: Math.min(250, limits.maxParticipants),
+    reportRetentionDays: limits.reportRetentionDays,
+  };
 }
 
 export async function registerIdeaBoardRoutes(
@@ -136,12 +188,15 @@ export async function registerIdeaBoardRoutes(
                 ? 403
                 : error.code === "RATE_LIMITED"
                   ? 429
-                  : error.code === "ENTITLEMENT_LIMIT"
-                    ? 402
-                    : error.code === "VALIDATION_ERROR"
-                      ? 422
-                      : 409;
+                  : error.code === "POLICY_BUSY"
+                    ? 503
+                    : error.code === "ENTITLEMENT_LIMIT"
+                      ? 402
+                      : error.code === "VALIDATION_ERROR"
+                        ? 422
+                        : 409;
         if (error.code === "RATE_LIMITED") reply.header("retry-after", "60");
+        if (error.code === "POLICY_BUSY") reply.header("retry-after", "1");
         return reply.code(status).send({
           error: {
             code: error.code,
@@ -225,6 +280,15 @@ export async function registerIdeaBoardRoutes(
           "organization_restricted",
         );
     };
+    const draftLimits = async (workspaceId: string, windowDays: number) => {
+      const { entitlements } = await roomCreationPolicy(deps.repository, deps.config, workspaceId);
+      const closesAt = Date.now() + windowDays * 86_400_000;
+      return {
+        participantLimit: Math.min(250, entitlements.maxParticipants),
+        closesAt: new Date(closesAt).toISOString(),
+        expiresAt: new Date(closesAt + entitlements.reportRetentionDays * 86_400_000).toISOString(),
+      };
+    };
     const createDraft = async (
       actor: CreatorContext,
       parsed: IdeaBoardCreate,
@@ -252,15 +316,7 @@ export async function registerIdeaBoardRoutes(
         )
           throw new IdeaBoardError("NOT_FOUND", "Reviewed brief creation is unavailable");
       }
-      const limits = previous
-        ? null
-        : (await roomCreationPolicy(deps.repository, deps.config, workspaceId)).entitlements;
-      const now = new Date();
-      const closesAt =
-        previous?.closesAt ?? new Date(now.getTime() + input.windowDays * 86_400_000).toISOString();
-      const expiresAt =
-        previous?.expiresAt ??
-        new Date(Date.parse(closesAt) + limits!.reportRetentionDays * 86_400_000).toISOString();
+      const limits = previous ?? (await draftLimits(workspaceId, input.windowDays));
       // Caller-selected retry keys must never choose a participant link, including
       // after deletion or retention purging removes the original creation receipt.
       const board = await deps.boards.create(
@@ -269,9 +325,9 @@ export async function registerIdeaBoardRoutes(
         input,
         idempotencyKey,
         {
-          participantLimit: Math.min(250, limits?.maxParticipants ?? 1),
-          closesAt,
-          expiresAt,
+          participantLimit: limits.participantLimit,
+          closesAt: limits.closesAt,
+          expiresAt: limits.expiresAt,
           replayOnly: Boolean(previous),
           facilitatorSetup,
         },
@@ -345,6 +401,63 @@ export async function registerIdeaBoardRoutes(
           },
         );
         return reply.code(201).send({ board });
+      },
+    );
+    routes.post(
+      "/v1/idea-boards/source-brief-drafts",
+      { ...routeOptions, bodyLimit: 4 * 1024 },
+      async (request, reply) => {
+        const actor = await creator(request, reply, true);
+        if (!actor) return;
+        const { setupContext, ...approval } = CreateSourceIdeaBoardBriefDraftSchema.parse(
+          request.body,
+        );
+        const session = await deps.auth.sessionFromRequest(request);
+        if (!verifySetupContext(actor, setupContext, reply)) return;
+        if (!session || session.workspaceId !== actor.workspaceId)
+          return setupContextChanged(reply);
+        const { workspaceId, userId: actorId } = actor;
+        try {
+          const { board, status } = await deps.boards.createSourceBrief(
+            {
+              ...approval,
+              workspaceId,
+              actorId,
+              sessionId: session.sessionId,
+              requestId: request.id,
+              policy: {
+                communityMode: deps.config.COMMUNITY_MODE,
+                authorize: (policy) => sourceDraftAllowance(deps.config, workspaceId, policy),
+              },
+            },
+            () => new Date(),
+            assertRoundBriefStarterCurrent,
+          );
+          return reply.code(status === "created" ? 201 : 200).send({ board });
+        } catch (error) {
+          if (!(
+            error instanceof IdeaBoardBriefProposalError ||
+            error instanceof RoundBriefCatalogStaleError
+          ))
+            throw error;
+          const code =
+            error instanceof IdeaBoardBriefProposalError ? error.code : "SOURCE_CONFLICT";
+          if (code === "SOURCE_PAUSED") return sendRoundBriefResultPaused(reply);
+          if (code === "UNAVAILABLE" || code === "SOURCE_NOT_FOUND")
+            throw new IdeaBoardError("NOT_FOUND", "Reviewed Idea Board creation is unavailable");
+          const expired = code === "BRIEF_PROPOSAL_UNAVAILABLE";
+          return reply.code(expired ? 410 : 409).send({
+            error: {
+              code: expired
+                ? "IDEA_BOARD_BRIEF_PROPOSAL_UNAVAILABLE"
+                : "IDEA_BOARD_BRIEF_SOURCE_CHANGED",
+              message: expired
+                ? "The reviewed Idea Board proposal is no longer available"
+                : "The reviewed Idea Board proposal or its source changed. Review the setup again.",
+              requestId: request.id,
+            },
+          });
+        }
       },
     );
     routes.get("/v1/idea-boards/:id", routeOptions, async (request, reply) => {

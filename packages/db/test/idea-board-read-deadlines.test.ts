@@ -112,6 +112,10 @@ function delayedRepository(row: IdeaBoardStored, delay: "transaction" | "storage
         if (delay === "storage") await wait();
         return structuredClone(row);
       },
+      getByCreationKey: async (key) => {
+        if (delay === "storage") await wait();
+        return key === row.creationKey ? structuredClone(row) : null;
+      },
       list: async () => {
         if (delay === "storage") await wait();
         return [structuredClone(row)];

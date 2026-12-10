@@ -761,6 +761,25 @@ If confirmation is interrupted, use **Retry draft creation** in the same tab to 
 the saved Board. Recovery stays available for that account and workspace if new Board
 creation is paused. Previewing and saving the setup uses zero additional AI jobs.
 
+### Generate Idea Board setup with citations
+
+In the local AI pilot, select pasted or scanned excerpts, a Library Round, or a built-in
+starter in **Create with AI**. Review the exact text included for the next turn. After
+reviewing and editing the brief, choose **Generate Idea Board setup** and approve the
+source selection. Generation uses one shared authoring job.
+
+Read the exact excerpts under each suggested prompt, agenda, group, and starter idea.
+Check whether the excerpt supports the suggestion and whether the proposed contribution
+prompt is suitable for participants. Select each suggestion you want to use, then choose
+**Create Idea Board draft**. Saving uses zero additional AI jobs. Citation excerpts and
+source locators stay in the private review. Approved agenda, groups, and starter ideas
+are facilitator notes and stay outside participant contributions and voting.
+
+If a source changes or the proposal expires, return to the brief and review the inputs
+again. **Retry draft creation** recovers an interrupted confirmation for the same account
+and workspace. With PostgreSQL, use matching web, API, and worker versions after
+[applying migration 141](runbooks/upgrade.md#source-backed-idea-board-briefs).
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit

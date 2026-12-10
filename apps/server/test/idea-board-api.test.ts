@@ -7,13 +7,22 @@ import {
   IdeaBoardGuestViewSchema,
   IdeaBoardViewSchema,
   IdeaBoardCanvasSchema,
+  sourceIdeaBoardBriefProposalReviewAccept,
   UpdateIdeaBoardSetupResponseSchema,
   type IdeaBoardHostCommand,
+  type RoundBriefJob,
 } from "@openround/contracts";
-import { IdeaBoardRepository, MemoryRepository, createPlatformRepository } from "@openround/db";
+import {
+  IdeaBoardRepository,
+  MemoryRepository,
+  PlatformError,
+  createPlatformRepository,
+  createRoundBriefJobRepository,
+} from "@openround/db";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
+import * as roomEntitlements from "../src/room-entitlements.js";
 import { mediaFinalizationObjectKey, StorageService } from "../src/storage.js";
 
 let activeApp: FastifyInstance | undefined;
@@ -21,6 +30,7 @@ afterEach(async () => {
   await activeApp?.close();
   activeApp = undefined;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 type Headers = Record<string, string>;
@@ -38,6 +48,7 @@ async function fixture(
   plan: "free" | "pro" = "free",
   configureCache?: (cache: MemorySessionCache) => void,
   mediaEnabled = false,
+  sourceBrief = false,
 ) {
   const workspaceId = randomUUID();
   const repository = new MemoryRepository({ initialWorkspaceId: workspaceId, initialPlan: plan });
@@ -53,6 +64,16 @@ async function fixture(
     UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
     CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
     FEATURE_MEDIA_UPLOADS: String(mediaEnabled),
+    ...(sourceBrief
+      ? {
+          OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+          ROUND_BRIEF_LOCAL_GENERATION: "true",
+          AUTHORING_AI_MODE: "openai_compatible",
+          AUTHORING_AI_ENDPOINT: "http://127.0.0.1:11434/v1/chat/completions",
+          AUTHORING_AI_MODEL: "qwen3:8b",
+          AUTHORING_AI_PROVIDER_NAME: "ollama",
+        }
+      : {}),
     ...(mediaEnabled
       ? {
           S3_ENDPOINT: "http://127.0.0.1:9000",
@@ -63,13 +84,13 @@ async function fixture(
   });
   const cache = new MemorySessionCache();
   configureCache?.(cache);
-  const { app } = await buildApp(config, {
+  const { app, roundBrief } = await buildApp(config, {
     repository,
     cache,
     scanner: mediaEnabled ? { scan: async () => ({ clean: true, signature: null }) } : null,
   });
   activeApp = app;
-  return { app, repository, config, cache, workspaceId, headers: await signIn(app) };
+  return { app, repository, config, cache, roundBrief, workspaceId, headers: await signIn(app) };
 }
 async function createBoard(
   app: FastifyInstance,
@@ -153,7 +174,280 @@ async function reviewedBoardInput(app: FastifyInstance, headers: Headers) {
   };
 }
 
+async function citedBoardFixture(plan: "free" | "pro" = "free") {
+  const { app, headers, repository, config, roundBrief, workspaceId } = await fixture(
+    true,
+    plan,
+    undefined,
+    false,
+    true,
+  );
+  const { setupContext } = await reviewedBoardInput(app, headers);
+  const boardBrief = {
+    title: "Workshop on handovers",
+    objective: "Find better ways to share handover information.",
+    audience: "Team leads",
+    language: "en-CA",
+    durationMinutes: 15,
+    style: "Facilitated",
+    assumptions: ["Both shifts use the shared log."],
+  };
+  const quote = "Incoming staff check a shared log before each shift.";
+  const citations = [{ sourceId: "approved-1", quote }];
+  const agenda = "PRIVATE Discuss the shared log during the workshop.";
+  const starter = "PRIVATE Leave a checklist near the shared log.";
+  const prompt = "How could we make the shift handover easier?";
+  const fetchProvider = vi.fn(async () =>
+    Response.json({
+      done: true,
+      message: {
+        content: JSON.stringify({
+          suggestions: [
+            { kind: "prompt", text: prompt, citations },
+            { kind: "agenda", text: agenda, citations },
+            { kind: "starter", text: starter, citations },
+          ],
+        }),
+      },
+      prompt_eval_count: 190,
+      eval_count: 86,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchProvider);
+  const jobId = randomUUID();
+  const query = new URLSearchParams({
+    expectedActorId: setupContext.userId,
+    expectedWorkspaceId: workspaceId,
+  });
+  const generationPath = "/v1/authoring/round-brief/generation";
+  const generationHeaders = { ...headers, accept: sourceIdeaBoardBriefProposalReviewAccept };
+  const admitted = await app.inject({
+    method: "POST",
+    url: `${generationPath}?${query}`,
+    headers: generationHeaders,
+    payload: {
+      requestId: jobId,
+      prompt: boardBrief.objective,
+      language: boardBrief.language,
+      boardBrief,
+      excerpts: [{ id: "approved-1", locator: "PRIVATE source excerpt", text: quote }],
+    },
+  });
+  expect(admitted.statusCode, admitted.body).toBe(202);
+  expect(await roundBrief.runOnce()).toBe("completed");
+  const ready = await app.inject({
+    url: `${generationPath}/${jobId}?${query}`,
+    headers: generationHeaders,
+  });
+  const { result } = ready.json<RoundBriefJob>();
+  expect(result?.boardProposalRevision, ready.body).toMatch(/^[a-f0-9]{64}$/u);
+  expect(result?.boardProposal?.suggestions[0]?.citations).toEqual([
+    { ...citations[0], locator: "PRIVATE source excerpt" },
+  ]);
+
+  const approval = {
+    idempotencyKey: randomUUID(),
+    setupContext,
+    jobId,
+    proposalRevision: result!.boardProposalRevision!,
+    selection: [0, 1],
+  };
+  const create = (payload: unknown = approval, requestHeaders = headers) =>
+    app.inject({
+      method: "POST",
+      url: "/v1/idea-boards/source-brief-drafts",
+      headers: requestHeaders,
+      payload: payload as Record<string, unknown>,
+    });
+
+  return {
+    app,
+    headers,
+    repository,
+    config,
+    workspaceId,
+    boardBrief,
+    quote,
+    agenda,
+    starter,
+    prompt,
+    fetchProvider,
+    approval,
+    create,
+  };
+}
+
 describe("reviewed brief Idea Boards", () => {
+  it("rejects saving a cited setup without a current proposal", async () => {
+    const { app, headers } = await fixture(true, "free", undefined, false, true);
+    const { setupContext } = await reviewedBoardInput(app, headers);
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/idea-boards/source-brief-drafts",
+      headers,
+      payload: {
+        idempotencyKey: randomUUID(),
+        setupContext,
+        jobId: randomUUID(),
+        proposalRevision: "1".repeat(64),
+        selection: [0],
+      },
+    });
+    expect(response.statusCode, response.body).toBe(410);
+    expect(response.json().error.code).toBe("IDEA_BOARD_BRIEF_PROPOSAL_UNAVAILABLE");
+    const listing = await app.inject({ url: "/v1/idea-boards", headers });
+    expect(listing.json().boards).toEqual([]);
+  });
+
+  it("checks current rollout and capacity when the plan changes before a cited draft save", async () => {
+    const { create, repository, workspaceId } = await citedBoardFixture("pro");
+    const platform = createPlatformRepository(repository);
+    const policy = await platform.saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { ideaBoards: { enabled: true, plans: ["pro"] } },
+    });
+    const createSourceBrief = IdeaBoardRepository.prototype.createSourceBrief;
+    const downgradeBeforeSave = () =>
+      vi
+        .spyOn(IdeaBoardRepository.prototype, "createSourceBrief")
+        .mockImplementationOnce(async function (this: IdeaBoardRepository, ...args) {
+          await repository.setPlan(workspaceId, "free");
+          return createSourceBrief.apply(this, args);
+        });
+
+    downgradeBeforeSave();
+    const denied = await create();
+    expect(denied.statusCode, denied.body).toBe(404);
+    expect(repository.audits.some(({ action }) => action === "idea_board.created")).toBe(false);
+
+    await repository.setPlan(workspaceId, "pro");
+    await platform.saveFeaturePolicy({ expectedRevision: policy.revision, features: {} });
+    downgradeBeforeSave();
+    const allowed = await create();
+    expect(allowed.statusCode, allowed.body).toBe(201);
+    expect(allowed.json().board.participantLimit).toBe(20);
+    expect(
+      Date.parse(allowed.json().board.expiresAt) - Date.parse(allowed.json().board.closesAt),
+    ).toBe(30 * 86_400_000);
+  });
+
+  it("looks up a committed cited draft before resolving launch funding again", async () => {
+    const { create, approval, repository, config, workspaceId } = await citedBoardFixture();
+    const saved = await create();
+    expect(saved.statusCode, saved.body).toBe(201);
+
+    const funding = vi
+      .spyOn(roomEntitlements, "roomCreationPolicy")
+      .mockRejectedValue(
+        new PlatformError("CONFLICT", "New activity is paused for this organization"),
+      );
+    const replay = await create(approval);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+    expect(funding).not.toHaveBeenCalled();
+    funding.mockRestore();
+
+    config.BUSINESS_PLATFORM_ENABLED = true;
+    const platform = createPlatformRepository(repository);
+    const organization = await platform.getOrganizationForWorkspace(workspaceId);
+    await platform.updateOrganizationStatus(organization!.id, "suspended");
+    const blocked = await create({ ...approval, idempotencyKey: randomUUID() });
+    expect(blocked.statusCode, blocked.body).toBe(409);
+    expect(blocked.json().error.details.boardLaunchUnavailableReason).toBe(
+      "organization_restricted",
+    );
+    expect((await create()).json()).toEqual(saved.json());
+  });
+
+  it("applies only approved cited suggestions and replays the same Board after source expiry", async () => {
+    const {
+      app,
+      headers,
+      repository,
+      config,
+      workspaceId,
+      boardBrief,
+      quote,
+      agenda,
+      starter,
+      prompt,
+      fetchProvider,
+      approval,
+      create,
+    } = await citedBoardFixture();
+    expect(
+      (await create({ ...approval, description: "Client supplied override" })).statusCode,
+    ).toBe(400);
+    expect((await create({ ...approval, selection: [] })).statusCode).toBe(400);
+    expect((await create({ ...approval, selection: [0, 7] })).json().error.code).toBe(
+      "IDEA_BOARD_BRIEF_SOURCE_CHANGED",
+    );
+    expect((await create({ ...approval, proposalRevision: "f".repeat(64) })).statusCode).toBe(409);
+    // A new session for the same account still needs its own proposal.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 61_000);
+    const sameAccountNewSession = await requestPinAndSignIn(app, "board-owner@example.com");
+    expect(
+      (
+        await create(approval, {
+          cookie: String(sameAccountNewSession.headers["set-cookie"]).split(";")[0]!,
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    const [saved, replayed] = await Promise.all([create(), create()]);
+    expect([saved.statusCode, replayed.statusCode].sort(), saved.body).toEqual([200, 201]);
+    expect(replayed.json()).toEqual(saved.json());
+    const { board } = CreateReviewedBriefIdeaBoardResponseSchema.parse(saved.json());
+    expect(board).toMatchObject({
+      title: boardBrief.title,
+      description: prompt,
+      status: "draft",
+      moderationEnabled: true,
+      identityMode: "anonymous",
+      groups: [],
+      ideas: [],
+      totalIdeas: 0,
+      facilitatorSetup: { agenda, starterIdeas: [], suggestedGroups: [], language: "en-CA" },
+    });
+    expect(saved.body).not.toContain(starter);
+    expect(saved.body).not.toContain(quote);
+    expect(saved.body).not.toContain("PRIVATE source excerpt");
+    const guest = await app.inject({ url: `/v1/idea-boards/${board.id}/public` });
+    expect(guest.json().board).toMatchObject({ description: prompt, status: "draft" });
+    expect(guest.body).not.toContain("PRIVATE");
+    const audits = repository.audits.filter(({ action }) => action === "idea_board.created");
+    expect(audits).toMatchObject([
+      { targetId: board.id, metadata: { source: "source_brief", approvedSuggestionCount: 2 } },
+    ]);
+    expect(JSON.stringify(audits)).not.toContain(quote);
+    expect(await repository.countAuthoringJobsSince(workspaceId, new Date(0))).toBe(1);
+    expect(fetchProvider).toHaveBeenCalledOnce();
+
+    const jobs = createRoundBriefJobRepository(repository);
+    const recordAudit = repository.recordAudit.bind(repository);
+    vi.spyOn(repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      await recordAudit(...args);
+      await jobs.expire(new Date(Date.now() + 11 * 60_000));
+    });
+    // A proposal can expire while storage waits on its audit write.
+    const expired = await create({ ...approval, idempotencyKey: randomUUID() });
+    expect(expired.statusCode, expired.body).toBe(410);
+    config.FEATURE_IDEA_BOARDS = false;
+    config.FEATURE_BUILDER_V2 = false;
+    repository.operationalFeatures.sessionCreation = false;
+    const recovery = await create();
+    expect(recovery.statusCode, recovery.body).toBe(200);
+    expect(recovery.json()).toEqual(saved.json());
+    expect((await create({ ...approval, selection: [0] })).statusCode).toBe(409);
+    const listing = await app.inject({ url: "/v1/idea-boards", headers });
+    expect(listing.json().boards).toHaveLength(1);
+    expect(listing.body).not.toContain(agenda);
+    expect(repository.audits.filter(({ action }) => action === "idea_board.created")).toHaveLength(
+      1,
+    );
+  });
+
   it("creates one private draft, rejects a changed replay, and recovers it after launch pauses", async () => {
     const { app, headers, repository, config } = await fixture();
     const payload = await reviewedBoardInput(app, headers);

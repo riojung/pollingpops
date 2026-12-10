@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SupportedLocaleSchema } from "./locales";
 import { IdeaBoardCanvasSchema, type IdeaBoardCanvas } from "./idea-board-canvas";
 export * from "./idea-board-canvas";
 
@@ -9,14 +10,14 @@ export const IDEA_BOARD_MAX_RECEIPTS = 5_000;
 export const IDEA_BOARD_MAX_ROUNDS = 20;
 const roundNumber = z.number().int().min(1).max(IDEA_BOARD_MAX_ROUNDS);
 const id = z.string().uuid();
-const plain = (limit: number) =>
+const plain = (limit: number, minimum = 1) =>
   z
     .string()
     .transform((value) => value.normalize("NFC").trim())
     .pipe(
       z
         .string()
-        .min(1)
+        .min(minimum)
         .max(limit)
         .refine(
           (value) =>
@@ -221,6 +222,34 @@ export const IdeaBoardCreateSchema = z
   })
   .strict();
 export type IdeaBoardCreate = z.infer<typeof IdeaBoardCreateSchema>;
+export const IdeaBoardFacilitatorNotesSchema = z.strictObject({
+  agenda: plain(400, 0),
+  suggestedGroups: z.array(plain(80)).max(3),
+  starterIdeas: z.array(plain(300)).max(3),
+});
+export type IdeaBoardFacilitatorNotes = z.infer<typeof IdeaBoardFacilitatorNotesSchema>;
+export const IdeaBoardFacilitatorSetupSchema = IdeaBoardFacilitatorNotesSchema.extend({
+  source: z.literal("reviewed_brief"),
+  version: z.literal(1),
+  language: SupportedLocaleSchema,
+});
+export type IdeaBoardFacilitatorSetup = z.infer<typeof IdeaBoardFacilitatorSetupSchema>;
+const ideaBoardSetupMutation = z.strictObject({
+  idempotencyKey: id,
+  setupContext: z.strictObject({ userId: id, workspaceId: id }),
+  title: plain(160),
+  description: plain(2_000, 0),
+  notes: IdeaBoardFacilitatorNotesSchema,
+});
+export const CreateReviewedBriefIdeaBoardSchema = ideaBoardSetupMutation.extend({
+  reviewed: z.literal(true),
+  language: SupportedLocaleSchema,
+});
+export type CreateReviewedBriefIdeaBoard = z.infer<typeof CreateReviewedBriefIdeaBoardSchema>;
+export const UpdateIdeaBoardSetupSchema = ideaBoardSetupMutation.extend({
+  expectedRevision: z.number().int().nonnegative(),
+});
+export type UpdateIdeaBoardSetup = z.infer<typeof UpdateIdeaBoardSetupSchema>;
 export const IdeaBoardStatusSchema = z.enum(["draft", "collecting", "voting", "closed"]);
 export const IdeaBoardRoundStoredSchema = z
   .object({
@@ -283,6 +312,14 @@ export const IdeaBoardViewSchema = IdeaBoardPublicInfoSchema.extend({
     .default([]),
 }).strict();
 export type IdeaBoardView = z.infer<typeof IdeaBoardViewSchema>;
+/** For authorized standalone Board hosts. Shared workshop and guest views use IdeaBoardView. */
+export const IdeaBoardHostViewSchema = IdeaBoardViewSchema.extend({
+  facilitatorSetup: IdeaBoardFacilitatorSetupSchema.optional(),
+});
+export type IdeaBoardHostView = z.infer<typeof IdeaBoardHostViewSchema>;
+export const CreateReviewedBriefIdeaBoardResponseSchema = z.strictObject({
+  board: IdeaBoardHostViewSchema.required({ facilitatorSetup: true }),
+});
 export const IdeaBoardReceiptSchema = z
   .object({
     id,
@@ -292,6 +329,10 @@ export const IdeaBoardReceiptSchema = z
   })
   .strict();
 export type IdeaBoardReceipt = z.infer<typeof IdeaBoardReceiptSchema>;
+export const UpdateIdeaBoardSetupResponseSchema = z.strictObject({
+  board: IdeaBoardHostViewSchema.required({ facilitatorSetup: true }),
+  receipt: IdeaBoardReceiptSchema,
+});
 export const IdeaBoardGuestViewSchema = z
   .object({
     board: IdeaBoardViewSchema,
@@ -371,6 +412,7 @@ export const IdeaBoardVoteSchema = z
 
 /** Server-private durable state. Never serialize this record into an API or account export. */
 export const IdeaBoardStoredSchema = IdeaBoardPublicInfoSchema.extend({
+  facilitatorSetup: IdeaBoardFacilitatorSetupSchema.optional(),
   roundHistory: z
     .array(IdeaBoardRoundStoredSchema)
     .max(IDEA_BOARD_MAX_ROUNDS - 1)

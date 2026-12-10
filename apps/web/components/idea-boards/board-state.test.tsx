@@ -11,6 +11,7 @@ import { ApiClientError } from "../../lib/api";
 import { boardFixture, boardGuestFixture, boardId } from "../../test-utils/idea-board";
 import english from "../../lib/i18n/domains/idea-boards/en-CA";
 import { BoardHost } from "./board-host";
+import { IdeaBoardSetupEditor } from "./idea-board-setup-editor";
 import { BoardGuest } from "./board-guest";
 import { emptyIdeaDraft, IdeaComposer, type IdeaDraft } from "./idea-composer";
 import { IdeaBoardIdeas } from "./idea-list";
@@ -29,6 +30,10 @@ interface Hooks {
 const fixtures = vi.hoisted(() => ({
   hooks: null as Hooks | null,
   hostRead: vi.fn(),
+  updateSetup: vi.fn(),
+  hostActor: "user",
+  hostWorkspace: "workspace",
+  hostCanEdit: true,
   publicRead: vi.fn(),
   guestRead: vi.fn(),
   command: vi.fn(),
@@ -87,8 +92,8 @@ vi.mock("../locale-provider", () => ({
 }));
 vi.mock("../workspace/workspace-provider", () => ({
   useWorkspace: () => ({
-    creator: { userId: "user", workspaceId: "workspace", role: "owner" },
-    canEdit: true,
+    creator: { userId: fixtures.hostActor, workspaceId: fixtures.hostWorkspace, role: "owner" },
+    canEdit: fixtures.hostCanEdit,
     refreshAccount: fixtures.refreshAccount,
     productFeatures: {
       canvasBoards: true,
@@ -103,6 +108,7 @@ vi.mock("../brand", () => ({ Brand: () => <span>Polling Pops</span> }));
 vi.mock("../../lib/idea-board-client", async (importOriginal) => ({
   ...(await importOriginal<typeof IdeaBoardClientModule>()),
   fetchIdeaBoard: fixtures.hostRead,
+  updateIdeaBoardSetup: fixtures.updateSetup,
   fetchPublicIdeaBoard: fixtures.publicRead,
   fetchGuestIdeaBoard: fixtures.guestRead,
   commandIdeaBoard: fixtures.command,
@@ -172,6 +178,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
   fixtures.canvasLaunchUnavailable = undefined;
+  fixtures.hostActor = "00000000-0000-4000-8000-000000000032";
+  fixtures.hostWorkspace = "00000000-0000-4000-8000-000000000042";
+  fixtures.hostCanEdit = true;
   vi.stubGlobal("window", {
     location: { origin: "http://localhost" },
     localStorage: { getItem: () => "ab".repeat(32) },
@@ -184,6 +193,294 @@ afterEach(() => {
 });
 
 describe("idea board async state", () => {
+  const plannedBoard = {
+    ...boardFixture,
+    status: "draft" as const,
+    facilitatorSetup: {
+      source: "reviewed_brief" as const,
+      version: 1 as const,
+      language: "en-CA" as const,
+      agenda: "Facilitator-only warm-up",
+      suggestedGroups: ["Capacity"],
+      starterIdeas: ["Trial a shared calendar"],
+    },
+  };
+
+  function setupEditor(host: ReturnType<typeof harness>) {
+    return host.find((element) => element.type === IdeaBoardSetupEditor).props as Parameters<
+      typeof IdeaBoardSetupEditor
+    >[0];
+  }
+
+  function openCollection(host: ReturnType<typeof harness>) {
+    return host.find(
+      (element) =>
+        element.type === "button" && element.props.children === english["boards.collect"],
+    ).props as { disabled: boolean; onClick: () => void };
+  }
+
+  it("keeps draft edits private across a same-workspace actor or permission change", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    expect(host.render()).toContain("Facilitator-only warm-up");
+    const editor = () =>
+      host.find((element) => element.type === IdeaBoardSetupEditor).props as unknown as Parameters<
+        typeof IdeaBoardSetupEditor
+      >[0];
+    editor().onChange({ ...editor().fields, title: "A private local edit" });
+    host.render();
+    let finish: (result: { board: typeof plannedBoard }) => void = () => undefined;
+    fixtures.updateSetup.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const save = editor().onSave();
+    fixtures.hostCanEdit = false;
+    expect(host.render()).not.toContain("Facilitator-only warm-up");
+    fixtures.hostCanEdit = true;
+    fixtures.hostActor = "00000000-0000-4000-8000-000000000033";
+    expect(host.render()).not.toContain("Facilitator-only warm-up");
+    finish({ board: { ...plannedBoard, title: "A private local edit", revision: 2 } });
+    await save;
+    expect(host.render()).not.toContain("A private local edit");
+    expect(fixtures.updateSetup).toHaveBeenCalledTimes(1);
+    host.unmount();
+  });
+
+  it("shows private planning read-only after opening collection and keeps voting controls available", async () => {
+    fixtures.hostRead.mockResolvedValue({ ...plannedBoard, status: "collecting" });
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    const html = host.render();
+    expect(html).toContain("Facilitator-only warm-up");
+    expect(html).toContain("Trial a shared calendar");
+    expect(html).toContain(english["boards.startVoting"]);
+    expect(html).not.toContain("Save draft setup");
+    host.unmount();
+  });
+
+  it("freezes an uncertain setup write and retries the exact original after polling a saved result", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    host.render();
+    const editor = () =>
+      host.find((element) => element.type === IdeaBoardSetupEditor).props as unknown as Parameters<
+        typeof IdeaBoardSetupEditor
+      >[0];
+    const edited = { ...editor().fields, title: "Reviewed workshop name" };
+    editor().onChange(edited);
+    host.render();
+    fixtures.updateSetup.mockRejectedValueOnce(new TypeError("Connection interrupted"));
+    await editor().onSave();
+    host.render();
+    const original = fixtures.updateSetup.mock.calls[0]![1];
+    expect(original).toMatchObject({
+      expectedRevision: plannedBoard.revision,
+      title: edited.title,
+      setupContext: { userId: fixtures.hostActor, workspaceId: fixtures.hostWorkspace },
+    });
+    expect(editor().phase).toBe("uncertain");
+    const saved = { ...plannedBoard, title: edited.title, revision: 2 };
+    fixtures.hostRead.mockResolvedValue(saved);
+    await vi.advanceTimersByTimeAsync(5_000);
+    fixtures.updateSetup.mockResolvedValueOnce({ board: saved });
+    host.render();
+    await editor().onSave();
+    expect(fixtures.updateSetup.mock.calls[1]![1]).toEqual(original);
+    expect(host.render()).toContain("Draft setup saved.");
+    host.unmount();
+  });
+
+  it("stops waiting for a stalled setup save and retries the original intent with a fresh deadline", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    host.render();
+    const fields = { ...setupEditor(host).fields, title: "Reviewed workshop name" };
+    setupEditor(host).onChange(fields);
+    host.render();
+    let finishOriginal: (result: { board: typeof plannedBoard }) => void = () => undefined;
+    fixtures.updateSetup.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOriginal = resolve;
+      }),
+    );
+    const save = setupEditor(host).onSave();
+    const [, original, originalSignal] = fixtures.updateSetup.mock.calls[0]!;
+    const saved = { ...plannedBoard, title: fields.title, revision: 2 };
+    fixtures.hostRead.mockResolvedValue(saved);
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    host.render();
+    expect(setupEditor(host).phase).toBe("saving");
+    expect(originalSignal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.render()).toContain("Retry saving setup");
+    expect(originalSignal.aborted).toBe(true);
+    expect(setupEditor(host).fields).toEqual(fields);
+    expect(openCollection(host).disabled).toBe(true);
+    await save;
+
+    let finishRetry: (result: { board: typeof plannedBoard }) => void = () => undefined;
+    fixtures.updateSetup.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRetry = resolve;
+      }),
+    );
+    const retry = setupEditor(host).onSave();
+    const [, retried, retrySignal] = fixtures.updateSetup.mock.calls[1]!;
+    expect(retried).toBe(original);
+    expect(retrySignal.aborted).toBe(false);
+    finishOriginal({ board: { ...saved, title: "Late response" } });
+    await vi.advanceTimersByTimeAsync(14_999);
+    host.render();
+    expect(setupEditor(host).phase).toBe("saving");
+    expect(setupEditor(host).fields).toEqual(fields);
+    expect(retrySignal.aborted).toBe(false);
+    finishRetry({ board: saved });
+    await retry;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.render()).toContain("Draft setup saved.");
+    expect(retrySignal.aborted).toBe(false);
+    host.unmount();
+  });
+
+  it("cancels a setup PATCH on unmount without putting it in the retry state", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    host.render();
+    setupEditor(host).onChange({ ...setupEditor(host).fields, title: "Edited title" });
+    host.render();
+    fixtures.updateSetup.mockReturnValueOnce(new Promise(() => undefined));
+    const save = setupEditor(host).onSave();
+    const signal = fixtures.updateSetup.mock.calls[0]![2] as AbortSignal;
+    host.unmount();
+    await settle();
+    expect(signal.aborted).toBe(true);
+    expect(host.render()).not.toContain("Retry saving setup");
+    expect(vi.getTimerCount()).toBe(0);
+    await save;
+  });
+
+  it("blocks opening collection until dirty setup edits are saved", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    host.render();
+    expect(openCollection(host).disabled).toBe(false);
+    const fields = { ...setupEditor(host).fields, title: "Edited title" };
+    setupEditor(host).onChange(fields);
+    expect(host.render()).toContain(
+      "Save or discard your setup changes before opening collection.",
+    );
+    expect(openCollection(host).disabled).toBe(true);
+    openCollection(host).onClick();
+    await settle();
+    expect(fixtures.command).not.toHaveBeenCalled();
+
+    const saved = { ...plannedBoard, title: fields.title, revision: 2 };
+    fixtures.updateSetup.mockResolvedValueOnce({ board: saved });
+    await setupEditor(host).onSave();
+    host.render();
+    expect(openCollection(host).disabled).toBe(false);
+    fixtures.command.mockResolvedValueOnce({ ...saved, status: "collecting", revision: 3 });
+    openCollection(host).onClick();
+    await settle();
+    expect(fixtures.command).toHaveBeenCalledWith(
+      boardId,
+      expect.objectContaining({
+        expectedRevision: 2,
+        command: { type: "collect", roundNumber: 1 },
+      }),
+      expect.any(AbortSignal),
+    );
+    host.unmount();
+  });
+
+  it("allows collection after restoring the saved fields or explicitly discarding setup edits", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    host.render();
+    const saved = setupEditor(host).fields;
+    setupEditor(host).onChange({
+      ...saved,
+      notes: { ...saved.notes, suggestedGroups: ["Capacity", "New group", ""] },
+    });
+    host.render();
+    expect(openCollection(host).disabled).toBe(true);
+    setupEditor(host).onChange({
+      ...saved,
+      notes: { ...saved.notes, suggestedGroups: ["Capacity", "", ""] },
+    });
+    host.render();
+    expect(openCollection(host).disabled).toBe(false);
+
+    setupEditor(host).onChange({ ...saved, title: "Discarded title" });
+    host.render();
+    const form = harness(() => IdeaBoardSetupEditor(setupEditor(host)));
+    form.render();
+    const discard = form.find(
+      (element) => element.type === "button" && element.props.children === "Discard setup changes",
+    );
+    (discard.props.onClick as () => void)();
+    host.render();
+    expect(setupEditor(host).fields).toEqual(saved);
+    expect(openCollection(host).disabled).toBe(false);
+    expect(fixtures.updateSetup).not.toHaveBeenCalled();
+    expect(fixtures.command).not.toHaveBeenCalled();
+    host.unmount();
+  });
+
+  it("preserves typed setup during a revision conflict until the facilitator loads the saved draft", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    host.render();
+    const editor = () =>
+      host.find((element) => element.type === IdeaBoardSetupEditor).props as unknown as Parameters<
+        typeof IdeaBoardSetupEditor
+      >[0];
+    const edited = { ...editor().fields, title: "My unsaved workshop name" };
+    editor().onChange(edited);
+    host.render();
+    fixtures.hostRead.mockResolvedValue({
+      ...plannedBoard,
+      title: "Another saved title",
+      revision: 2,
+    });
+    fixtures.updateSetup.mockRejectedValueOnce(new ApiClientError("Changed", "STALE_DRAFT", 409));
+    await editor().onSave();
+    expect(host.render()).toContain("Load saved setup");
+    expect(editor().fields.title).toBe(edited.title);
+    await editor().onSave();
+    expect(fixtures.updateSetup).toHaveBeenCalledTimes(1);
+    await editor().onReload();
+    host.render();
+    expect(editor().fields.title).toBe("Another saved title");
+    host.unmount();
+  });
+
   it("defaults desktop participation open, keeps its draft mounted, and respects explicit collapse", async () => {
     Object.assign(window, { innerWidth: 1280, matchMedia: () => ({ matches: true }) });
     fixtures.publicRead.mockResolvedValue(boardFixture);

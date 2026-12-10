@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CANVAS_SCHEMA_VERSION,
   CanvasBoardCreateSchema,
@@ -140,6 +140,84 @@ for (const backend of ["memory", "postgres"] as const)
             operationId: randomUUID(),
           }),
         );
+      it("retains reviewed workshop setup without exposing it through the shared Canvas", async () => {
+        const ideas = createIdeaBoardRepository(repository);
+        const now = new Date();
+        const source = await ideas.create(
+          workspaceId,
+          randomUUID(),
+          IdeaBoardCreateSchema.parse({ title: "Workshop draft" }),
+          randomUUID(),
+          {
+            participantLimit: 10,
+            closesAt: new Date(+now + 86_400_000).toISOString(),
+            expiresAt: new Date(+now + 60 * 86_400_000).toISOString(),
+            facilitatorSetup: {
+              source: "reviewed_brief",
+              version: 1,
+              language: "en-CA",
+              agenda: "Private initial planning",
+              suggestedGroups: [],
+              starterIdeas: [],
+            },
+          },
+          now,
+        );
+        const notes = {
+          agenda: "Private updated planning",
+          suggestedGroups: ["Private proposed group"],
+          starterIdeas: ["Private proposed starter"],
+        };
+        const changes = { title: source.title, description: "Participant prompt", notes };
+        const audit = { actorId: owner.userId, requestId: "workshop-setup-edit" };
+        const editKey = randomUUID();
+        const edit = () =>
+          ideas.updateSetup(workspaceId, source.id, changes, 0, editKey, audit, now);
+        if (repository instanceof PostgresRepository) {
+          // PostgreSQL must roll back the board and its receipt even when the audit insert fails.
+          const write = vi.spyOn(repository, "insertAuditEvent");
+          try {
+            write.mockRejectedValueOnce(new Error("Audit store unavailable"));
+            await expect(edit()).rejects.toThrow("Audit store unavailable");
+            expect(await ideas.getHost(workspaceId, source.id, now)).toEqual(source);
+          } finally {
+            write.mockRestore();
+          }
+        }
+        const [edited, replayed] = await Promise.all([edit(), edit()]);
+        expect(replayed.receipt).toEqual(edited.receipt);
+        expect(
+          (await repository.listAuditEvents(workspaceId, null, 100)).filter(
+            ({ action }) => action === "idea_board.setup.update",
+          ),
+        ).toEqual([expect.objectContaining({ ...audit, targetId: source.id, metadata: {} })]);
+        const detail = await ideas.getHost(workspaceId, source.id, now);
+        expect(detail.facilitatorSetup).toMatchObject(notes);
+        await expect(ideas.getHost(outsider.workspaceId, source.id, now)).rejects.toMatchObject({
+          code: "NOT_FOUND",
+        });
+        await expect(
+          ideas.updateSetup(outsider.workspaceId, source.id, changes, 1, randomUUID(), audit, now),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+        const canvas = await canvases.create(
+          owner,
+          CanvasBoardCreateSchema.parse({
+            workspaceId,
+            title: source.title,
+            boardType: "workshop",
+            sourceBoardId: source.id,
+            operationId: randomUUID(),
+          }),
+          now,
+        );
+        expect(canvas.sourceBoard).toMatchObject({
+          id: source.id,
+          ideas: [],
+          groups: [],
+          totalIdeas: 0,
+        });
+        expect(canvas.sourceBoard).not.toHaveProperty("facilitatorSetup");
+      });
       it("atomically reopens the same linked canvas with retained layout and a fresh fenced voting round", async () => {
         const ideas = createIdeaBoardRepository(repository),
           now = new Date();

@@ -1,12 +1,15 @@
 import {
   IdeaBoardGuestViewSchema,
+  IdeaBoardHostViewSchema,
   IdeaBoardPublicInfoSchema,
   IdeaBoardViewSchema,
   MediaUploadRequestSchema,
   MediaUploadTicketSchema,
+  UpdateIdeaBoardSetupResponseSchema,
   type IdeaBoardCreate,
   type IdeaBoardHostCommand,
   type IdeaBoardSubmitSchema,
+  type UpdateIdeaBoardSetup,
 } from "@openround/contracts";
 import { API_URL, ApiClientError, apiFetch, retryDelaySeconds } from "./api";
 import { clientUuid } from "./uuid";
@@ -44,7 +47,7 @@ export async function fetchIdeaBoard(id: string, signal?: AbortSignal) {
     signal,
     cache: "no-store",
   });
-  const board = IdeaBoardViewSchema.parse(result.board);
+  const board = IdeaBoardHostViewSchema.parse(result.board);
   if (board.id !== id) throw new Error("Mismatched board");
   return board;
 }
@@ -132,7 +135,34 @@ export async function commandIdeaBoard(
     body: JSON.stringify(input),
     signal,
   });
-  return IdeaBoardViewSchema.parse(result.board);
+  const board = IdeaBoardHostViewSchema.parse(result.board);
+  if (board.id !== id) throw new Error("Mismatched board");
+  return board;
+}
+
+export async function updateIdeaBoardSetup(
+  id: string,
+  input: UpdateIdeaBoardSetup,
+  signal?: AbortSignal,
+) {
+  const result = UpdateIdeaBoardSetupResponseSchema.parse(
+    await apiFetch(`${ideaBoardPath(id)}/setup`, {
+      method: "PATCH",
+      cache: "no-store",
+      body: JSON.stringify(input),
+      signal,
+    }),
+  );
+  const { board, receipt } = result;
+  if (
+    board.id !== id ||
+    receipt.kind !== "setup.update" ||
+    receipt.ideaId !== null ||
+    receipt.revision !== input.expectedRevision + 1 ||
+    receipt.revision > board.revision
+  )
+    throw new Error("Mismatched board setup receipt");
+  return result;
 }
 
 export async function submitBoardIdea(

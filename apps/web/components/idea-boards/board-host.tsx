@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { IdeaBoardHostCommand, IdeaBoardView } from "@openround/contracts";
+import {
+  UpdateIdeaBoardSetupSchema,
+  type IdeaBoardHostCommand,
+  type IdeaBoardHostView,
+  type UpdateIdeaBoardSetup,
+} from "@openround/contracts";
 import { apiFetch, ApiClientError } from "../../lib/api";
 import {
   boardLaunchErrorKey,
@@ -15,9 +20,11 @@ import {
   fetchIdeaBoard,
   ideaBoardCommandIntent,
   ideaBoardPath,
+  updateIdeaBoardSetup,
 } from "../../lib/idea-board-client";
 import { clientUuid } from "../../lib/uuid";
 import { formatDateTime } from "../../lib/i18n/format";
+import { ideaBoardSetupCopy } from "../../lib/i18n/idea-board-setup-copy";
 import { useLocale } from "../locale-provider";
 import { useWorkspace } from "../workspace/workspace-provider";
 import { WorkspaceShell } from "../workspace/workspace-shell";
@@ -33,6 +40,67 @@ import { canvasSharingMessages } from "../../lib/i18n/canvas-sharing-messages";
 import { guidedWorkshopCopy } from "../../lib/i18n/guided-workshop-messages";
 import { WorkshopLifecycleControls } from "./workshop-lifecycle";
 import { BoardAnalytics } from "./board-analytics";
+import {
+  IdeaBoardSetupEditor,
+  type IdeaBoardSetupFields,
+  type IdeaBoardSetupPhase,
+} from "./idea-board-setup-editor";
+
+type LoadedBoard = { scope: string; board: IdeaBoardHostView };
+type SetupDraft = { scope: string; revision: number; fields: IdeaBoardSetupFields };
+
+function newerBoard(previous: LoadedBoard | null, scope: string, board: IdeaBoardHostView) {
+  return previous?.scope === scope && previous.board.revision > board.revision
+    ? previous
+    : { scope, board };
+}
+
+function boardUnavailable(caught: unknown) {
+  return caught instanceof ApiClientError && [401, 403, 404, 410].includes(caught.status);
+}
+
+function sameSetupSuggestions(edited: string[], saved: string[]) {
+  return (
+    saved.every((value, index) => value === edited[index]) &&
+    edited.slice(saved.length).every((value) => value === "")
+  );
+}
+
+function sameSetupFields(edited: IdeaBoardSetupFields, saved: IdeaBoardSetupFields) {
+  return (
+    edited.title === saved.title &&
+    edited.description === saved.description &&
+    edited.notes.agenda === saved.notes.agenda &&
+    sameSetupSuggestions(edited.notes.suggestedGroups, saved.notes.suggestedGroups) &&
+    sameSetupSuggestions(edited.notes.starterIdeas, saved.notes.starterIdeas)
+  );
+}
+
+async function updateSetupWithDeadline(
+  id: string,
+  input: UpdateIdeaBoardSetup,
+  scope: AbortSignal,
+) {
+  scope.throwIfAborted();
+  const attempt = new AbortController();
+  const signal = AbortSignal.any([scope, attempt.signal]);
+  const deadline = setTimeout(
+    () => attempt.abort(new DOMException("Setup save timed out", "TimeoutError")),
+    15_000,
+  );
+  let onAbort: (() => void) | undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    // Stop waiting at the deadline even if the request has yet to settle after being aborted.
+    return await Promise.race([interrupted, updateIdeaBoardSetup(id, input, signal)]);
+  } finally {
+    clearTimeout(deadline);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
 
 function BoardDeletionDialog({
   busy,
@@ -95,7 +163,11 @@ export function BoardHost({ id }: { id: string }) {
   const router = useRouter();
   const actorId = creator?.userId;
   const workspaceId = creator?.workspaceId;
-  const [loaded, setLoaded] = useState<{ workspaceId: string; board: IdeaBoardView } | null>(null);
+  const boardScope =
+    actorId && workspaceId ? JSON.stringify([id, actorId, workspaceId, canEdit]) : undefined;
+  const [loaded, setLoaded] = useState<LoadedBoard | null>(null);
+  const [setupDraft, setSetupDraft] = useState<SetupDraft | null>(null);
+  const [setupFeedback, setSetupFeedback] = useState<IdeaBoardSetupPhase>("idle");
   const [error, setError] = useState<
     | false
     | "boards.error"
@@ -114,12 +186,33 @@ export function BoardHost({ id }: { id: string }) {
   const [link, setLink] = useState("");
   const controller = useRef<AbortController | null>(null);
   const pending = useRef<ReturnType<typeof ideaBoardCommandIntent> | null>(null);
+  const setupAttempt = useRef<UpdateIdeaBoardSetup | null>(null);
   const canvasAttempt = useRef<WorkshopCanvasAttempt | null>(null);
   const needsRebase = useRef(false);
   const inFlight = useRef(false);
-  const scope = useRef(workspaceId);
-  scope.current = workspaceId;
-  const board = loaded && loaded.workspaceId === workspaceId ? loaded.board : null;
+  const scope = useRef(boardScope);
+  scope.current = boardScope;
+  const board = loaded && loaded.scope === boardScope ? loaded.board : null;
+  const savedSetup =
+    canEdit && board?.facilitatorSetup
+      ? {
+          title: board.title,
+          description: board.description,
+          notes: {
+            agenda: board.facilitatorSetup.agenda,
+            suggestedGroups: board.facilitatorSetup.suggestedGroups,
+            starterIdeas: board.facilitatorSetup.starterIdeas,
+          },
+        }
+      : null;
+  const edits = setupDraft?.scope === boardScope ? setupDraft : null;
+  const setupPhase =
+    edits &&
+    setupFeedback !== "saving" &&
+    setupFeedback !== "uncertain" &&
+    (edits.revision !== board?.revision || board?.status !== "draft")
+      ? "conflict"
+      : setupFeedback;
   const roundNumber = board?.roundNumber ?? 1;
   const activeRound = useRef(roundNumber);
   activeRound.current = roundNumber;
@@ -147,6 +240,7 @@ export function BoardHost({ id }: { id: string }) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     setLink(`${window.location.origin}/board/${id}`);
     pending.current = null;
+    setupAttempt.current = null;
     const attempt = canvasAttempt.current;
     if (
       attempt &&
@@ -156,25 +250,31 @@ export function BoardHost({ id }: { id: string }) {
     )
       canvasAttempt.current = null;
     setInviting(false);
+    setDeleting(false);
+    setGroupName("");
+    setNotice(null);
+    setSetupDraft(null);
+    setSetupFeedback("idle");
     needsRebase.current = false;
+    inFlight.current = false;
     setBusy(false);
     setError(false);
     setCanvasLaunchDenial(undefined);
     async function poll() {
-      if (!workspaceId || active.signal.aborted) return;
+      if (!boardScope || active.signal.aborted) return;
       try {
         const value = await fetchIdeaBoard(id, active.signal);
-        if (active.signal.aborted) return;
-        setLoaded((previous) =>
-          previous?.workspaceId === workspaceId && previous.board.revision > value.revision
-            ? previous
-            : { workspaceId, board: value },
-        );
+        if (active.signal.aborted || scope.current !== boardScope) return;
+        setLoaded((previous) => newerBoard(previous, boardScope, value));
         timer = setTimeout(() => void poll(), 5_000);
       } catch (caught) {
-        if (!active.signal.aborted) {
-          if (caught instanceof ApiClientError && [404, 410].includes(caught.status))
+        if (!active.signal.aborted && scope.current === boardScope) {
+          if (boardUnavailable(caught)) {
             setLoaded(null);
+            setSetupDraft(null);
+            setSetupFeedback("idle");
+            setupAttempt.current = null;
+          }
           setError("boards.error");
           timer = setTimeout(() => void poll(), 5_000);
         }
@@ -185,28 +285,31 @@ export function BoardHost({ id }: { id: string }) {
       active.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [actorId, id, workspaceId]);
+  }, [actorId, boardScope, id, workspaceId]);
 
   async function refresh() {
-    if (!workspaceId) return;
+    if (!boardScope || scope.current !== boardScope) return false;
     const signal = controller.current?.signal;
     try {
       const value = await fetchIdeaBoard(id, signal);
-      if (scope.current === workspaceId && !signal?.aborted) {
-        setLoaded((previous) =>
-          previous?.workspaceId === workspaceId && previous.board.revision > value.revision
-            ? previous
-            : { workspaceId, board: value },
-        );
+      if (scope.current === boardScope && !signal?.aborted) {
+        setLoaded((previous) => newerBoard(previous, boardScope, value));
         if (!pending.current) setError(false);
+        return true;
       }
     } catch (caught) {
-      if (scope.current === workspaceId && !signal?.aborted) {
-        const unavailable = caught instanceof ApiClientError && [404, 410].includes(caught.status);
-        if (unavailable) setLoaded(null);
+      if (scope.current === boardScope && !signal?.aborted) {
+        const unavailable = boardUnavailable(caught);
+        if (unavailable) {
+          setLoaded(null);
+          setSetupDraft(null);
+          setSetupFeedback("idle");
+          setupAttempt.current = null;
+        }
         setError(unavailable ? "boards.unavailable" : "boards.error");
       }
     }
+    return false;
   }
   async function refreshHost() {
     void refresh();
@@ -219,11 +322,129 @@ export function BoardHost({ id }: { id: string }) {
       return;
     const signal = controller.current?.signal;
     await refreshAccount();
-    if (scope.current === workspaceId && !signal?.aborted)
+    if (scope.current === boardScope && !signal?.aborted)
       setCanvasLaunchDenial((current) => (current === canvasLaunchDenial ? undefined : current));
   }
+
+  function editSetup(fields: IdeaBoardSetupFields) {
+    if (
+      !savedSetup ||
+      board?.status !== "draft" ||
+      !boardScope ||
+      scope.current !== boardScope ||
+      inFlight.current ||
+      setupAttempt.current ||
+      pending.current ||
+      setupPhase === "conflict"
+    )
+      return;
+    setSetupDraft(
+      sameSetupFields(fields, savedSetup)
+        ? null
+        : { scope: boardScope, revision: edits?.revision ?? board.revision, fields },
+    );
+    setSetupFeedback("idle");
+  }
+
+  async function saveSetup() {
+    const signal = controller.current?.signal;
+    if (
+      !savedSetup ||
+      !board ||
+      !boardScope ||
+      !actorId ||
+      !workspaceId ||
+      !signal ||
+      signal.aborted ||
+      scope.current !== boardScope ||
+      inFlight.current ||
+      pending.current
+    )
+      return;
+    if (!setupAttempt.current) {
+      if (!edits || board.status !== "draft" || setupPhase === "conflict") return;
+      const { notes, ...fields } = edits.fields;
+      const candidate = UpdateIdeaBoardSetupSchema.safeParse({
+        ...fields,
+        notes: {
+          agenda: notes.agenda,
+          suggestedGroups: notes.suggestedGroups.filter((value) => value.trim()),
+          starterIdeas: notes.starterIdeas.filter((value) => value.trim()),
+        },
+        idempotencyKey: clientUuid(),
+        setupContext: { userId: actorId, workspaceId },
+        expectedRevision: edits.revision,
+      });
+      if (!candidate.success) {
+        setSetupFeedback("invalid");
+        return;
+      }
+      setupAttempt.current = candidate.data;
+    }
+    const operation = setupAttempt.current;
+    inFlight.current = true;
+    setSetupFeedback("saving");
+    try {
+      const result = await updateSetupWithDeadline(id, operation, signal);
+      if (scope.current !== boardScope || signal.aborted || setupAttempt.current !== operation)
+        return;
+      setupAttempt.current = null;
+      setLoaded((previous) => newerBoard(previous, boardScope, result.board));
+      setSetupDraft(null);
+      setSetupFeedback("saved");
+    } catch (caught) {
+      if (scope.current !== boardScope || signal.aborted || setupAttempt.current !== operation)
+        return;
+      if (
+        !(caught instanceof ApiClientError) ||
+        caught.status >= 500 ||
+        [408, 429].includes(caught.status)
+      ) {
+        setSetupFeedback("uncertain");
+        return;
+      }
+      setupAttempt.current = null;
+      if (caught.code === "SETUP_CONTEXT_CHANGED" || boardUnavailable(caught)) {
+        setLoaded(null);
+        setSetupDraft(null);
+        setSetupFeedback("idle");
+        setError("boards.unavailable");
+        if (caught.code === "SETUP_CONTEXT_CHANGED") await refreshAccount();
+      } else if (caught.code === "STALE_DRAFT") {
+        setSetupFeedback("conflict");
+        await refresh();
+      } else {
+        setSetupFeedback(caught.status === 422 ? "invalid" : "error");
+        if (caught.status === 409 || caught.status === 422) await refresh();
+      }
+    } finally {
+      if (scope.current === boardScope && !signal.aborted) inFlight.current = false;
+    }
+  }
+
+  function discardSetup() {
+    if (scope.current !== boardScope || inFlight.current || setupAttempt.current || pending.current)
+      return;
+    setSetupDraft(null);
+    setSetupFeedback("idle");
+  }
+
+  async function reloadSetup() {
+    if (!(await refresh()) || scope.current !== boardScope) return;
+    setSetupDraft(null);
+    setSetupFeedback("idle");
+  }
+
   async function command(value?: IdeaBoardHostCommand): Promise<boolean> {
-    if (!board || !canEdit || !workspaceId || inFlight.current) return false;
+    if (
+      !board ||
+      !canEdit ||
+      !boardScope ||
+      scope.current !== boardScope ||
+      inFlight.current ||
+      setupAttempt.current
+    )
+      return false;
     if (value?.type === "start_voting" && !board.ideas.some((idea) => idea.status === "approved")) {
       setError("approval");
       return false;
@@ -233,6 +454,7 @@ export function BoardHost({ id }: { id: string }) {
       needsRebase.current = false;
       if (!value) return false;
     }
+    if (edits && (pending.current?.command ?? value)?.type === "collect") return false;
     if (
       !pending.current &&
       launchUnavailable &&
@@ -260,19 +482,15 @@ export function BoardHost({ id }: { id: string }) {
     setNotice(null);
     try {
       const result = await commandIdeaBoard(id, operation, signal);
-      if (scope.current !== workspaceId || signal?.aborted) return false;
+      if (scope.current !== boardScope || signal?.aborted) return false;
       pending.current = null;
       needsRebase.current = false;
-      setLoaded((previous) =>
-        previous?.workspaceId === workspaceId && previous.board.revision > result.revision
-          ? previous
-          : { workspaceId, board: result },
-      );
+      setLoaded((previous) => newerBoard(previous, boardScope, result));
       setGroupName("");
       setNotice("boards.saved");
       return true;
     } catch (caught) {
-      if (scope.current !== workspaceId || signal?.aborted) return false;
+      if (scope.current !== boardScope || signal?.aborted) return false;
       if (operationRound !== activeRound.current) {
         pending.current = null;
         needsRebase.current = false;
@@ -286,11 +504,7 @@ export function BoardHost({ id }: { id: string }) {
       const launchKey =
         action === "collect" || action === "reopen" ? boardLaunchErrorKey(caught) : undefined;
       await refresh();
-      if (
-        scope.current !== workspaceId ||
-        signal?.aborted ||
-        operationRound !== activeRound.current
-      )
+      if (scope.current !== boardScope || signal?.aborted || operationRound !== activeRound.current)
         return false;
       setError(
         launchKey && (action === "collect" || action === "reopen")
@@ -301,24 +515,35 @@ export function BoardHost({ id }: { id: string }) {
       );
       return false;
     } finally {
-      inFlight.current = false;
-      if (scope.current === workspaceId && !signal?.aborted) setBusy(false);
+      if (scope.current === boardScope && !signal?.aborted) {
+        inFlight.current = false;
+        setBusy(false);
+      }
     }
   }
   async function removeBoard() {
-    if (creator?.role !== "owner" || inFlight.current) return;
+    if (
+      creator?.role !== "owner" ||
+      !boardScope ||
+      scope.current !== boardScope ||
+      inFlight.current ||
+      setupAttempt.current
+    )
+      return;
+    const signal = controller.current?.signal;
     inFlight.current = true;
     setBusy(true);
     setError(false);
     try {
-      await apiFetch(ideaBoardPath(id), { method: "DELETE", signal: controller.current?.signal });
-      if (!controller.current?.signal.aborted && scope.current === workspaceId)
-        router.push("/boards");
+      await apiFetch(ideaBoardPath(id), { method: "DELETE", signal });
+      if (!signal?.aborted && scope.current === boardScope) router.push("/boards");
     } catch {
-      if (!controller.current?.signal.aborted) setError("boards.error");
+      if (!signal?.aborted && scope.current === boardScope) setError("boards.error");
     } finally {
-      inFlight.current = false;
-      setBusy(false);
+      if (!signal?.aborted && scope.current === boardScope) {
+        inFlight.current = false;
+        setBusy(false);
+      }
     }
   }
   async function copy() {
@@ -338,7 +563,13 @@ export function BoardHost({ id }: { id: string }) {
     }
   }
   const collecting = board?.status === "collecting";
-  const locked = busy || pending.current !== null;
+  const commandLocked = busy || pending.current !== null;
+  const setupLocked = setupPhase === "saving" || setupPhase === "uncertain";
+  const locked = commandLocked || setupLocked;
+  const unsavedSetupHintId = edits && !setupLocked ? `board-unsaved-setup-${id}` : undefined;
+  const collectHints = [unsavedSetupHintId, collectNotice ? launchNoticeId : undefined]
+    .filter(Boolean)
+    .join(" ");
   return (
     <WorkspaceShell
       title={board?.title ?? t("boards.title")}
@@ -384,6 +615,19 @@ export function BoardHost({ id }: { id: string }) {
       {!board && !error ? <p role="status">{t("boards.loading")}</p> : null}
       {board ? (
         <>
+          {savedSetup ? (
+            <IdeaBoardSetupEditor
+              fields={edits?.fields ?? savedSetup}
+              phase={setupPhase}
+              editable={board.status === "draft"}
+              disabled={commandLocked}
+              hasEdits={edits !== null}
+              onChange={editSetup}
+              onSave={saveSetup}
+              onDiscard={discardSetup}
+              onReload={reloadSetup}
+            />
+          ) : null}
           <section className={styles.panel}>
             <p className={styles.status}>{t(`boards.${board.status}`)}</p>
             <p>{t("boards.expiry", { date: formatDateTime(locale, board.closesAt) })}</p>
@@ -418,8 +662,8 @@ export function BoardHost({ id }: { id: string }) {
                 <button
                   type="button"
                   className="button"
-                  disabled={locked || Boolean(launchUnavailable)}
-                  aria-describedby={collectNotice ? launchNoticeId : undefined}
+                  disabled={locked || Boolean(edits) || Boolean(launchUnavailable)}
+                  aria-describedby={collectHints || undefined}
                   onClick={() => void command({ type: "collect" })}
                 >
                   {t("boards.collect")}
@@ -451,6 +695,9 @@ export function BoardHost({ id }: { id: string }) {
                 </button>
               ) : null}
             </div>
+            {canEdit && board.status === "draft" && unsavedSetupHintId ? (
+              <p id={unsavedSetupHintId}>{ideaBoardSetupCopy(locale).unsaved}</p>
+            ) : null}
             {canEdit && board.status === "draft" && collectNotice ? (
               <p
                 id={launchNoticeId}
@@ -660,7 +907,7 @@ export function BoardHost({ id }: { id: string }) {
             <section className={styles.panel}>
               {deleting ? (
                 <BoardDeletionDialog
-                  busy={busy}
+                  busy={busy || setupLocked}
                   onCancel={() => setDeleting(false)}
                   onDelete={() => void removeBoard()}
                 />
@@ -668,7 +915,7 @@ export function BoardHost({ id }: { id: string }) {
                 <button
                   type="button"
                   className="button-quiet"
-                  disabled={busy}
+                  disabled={busy || setupLocked}
                   onClick={() => setDeleting(true)}
                 >
                   {t("boards.delete")}

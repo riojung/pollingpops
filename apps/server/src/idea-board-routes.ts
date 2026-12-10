@@ -2,17 +2,23 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import {
+  CreateReviewedBriefIdeaBoardSchema,
   IdeaBoardCreateSchema,
   IdeaBoardHostCommandSchema,
   IdeaBoardJoinSchema,
   IdeaBoardSubmitSchema,
   IdeaBoardVoteSchema,
   MediaUploadRequestSchema,
+  UpdateIdeaBoardSetupSchema,
+  type CreateReviewedBriefIdeaBoard,
+  type IdeaBoardCreate,
+  type IdeaBoardFacilitatorSetup,
   type IdeaBoardGuestView,
 } from "@openround/contracts";
 import {
   IdeaBoardError,
   PlatformError,
+  type CreatorContext,
   type IdeaBoardRepository,
   type Repository,
 } from "@openround/db";
@@ -35,11 +41,10 @@ const MediaParams = z.object({ id: z.string().uuid(), mediaId: z.string().uuid()
 const CreateMutation = IdeaBoardCreateSchema.extend({
   idempotencyKey: z.string().uuid(),
   // An optional stale-tab guard. These caller values never grant authority.
-  setupContext: z
-    .object({ userId: z.string().uuid(), workspaceId: z.string().uuid() })
-    .strict()
-    .optional(),
+  setupContext: CreateReviewedBriefIdeaBoardSchema.shape.setupContext.optional(),
 });
+// Accommodates all bounded text when a JSON sender escapes each UTF-16 code unit.
+const reviewedSetupBodyLimit = 24 * 1024;
 // A full board may poll behind one shared office/school IP. Match the shared
 // budget instead of applying Fastify's 300/minute production default here.
 const routeOptions = { config: { rateLimit: { max: 10_000, timeWindow: 60_000 } } };
@@ -64,6 +69,23 @@ function plainText(value: string, limit: number, required = true) {
   if (required && !cleaned)
     throw new IdeaBoardError("VALIDATION_ERROR", "Enter visible text before submitting");
   return cleaned;
+}
+
+function verifySetupContext(
+  actor: CreatorContext,
+  context: CreateReviewedBriefIdeaBoard["setupContext"] | undefined,
+  reply: FastifyReply,
+) {
+  if (!context || (context.userId === actor.userId && context.workspaceId === actor.workspaceId))
+    return true;
+  reply.code(409).send({
+    error: {
+      code: "SETUP_CONTEXT_CHANGED",
+      message: "Restore the account and active workspace used for this saved setup before retrying",
+      requestId: reply.request.id,
+    },
+  });
+  return false;
 }
 
 export async function registerIdeaBoardRoutes(
@@ -203,6 +225,70 @@ export async function registerIdeaBoardRoutes(
           "organization_restricted",
         );
     };
+    const createDraft = async (
+      actor: CreatorContext,
+      parsed: IdeaBoardCreate,
+      idempotencyKey: string,
+      requestId: string,
+      facilitatorSetup?: IdeaBoardFacilitatorSetup,
+    ) => {
+      // Reviewed setup is already normalized by its plain-text contract. Board views render it as text.
+      const input = facilitatorSetup
+        ? parsed
+        : {
+            ...parsed,
+            title: plainText(parsed.title, 160),
+            description: plainText(parsed.description, 2_000, false),
+          };
+      const { workspaceId } = actor;
+      const previous = await deps.boards.getCreation(workspaceId, idempotencyKey);
+      // Exact accepted retries retain their original limits and deadlines after rollout,
+      // operational, or plan changes. The store still checks the input fingerprint.
+      if (!previous) {
+        await requireCreation(workspaceId);
+        if (
+          facilitatorSetup &&
+          !(await workspaceFeatureEnabled(deps.repository, deps.config, workspaceId, "builderV2"))
+        )
+          throw new IdeaBoardError("NOT_FOUND", "Reviewed brief creation is unavailable");
+      }
+      const limits = previous
+        ? null
+        : (await roomCreationPolicy(deps.repository, deps.config, workspaceId)).entitlements;
+      const now = new Date();
+      const closesAt =
+        previous?.closesAt ?? new Date(now.getTime() + input.windowDays * 86_400_000).toISOString();
+      const expiresAt =
+        previous?.expiresAt ??
+        new Date(Date.parse(closesAt) + limits!.reportRetentionDays * 86_400_000).toISOString();
+      // Caller-selected retry keys must never choose a participant link, including
+      // after deletion or retention purging removes the original creation receipt.
+      const board = await deps.boards.create(
+        workspaceId,
+        previous?.id ?? randomUUID(),
+        input,
+        idempotencyKey,
+        {
+          participantLimit: Math.min(250, limits?.maxParticipants ?? 1),
+          closesAt,
+          expiresAt,
+          replayOnly: Boolean(previous),
+          facilitatorSetup,
+        },
+        () => new Date(),
+      );
+      if (!previous)
+        await deps.repository.recordAudit({
+          workspaceId,
+          actorId: actor.userId,
+          action: "idea_board.created",
+          targetType: "idea_board",
+          targetId: board.id,
+          requestId,
+          metadata: {},
+        });
+      return board;
+    };
     routes.get("/v1/idea-boards", routeOptions, async (request, reply) => {
       const actor = await creator(request, reply);
       if (!actor) return;
@@ -226,67 +312,38 @@ export async function registerIdeaBoardRoutes(
         const actor = await creator(request, reply, true);
         if (!actor) return;
         const { idempotencyKey, setupContext, ...parsed } = CreateMutation.parse(request.body);
-        if (
-          setupContext &&
-          (setupContext.userId !== actor.userId || setupContext.workspaceId !== actor.workspaceId)
-        )
-          return reply.code(409).send({
-            error: {
-              code: "SETUP_CONTEXT_CHANGED",
-              message:
-                "Restore the account and active workspace used for this saved setup before retrying",
-              requestId: request.id,
-            },
-          });
-        const input = {
-          ...parsed,
-          title: plainText(parsed.title, 160),
-          description: plainText(parsed.description, 2_000, false),
-        };
-        const previous = await deps.boards.getCreation(
-          actor.workspaceId,
+        if (!verifySetupContext(actor, setupContext, reply)) return;
+        const board = await createDraft(actor, parsed, idempotencyKey, request.id);
+        return reply.code(201).send({ board });
+      },
+    );
+    routes.post(
+      "/v1/idea-boards/reviewed-brief-drafts",
+      { ...routeOptions, bodyLimit: reviewedSetupBodyLimit },
+      async (request, reply) => {
+        const actor = await creator(request, reply, true);
+        if (!actor) return;
+        const { idempotencyKey, setupContext, title, description, language, notes } =
+          CreateReviewedBriefIdeaBoardSchema.parse(request.body);
+        if (!verifySetupContext(actor, setupContext, reply)) return;
+        const board = await createDraft(
+          actor,
+          IdeaBoardCreateSchema.parse({
+            title,
+            description,
+            identityMode: "anonymous",
+            moderationEnabled: true,
+            ideasVisible: false,
+          }),
           idempotencyKey,
-          () => new Date(),
-        );
-        // Exact accepted retries retain their original limits and deadlines after rollout,
-        // operational, or plan changes. The store still checks the input fingerprint.
-        if (!previous) await requireCreation(actor.workspaceId);
-        const limits = previous
-          ? null
-          : (await roomCreationPolicy(deps.repository, deps.config, actor.workspaceId))
-              .entitlements;
-        const now = new Date();
-        const closesAt =
-          previous?.closesAt ??
-          new Date(now.getTime() + input.windowDays * 86_400_000).toISOString();
-        const expiresAt =
-          previous?.expiresAt ??
-          new Date(Date.parse(closesAt) + limits!.reportRetentionDays * 86_400_000).toISOString();
-        // Caller-selected retry keys must never choose a participant link, including
-        // after deletion or retention purging removes the original creation receipt.
-        const board = await deps.boards.create(
-          actor.workspaceId,
-          previous?.id ?? randomUUID(),
-          input,
-          idempotencyKey,
+          request.id,
           {
-            participantLimit: Math.min(250, limits?.maxParticipants ?? 1),
-            closesAt,
-            expiresAt,
-            replayOnly: Boolean(previous),
+            ...notes,
+            language,
+            source: "reviewed_brief",
+            version: 1,
           },
-          () => new Date(),
         );
-        if (!previous)
-          await deps.repository.recordAudit({
-            workspaceId: actor.workspaceId,
-            actorId: actor.userId,
-            action: "idea_board.created",
-            targetType: "idea_board",
-            targetId: board.id,
-            requestId: request.id,
-            metadata: {},
-          });
         return reply.code(201).send({ board });
       },
     );
@@ -296,9 +353,30 @@ export async function registerIdeaBoardRoutes(
       const id = Id.parse(request.params).id;
       const board = await (actor.role === "viewer"
         ? deps.boards.getViewer(actor.workspaceId, id, () => new Date())
-        : deps.boards.getModerator(actor.workspaceId, id, () => new Date()));
+        : deps.boards.getHost(actor.workspaceId, id));
       return { board };
     });
+    routes.patch(
+      "/v1/idea-boards/:id/setup",
+      { ...routeOptions, bodyLimit: reviewedSetupBodyLimit },
+      async (request, reply) => {
+        const actor = await creator(request, reply, true);
+        if (!actor) return;
+        const { id } = Id.parse(request.params);
+        const { idempotencyKey, setupContext, expectedRevision, title, description, notes } =
+          UpdateIdeaBoardSetupSchema.parse(request.body);
+        if (!verifySetupContext(actor, setupContext, reply)) return;
+        return deps.boards.updateSetup(
+          actor.workspaceId,
+          id,
+          { title, description, notes },
+          expectedRevision,
+          idempotencyKey,
+          { actorId: actor.userId, requestId: request.id },
+          () => new Date(),
+        );
+      },
+    );
     routes.post(
       "/v1/idea-boards/:id/commands",
       { ...routeOptions, bodyLimit: 4 * 1024 },

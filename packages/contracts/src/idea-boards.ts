@@ -13,20 +13,17 @@ const id = z.string().uuid();
 const plain = (limit: number, minimum = 1) =>
   z
     .string()
-    .transform((value) => value.normalize("NFC").trim())
-    .pipe(
-      z
-        .string()
-        .min(minimum)
-        .max(limit)
-        .refine(
-          (value) =>
-            !Array.from(value).some((character) => {
-              const code = character.codePointAt(0)!;
-              return code === 127 || (code < 32 && code !== 9 && code !== 10 && code !== 13);
-            }),
-          "Use plain text without control characters",
-        ),
+    .normalize("NFC")
+    .trim()
+    .min(minimum)
+    .max(limit)
+    .refine(
+      (value) =>
+        !Array.from(value).some((character) => {
+          const code = character.codePointAt(0)!;
+          return code === 127 || (code < 32 && code !== 9 && code !== 10 && code !== 13);
+        }),
+      "Use plain text without control characters",
     );
 export const IdeaBoardBodySchema = plain(1_000);
 export const IdeaBoardAliasSchema = plain(40);

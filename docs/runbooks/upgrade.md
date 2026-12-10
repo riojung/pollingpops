@@ -174,6 +174,15 @@ during rollback. Pending turns can finish on a compatible worker or expire throu
 existing cleanup. Created Surveys use the existing v2 draft format and keep generation
 provenance with creator-only metadata.
 
+## Source-backed Idea Board briefs
+
+Apply `141_round_brief_board_queue.sql` before deploying the matching API and jobs images.
+The Board proposal uses its own availability timestamp so older workers skip it. Older
+API readers see the planning brief without Board suggestions. Keep the migration applied
+when rolling back. Pending turns can finish on a compatible worker or expire through the
+existing private job cleanup. Saved drafts use the existing Board format. The creation
+audit records the approved proposal revision and suggestion count without copying citations.
+
 ## Library discovery compatibility
 
 WX-03 adds the metadata-only `GET /v1/library/items` reader and additive shared-list query filters

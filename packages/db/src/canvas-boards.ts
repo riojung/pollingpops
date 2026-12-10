@@ -1421,6 +1421,7 @@ export class CanvasBoardRepository {
         const legacy = new IdeaBoardRepository(async (_workspace, _id, work) =>
           work({
             get: (sourceId) => tx.source(sourceId, true),
+            getByCreationKey: async (key) => (source.creationKey === key ? source : null),
             list: async () => [source],
             put: (row) => tx.putSource(row),
             remove: async () => {

@@ -18,6 +18,9 @@ import {
   UpdateIdeaBoardSetupSchema,
   ideaBoardRichContent,
   ideaBoardProjection,
+  type CreateSourceIdeaBoardBriefDraft,
+  type Entitlements,
+  type ProductFeatureRules,
   type IdeaBoardCreate,
   type IdeaBoardFacilitatorSetup,
   type IdeaBoardGuestView,
@@ -26,17 +29,33 @@ import {
   type IdeaBoardReceipt,
   type IdeaBoardStored,
   type IdeaBoardRichContent,
+  type RoundBriefCatalogRefs,
   type UpdateIdeaBoardSetup,
 } from "@openround/contracts";
 import { MemoryRepository, type MemoryRepositoryLifecycleContext } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { assertAudienceAdmissionInMemory, getMemoryPlatformRepository } from "./platform-memory.js";
-import { assertAudienceAdmissionForTransaction } from "./platform-postgres.js";
+import {
+  assertAudienceAdmissionForTransaction,
+  lockPostgresPlatformScope,
+  PostgresPlatformStore,
+  tryLockPostgresPlatformScopeShared,
+} from "./platform-postgres.js";
+import { PlatformService } from "./platform-service.js";
+import type { OrganizationRecord, PlatformRepository } from "./platform-types.js";
+import {
+  assertIdeaBoardBriefCreationUnexpired,
+  IdeaBoardBriefProposalError,
+  readMemoryIdeaBoardBriefForCreation,
+  readPostgresIdeaBoardBriefForCreation,
+  type IdeaBoardBriefProposalAccess,
+} from "./round-brief-jobs.js";
 import type {
   AuditEventRecord,
   AuditInput,
   MediaAssetCreateInput,
   MediaAssetRecord,
+  Plan,
   Repository,
 } from "./types.js";
 import { ideaBoardMediaIds } from "./media-references.js";
@@ -52,6 +71,7 @@ export class IdeaBoardError extends Error {
       | "VALIDATION_ERROR"
       | "PARTICIPANT_LIMIT"
       | "ENTITLEMENT_LIMIT"
+      | "POLICY_BUSY"
       | "RATE_LIMITED",
     message: string,
   ) {
@@ -60,10 +80,40 @@ export class IdeaBoardError extends Error {
 }
 type Clock = Date | (() => Date);
 type Guest = IdeaBoardStored["guests"][number];
+type DraftLimits = Pick<IdeaBoardStored, "participantLimit" | "closesAt" | "expiresAt">;
+type SourceDraftAllowance = { participantLimit: number; reportRetentionDays: number };
+export interface IdeaBoardSourcePolicy {
+  plan: Plan;
+  rules: ProductFeatureRules;
+  sessionCreation: boolean;
+  organization: OrganizationRecord | null;
+  licensed: boolean;
+  offerEntitlements?: Entitlements;
+}
+type SourceDraftPolicy = {
+  communityMode: boolean;
+  authorize: (policy: IdeaBoardSourcePolicy) => SourceDraftAllowance;
+};
+type SourceBriefSession = Pick<IdeaBoardBriefProposalAccess, "actorId" | "sessionId"> & {
+  clock: Clock;
+  policy: SourceDraftPolicy;
+};
+type SourceBriefRequest = Omit<IdeaBoardBriefProposalAccess, "featurePolicyRevision">;
+type SourceBriefCreation = Omit<SourceBriefRequest, "now"> &
+  Pick<CreateSourceIdeaBoardBriefDraft, "idempotencyKey" | "selection"> & {
+    requestId: string;
+    policy: SourceDraftPolicy;
+  };
 interface Transaction {
   get(id: string): Promise<IdeaBoardStored | null>;
+  getByCreationKey(key: string): Promise<IdeaBoardStored | null>;
   list(): Promise<IdeaBoardStored[]>;
   put(row: IdeaBoardStored, insert?: boolean, audit?: AuditEventRecord): Promise<void>;
+  readSourceBrief?(
+    input: SourceBriefRequest,
+  ): Promise<
+    Awaited<ReturnType<typeof readPostgresIdeaBoardBriefForCreation>> & SourceDraftAllowance
+  >;
   remove(id: string, now?: Date): Promise<void>;
   admission(workspaceId: string): Promise<void>;
   isBoardMedia?(mediaId: string): Promise<boolean>;
@@ -86,9 +136,40 @@ type Run = <T>(
   workspaceId: string | null,
   boardId: string | null,
   work: (tx: Transaction) => Promise<T>,
+  sourceSession?: SourceBriefSession,
 ) => Promise<T>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const instant = (clock: Clock) => (typeof clock === "function" ? clock() : clock);
+
+async function readSourceDraftPolicy(
+  platform: PlatformRepository,
+  workspaceId: string,
+  policy: SourceDraftPolicy,
+  now: Date,
+  getPlan: () => Plan | Promise<Plan>,
+  sessionCreation: boolean,
+) {
+  const features = await platform.getFeaturePolicy();
+  const organization = policy.communityMode
+    ? null
+    : await platform.getOrganizationForWorkspace(workspaceId);
+  const licensed = Boolean(organization && (await platform.workspaceHasLicense(workspaceId, now)));
+  const offerId =
+    licensed && organization && (await platform.getSubscription(organization.id)).offerId;
+  const offer = offerId ? await platform.getOffer(offerId) : null;
+  const plan = policy.communityMode ? "team" : await getPlan();
+  return {
+    featurePolicyRevision: features?.revision ?? 0,
+    allowance: policy.authorize({
+      plan,
+      rules: features?.features ?? {},
+      sessionCreation,
+      organization,
+      licensed,
+      offerEntitlements: offer?.entitlements,
+    }),
+  };
+}
 function found(row: IdeaBoardStored | null, now: Date) {
   if (!row || Date.parse(row.expiresAt) <= now.getTime())
     throw new IdeaBoardError("NOT_FOUND", "Idea board not found or expired");
@@ -246,7 +327,7 @@ export class IdeaBoardRepository {
     );
     const creationHash = hash(facilitatorSetup ? { board: parsed, facilitatorSetup } : parsed);
     return this.run(workspaceId, null, async (tx) => {
-      const previous = (await tx.list()).find((row) => row.creationKey === key);
+      const previous = await tx.getByCreationKey(key);
       const now = instant(clock);
       if (previous) {
         if (previous.creationHash !== creationHash)
@@ -258,66 +339,191 @@ export class IdeaBoardRepository {
       }
       if (settings.replayOnly)
         throw new IdeaBoardError("NOT_FOUND", "The accepted idea board is no longer available");
-      const closesAt = Date.parse(settings.closesAt),
-        expiresAt = Date.parse(settings.expiresAt);
-      if (
-        !Number.isFinite(closesAt) ||
-        !Number.isFinite(expiresAt) ||
-        closesAt <= now.getTime() ||
-        expiresAt <= closesAt ||
-        closesAt > now.getTime() + parsed.windowDays * 86_400_000
-      )
-        throw new IdeaBoardError(
-          "VALIDATION_ERROR",
-          "Choose valid board deadlines within the collection window",
-        );
-      if (
-        !Number.isInteger(settings.participantLimit) ||
-        settings.participantLimit < 1 ||
-        settings.participantLimit > 250
-      )
-        throw new IdeaBoardError(
-          "ENTITLEMENT_LIMIT",
-          "Idea boards support up to 250 participants within the plan limit",
-        );
-      const row: IdeaBoardStored = {
-        schemaVersion: 1,
-        id,
+      return this.insertDraft(
+        tx,
         workspaceId,
-        title: parsed.title,
-        description: parsed.description,
-        identityMode: parsed.identityMode,
-        moderationEnabled: parsed.moderationEnabled,
-        voteBudget: parsed.voteBudget,
-        ideasVisible: parsed.ideasVisible,
-        status: "draft",
-        roundNumber: 1,
-        roundHistory: [],
-        revision: 0,
-        participantLimit: settings.participantLimit,
-        createdAt: now.toISOString(),
-        closesAt: settings.closesAt,
-        expiresAt: settings.expiresAt,
-        creationKey: key,
+        id,
+        parsed,
+        key,
         creationHash,
-        ...(facilitatorSetup ? { facilitatorSetup } : {}),
-        groups: [],
-        ideas: [],
-        guests: [],
-        receipts: [],
-      };
-      await tx.put(row, true);
-      return hostView(row, now);
+        settings,
+        now,
+        facilitatorSetup,
+      );
     });
   }
-  getCreation(workspaceId: string, key: string, clock: Clock = () => new Date()) {
-    return this.run(workspaceId, null, async (tx) => {
-      const rows = await tx.list();
-      const now = instant(clock);
-      const row = rows.find(
-        (board) => board.creationKey === key && Date.parse(board.expiresAt) > now.getTime(),
+
+  createSourceBrief(
+    input: SourceBriefCreation,
+    clock: Clock,
+    assertStarterCurrent: (starter: NonNullable<RoundBriefCatalogRefs["starter"]>) => void,
+  ) {
+    const { workspaceId, actorId, sessionId, idempotencyKey, selection, policy } = input;
+    validKey(idempotencyKey);
+    const fingerprint = hash([
+      "idea-board-source-brief-v1",
+      actorId,
+      input.jobId,
+      input.proposalRevision,
+      selection,
+    ]);
+    return this.run(
+      workspaceId,
+      null,
+      async (tx) => {
+        const previous = await tx.getByCreationKey(idempotencyKey);
+        const now = instant(clock);
+        // A committed receipt can be recovered after the proposal expires or creation pauses.
+        if (previous) {
+          if (previous.creationHash !== fingerprint)
+            throw new IdeaBoardError(
+              "IDEMPOTENCY_CONFLICT",
+              "This creation key was already used for another board",
+            );
+          return { status: "duplicate" as const, board: hostView(found(previous, now), now) };
+        }
+        if (!tx.readSourceBrief) throw new IdeaBoardBriefProposalError("UNAVAILABLE");
+        const { brief, proposal, catalog, participantLimit, reportRetentionDays } =
+          await tx.readSourceBrief({
+            workspaceId,
+            actorId,
+            sessionId,
+            jobId: input.jobId,
+            proposalRevision: input.proposalRevision,
+            now,
+          });
+        if (catalog?.starter) assertStarterCurrent(catalog.starter);
+        const approved = selection.map((index) => proposal.suggestions[index]);
+        if (approved.some((suggestion) => !suggestion))
+          throw new IdeaBoardBriefProposalError("SOURCE_CONFLICT");
+        const selected = (kind: (typeof proposal.suggestions)[number]["kind"]) =>
+          approved.flatMap((item) => (item?.kind === kind ? [item.text] : []));
+        const draft = IdeaBoardCreateSchema.parse({
+          title: brief.title,
+          description: selected("prompt")[0] ?? "",
+        });
+        const setup = IdeaBoardFacilitatorSetupSchema.parse({
+          source: "reviewed_brief",
+          version: 1,
+          language: brief.language,
+          agenda: selected("agenda")[0] ?? "",
+          suggestedGroups: selected("group"),
+          starterIdeas: selected("starter"),
+        });
+        const id = randomUUID();
+        const closesAt = now.getTime() + draft.windowDays * 86_400_000;
+        const board = await this.insertDraft(
+          tx,
+          workspaceId,
+          id,
+          draft,
+          idempotencyKey,
+          fingerprint,
+          {
+            participantLimit,
+            closesAt: new Date(closesAt).toISOString(),
+            expiresAt: new Date(closesAt + reportRetentionDays * 86_400_000).toISOString(),
+          },
+          now,
+          setup,
+          {
+            id: randomUUID(),
+            workspaceId,
+            actorId,
+            action: "idea_board.created",
+            targetType: "idea_board",
+            targetId: id,
+            requestId: input.requestId,
+            createdAt: now,
+            // Retain origin and approval in the audit without changing the stored Board reader shape.
+            metadata: {
+              source: "source_brief",
+              contentLocale: brief.language,
+              contentVersion: 1,
+              proposalRevision: input.proposalRevision,
+              sourceDigest: proposal.sourceDigest,
+              approvedSuggestionCount: selection.length,
+            },
+          },
+        );
+        return { status: "created" as const, board };
+      },
+      { actorId, sessionId, clock, policy },
+    );
+  }
+
+  private async insertDraft(
+    tx: Transaction,
+    workspaceId: string,
+    id: string,
+    parsed: IdeaBoardCreate,
+    key: string,
+    creationHash: string,
+    settings: DraftLimits,
+    now: Date,
+    facilitatorSetup?: IdeaBoardFacilitatorSetup,
+    audit?: AuditEventRecord,
+  ) {
+    const closesAt = Date.parse(settings.closesAt),
+      expiresAt = Date.parse(settings.expiresAt);
+    if (
+      !Number.isFinite(closesAt) ||
+      !Number.isFinite(expiresAt) ||
+      closesAt <= now.getTime() ||
+      expiresAt <= closesAt ||
+      closesAt > now.getTime() + parsed.windowDays * 86_400_000
+    )
+      throw new IdeaBoardError(
+        "VALIDATION_ERROR",
+        "Choose valid board deadlines within the collection window",
       );
-      return row ? ideaBoardProjection(row, now, true) : null;
+    if (
+      !Number.isInteger(settings.participantLimit) ||
+      settings.participantLimit < 1 ||
+      settings.participantLimit > 250
+    )
+      throw new IdeaBoardError(
+        "ENTITLEMENT_LIMIT",
+        "Idea boards support up to 250 participants within the plan limit",
+      );
+    const row: IdeaBoardStored = {
+      schemaVersion: 1,
+      id,
+      workspaceId,
+      title: parsed.title,
+      description: parsed.description,
+      identityMode: parsed.identityMode,
+      moderationEnabled: parsed.moderationEnabled,
+      voteBudget: parsed.voteBudget,
+      ideasVisible: parsed.ideasVisible,
+      status: "draft",
+      roundNumber: 1,
+      roundHistory: [],
+      revision: 0,
+      participantLimit: settings.participantLimit,
+      createdAt: now.toISOString(),
+      closesAt: settings.closesAt,
+      expiresAt: settings.expiresAt,
+      creationKey: key,
+      creationHash,
+      ...(facilitatorSetup ? { facilitatorSetup } : {}),
+      groups: [],
+      ideas: [],
+      guests: [],
+      receipts: [],
+    };
+    await tx.put(row, true, audit);
+    return hostView(row, now);
+  }
+
+  async getCreation(workspaceId: string, key: string, clock: Clock = () => new Date()) {
+    if (!IdeaBoardVoteSchema.shape.idempotencyKey.safeParse(key).success) return null;
+    return this.run(workspaceId, null, async (tx) => {
+      const row = await tx.getByCreationKey(key);
+      const now = instant(clock);
+      return row && Date.parse(row.expiresAt) > now.getTime()
+        ? ideaBoardProjection(row, now, true)
+        : null;
     });
   }
   list(workspaceId: string, clock: Clock = () => new Date(), moderator = true) {
@@ -864,6 +1070,7 @@ export class IdeaBoardRepository {
 
 class MemoryIdeaBoards {
   readonly rows = new Map<string, IdeaBoardStored>();
+  private readonly creationIds = new Map<string, string>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly parent: MemoryRepository) {}
   saveFromCanvas(row: IdeaBoardStored) {
@@ -931,6 +1138,7 @@ class MemoryIdeaBoards {
       }
     }
     this.rows.set(row.id, parsed);
+    if (insert) this.creationIds.set(`${row.workspaceId}:${row.creationKey}`, row.id);
     this.parent.updateIdeaBoardCanvasMetadata(row.id);
   }
   private remove(id: string, now = new Date()) {
@@ -946,15 +1154,49 @@ class MemoryIdeaBoards {
       }
     this.parent.deleteIdeaBoardCanvasMetadata(id);
     this.rows.delete(id);
+    this.creationIds.delete(`${row.workspaceId}:${row.creationKey}`);
   }
-  run: Run = (workspaceId, _boardId, work) => {
+  run: Run = (workspaceId, _boardId, work, sourceSession) => {
     const execute = async () => {
+      let approval: IdeaBoardBriefProposalAccess | undefined;
+      const sourcePolicy = (now: Date) => {
+        if (!sourceSession || !workspaceId)
+          throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+        return readSourceDraftPolicy(
+          getMemoryPlatformRepository(this.parent),
+          workspaceId,
+          sourceSession.policy,
+          now,
+          () => this.parent.getPlanSync(workspaceId),
+          this.parent.operationalFeatures.sessionCreation,
+        );
+      };
+      const assertSourceEditor = () => {
+        if (!sourceSession) return;
+        const { actorId, sessionId, clock } = sourceSession;
+        const creator = this.parent.getCreatorSessionContextById(
+          sessionId,
+          instant(clock),
+        )?.creator;
+        if (
+          creator?.userId !== actorId ||
+          creator.workspaceId !== workspaceId ||
+          !["owner", "editor"].includes(creator.role)
+        )
+          throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+      };
+      assertSourceEditor();
       const tx: Transaction = {
         get: async (id) => {
           const row = this.rows.get(id);
           return row && (!workspaceId || row.workspaceId === workspaceId)
             ? IdeaBoardStoredSchema.parse(structuredClone(row))
             : null;
+        },
+        getByCreationKey: async (key) => {
+          const id = this.creationIds.get(`${workspaceId}:${key}`);
+          const row = id ? this.rows.get(id) : undefined;
+          return row ? IdeaBoardStoredSchema.parse(structuredClone(row)) : null;
         },
         list: async () =>
           [...this.rows.values()]
@@ -968,8 +1210,27 @@ class MemoryIdeaBoards {
           // Publish the audit only after the board and its receipt have both been stored.
           const stagedAudit: AuditEventRecord[] = [];
           await this.parent.recordAudit(audit, stagedAudit, audit.createdAt, audit.id);
+          if (approval && sourceSession) {
+            const now = instant(sourceSession.clock);
+            const { featurePolicyRevision, allowance } = await sourcePolicy(now);
+            // The audit can yield. Recheck the exact proposal and source before publishing.
+            readMemoryIdeaBoardBriefForCreation(this.parent, {
+              ...approval,
+              featurePolicyRevision,
+              now,
+            });
+            row.participantLimit = allowance.participantLimit;
+            row.expiresAt = new Date(
+              Date.parse(row.closesAt) + allowance.reportRetentionDays * 86_400_000,
+            ).toISOString();
+          }
           this.save(row, insert);
           this.parent.audits.push(...stagedAudit);
+        },
+        readSourceBrief: async (input) => {
+          const { featurePolicyRevision, allowance } = await sourcePolicy(input.now);
+          approval = { ...input, featurePolicyRevision };
+          return { ...readMemoryIdeaBoardBriefForCreation(this.parent, approval), ...allowance };
         },
         remove: async (id, now) => {
           const row = this.rows.get(id);
@@ -1010,7 +1271,9 @@ class MemoryIdeaBoards {
         },
       };
       // Mutators edit detached documents and commit only after all validation succeeds.
-      return work(tx);
+      const result = await work(tx);
+      if (!approval) assertSourceEditor();
+      return result;
     };
     const task = this.queue.then(() =>
       getMemoryPlatformRepository(this.parent).withTransaction(execute),
@@ -1043,10 +1306,21 @@ class MemoryIdeaBoards {
   }
 }
 function postgresRun(repository: PostgresRepository): Run {
-  return async (workspaceId, boardId, work) => {
+  return async (workspaceId, boardId, work, sourceSession) => {
     const client = await repository.pool.connect();
     try {
       await client.query("BEGIN");
+      if (sourceSession) {
+        // Match account erasure and policy writers: policy, actor, then workspace.
+        await lockPostgresPlatformScope(client, "operator", "shared");
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        const actor = await client.query(
+          "SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+          [sourceSession.actorId],
+        );
+        await client.query("SELECT set_config('app.system_access','',true)");
+        if (!actor.rowCount) throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+      }
       await client.query("SELECT set_config($1,$2,true)", [
         workspaceId ? "app.workspace_id" : "app.system_access",
         workspaceId ?? "on",
@@ -1062,12 +1336,73 @@ function postgresRun(repository: PostgresRepository): Run {
             board.rows[0].workspace_id,
           ]);
       }
+      let sessionExpiresAt: Date | undefined;
+      let approval: Awaited<ReturnType<typeof readPostgresIdeaBoardBriefForCreation>> | undefined;
+      let sourceAllowance: SourceDraftAllowance | undefined;
+      const sourcePolicy = async (now: Date) => {
+        if (!sourceSession || !workspaceId)
+          throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        const {
+          rows: [operational],
+        } = await client.query<{ session_creation_enabled: boolean }>(
+          "SELECT session_creation_enabled FROM operational_settings WHERE id='global' FOR SHARE",
+        );
+        const result = await readSourceDraftPolicy(
+          new PlatformService(new PostgresPlatformStore(null, client)),
+          workspaceId,
+          sourceSession.policy,
+          now,
+          () => repository.getPlan(workspaceId, { client, now }),
+          operational?.session_creation_enabled !== false,
+        );
+        await client.query("SELECT set_config('app.system_access','',true)");
+        return result;
+      };
+      if (sourceSession) {
+        const { actorId, sessionId, clock } = sourceSession;
+        const member = await client.query(
+          `SELECT member.user_id FROM workspace_members member
+           JOIN workspaces workspace ON workspace.id=member.workspace_id
+           WHERE member.workspace_id=$1 AND member.user_id=$2 AND member.role IN ('owner','editor')
+             AND workspace.deletion_started_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM workspace_media_deletion_jobs deletion
+               WHERE deletion.workspace_id=workspace.id)
+           FOR SHARE OF member`,
+          [workspaceId, actorId],
+        );
+        if (!member.rowCount) throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        const {
+          rows: [session],
+        } = await client.query<{ expiresAt: Date }>(
+          `SELECT least(expires_at, idle_expires_at) AS "expiresAt" FROM creator_sessions
+           WHERE id=$1 AND user_id=$2 AND active_workspace_id=$3 AND revoked_at IS NULL
+             AND least(expires_at,idle_expires_at)>greatest($4::timestamptz, clock_timestamp())
+           FOR SHARE`,
+          [sessionId, actorId, workspaceId, instant(clock)],
+        );
+        await client.query("SELECT set_config('app.system_access','',true)");
+        if (!session) throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+        sessionExpiresAt = session.expiresAt;
+      }
       const tx: Transaction = {
         get: async (id) => {
           const result = await client.query("SELECT data FROM idea_boards WHERE id=$1 FOR UPDATE", [
             id,
           ]);
           return result.rows[0] ? IdeaBoardStoredSchema.parse(result.rows[0].data) : null;
+        },
+        getByCreationKey: async (key) => {
+          const {
+            rows: [record],
+          } = await client.query(
+            "SELECT data FROM idea_boards WHERE workspace_id=$1 AND creation_key=$2",
+            [workspaceId, key],
+          );
+          const row = record ? IdeaBoardStoredSchema.parse(record.data) : null;
+          // Preserve exact key matching even though PostgreSQL compares UUIDs case-insensitively.
+          return row?.creationKey === key ? row : null;
         },
         list: async () =>
           (await client.query("SELECT data FROM idea_boards ORDER BY id")).rows.map((row) =>
@@ -1091,6 +1426,42 @@ function postgresRun(repository: PostgresRepository): Run {
             );
           } else await client.query("UPDATE idea_boards SET data=$2 WHERE id=$1", [row.id, row]);
           if (audit) await repository.insertAuditEvent(client, audit);
+        },
+        readSourceBrief: async (input) => {
+          await lockPostgresPlatformScope(client, "write:worker_control", "shared");
+          const {
+            rows: [scope],
+          } = await client.query<{ organization_id: string | null }>(
+            "SELECT organization_id FROM workspaces WHERE id=$1",
+            [workspaceId],
+          );
+          // Billing and license writes share the organization scope. Lock any legacy
+          // subscription row too. The workspace lock fences its first insertion.
+          // A license writer can already hold the organization scope and be waiting for
+          // membership rows locked by this transaction. Retry instead of waiting on it.
+          if (
+            scope?.organization_id &&
+            !(await tryLockPostgresPlatformScopeShared(client, `org:${scope.organization_id}`))
+          )
+            throw new IdeaBoardError(
+              "POLICY_BUSY",
+              "Board creation settings are changing. Retry the same request",
+            );
+          await client.query("SELECT 1 FROM subscriptions WHERE workspace_id=$1 FOR SHARE", [
+            workspaceId,
+          ]);
+          const {
+            rows: [clock],
+          } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+          const now = clock!.now;
+          const { featurePolicyRevision, allowance } = await sourcePolicy(now);
+          sourceAllowance = allowance;
+          approval = await readPostgresIdeaBoardBriefForCreation(client, {
+            ...input,
+            featurePolicyRevision,
+            now,
+          });
+          return { ...approval, ...allowance };
         },
         remove: async (id) => {
           await client.query("DELETE FROM idea_boards WHERE id=$1", [id]);
@@ -1162,6 +1533,26 @@ function postgresRun(repository: PostgresRepository): Run {
         },
       };
       const value = await work(tx);
+      if (sessionExpiresAt) {
+        const {
+          rows: [clock],
+        } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+        if (clock!.now >= sessionExpiresAt)
+          throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+        if (approval && sourceAllowance) {
+          // Licenses can expire by time even while their rows are fenced.
+          const { allowance } = await sourcePolicy(clock!.now);
+          if (
+            allowance.participantLimit !== sourceAllowance.participantLimit ||
+            allowance.reportRetentionDays !== sourceAllowance.reportRetentionDays
+          )
+            throw new IdeaBoardBriefProposalError("UNAVAILABLE");
+          const {
+            rows: [commitClock],
+          } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+          assertIdeaBoardBriefCreationUnexpired(approval, commitClock!.now);
+        }
+      }
       await client.query("COMMIT");
       return value;
     } catch (error) {

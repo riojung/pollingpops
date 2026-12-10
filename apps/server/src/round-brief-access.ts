@@ -27,7 +27,7 @@ export function canEditRoundBrief(creator: CreatorContext) {
   return creator.role === "owner" || creator.role === "editor";
 }
 
-export type RoundBriefPurpose = "round" | "presentation" | "survey";
+export type RoundBriefPurpose = "round" | "presentation" | "survey" | "board";
 
 export async function roundBriefWorkspaceAccess(
   repository: Repository,
@@ -43,6 +43,7 @@ export async function roundBriefWorkspaceAccess(
         builderEnabled: features.enabled("builderV2"),
         presentationsEnabled: features.enabled("presentations"),
         surveysEnabled: features.enabled("surveys"),
+        boardsEnabled: features.enabled("ideaBoards"),
         featurePolicyRevision: features.policyRevision,
       }
     : null;
@@ -57,7 +58,8 @@ async function roundBriefBuilderAuthorization(
   const access = await roundBriefWorkspaceAccess(repository, config, creator);
   return access?.builderEnabled &&
     (purpose !== "presentation" || access.presentationsEnabled) &&
-    (purpose !== "survey" || access.surveysEnabled)
+    (purpose !== "survey" || access.surveysEnabled) &&
+    (purpose !== "board" || access.boardsEnabled)
     ? { featurePolicyRevision: access.featurePolicyRevision }
     : null;
 }
@@ -123,20 +125,25 @@ export async function readRoundBriefReadyResult(
   if (session?.sessionId !== sessionId || session.workspaceId !== workspaceId)
     return { state: "missing" };
   const identity = { sessionId, actorId, workspaceId };
-  const purpose = job.output?.surveyProposal
-    ? "survey"
-    : job.output?.presentationProposal
-      ? "presentation"
-      : "round";
+  const purpose = job.output?.boardProposal
+    ? "board"
+    : job.output?.surveyProposal
+      ? "survey"
+      : job.output?.presentationProposal
+        ? "presentation"
+        : "round";
   if (!localRoundBriefProvider(config)) return { state: "denied" };
-  if (purpose === "survey") {
+  if (purpose === "survey" || purpose === "board") {
     const decision = await roundBriefTurnGenerationDecision(services, workspaceId, false);
     if (decision === "denied") return { state: "denied" };
-    const access = await jobs.readReadySurvey(
-      { ...identity, id: job.id, communityMode: config.COMMUNITY_MODE },
+    const access = await jobs.readReadyCitedProposal(
+      { ...identity, id: job.id, communityMode: config.COMMUNITY_MODE, purpose },
       (plan, rules) => {
         const features = featureResolver(rules, config, plan, workspaceId);
-        return features.enabled("builderV2") && features.enabled("surveys");
+        return (
+          features.enabled("builderV2") &&
+          features.enabled(purpose === "survey" ? "surveys" : "ideaBoards")
+        );
       },
     );
     if (access.state !== "readable") return access;

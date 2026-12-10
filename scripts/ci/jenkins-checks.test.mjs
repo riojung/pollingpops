@@ -102,10 +102,11 @@ else
 TASKS
     exit
   fi
-  printf '%s CI=%s workers=%s db=%s restricted=%s redis=%s app-redis=%s survey-source=%s visual=%s authoring=%s pnpm %s\n' \
+  printf '%s CI=%s workers=%s db=%s restricted=%s redis=%s app-redis=%s survey-source=%s board-source=%s visual=%s authoring=%s pnpm %s\n' \
     "$(node --version)" "$CI" "${"${VITEST_MAX_WORKERS:-}"}" "${"${DATABASE_URL:-}"}" \
     "${"${TEST_DATABASE_URL:-}"}" "${"${TEST_REDIS_URL:-}"}" "${"${REDIS_URL:-}"}" \
     "${"${BETA_E2E_SURVEY_SOURCE:-}"}" \
+    "${"${BETA_E2E_IDEA_BOARD_SOURCE:-}"}" \
     "${"${BETA_E2E_VISUAL_IMPORTS:-}"}" \
     "${"${BETA_E2E_AUTHORING:-}"}" "$*" >> "$CALLS"
   if [[ -n "${"${PLAYWRIGHT_JSON_OUTPUT_FILE:-}"}" ]]; then
@@ -152,7 +153,8 @@ const specs = args
     file,
     tests: [{ results: [{
       status: file === process.env.SKIPPED_SPEC ||
-        (file === "survey-source-brief.spec.ts" && process.env.BETA_E2E_SURVEY_SOURCE !== "true")
+        (file === "survey-source-brief.spec.ts" && process.env.BETA_E2E_SURVEY_SOURCE !== "true") ||
+        (file === "idea-board-source-brief.spec.ts" && process.env.BETA_E2E_IDEA_BOARD_SOURCE !== "true")
         ? "skipped" : "passed",
       workerIndex: 0,
     }] }],
@@ -421,6 +423,37 @@ test("a changed cited Survey spec runs only with the synthetic source fixture", 
   assert.match(runner.steps(), /^chromium-beta-mobile-survey-source\t0$/m);
   assert.match(runner.steps(), /^beta-spec-coverage\t0$/m);
   assert.match(runner.junit("chromium-beta-mobile-survey-source", "playwright"), /<testcase/);
+});
+
+test("a changed cited Idea Board spec runs only with the synthetic source fixture", (t) => {
+  const source = "tests/beta-e2e/idea-board-source-brief.spec.ts";
+  const runner = fixture(t, [source, "tests/beta-e2e/idea-board-reviewed-brief.spec.ts"]);
+  const outcome = runner.run(
+    "pr",
+    {
+      BETA_E2E_IDEA_BOARD_SOURCE: "true",
+      DATABASE_URL: "synthetic-database",
+      REDIS_URL: "synthetic-redis",
+    },
+    ["beta-smoke", "beta-specs"],
+  );
+  assert.equal(outcome.status, 0, outcome.stdout);
+  const browserCalls = runner
+    .calls()
+    .split("\n")
+    .filter((line) => line.includes("pnpm test:e2e:beta"));
+  const sourceCalls = browserCalls.filter((line) =>
+    line.includes("/idea-board-source-brief[.]spec[.]ts$"),
+  );
+  assert.equal(sourceCalls.length, 1);
+  assert.match(
+    sourceCalls[0],
+    / db= restricted=.* app-redis= .*board-source=true .*--project=chromium-beta-mobile /,
+  );
+  for (const line of browserCalls.filter((line) => !sourceCalls.includes(line)))
+    assert.match(line, / board-source=false /);
+  assert.match(runner.steps(), /^chromium-beta-mobile-board-source\t0$/m);
+  assert.match(runner.steps(), /^beta-spec-coverage\t0$/m);
 });
 
 test("a fully skipped focused spec fails even when another spec and smoke run", (t) => {

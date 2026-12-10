@@ -51,6 +51,9 @@ import {
 } from "./source-brief-citations";
 import { SourceSurveyBriefProposalSchema } from "./source-survey-brief";
 export * from "./source-survey-brief";
+import { SourceIdeaBoardBriefProposalSchema } from "./source-idea-board-brief";
+import { CreateReviewedBriefIdeaBoardSchema } from "./idea-boards";
+export * from "./source-idea-board-brief";
 import {
   PresentationTextLanguageSchema,
   type PresentationTextLanguage,
@@ -351,6 +354,7 @@ export const RoundBriefGenerationRequestSchema = z.strictObject({
   presentationBrief: RoundBriefSchema.optional(),
   presentationInteractions: z.literal(true).optional(),
   surveyBrief: RoundBriefSchema.optional(),
+  boardBrief: RoundBriefSchema.optional(),
 });
 export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationRequestSchema>;
 
@@ -379,14 +383,29 @@ function isReviewedSourceBriefTurn(
 
 /** A source turn uses a displayed brief for one artifact and at least one reviewed source. */
 export function isSourcePresentationBriefTurn(input: SourceBriefTurn) {
-  return !input.surveyBrief && isReviewedSourceBriefTurn(input, input.presentationBrief);
+  return (
+    !input.surveyBrief &&
+    !input.boardBrief &&
+    isReviewedSourceBriefTurn(input, input.presentationBrief)
+  );
 }
 
 export function isSourceSurveyBriefTurn(input: SourceBriefTurn) {
   return (
     !input.presentationBrief &&
     !input.presentationInteractions &&
+    !input.boardBrief &&
     isReviewedSourceBriefTurn(input, input.surveyBrief)
+  );
+}
+
+export function isSourceIdeaBoardBriefTurn(input: SourceBriefTurn) {
+  return (
+    !input.presentationBrief &&
+    !input.presentationInteractions &&
+    !input.surveyBrief &&
+    isReviewedSourceBriefTurn(input, input.boardBrief) &&
+    CreateReviewedBriefIdeaBoardSchema.shape.title.safeParse(input.boardBrief?.title).success
   );
 }
 
@@ -423,6 +442,7 @@ export const RoundBriefGenerationSchema = z.strictObject({
   questionRewrite: z.lazy(() => RoundQuestionRevisionSchema).optional(),
   presentationProposal: z.lazy(() => SourcePresentationBriefProposalSchema).optional(),
   surveyProposal: SourceSurveyBriefProposalSchema.optional(),
+  boardProposal: SourceIdeaBoardBriefProposalSchema.optional(),
 });
 export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
@@ -434,12 +454,15 @@ export const sourcePresentationBriefProposalReviewAccept =
   "application/json;profile=pollingpops-source-presentation-brief-v1";
 export const sourceSurveyBriefProposalReviewAccept =
   "application/json;profile=pollingpops-source-survey-brief-v1";
+export const sourceIdeaBoardBriefProposalReviewAccept =
+  "application/json;profile=pollingpops-source-idea-board-brief-v1";
 
 export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.extend({
   historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
   proposalRevision: AuthoringContentHashSchema.optional(),
   presentationProposalRevision: AuthoringContentHashSchema.optional(),
   surveyProposalRevision: AuthoringContentHashSchema.optional(),
+  boardProposalRevision: AuthoringContentHashSchema.optional(),
 });
 export type RoundBriefGenerationResponse = z.infer<typeof RoundBriefGenerationResponseSchema>;
 
@@ -490,6 +513,7 @@ export function roundBriefGenerationMatchesInput(
     | "presentationBrief"
     | "presentationInteractions"
     | "surveyBrief"
+    | "boardBrief"
   >,
   sourceCatalog?: RoundBriefInputs,
 ): boolean {
@@ -498,9 +522,12 @@ export function roundBriefGenerationMatchesInput(
   const presentation = Boolean(
     input.presentationBrief || input.presentationInteractions || result.presentationProposal,
   );
-  if (survey || presentation) {
-    if (survey && presentation) return false;
-    const proposal = survey ? result.surveyProposal : result.presentationProposal;
+  const board = Boolean(input.boardBrief || result.boardProposal);
+  const reviewedSourceTurns = [survey, presentation, board].filter(Boolean).length;
+  if (reviewedSourceTurns) {
+    if (reviewedSourceTurns !== 1) return false;
+    const proposal = result.boardProposal ?? result.surveyProposal ?? result.presentationProposal;
+    const approvedBrief = input.boardBrief ?? input.surveyBrief ?? input.presentationBrief;
     if (sourceCatalog && !isSourcePresentationBriefCatalogSafe(sourceCatalog)) return false;
     const approvedSources = sourcePresentationBriefSources(input.excerpts, sourceCatalog);
     const sources = new Map(approvedSources.map((source) => [source.id, source]));
@@ -516,11 +543,17 @@ export function roundBriefGenerationMatchesInput(
       ("slides" in proposal &&
         !input.presentationInteractions &&
         proposal.slides.some(({ interaction }) => interaction)) ||
-      !matchesApprovedBrief(result.brief, survey ? input.surveyBrief : input.presentationBrief) ||
+      !matchesApprovedBrief(result.brief, approvedBrief) ||
       proposal.sourceDigest !== sourcePresentationBriefSourceDigest(input.excerpts, sourceCatalog)
     )
       return false;
-    return ("slides" in proposal ? proposal.slides : proposal.questions).every(({ citations }) =>
+    const items =
+      "slides" in proposal
+        ? proposal.slides
+        : "questions" in proposal
+          ? proposal.questions
+          : proposal.suggestions;
+    return items.every(({ citations }) =>
       citations.every(({ sourceId, locator, quote }) => {
         const source = sources.get(sourceId);
         return source?.locator === locator && source.text.includes(quote);
@@ -6673,10 +6706,13 @@ export function sourcePresentationBriefSourceDigest(
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(selection))));
 }
 
-// Both artifact paths use the same approved catalog fields and source digest.
+// All sourced artifacts use the same approved catalog fields and source digest.
 export const isSourceSurveyBriefCatalogSafe = isSourcePresentationBriefCatalogSafe;
 export const sourceSurveyBriefSources = sourcePresentationBriefSources;
 export const sourceSurveyBriefSourceDigest = sourcePresentationBriefSourceDigest;
+export const isSourceIdeaBoardBriefCatalogSafe = isSourcePresentationBriefCatalogSafe;
+export const sourceIdeaBoardBriefSources = sourcePresentationBriefSources;
+export const sourceIdeaBoardBriefSourceDigest = sourcePresentationBriefSourceDigest;
 
 export function presentationBriefProposalRevision(proposal: SourcePresentationBriefProposal) {
   const parsed = SourcePresentationBriefProposalSchema.parse(proposal);

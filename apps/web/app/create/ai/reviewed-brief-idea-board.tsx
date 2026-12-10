@@ -1,8 +1,11 @@
 import {
   CreateReviewedBriefIdeaBoardResponseSchema,
   CreateReviewedBriefIdeaBoardSchema,
+  CreateSourceIdeaBoardBriefDraftSchema,
   type CreateReviewedBriefIdeaBoard,
+  type CreateSourceIdeaBoardBriefDraft,
   type RoundBrief,
+  type SourceIdeaBoardBriefProposal,
   type SupportedLocale,
 } from "@openround/contracts";
 import Link from "next/link";
@@ -16,10 +19,16 @@ import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-prop
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./round-brief.module.css";
 
-type Suggestion = {
+type CitedSuggestion = SourceIdeaBoardBriefProposal["suggestions"][number];
+type Suggestion = Omit<CitedSuggestion, "citations"> & {
   id: string;
-  kind: "prompt" | "agenda" | "group" | "starter";
-  text: string;
+  citations?: CitedSuggestion["citations"];
+};
+
+export type SourceIdeaBoardSetupReview = {
+  jobId: string;
+  proposalRevision: string;
+  suggestions: SourceIdeaBoardBriefProposal["suggestions"];
 };
 
 export function ideaBoardSuggestions(brief: RoundBrief): Suggestion[] {
@@ -52,7 +61,9 @@ export function selectedIdeaBoardSetup(
   };
 }
 
-type DraftError = "unavailable" | "invalid" | "paused" | "draftUnconfirmed";
+type DraftError =
+  "unavailable" | "invalid" | "paused" | "resultPaused" | "stale" | "draftUnconfirmed";
+type DraftAttempt = CreateReviewedBriefIdeaBoard | CreateSourceIdeaBoardBriefDraft;
 
 export function useReviewedBriefIdeaBoard({
   actorId,
@@ -68,18 +79,26 @@ export function useReviewedBriefIdeaBoard({
   workspaceReady: boolean;
 }) {
   const router = useRouter();
-  const [brief, setBrief] = useState<RoundBrief | null>(null);
+  const [preview, setPreview] = useState<{
+    brief: RoundBrief;
+    source?: SourceIdeaBoardSetupReview;
+  } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [attempt, setAttempt] = useState<CreateReviewedBriefIdeaBoard | null>(null);
+  const [attempt, setAttempt] = useState<DraftAttempt | null>(null);
   const [error, setError] = useState<DraftError | null>(null);
   const [saving, setSaving] = useState(false);
   const [boardId, setBoardId] = useState<string | null>(null);
   const creationId = useRef<string | null>(null);
   const operation = useRef<AbortController | null>(null);
-  const suggestions = brief ? ideaBoardSuggestions(brief) : [];
+  const brief = preview?.brief;
+  const source = preview?.source;
+  const suggestions =
+    source?.suggestions.map((suggestion, index) => ({ ...suggestion, id: String(index) })) ??
+    (brief ? ideaBoardSuggestions(brief) : []);
   const draftHref = boardId ? `/boards/${boardId}` : null;
   // A frozen request can recover its receipt after rollout changes. The API gates fresh writes.
-  const canSave = !saving && (attempt !== null || (available && selected.size > 0));
+  const canSave =
+    !saving && error !== "stale" && (attempt !== null || (available && selected.size > 0));
 
   useLayoutEffect(
     () => () => {
@@ -92,16 +111,17 @@ export function useReviewedBriefIdeaBoard({
     if (workspaceReady && draftHref) router.replace(draftHref);
   }, [draftHref, router, workspaceReady]);
 
-  function openReview(nextBrief: RoundBrief) {
-    if (!available || brief) return;
+  function openReview(nextBrief: RoundBrief, nextSource?: SourceIdeaBoardSetupReview) {
+    if (!available || preview) return false;
     creationId.current = null;
     setSelected(new Set());
     setError(null);
-    setBrief(nextBrief);
+    setPreview({ brief: nextBrief, source: nextSource });
+    return true;
   }
 
   function closeReview() {
-    if (!attempt) setBrief(null);
+    if (!attempt) setPreview(null);
   }
 
   function select(id: string, include: boolean) {
@@ -115,34 +135,49 @@ export function useReviewedBriefIdeaBoard({
 
   async function save() {
     if (!brief || !canSave || operation.current || boardId) return;
-    const input = CreateReviewedBriefIdeaBoardSchema.safeParse(
-      attempt ?? {
-        idempotencyKey: creationId.current ?? clientUuid(),
-        setupContext: { userId: actorId, workspaceId },
-        reviewed: true,
-        title: brief.title,
-        language: brief.language,
-        ...selectedIdeaBoardSetup(suggestions, selected),
-      },
-    );
-    if (!input.success) {
+    const context = {
+      idempotencyKey: attempt?.idempotencyKey ?? creationId.current ?? clientUuid(),
+      setupContext: { userId: actorId, workspaceId },
+    };
+    const input =
+      attempt ??
+      (source
+        ? CreateSourceIdeaBoardBriefDraftSchema.safeParse({
+            ...context,
+            jobId: source.jobId,
+            proposalRevision: source.proposalRevision,
+            selection: suggestions.flatMap(({ id }, index) => (selected.has(id) ? [index] : [])),
+          }).data
+        : CreateReviewedBriefIdeaBoardSchema.safeParse({
+            ...context,
+            reviewed: true,
+            title: brief.title,
+            language: brief.language,
+            ...selectedIdeaBoardSetup(suggestions, selected),
+          }).data);
+    if (!input) {
       setError("invalid");
       return;
     }
-    creationId.current = input.data.idempotencyKey;
+    creationId.current = input.idempotencyKey;
     const request = new AbortController();
     const timeout = window.setTimeout(() => request.abort(), 15_000);
     operation.current = request;
-    setAttempt(input.data);
+    setAttempt(input);
     setSaving(true);
     setError(null);
     try {
-      const response = await apiFetch("/v1/idea-boards/reviewed-brief-drafts", {
-        method: "POST",
-        body: JSON.stringify(input.data),
-        cache: "no-store",
-        signal: request.signal,
-      });
+      const response = await apiFetch(
+        "jobId" in input
+          ? "/v1/idea-boards/source-brief-drafts"
+          : "/v1/idea-boards/reviewed-brief-drafts",
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+          cache: "no-store",
+          signal: request.signal,
+        },
+      );
       if (operation.current !== request) return;
       if (request.signal.aborted) throw new Error("Draft creation timed out");
       const { board } = CreateReviewedBriefIdeaBoardResponseSchema.parse(response);
@@ -152,6 +187,20 @@ export function useReviewedBriefIdeaBoard({
       if (caught instanceof ApiClientError) {
         if (caught.status === 401 || caught.code === "SETUP_CONTEXT_CHANGED") {
           onIdentityChanged();
+          return;
+        }
+        if (
+          source &&
+          (caught.code === "IDEA_BOARD_BRIEF_PROPOSAL_UNAVAILABLE" ||
+            caught.code === "IDEA_BOARD_BRIEF_SOURCE_CHANGED")
+        ) {
+          setAttempt(null);
+          setError("stale");
+          return;
+        }
+        if (source && caught.code === "ROUND_BRIEF_RESULT_PAUSED") {
+          setAttempt(null);
+          setError("resultPaused");
           return;
         }
         const launchDenial = boardLaunchErrorKey(caught);
@@ -198,6 +247,7 @@ export function useReviewedBriefIdeaBoard({
       saving,
       select,
       selected,
+      sourced: Boolean(source),
       suggestions,
     },
   };
@@ -222,11 +272,13 @@ export function ReviewedBriefIdeaBoard({
     saving,
     select,
     selected,
+    sourced,
     suggestions,
   } = review;
   const copy = reviewedIdeaBoardCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const heading = useRef<HTMLHeadingElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const draftError = error ?? (!available && !retrying && !draftHref ? "unavailable" : null);
 
@@ -234,7 +286,8 @@ export function ReviewedBriefIdeaBoard({
     heading.current?.focus();
   }, []);
   useEffect(() => {
-    if (error && canSave) saveButton.current?.focus();
+    if (error === "stale") backButton.current?.focus();
+    else if (error && canSave) saveButton.current?.focus();
   }, [canSave, error]);
 
   return (
@@ -248,6 +301,7 @@ export function ReviewedBriefIdeaBoard({
           {copy.review}
         </h2>
         <p>{copy.guide}</p>
+        {sourced ? <p>{copy.citationGuide}</p> : null}
       </header>
       <dl className={styles.reviewFields}>
         <dt>{briefCopy.title}</dt>
@@ -256,18 +310,33 @@ export function ReviewedBriefIdeaBoard({
         </dd>
       </dl>
       <ul className={styles.setupSuggestions}>
-        {suggestions.map(({ id, kind, text }) => {
+        {suggestions.map(({ citations, id, kind, text }) => {
           const suggestionId = `idea-board-suggestion-${id}`;
           return (
             <li className={styles.inputCard} key={id}>
               <p id={suggestionId} lang={brief.language} dir="auto">
                 {text}
               </p>
+              {citations?.length ? (
+                <div className={styles.setupCitations}>
+                  <strong>{copy.citations}</strong>
+                  <ul className={styles.reviewExcerpts}>
+                    {citations.map(({ sourceId, locator, quote }) => (
+                      <li key={`${sourceId}:${quote}`}>
+                        <span lang="en-CA">{locator}</span>
+                        <blockquote dir="auto" lang="">
+                          {quote}
+                        </blockquote>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <label className={styles.historyOption}>
                 <input
                   aria-describedby={suggestionId}
                   checked={selected.has(id)}
-                  disabled={retrying || Boolean(draftHref) || !available}
+                  disabled={retrying || Boolean(draftHref) || !available || error === "stale"}
                   onChange={(event) => select(id, event.target.checked)}
                   type="checkbox"
                 />
@@ -293,6 +362,7 @@ export function ReviewedBriefIdeaBoard({
               className="button-quiet"
               type="button"
               onClick={closeReview}
+              ref={backButton}
               disabled={retrying}
             >
               {roundQuestionProposalCopy(locale).back}

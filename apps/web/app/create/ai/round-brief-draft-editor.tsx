@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CreateReviewedBriefIdeaBoardSchema,
   CreateRoundBriefDraftResponseSchema,
   RoundBriefSchema,
   SupportedLocaleSchema,
@@ -50,6 +51,7 @@ export function RoundBriefDraftEditor({
   revising,
   surveyActionButtonRef,
   surveyActionLabel,
+  ideaBoardActionLabel,
   ideaBoardActionButtonRef,
   workspaceId,
 }: {
@@ -76,6 +78,7 @@ export function RoundBriefDraftEditor({
   revising: boolean;
   surveyActionButtonRef: Ref<HTMLButtonElement>;
   surveyActionLabel?: string;
+  ideaBoardActionLabel?: string;
   ideaBoardActionButtonRef?: Ref<HTMLButtonElement>;
   workspaceId: string;
 }) {
@@ -93,6 +96,9 @@ export function RoundBriefDraftEditor({
   const locked = Boolean(attempt || savedId);
   const draftHref = savedId ? `/quiz/${savedId}` : null;
   const { title, objective } = fields;
+  const boardTitleInvalid =
+    Boolean(onReviewIdeaBoard) &&
+    !CreateReviewedBriefIdeaBoardSchema.shape.title.safeParse(title).success;
   const validBrief =
     onReviewIdeaBoard ||
     onReviewPresentation ||
@@ -193,6 +199,8 @@ export function RoundBriefDraftEditor({
         <label className="field">
           <span>{copy.title}</span>
           <input
+            aria-describedby={boardTitleInvalid ? "round-brief-board-title-error" : undefined}
+            aria-invalid={boardTitleInvalid || undefined}
             className="input"
             maxLength={roundBriefLimits.title}
             onChange={(event) => setFields({ ...fields, title: event.target.value })}
@@ -201,6 +209,11 @@ export function RoundBriefDraftEditor({
             value={title}
           />
         </label>
+        {boardTitleInvalid ? (
+          <p className="error" id="round-brief-board-title-error" role="alert">
+            {reviewedIdeaBoardCopy(locale).invalidTitle}
+          </p>
+        ) : null}
         <div className={styles.fieldPair}>
           <label className="field">
             <span>{copy.audience}</span>
@@ -320,12 +333,14 @@ export function RoundBriefDraftEditor({
                 {onReviewIdeaBoard ? (
                   <button
                     className="button-quiet"
-                    disabled={locked || questionReviewPending || !validBrief}
-                    onClick={() => validBrief && onReviewIdeaBoard(validBrief)}
+                    disabled={locked || questionReviewPending || !validBrief || boardTitleInvalid}
+                    onClick={() =>
+                      validBrief && !boardTitleInvalid && onReviewIdeaBoard(validBrief)
+                    }
                     ref={ideaBoardActionButtonRef}
                     type="button"
                   >
-                    {reviewedIdeaBoardCopy(locale).review}
+                    {ideaBoardActionLabel ?? reviewedIdeaBoardCopy(locale).review}
                   </button>
                 ) : null}
                 {onReviewQuestions || onViewProposals ? (

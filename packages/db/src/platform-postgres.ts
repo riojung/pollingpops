@@ -76,6 +76,16 @@ export function lockPostgresPlatformScope(
   );
 }
 
+export async function tryLockPostgresPlatformScopeShared(client: PoolClient, scope: string) {
+  const {
+    rows: [row],
+  } = await client.query<{ locked: boolean }>(
+    "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 73501)) AS locked",
+    [scope],
+  );
+  return row?.locked === true;
+}
+
 export class PostgresPlatformStore implements PlatformStore {
   constructor(
     private readonly pool: Pool | null,

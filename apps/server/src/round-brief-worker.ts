@@ -5,6 +5,7 @@ import {
   type RoundBriefJobClaim,
 } from "@openround/db";
 import {
+  isSourceIdeaBoardBriefCatalogSafe,
   isSourcePresentationBriefCatalogSafe,
   isSourceSurveyBriefCatalogSafe,
   type RoundBriefGeneration,
@@ -72,7 +73,14 @@ export function createRoundBriefWorker({
     };
     const sourcePresentation = Boolean(job.payload.presentationBrief);
     const sourceSurvey = Boolean(job.payload.surveyBrief);
-    const purpose = sourceSurvey ? "survey" : sourcePresentation ? "presentation" : "round";
+    const sourceBoard = Boolean(job.payload.boardBrief);
+    const purpose = sourceBoard
+      ? "board"
+      : sourceSurvey
+        ? "survey"
+        : sourcePresentation
+          ? "presentation"
+          : "round";
     const sessionAuthorization = () =>
       roundBriefSessionAuthorization(
         repository,
@@ -102,7 +110,8 @@ export function createRoundBriefWorker({
       if (
         catalog &&
         ((sourcePresentation && !isSourcePresentationBriefCatalogSafe(catalog)) ||
-          (sourceSurvey && !isSourceSurveyBriefCatalogSafe(catalog)))
+          (sourceSurvey && !isSourceSurveyBriefCatalogSafe(catalog)) ||
+          (sourceBoard && !isSourceIdeaBoardBriefCatalogSafe(catalog)))
       )
         return fail(unavailable);
       return null;
@@ -206,7 +215,7 @@ export function createRoundBriefWorker({
       }
       return fail(unsentFailure ?? failed);
     }
-    if (sourceSurvey && job.payload.catalog) {
+    if ((sourceSurvey || sourceBoard) && job.payload.catalog) {
       const blocked = await recheckCatalog();
       if (blocked) return blocked;
     }
@@ -227,8 +236,8 @@ export function createRoundBriefWorker({
         job,
         execution.proposal,
         currentTime(),
-        sourcePresentation || sourceSurvey ? catalog : undefined,
-        sourceSurvey ? authorization.featurePolicyRevision : undefined,
+        sourcePresentation || sourceSurvey || sourceBoard ? catalog : undefined,
+        sourceSurvey || sourceBoard ? authorization.featurePolicyRevision : undefined,
       )
     )
       return "completed";

@@ -5,6 +5,7 @@ import { useRef } from "react";
 import type { WorkspaceProductFeatures } from "@openround/contracts";
 import { CreatorBrand } from "../brand";
 import { useLocale } from "../locale-provider";
+import { contextualHelpHref } from "../../lib/contextual-help-links";
 import { roundNavigationCopy } from "../../lib/i18n/round-navigation-copy";
 import { authoringWorkflowCopy } from "./authoring-workflow-copy";
 import { RoundNavigationIcon } from "./round-navigation-icon";
@@ -247,22 +248,23 @@ export function BuilderCommandBar({
             {navigation("Host live")}
           </Link>
         ) : null}
-        {assignHref ? (
-          <details className={styles.moreActions} ref={menu}>
-            <summary
-              className={styles.iconButton}
-              aria-label={navigation("More actions")}
-              title={navigation("More actions")}
-            >
-              <RoundNavigationIcon name="more" />
-            </summary>
-            <div className={styles.moreMenu}>
-              {assignHref ? (
-                <Link href={assignHref}>{t("delivery.builder.assignPractice")}</Link>
-              ) : null}
-            </div>
-          </details>
-        ) : null}
+        <details className={styles.moreActions} ref={menu}>
+          <summary
+            className={styles.iconButton}
+            aria-label={navigation("More actions")}
+            title={navigation("More actions")}
+          >
+            <RoundNavigationIcon name="more" />
+          </summary>
+          <div className={styles.moreMenu}>
+            {assignHref ? (
+              <Link href={assignHref}>{t("delivery.builder.assignPractice")}</Link>
+            ) : null}
+            <Link href={contextualHelpHref("editor")} target="_blank" rel="noopener noreferrer">
+              {t("workspace.help")} <span aria-hidden="true">↗</span>
+            </Link>
+          </div>
+        </details>
       </div>
     </header>
   );

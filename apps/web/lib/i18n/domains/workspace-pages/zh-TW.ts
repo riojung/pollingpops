@@ -1,7 +1,9 @@
+import { contextualHelpMessages } from "../../contextual-help-messages";
 import { resultsOverviewMessages } from "../../results-overview-messages";
 import type { WorkspacePageMessages } from "./index";
 
 const messages = {
+  ...contextualHelpMessages("zh-TW"),
   ...resultsOverviewMessages("zh-TW"),
   "pages.folders.loadingFailed": "無法載入資料夾。請再試一次。",
   "pages.folders.description": "使用資料夾和子資料夾整理{type}。",

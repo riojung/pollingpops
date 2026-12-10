@@ -47,6 +47,9 @@ describe("Round Builder shell", () => {
     expect(markup).toContain(">Preview</button>");
     expect(markup).toContain(">Publish</button>");
     expect(markup).toContain('href="/library?type=rounds"');
+    expect(markup).toMatch(
+      /<a[^>]*target="_blank"[^>]*href="\/help\?topic=editor#contextual-help"[^>]*>Help/,
+    );
   });
 
   it("keeps the brand inside the signed-in legacy dashboard when workspace Home is unavailable", () => {

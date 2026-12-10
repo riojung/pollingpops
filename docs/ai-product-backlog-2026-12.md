@@ -13,7 +13,7 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and trusted-source language selection implemented. Hosted qualification and AI-04 in-deck locale and lifecycle work remain open. |
 | First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                 |
-| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help remains pending.                                                                |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                     |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
 | Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
@@ -458,6 +458,19 @@ page when it lacks evidence. A user can inspect and undo edits, and explicit app
 permissions and revision. No hidden data enters support answers. Test across the supported
 interface locales and with keyboard and narrow screens.
 
+**Current progress.** Workspace Help offers nine task topics from reviewed public guides.
+Citations link to the written steps and show the review date. The workspace header opens the
+matching topic where a direct mapping exists. Round editing, session setup, and host controls
+open Help in a separate tab. Guidance uses the signed-in workspace's role, settings permissions,
+and CSV export grant reason. For decisions that depend on a report or session, Help points
+creators to that workflow to check the item's access. Unsupported topics and missing evidence
+offer the guide catalog. Task selection uses local application logic and zero AI jobs.
+[Find contextual Help](quick-start.md#find-contextual-help)
+
+**Pending.** Measure next-action completion with facilitators. Expand the reviewed guide
+coverage using observed support needs. Add selected-item rewrite, simplification, and translation
+with preview, explicit revision-checked apply, and undo in the first eligible editors.
+
 ## Report evidence and follow-up
 
 ### AI-11 Post-session summary from approved evidence
@@ -632,7 +645,9 @@ AI-08 supports editable Survey creation from a prompt-only brief and local provi
 from approved sources. Creators approve questions individually and can group them into pages
 when the workspace has page authoring enabled. Multilingual question quality, facilitator and
 respondent validation, and rollout qualification remain open.
-AI-09 supports prompt-only Idea Board creation with individually approved suggestions and
-editable private facilitator notes. Cited generation and facilitator qualification remain open.
-AI-10–AI-20 cover Help, reporting, visuals, reusable templates, and rollout.
+AI-09 supports prompt-only and cited Idea Board creation with individually approved suggestions
+and editable private facilitator notes. Facilitator qualification remains open.
+AI-10 has cited contextual Help and workspace availability guidance. Contextual editing and
+facilitator usability validation remain open. AI-11–AI-20 cover reporting, visuals, reusable
+templates, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

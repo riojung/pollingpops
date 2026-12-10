@@ -118,7 +118,11 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     steps: [
       {
         title: "Choose a starting point",
-        body: "In the professional workspace, choose Create → Round and a blank Round, starter, source, or import. In the classic dashboard, enter a title and choose Create checkpoint set.",
+        body: "In the professional builder, open Create and choose Check understanding. Choose Blank, select Single choice, then choose Create Round and write question.",
+      },
+      {
+        title: "Create a checkpoint set in Dashboard",
+        body: "If you use the classic Dashboard, enter a title under Start a new checkpoint set and choose Create checkpoint set.",
       },
       {
         title: "Write one question",
@@ -446,8 +450,8 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     icon: "shield",
     summary:
       "Understand autosave, immutable versions, and why live content never changes mid-round.",
-    audience: "Owners and editors",
-    before: ["Have a draft with complete prompts and valid responses."],
+    audience: "Workspace members with Round access",
+    before: ["Open a Round. Publishing requires an owner or editor role and a valid saved draft."],
     steps: [
       {
         title: "Wait for Saved",
@@ -455,7 +459,7 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
       },
       {
         title: "Preview the participant view",
-        body: "Check prompt length, answer labels, response format, images, and explanations. Preview is for review; it is not a live participant session.",
+        body: "Open the Round from Library and choose Preview. In the classic Dashboard, choose View for read-only access. Check prompt length, answer labels, response format, images, and explanations.",
       },
       {
         title: "Publish explicitly",
@@ -1159,6 +1163,42 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     action: { target: "sessions", label: "Open Sessions" },
   },
   {
+    id: "session-history",
+    title: "Find sessions and Survey runs",
+    topic: "host",
+    icon: "people",
+    summary: "Find retained delivery history and return to an active room or its results.",
+    audience: "Workspace members",
+    before: [
+      "Check the active workspace. Sessions lists retained delivery history for that workspace.",
+    ],
+    steps: [
+      {
+        title: "Choose the content type",
+        body: "Open Sessions and select Rounds, Presentations when available, or Surveys. The tab counts all retained sessions of that type.",
+      },
+      {
+        title: "Narrow the list",
+        body: "Search by recorded title or room code and filter by status, source content, or date. Date filters use the start date for live rooms and the collection deadline for Survey runs.",
+      },
+      {
+        title: "Open the right action",
+        body: "Owners and editors can resume active live rooms. For a Survey run, use Manage sharing when allowed or View results when results are retained. Open Results to browse completed outcomes.",
+      },
+    ],
+    check: "You can find the intended session and open the next action available to your role.",
+    notes: [
+      "The link back to Library opens the matching content tab. Session history records delivery of that content.",
+    ],
+    troubleshooting: [
+      {
+        symptom: "A known session does not appear",
+        fix: "Review the active workspace and content tab, then clear the filters. Expired retention can remove old sessions from history.",
+      },
+    ],
+    action: { target: "sessions", label: "Open Sessions" },
+  },
+  {
     id: "reports",
     title: "Read results and recovery evidence",
     topic: "evidence",
@@ -1185,8 +1225,12 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
         body: "A same-question revote is not a fresh linked recheck. Use unresolved concepts and the intervention timeline to plan next steps. Where captured, Decision replay describes recorded facilitator events, not a causal explanation.",
       },
       {
-        title: "Review or export responsibly",
-        body: "Authorized members can open the interaction transcript; standard reports remain aggregate-first. Removed bodies require an owner/editor audit view. Download JSON/CSV only where your edition permits exports.",
+        title: "Review the interaction transcript",
+        body: "Authorized members can open the interaction transcript. Standard reports remain aggregate-first. Removed bodies require an owner or editor audit view.",
+      },
+      {
+        title: "Download report data",
+        body: "On a ready Round report, open Export report data. If the session and workspace permit export, choose Download CSV or Download JSON. Use the reason shown there if downloads are unavailable.",
       },
     ],
     check:
@@ -1202,6 +1246,41 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     ],
     action: { target: "results", label: "Open Results" },
     video: { guide: "userGuide", chapter: "08-evidence" },
+  },
+  {
+    id: "session-summary-sharing",
+    title: "Share an aggregate session summary",
+    topic: "evidence",
+    icon: "chart",
+    summary: "Review the aggregate preview and manage an expiring link for intended recipients.",
+    audience: "Owners and editors with summary sharing access",
+    before: [
+      "Open a ready Round or Presentation report, or a closed Survey run with retained results.",
+    ],
+    steps: [
+      {
+        title: "Preview the aggregate summary",
+        body: "Choose Share summary if it appears. Check the preview before sharing. Question results with fewer than five respondents stay hidden, and participant names and submitted text are excluded.",
+      },
+      {
+        title: "Create an expiring link",
+        body: "If Create share link is available, set a lifetime and decide whether recipients may download the summary. Add optional next steps without personal information. Anyone with the link can read the shared summary and notes.",
+      },
+      {
+        title: "Copy or revoke the link",
+        body: "Copy the complete link when it appears and send it to the intended recipients. To stop access, open Existing share links and choose Revoke link. Recipients retain any copies they already downloaded.",
+      },
+    ],
+    check:
+      "The shared preview contains the intended aggregate evidence and the link has the intended expiry and download permission.",
+    notes: ["A link cannot outlive the session's retention deadline. The full link is shown once."],
+    troubleshooting: [
+      {
+        symptom: "The share control is missing or link creation is disabled",
+        fix: "Check that the report is ready and retained. Where the dialog is available, follow its reason for disabled sharing. Link creation requires an eligible owner or editor with report-export access.",
+      },
+    ],
+    action: { target: "results", label: "Open Results" },
   },
   {
     id: "decision-replay",
@@ -1415,24 +1494,30 @@ export const helpFeatureGuides: readonly HelpFeatureGuide[] = [
     topic: "manage",
     icon: "people",
     summary: "Use owner controls without granting unnecessary editing or administrative access.",
-    audience: "Workspace owners; other members can review their permitted settings",
-    before: ["Use Account. Owner-only controls depend on your workspace role and edition."],
+    audience: "Workspace members with settings permissions",
+    before: [
+      "Open Account. Workspace, People, and billing controls depend on your permissions and edition.",
+    ],
     steps: [
       {
+        title: "Rename your workspace",
+        body: "In Account overview, change Workspace name and choose Save workspace name when the form is available.",
+      },
+      {
         title: "Invite with the right role",
-        body: "Owners can invite an editor for content/hosting or a viewer for read-only content/reports. Invitations expire and are single-use; revoke unused invitations when needed.",
+        body: "Open People in Account and follow the workspace or organization controls shown. For workspace invitations, choose an editor for authoring and hosting or a viewer for read-only content and reports. Revoke unused invitations when needed.",
       },
       {
         title: "Manage access",
-        body: "Review members, change permitted roles, remove access, and switch workspaces when you belong to several. A session cohost is not a workspace editor.",
+        body: "Open People to review membership and change roles or remove access when permitted. Use the workspace switcher to change your active workspace.",
       },
       {
         title: "Apply readable branding",
         body: "Where entitled, set the organization name and safe accent surfaces. Validate contrast; branding does not override participant accessibility preferences or the frozen theme of an active room.",
       },
       {
-        title: "Review plan and billing",
-        body: "Inspect your effective limits in Account. Hosted billing uses the configured checkout/customer portal; Community billing is disabled and the operator controls limits.",
+        title: "Manage billing",
+        body: "Open Subscription in Account to see your plan. Use the organization billing link or personal billing controls when available. In Community mode, the operator manages limits.",
       },
     ],
     check:

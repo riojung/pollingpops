@@ -16,6 +16,19 @@ The first Presentation opinion-format increment adds multiple-selection polls an
 rankings after migration 091 and the matching reader/writer release. Moderated Presentation text
 and word clouds additionally require migration 092 and document-v10/response-v3/report-V5 readers.
 
+## Find contextual Help
+
+Open **Help** from the workspace navigation. Library, Sessions, Results, and Account open a
+related task. In a Round editor, open **More actions → Help**. In host setup or the live host
+screen, **Help** opens in a new tab so you can keep your session open. Cohosts using a session
+link without signing in can open the public hosting guide from the live screen.
+
+Choose the task you want to complete. Contextual Help shows the relevant steps, when they were
+reviewed, and a link to the public guide. The linked steps are currently in English. Availability
+uses the current workspace's visible permissions and feature settings. Help checks renaming,
+member management, and billing separately. For a specific session or report, open that item to
+see its current controls. Contextual Help uses no AI jobs.
+
 ## Try the new creation workflows
 
 Sign-in opens **Home**, with Library, Sessions, and Results available by default on every plan.

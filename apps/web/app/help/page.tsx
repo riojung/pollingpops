@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useLocale } from "../../components/locale-provider";
 import { WorkspacePage } from "../../components/workspace/workspace-shell";
 import styles from "../../components/workspace/workspace-hub.module.css";
+import { ContextualHelp } from "./contextual-help";
 import { HelpGuidance } from "./help-guidance";
 import { FeatureGuideCatalog } from "./feature-guide-catalog";
 import guideStyles from "./feature-guides.module.css";
 
 export default function HelpPage() {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   return (
     <WorkspacePage
       description={t("page.help.description")}
@@ -18,11 +19,13 @@ export default function HelpPage() {
       title={t("page.help.title")}
       translationLevel="full"
     >
-      <nav aria-label="Help sections" className={guideStyles.quickNav} lang="en-CA">
-        <a href="#video-guides">Videos and quick start</a>
-        <a href="#feature-guides">Written feature guides</a>
-        <a href="#help-support">Support and privacy</a>
+      <nav aria-label={t("contextualHelp.sections")} className={guideStyles.quickNav} lang={locale}>
+        <a href="#contextual-help">{t("contextualHelp.title")}</a>
+        <a href="#video-guides">{t("contextualHelp.videoGuides")}</a>
+        <a href="#feature-guides">{t("contextualHelp.writtenGuides")}</a>
+        <a href="#help-support">{t("contextualHelp.support")}</a>
       </nav>
+      <ContextualHelp />
       <HelpGuidance />
       <FeatureGuideCatalog />
 

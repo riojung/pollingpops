@@ -1,7 +1,9 @@
+import { contextualHelpMessages } from "../../contextual-help-messages";
 import { resultsOverviewMessages } from "../../results-overview-messages";
 import type { WorkspacePageMessages } from "./index";
 
 const messages = {
+  ...contextualHelpMessages("zh-CN"),
   ...resultsOverviewMessages("zh-CN"),
   "pages.folders.loadingFailed": "无法加载文件夹。请重试。",
   "pages.folders.description": "使用文件夹和子文件夹整理{type}。",

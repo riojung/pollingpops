@@ -30,6 +30,7 @@ import {
   TEXT_RESPONSE_MAX_QUESTIONS,
 } from "@openround/contracts";
 import { CreatorBrand } from "../../../components/brand";
+import { contextualHelpHref } from "../../../lib/contextual-help-links";
 import { CanvasArtifactLinks } from "../../../components/canvas-artifact-links/links";
 import { BuilderCommandBar } from "../../../components/editor/builder-command-bar";
 import { DeliveryScoring } from "../../../components/editor/delivery-scoring";
@@ -1555,6 +1556,14 @@ export default function QuizEditorPage() {
             </span>
             <Link className="button-quiet small-button" href="/dashboard">
               {t("delivery.builder.dashboard")}
+            </Link>
+            <Link
+              className="button-quiet small-button"
+              href={contextualHelpHref("editor")}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t("workspace.help")} <span aria-hidden="true">↗</span>
             </Link>
             <button
               className="button-quiet small-button"

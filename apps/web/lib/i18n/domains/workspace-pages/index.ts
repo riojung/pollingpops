@@ -1,7 +1,9 @@
+import { contextualHelpMessages } from "../../contextual-help-messages";
 import { resultsOverviewMessages } from "../../results-overview-messages";
 import type { SupportedLocale } from "@openround/contracts";
 
 export const workspacePageEnglishMessages = {
+  ...contextualHelpMessages("en-CA"),
   ...resultsOverviewMessages("en-CA"),
   "pages.folders.loadingFailed": "Folders could not be loaded. Try again.",
   "pages.folders.description": "Organize {type} with folders and nested folders.",

@@ -9,25 +9,36 @@ import {
   IdeaBoardAliasSchema,
   IdeaBoardBodySchema,
   IdeaBoardCreateSchema,
+  IdeaBoardFacilitatorSetupSchema,
   IdeaBoardHostCommandSchema,
   IdeaBoardPublicInfoSchema,
   IdeaBoardStoredSchema,
   IdeaBoardVoteSchema,
   IdeaBoardRichContentSchema,
+  UpdateIdeaBoardSetupSchema,
   ideaBoardRichContent,
   ideaBoardProjection,
   type IdeaBoardCreate,
+  type IdeaBoardFacilitatorSetup,
   type IdeaBoardGuestView,
   type IdeaBoardHostCommand,
+  type IdeaBoardHostView,
   type IdeaBoardReceipt,
   type IdeaBoardStored,
   type IdeaBoardRichContent,
+  type UpdateIdeaBoardSetup,
 } from "@openround/contracts";
 import { MemoryRepository, type MemoryRepositoryLifecycleContext } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { assertAudienceAdmissionInMemory, getMemoryPlatformRepository } from "./platform-memory.js";
 import { assertAudienceAdmissionForTransaction } from "./platform-postgres.js";
-import type { MediaAssetCreateInput, MediaAssetRecord, Repository } from "./types.js";
+import type {
+  AuditEventRecord,
+  AuditInput,
+  MediaAssetCreateInput,
+  MediaAssetRecord,
+  Repository,
+} from "./types.js";
 import { ideaBoardMediaIds } from "./media-references.js";
 
 export class IdeaBoardError extends Error {
@@ -52,7 +63,7 @@ type Guest = IdeaBoardStored["guests"][number];
 interface Transaction {
   get(id: string): Promise<IdeaBoardStored | null>;
   list(): Promise<IdeaBoardStored[]>;
-  put(row: IdeaBoardStored, insert?: boolean): Promise<void>;
+  put(row: IdeaBoardStored, insert?: boolean, audit?: AuditEventRecord): Promise<void>;
   remove(id: string, now?: Date): Promise<void>;
   admission(workspaceId: string): Promise<void>;
   isBoardMedia?(mediaId: string): Promise<boolean>;
@@ -126,6 +137,12 @@ function guestView(row: IdeaBoardStored, guest: Guest, now: Date): IdeaBoardGues
     hasVoted: votedInRound(row, guest),
   };
 }
+function hostView(row: IdeaBoardStored, now: Date): IdeaBoardHostView {
+  const board = ideaBoardProjection(row, now, true);
+  return row.facilitatorSetup
+    ? { ...board, facilitatorSetup: structuredClone(row.facilitatorSetup) }
+    : board;
+}
 function retry(row: IdeaBoardStored, owner: string, key: string, input: unknown) {
   const previous = row.receipts.find((receipt) => receipt.owner === owner && receipt.key === key);
   if (previous && previous.hash !== hash(input))
@@ -149,6 +166,24 @@ function remember(
   const receipt: IdeaBoardReceipt = { id: randomUUID(), kind, revision, ideaId };
   row.receipts.push({ owner, key, hash: hash(input), receipt });
   return receipt;
+}
+async function commitHostChange(
+  tx: Transaction,
+  row: IdeaBoardStored,
+  now: Date,
+  key: string,
+  input: unknown,
+  kind: string,
+  audit?: AuditEventRecord,
+) {
+  row.revision++;
+  const receipt = remember(row, "host", key, input, kind, row.revision);
+  await tx.put(row, false, audit);
+  return { board: hostView(row, now), receipt };
+}
+function checkHostRevision(row: IdeaBoardStored, expectedRevision: number) {
+  if (row.revision !== expectedRevision)
+    throw new IdeaBoardError("STALE_DRAFT", "This board changed. Refresh before continuing");
 }
 function validKey(key: string) {
   IdeaBoardVoteSchema.shape.idempotencyKey.parse(key);
@@ -181,6 +216,12 @@ function validateStored(row: IdeaBoardStored) {
   return parsed;
 }
 
+const setupChangesSchema = UpdateIdeaBoardSetupSchema.pick({
+  title: true,
+  description: true,
+  notes: true,
+});
+
 /** Both stores execute the same bounded state machine under one serialized board transaction. */
 export class IdeaBoardRepository {
   constructor(private readonly run: Run) {}
@@ -194,21 +235,26 @@ export class IdeaBoardRepository {
       closesAt: string;
       expiresAt: string;
       replayOnly?: boolean;
+      facilitatorSetup?: IdeaBoardFacilitatorSetup;
     },
     clock: Clock,
   ) {
     const parsed = IdeaBoardCreateSchema.parse(input);
     validKey(key);
+    const facilitatorSetup = IdeaBoardFacilitatorSetupSchema.optional().parse(
+      settings.facilitatorSetup,
+    );
+    const creationHash = hash(facilitatorSetup ? { board: parsed, facilitatorSetup } : parsed);
     return this.run(workspaceId, null, async (tx) => {
       const previous = (await tx.list()).find((row) => row.creationKey === key);
       const now = instant(clock);
       if (previous) {
-        if (previous.creationHash !== hash(parsed))
+        if (previous.creationHash !== creationHash)
           throw new IdeaBoardError(
             "IDEMPOTENCY_CONFLICT",
             "This creation key was already used for another board",
           );
-        return ideaBoardProjection(found(previous, now), now, true);
+        return hostView(found(previous, now), now);
       }
       if (settings.replayOnly)
         throw new IdeaBoardError("NOT_FOUND", "The accepted idea board is no longer available");
@@ -253,14 +299,15 @@ export class IdeaBoardRepository {
         closesAt: settings.closesAt,
         expiresAt: settings.expiresAt,
         creationKey: key,
-        creationHash: hash(parsed),
+        creationHash,
+        ...(facilitatorSetup ? { facilitatorSetup } : {}),
         groups: [],
         ideas: [],
         guests: [],
         receipts: [],
       };
       await tx.put(row, true);
-      return ideaBoardProjection(row, now, true);
+      return hostView(row, now);
     });
   }
   getCreation(workspaceId: string, key: string, clock: Clock = () => new Date()) {
@@ -291,6 +338,13 @@ export class IdeaBoardRepository {
       const row = await tx.get(id);
       const now = instant(clock);
       return ideaBoardProjection(found(row, now), now, true);
+    });
+  }
+  getHost(workspaceId: string, id: string, clock: Clock = () => new Date()) {
+    return this.run(workspaceId, id, async (tx) => {
+      const row = await tx.get(id);
+      const now = instant(clock);
+      return hostView(found(row, now), now);
     });
   }
   getViewer(workspaceId: string, id: string, clock: Clock = () => new Date()) {
@@ -368,6 +422,50 @@ export class IdeaBoardRepository {
       return guestView(row, guestFor(row, tokenHash), now);
     });
   }
+  async updateSetup(
+    workspaceId: string,
+    id: string,
+    changes: Pick<UpdateIdeaBoardSetup, "title" | "description" | "notes">,
+    expectedRevision: number,
+    key: string,
+    audit: Pick<AuditInput, "actorId" | "requestId">,
+    clock: Clock,
+  ) {
+    const parsed = setupChangesSchema.parse(changes);
+    validKey(key);
+    return this.run(workspaceId, id, async (tx) => {
+      const locked = await tx.get(id);
+      const now = instant(clock);
+      const row = found(locked, now);
+      if (!row.facilitatorSetup)
+        throw new IdeaBoardError("NOT_FOUND", "Facilitator setup is unavailable for this board");
+      const kind = "setup.update";
+      const input = { command: { type: kind, ...parsed }, expectedRevision };
+      const previous = retry(row, "host", key, input);
+      if (previous) return { board: hostView(row, now), receipt: previous };
+      writable(row, now);
+      if (row.status !== "draft")
+        throw new IdeaBoardError(
+          "VALIDATION_ERROR",
+          "Edit facilitator setup before opening collection",
+        );
+      checkHostRevision(row, expectedRevision);
+      row.title = parsed.title;
+      row.description = parsed.description;
+      row.facilitatorSetup = { ...row.facilitatorSetup, ...parsed.notes };
+      return commitHostChange(tx, row, now, key, input, kind, {
+        id: randomUUID(),
+        workspaceId,
+        actorId: audit.actorId,
+        action: "idea_board.setup.update",
+        targetType: "idea_board",
+        targetId: id,
+        requestId: audit.requestId,
+        metadata: {},
+        createdAt: now,
+      });
+    });
+  }
   async hostCommand(
     workspaceId: string,
     id: string,
@@ -385,11 +483,10 @@ export class IdeaBoardRepository {
         row = found(locked, now),
         input = { command: parsed, expectedRevision };
       const previous = retry(row, "host", key, input);
-      if (previous) return { board: ideaBoardProjection(row, now, true), receipt: previous };
+      if (previous) return { board: hostView(row, now), receipt: previous };
       currentRound(row, parsed.roundNumber);
       if (parsed.type !== "reopen") writable(row, now);
-      if (row.revision !== expectedRevision)
-        throw new IdeaBoardError("STALE_DRAFT", "This board changed. Refresh before continuing");
+      checkHostRevision(row, expectedRevision);
       if (parsed.type === "reopen") {
         if (row.status !== "closed" && Date.parse(row.closesAt) > now.getTime())
           throw new IdeaBoardError("VALIDATION_ERROR", "Close this workshop before reopening it");
@@ -492,10 +589,7 @@ export class IdeaBoardRepository {
           idea.groupId = parsed.groupId;
         }
       }
-      row.revision++;
-      const receipt = remember(row, "host", key, input, parsed.type, row.revision);
-      await tx.put(row);
-      return { board: ideaBoardProjection(row, now, true), receipt };
+      return commitHostChange(tx, row, now, key, input, parsed.type);
     });
   }
   async submitIdea(
@@ -866,8 +960,16 @@ class MemoryIdeaBoards {
           [...this.rows.values()]
             .filter((row) => !workspaceId || row.workspaceId === workspaceId)
             .map((row) => IdeaBoardStoredSchema.parse(structuredClone(row))),
-        put: async (row, insert) => {
+        put: async (row, insert, audit) => {
+          if (!audit) {
+            this.save(row, insert);
+            return;
+          }
+          // Publish the audit only after the board and its receipt have both been stored.
+          const stagedAudit: AuditEventRecord[] = [];
+          await this.parent.recordAudit(audit, stagedAudit, audit.createdAt, audit.id);
           this.save(row, insert);
+          this.parent.audits.push(...stagedAudit);
         },
         remove: async (id, now) => {
           const row = this.rows.get(id);
@@ -971,7 +1073,7 @@ function postgresRun(repository: PostgresRepository): Run {
           (await client.query("SELECT data FROM idea_boards ORDER BY id")).rows.map((row) =>
             IdeaBoardStoredSchema.parse(row.data),
           ),
-        put: async (row, insert) => {
+        put: async (row, insert, audit) => {
           validateStored(row);
           if (insert) {
             if (
@@ -988,6 +1090,7 @@ function postgresRun(repository: PostgresRepository): Run {
               [row.id, row.workspaceId, row.creationKey, row.expiresAt, row],
             );
           } else await client.query("UPDATE idea_boards SET data=$2 WHERE id=$1", [row.id, row]);
+          if (audit) await repository.insertAuditEvent(client, audit);
         },
         remove: async (id) => {
           await client.query("DELETE FROM idea_boards WHERE id=$1", [id]);

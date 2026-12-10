@@ -35,6 +35,90 @@ async function fixture() {
   return { repository, owner, boards: createIdeaBoardRepository(repository) };
 }
 describe("standalone idea board durable state", () => {
+  it("atomically stores reviewed setup and replays edits without changing private provenance", async () => {
+    const { repository, owner, boards } = await fixture();
+    const now = new Date();
+    const key = randomUUID();
+    const settings = {
+      participantLimit: 2,
+      closesAt: new Date(+now + 86_400_000).toISOString(),
+      expiresAt: new Date(+now + 2 * 86_400_000).toISOString(),
+      facilitatorSetup: {
+        source: "reviewed_brief" as const,
+        version: 1 as const,
+        language: "en-CA" as const,
+        agenda: "Private facilitators' schedule",
+        suggestedGroups: [],
+        starterIdeas: ["Private brainstorm starter"],
+      },
+    };
+    const input = IdeaBoardCreateSchema.parse({ title: "Board with prep" });
+    const [first, second] = await Promise.all([
+      boards.create(owner.workspaceId, randomUUID(), input, key, settings, now),
+      boards.create(owner.workspaceId, randomUUID(), input, key, settings, now),
+    ]);
+    expect(second).toEqual(first);
+    expect(first.facilitatorSetup).toEqual(settings.facilitatorSetup);
+    expect((await boards.list(owner.workspaceId, now))[0]).not.toHaveProperty("facilitatorSetup");
+    expect(await boards.getViewer(owner.workspaceId, first.id, now)).not.toHaveProperty(
+      "facilitatorSetup",
+    );
+    expect(await boards.getModerator(owner.workspaceId, first.id, now)).not.toHaveProperty(
+      "facilitatorSetup",
+    );
+    const exported = await repository.exportAccount(owner.userId);
+    expect(exported.ideaBoards).toMatchObject([{ id: first.id }]);
+    expect(JSON.stringify(exported.ideaBoards)).not.toContain("facilitatorSetup");
+    const changes = {
+      title: input.title,
+      description: "Prepared prompt",
+      notes: { agenda: "", suggestedGroups: ["A possible group"], starterIdeas: [] },
+    };
+    const editKey = randomUUID();
+    const audit = { actorId: owner.userId, requestId: "setup-edit" };
+    const edited = await boards.updateSetup(
+      owner.workspaceId,
+      first.id,
+      changes,
+      0,
+      editKey,
+      audit,
+      now,
+    );
+    expect(edited.board.facilitatorSetup).toEqual({
+      ...settings.facilitatorSetup,
+      ...changes.notes,
+    });
+    const read = await createIdeaBoardRepository(repository).getHost(
+      owner.workspaceId,
+      first.id,
+      now,
+    );
+    expect(read).toEqual(edited.board);
+    const opened = await boards.hostCommand(
+      owner.workspaceId,
+      first.id,
+      { type: "collect" },
+      1,
+      randomUUID(),
+      now,
+    );
+    const recovered = await boards.updateSetup(
+      owner.workspaceId,
+      first.id,
+      changes,
+      0,
+      editKey,
+      audit,
+      now,
+    );
+    expect(recovered.receipt).toEqual(edited.receipt);
+    expect(recovered.board.status).toBe(opened.board.status);
+    expect(recovered.board.revision).toBe(opened.board.revision);
+    await expect(
+      boards.updateSetup(owner.workspaceId, first.id, changes, 2, randomUUID(), audit, now),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
   it("keeps submitted canvas content private, moderated, round-fenced and tied to guest-owned media", async () => {
     const { repository, owner } = await fixture();
     await expectIdeaBoardCanvasConformance(repository, owner.workspaceId, owner.userId);

@@ -10,6 +10,8 @@ import {
 } from "./presentation-spatial";
 export * from "./presentation-spatial";
 import { z } from "zod";
+import { SupportedLocaleSchema, type SupportedLocale } from "./locales";
+export * from "./locales";
 import { DEFAULT_SESSION_POLICY, SessionPolicySchema } from "./auth-session";
 export * from "./auth-session";
 export * from "./library-discovery";
@@ -288,25 +290,6 @@ export const WorkspaceProductFeaturesSchema = z.object({
   discover: z.boolean(),
 });
 export type WorkspaceProductFeatures = z.infer<typeof WorkspaceProductFeaturesSchema>;
-
-export const supportedLocales = [
-  "en-CA",
-  "fr-FR",
-  "de-DE",
-  "es-ES",
-  "it-IT",
-  "pt-PT",
-  "ja-JP",
-  "ko-KR",
-  "zh-CN",
-  "zh-TW",
-] as const;
-
-export const LOCALE_COOKIE_NAME = "openround-locale" as const;
-export const LOCALE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
-
-export const SupportedLocaleSchema = z.enum(supportedLocales);
-export type SupportedLocale = z.infer<typeof SupportedLocaleSchema>;
 
 export const roundBriefLimits = {
   prompt: 2_000,

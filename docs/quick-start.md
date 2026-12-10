@@ -742,6 +742,25 @@ updated inputs before generating again. If a save confirmation is interrupted, u
 **Retry draft creation** to recover the saved Survey. With PostgreSQL, use matching web, API,
 and worker versions after [applying migration 140](runbooks/upgrade.md#source-backed-survey-briefs).
 
+### Create an Idea Board from a reviewed brief
+
+With the beta builder and Idea Boards enabled, open **Create → Create with AI** and preview
+a prompt-only brief. Review its title, objective, and language, then choose
+**Review Idea Board setup**. Select the contribution prompt, agenda, group suggestions, and
+starter ideas you want to keep. The contribution prompt is participant-facing. The remaining
+suggestions are private facilitator notes.
+
+Select **Create Idea Board draft**. Before you open collection, you can edit the title,
+contribution prompt, and notes in the Board setup. Save or discard any pending setup edits
+before opening collection. If confirmation is interrupted, select **Retry saving setup** to retry
+the original save. The draft starts with anonymous participation and moderation enabled. When you are
+ready, use **Open collection** and the usual moderation and voting controls. Starter ideas stay
+in facilitator notes and do not enter the ballot.
+
+If confirmation is interrupted, use **Retry draft creation** in the same tab to recover
+the saved Board. Recovery stays available for that account and workspace if new Board
+creation is paused. Previewing and saving the setup uses zero additional AI jobs.
+
 ### Configure other source-grounded authoring
 
 When upgrading a development checkout, remove old authoring example values from `.env` to inherit

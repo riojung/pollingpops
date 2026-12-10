@@ -3,6 +3,7 @@ import { boardFixture, boardGuestFixture, boardId, boardIdeaId } from "../test-u
 import { IdeaBoardPublicInfoSchema } from "@openround/contracts";
 import {
   commandIdeaBoard,
+  fetchIdeaBoard,
   fetchGuestIdeaBoard,
   fetchPublicIdeaBoard,
   fetchIdeaBoardImage,
@@ -13,11 +14,85 @@ import {
   submitBoardIdea,
   submitBoardVotes,
   uploadIdeaBoardImage,
+  updateIdeaBoardSetup,
 } from "./idea-board-client";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("idea board browser boundaries", () => {
+  it("reads moderator setup through the authenticated host view and rejects it in public views", async () => {
+    const facilitatorSetup = {
+      source: "reviewed_brief",
+      version: 1,
+      language: "en-CA",
+      agenda: "Review constraints",
+      suggestedGroups: ["Capacity"],
+      starterIdeas: ["Trial a shared calendar"],
+    };
+    const publicKeys: string[] = IdeaBoardPublicInfoSchema.keyof().options;
+    const info = Object.fromEntries(
+      Object.entries(boardFixture).filter(([key]) => publicKeys.includes(key)),
+    );
+    const mock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ board: { ...boardFixture, facilitatorSetup } }))
+      .mockResolvedValueOnce(Response.json({ board: { ...info, facilitatorSetup } }))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...boardGuestFixture,
+          board: { ...boardGuestFixture.board, facilitatorSetup },
+        }),
+      );
+    vi.stubGlobal("fetch", mock);
+    await expect(fetchIdeaBoard(boardId)).resolves.toMatchObject({ facilitatorSetup });
+    expect(mock.mock.calls[0]![1]).toMatchObject({ credentials: "include", cache: "no-store" });
+    await expect(fetchPublicIdeaBoard(boardId)).rejects.toThrow();
+    await expect(fetchGuestIdeaBoard(boardId, "ab".repeat(32))).rejects.toThrow();
+  });
+
+  it("sends revision-bound private setup and retries uncertain responses byte-for-byte", async () => {
+    const notes = {
+      agenda: "Two-minute warm-up",
+      suggestedGroups: [],
+      starterIdeas: ["Write a prompt"],
+    };
+    const intent = {
+      idempotencyKey: boardIdeaId,
+      setupContext: { userId: boardIdeaId, workspaceId: boardIdeaId },
+      expectedRevision: 1,
+      title: "Synthetic priorities",
+      description: "What should we improve?",
+      notes,
+    };
+    const board = {
+      ...boardFixture,
+      status: "draft",
+      revision: 2,
+      facilitatorSetup: { source: "reviewed_brief", version: 1, language: "en-CA", ...notes },
+    };
+    const receipt = { id: boardId, kind: "setup.update", ideaId: null, revision: 2 };
+    const mock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Connection interrupted"))
+      .mockResolvedValueOnce(Response.json({ board, receipt }))
+      .mockResolvedValueOnce(Response.json({ board: { ...board, id: boardIdeaId }, receipt }))
+      .mockResolvedValueOnce(Response.json({ board, receipt: { ...receipt, kind: "collect" } }));
+    vi.stubGlobal("fetch", mock);
+    await expect(updateIdeaBoardSetup(boardId, intent)).rejects.toThrow("Connection interrupted");
+    await expect(updateIdeaBoardSetup(boardId, intent)).resolves.toEqual({ board, receipt });
+    expect(mock.mock.calls[1]![0]).toContain(`/idea-boards/${boardId}/setup`);
+    expect(mock.mock.calls[1]![1]).toMatchObject({
+      method: "PATCH",
+      credentials: "include",
+      body: JSON.stringify(intent),
+    });
+    expect(mock.mock.calls[0]![1].body).toBe(mock.mock.calls[1]![1].body);
+    await expect(updateIdeaBoardSetup(boardId, intent)).rejects.toThrow("Mismatched board");
+    await expect(updateIdeaBoardSetup(boardId, intent)).rejects.toThrow(
+      "Mismatched board setup receipt",
+    );
+  });
+
   it("uses board-scoped canvas authorization for shared creator images while preserving cookie-omitted guest reads", async () => {
     const mock = vi.fn(
       async (_url: string, _init?: RequestInit) =>

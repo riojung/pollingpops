@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ApplyRoundQuestionProposalResponseSchema,
   CreateRoundBriefJobSchema,
@@ -57,6 +57,7 @@ import {
   type SourcePresentationSlideReview,
 } from "./reviewed-brief-presentation";
 import { ReviewedBriefSurvey, type SourceSurveyQuestionReview } from "./reviewed-brief-survey";
+import { ReviewedBriefIdeaBoard, useReviewedBriefIdeaBoard } from "./reviewed-brief-idea-board";
 import { RoundBriefDraftEditor } from "./round-brief-draft-editor";
 import { RoundBriefExcerptChoices, RoundBriefExcerptPicker } from "./round-brief-excerpt-picker";
 import { RoundBriefExcerptReview, RoundBriefInputReview } from "./round-brief-input-review";
@@ -242,18 +243,22 @@ function RoundBriefPreview({
   locale,
   actorId,
   workspaceId,
+  reviewingIdeaBoard,
   presentationsEnabled,
   surveysEnabled,
   surveyPagesEnabled,
   onIdentityChanged,
+  onReviewIdeaBoard,
 }: {
   locale: SupportedLocale;
   actorId: string;
   workspaceId: string;
+  reviewingIdeaBoard: boolean;
   presentationsEnabled: boolean;
   surveysEnabled: boolean;
   surveyPagesEnabled: boolean;
   onIdentityChanged: () => void;
+  onReviewIdeaBoard?: (brief: RoundBrief) => void;
 }) {
   const router = useRouter();
   const copy = roundBriefCopy(locale);
@@ -311,11 +316,13 @@ function RoundBriefPreview({
   const questionActionButton = useRef<HTMLButtonElement>(null);
   const presentationActionButton = useRef<HTMLButtonElement>(null);
   const surveyActionButton = useRef<HTMLButtonElement>(null);
+  const ideaBoardActionButton = useRef<HTMLButtonElement>(null);
   const restorePromptFocus = useRef(false);
   const restoreReviseButtonFocus = useRef(false);
   const restoreQuestionReviewFocus = useRef(false);
   const restorePresentationReviewFocus = useRef(false);
   const restoreSurveyReviewFocus = useRef(false);
+  const restoreIdeaBoardReviewFocus = useRef(false);
   const restoreRewriteFocus = useRef<string | null>(null);
   const rewriteButtons = useRef(new Map<string, HTMLButtonElement>());
   const questionBrief = review?.questionBrief;
@@ -406,6 +413,15 @@ function RoundBriefPreview({
   const canReviewSurvey = Boolean(
     surveysEnabled && accepted && (!surveyHasSources || (sourceSurveyEnabled && !revisionDraft)),
   );
+  const canReviewIdeaBoard = Boolean(
+    accepted &&
+    !pending &&
+    !review &&
+    !revisionDraft &&
+    !approvedSources.catalog.roundId &&
+    !approvedSources.catalog.starterId &&
+    !approvedSources.excerptIds.size,
+  );
   const generationParams = new URLSearchParams({
     expectedActorId: actorId,
     expectedWorkspaceId: workspaceId,
@@ -489,6 +505,11 @@ function RoundBriefPreview({
     restoreSurveyReviewFocus.current = false;
     (surveyActionButton.current ?? previewHeading.current)?.focus();
   }, [pending, surveyBrief, surveyReview]);
+  useEffect(() => {
+    if (reviewingIdeaBoard || !restoreIdeaBoardReviewFocus.current) return;
+    restoreIdeaBoardReviewFocus.current = false;
+    (ideaBoardActionButton.current ?? previewHeading.current)?.focus();
+  }, [reviewingIdeaBoard]);
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
@@ -1585,12 +1606,15 @@ function RoundBriefPreview({
             : null;
 
   return (
-    <div className={styles.workspace}>
+    <>
       <section
         aria-labelledby="round-brief-chat"
         className={styles.chatPanel}
         hidden={Boolean(
-          surveyReview || presentationReview || (visibleQuestionProposal && !questionRewrite),
+          reviewingIdeaBoard ||
+          surveyReview ||
+          presentationReview ||
+          (visibleQuestionProposal && !questionRewrite),
         )}
       >
         <header className={styles.panelHeader}>
@@ -1857,6 +1881,7 @@ function RoundBriefPreview({
         aria-labelledby="round-brief-preview"
         className={styles.previewPanel}
         hidden={Boolean(
+          reviewingIdeaBoard ||
           surveyReview ||
           surveyBrief ||
           presentationReview ||
@@ -1883,6 +1908,15 @@ function RoundBriefPreview({
             onBriefChange={questionProposal ? clearQuestionProposals : undefined}
             onDiscard={discardBrief}
             onIdentityChanged={onIdentityChanged}
+            onReviewIdeaBoard={
+              canReviewIdeaBoard && onReviewIdeaBoard
+                ? (brief) => {
+                    if (activeRequest.current || generationAttempt.current) return;
+                    restoreIdeaBoardReviewFocus.current = true;
+                    onReviewIdeaBoard(brief);
+                  }
+                : undefined
+            }
             onReviewPresentation={
               presentationsEnabled &&
               (!presentationHasSources || (sourcePresentationEnabled && !revisionDraft))
@@ -1904,6 +1938,7 @@ function RoundBriefPreview({
             revising={Boolean(revisionDraft)}
             surveyActionButtonRef={surveyActionButton}
             surveyActionLabel={surveyHasSources ? surveyCopy.reviewInputs : undefined}
+            ideaBoardActionButtonRef={ideaBoardActionButton}
             workspaceId={workspaceId}
           >
             {sourceRecovery && !revisionDraft ? (
@@ -2045,13 +2080,65 @@ function RoundBriefPreview({
           selectionValid={Boolean(selectedProposalDraft)}
         />
       ) : null}
-    </div>
+    </>
+  );
+}
+
+function CreateAiAuthoring({
+  actorId,
+  locale,
+  onIdentityChanged,
+  workspaceId,
+}: {
+  actorId: string;
+  locale: SupportedLocale;
+  onIdentityChanged: () => void;
+  workspaceId: string;
+}) {
+  const { canEdit, productFeatures, loading, error } = useWorkspace();
+  const builderEnabled = canPreviewRoundBrief(canEdit, productFeatures);
+  const workspaceReady = !loading && !error;
+  const ideaBoardsEnabled =
+    builderEnabled && workspaceReady && productFeatures?.ideaBoards === true;
+  // Account refresh remounts the shell contents. Keep the receipt request with this identity.
+  const ideaBoard = useReviewedBriefIdeaBoard({
+    actorId,
+    available: ideaBoardsEnabled,
+    onIdentityChanged,
+    workspaceId,
+    workspaceReady,
+  });
+  return (
+    <CreateAiShell locale={locale}>
+      {builderEnabled || ideaBoard.review ? (
+        <div className={styles.workspace}>
+          {builderEnabled ? (
+            <RoundBriefPreview
+              actorId={actorId}
+              workspaceId={workspaceId}
+              locale={locale}
+              reviewingIdeaBoard={Boolean(ideaBoard.review)}
+              presentationsEnabled={productFeatures?.presentations === true}
+              surveysEnabled={workspaceReady && productFeatures?.surveys === true}
+              surveyPagesEnabled={workspaceReady && productFeatures?.surveyPages === true}
+              onIdentityChanged={onIdentityChanged}
+              onReviewIdeaBoard={ideaBoardsEnabled ? ideaBoard.openReview : undefined}
+            />
+          ) : null}
+          {ideaBoard.review ? (
+            <ReviewedBriefIdeaBoard locale={locale} review={ideaBoard.review} />
+          ) : null}
+        </div>
+      ) : (
+        <p role="status">{roundBriefCopy(locale).unavailable}</p>
+      )}
+    </CreateAiShell>
   );
 }
 
 function CreateAiContent() {
   const { locale } = useLocale();
-  const { creator, canEdit, productFeatures, loading, error } = useWorkspace();
+  const { creator, canEdit } = useWorkspace();
   const identity = creator ? `${creator.userId}:${creator.workspaceId}` : null;
   const [invalidatedIdentity, setInvalidatedIdentity] = useState<string | null>(null);
   const invalidate = useCallback(() => setInvalidatedIdentity(identity), [identity]);
@@ -2060,45 +2147,47 @@ function CreateAiContent() {
     events.forEach((event) => window.addEventListener(event, invalidate));
     return () => events.forEach((event) => window.removeEventListener(event, invalidate));
   }, [invalidate]);
-  if (
-    !creator ||
-    identity === invalidatedIdentity ||
-    !canPreviewRoundBrief(canEdit, productFeatures)
-  ) {
-    return <p role="status">{roundBriefCopy(locale).unavailable}</p>;
+  if (!creator || !canEdit || identity === invalidatedIdentity) {
+    return (
+      <CreateAiShell locale={locale}>
+        <p role="status">{roundBriefCopy(locale).unavailable}</p>
+      </CreateAiShell>
+    );
   }
   return (
-    <RoundBriefPreview
+    <CreateAiAuthoring
       key={identity}
       actorId={creator.userId}
       workspaceId={creator.workspaceId}
       locale={locale}
-      presentationsEnabled={productFeatures?.presentations === true}
-      surveysEnabled={!loading && !error && productFeatures?.surveys === true}
-      surveyPagesEnabled={!loading && !error && productFeatures?.surveyPages === true}
       onIdentityChanged={invalidate}
     />
   );
 }
 
-export default function CreateAiPage() {
-  const { locale } = useLocale();
+function CreateAiShell({ children, locale }: { children: ReactNode; locale: SupportedLocale }) {
   const copy = roundBriefCopy(locale);
   return (
+    <WorkspaceShell
+      actions={
+        <Link className="button-quiet" href="/create">
+          {creationGoalMessages(locale).allGoals}
+        </Link>
+      }
+      description={copy.description}
+      eyebrow={copy.beta}
+      title={copy.create}
+      translationLevel="full"
+    >
+      {children}
+    </WorkspaceShell>
+  );
+}
+
+export default function CreateAiPage() {
+  return (
     <WorkspaceProvider>
-      <WorkspaceShell
-        actions={
-          <Link className="button-quiet" href="/create">
-            {creationGoalMessages(locale).allGoals}
-          </Link>
-        }
-        description={copy.description}
-        eyebrow={copy.beta}
-        title={copy.create}
-        translationLevel="full"
-      >
-        <CreateAiContent />
-      </WorkspaceShell>
+      <CreateAiContent />
     </WorkspaceProvider>
   );
 }

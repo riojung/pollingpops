@@ -3,9 +3,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CreateReviewedBriefIdeaBoardResponseSchema,
   IdeaBoardGuestViewSchema,
   IdeaBoardViewSchema,
   IdeaBoardCanvasSchema,
+  UpdateIdeaBoardSetupResponseSchema,
   type IdeaBoardHostCommand,
 } from "@openround/contracts";
 import { IdeaBoardRepository, MemoryRepository, createPlatformRepository } from "@openround/db";
@@ -46,6 +48,9 @@ async function fixture(
     WEB_ORIGIN: "http://localhost:3000",
     PUBLIC_API_URL: "http://localhost:4000",
     FEATURE_IDEA_BOARDS: String(enabled),
+    FEATURE_BUILDER_V2: "true",
+    FEATURE_UX_BETA: "true",
+    UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
     CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
     FEATURE_MEDIA_UPLOADS: String(mediaEnabled),
     ...(mediaEnabled
@@ -129,6 +134,293 @@ async function member(app: FastifyInstance, owner: Headers, role: "editor" | "vi
   expect(accepted.statusCode, accepted.body).toBe(200);
   return { cookie: String(acceptedSignIn.headers["set-cookie"]).split(";")[0]! };
 }
+
+async function reviewedBoardInput(app: FastifyInstance, headers: Headers) {
+  const account = await app.inject({ url: "/v1/auth/me", headers });
+  const { userId, workspaceId } = account.json().creator;
+  return {
+    idempotencyKey: randomUUID(),
+    setupContext: { userId, workspaceId },
+    reviewed: true,
+    title: "Workshop on handovers",
+    description: "Where do handovers stall?",
+    language: "fr-FR",
+    notes: {
+      agenda: "PRIVATE facilitator agenda",
+      suggestedGroups: ["PRIVATE possible theme"],
+      starterIdeas: ["PRIVATE starting point"],
+    },
+  };
+}
+
+describe("reviewed brief Idea Boards", () => {
+  it("creates one private draft, rejects a changed replay, and recovers it after launch pauses", async () => {
+    const { app, headers, repository, config } = await fixture();
+    const payload = await reviewedBoardInput(app, headers);
+    const submit = (value = payload) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/idea-boards/reviewed-brief-drafts",
+        headers,
+        payload: value,
+      });
+    const created = await submit();
+    expect(created.statusCode, created.body).toBe(201);
+    const { board } = CreateReviewedBriefIdeaBoardResponseSchema.parse(created.json());
+    expect(board).toMatchObject({
+      status: "draft",
+      title: payload.title,
+      description: payload.description,
+      identityMode: "anonymous",
+      moderationEnabled: true,
+      ideasVisible: false,
+      groups: [],
+      ideas: [],
+      participantCount: 0,
+      totalIdeas: 0,
+      facilitatorSetup: {
+        ...payload.notes,
+        source: "reviewed_brief",
+        version: 1,
+        language: "fr-FR",
+      },
+    });
+    const changed = await submit({
+      ...payload,
+      notes: { ...payload.notes, starterIdeas: ["Different accepted starter"] },
+    });
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    const ordinaryCreate = await app.inject({
+      method: "POST",
+      url: "/v1/idea-boards",
+      headers,
+      payload: {
+        title: payload.title,
+        description: payload.description,
+        idempotencyKey: payload.idempotencyKey,
+      },
+    });
+    expect(ordinaryCreate.statusCode).toBe(409);
+    config.FEATURE_BUILDER_V2 = false;
+    config.FEATURE_IDEA_BOARDS = false;
+    repository.operationalFeatures.sessionCreation = false;
+    const replay = await submit();
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json().board).toEqual(board);
+    const listing = await app.inject({ url: "/v1/idea-boards", headers });
+    expect(listing.json().boards).toHaveLength(1);
+    expect(listing.body).not.toContain("PRIVATE");
+  });
+
+  it("checks approval, role, workspace and launch availability before new drafts", async () => {
+    const { app, headers, repository, config } = await fixture();
+    const payload = await reviewedBoardInput(app, headers);
+    const submit = (value: Record<string, unknown>, requestHeaders = headers) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/idea-boards/reviewed-brief-drafts",
+        headers: requestHeaders,
+        payload: value,
+      });
+    expect((await submit({ ...payload, reviewed: false })).statusCode).toBe(400);
+    expect(
+      (await submit({ ...payload, notes: { ...payload.notes, source: "reviewed_brief" } }))
+        .statusCode,
+    ).toBe(400);
+    const other = await signIn(app, "review-board-other@example.com");
+    const wrongWorkspace = await submit(payload, other);
+    expect(wrongWorkspace.statusCode).toBe(409);
+    expect(wrongWorkspace.json().error.code).toBe("SETUP_CONTEXT_CHANGED");
+    const viewer = await member(app, headers, "viewer");
+    expect((await submit(await reviewedBoardInput(app, viewer), viewer)).statusCode).toBe(403);
+    config.FEATURE_BUILDER_V2 = false;
+    expect((await submit(payload)).statusCode).toBe(404);
+    config.FEATURE_BUILDER_V2 = true;
+    config.FEATURE_IDEA_BOARDS = false;
+    expect((await submit(payload)).statusCode).toBe(404);
+    config.FEATURE_IDEA_BOARDS = true;
+    repository.operationalFeatures.sessionCreation = false;
+    const paused = await submit(payload);
+    expect(paused.statusCode).toBe(409);
+    expect(paused.json().error.details.boardLaunchUnavailableReason).toBe("operational_pause");
+    const listing = await app.inject({ url: "/v1/idea-boards", headers });
+    expect(listing.json().boards).toEqual([]);
+  });
+
+  it("accepts maximum-length multilingual text and preserves approved plain text", async () => {
+    const { app, headers } = await fixture();
+    const payload = await reviewedBoardInput(app, headers);
+    const text = (length: number) => "議".repeat(length);
+    const maximum = {
+      ...payload,
+      title: text(160),
+      description: text(2_000),
+      language: "ja-JP",
+      notes: {
+        agenda: text(400),
+        suggestedGroups: Array.from({ length: 3 }, () => text(80)),
+        starterIdeas: Array.from({ length: 3 }, () => text(300)),
+      },
+    };
+    const create = (value: typeof maximum) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/idea-boards/reviewed-brief-drafts",
+        headers,
+        payload: value,
+      });
+    expect(Buffer.byteLength(JSON.stringify(maximum))).toBeGreaterThan(8 * 1024);
+    const excessive = await create({
+      ...maximum,
+      notes: { ...maximum.notes, suggestedGroups: [...maximum.notes.suggestedGroups, "Extra"] },
+    });
+    expect(excessive.statusCode).toBe(400);
+    const created = await create(maximum);
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json().board.facilitatorSetup).toMatchObject(maximum.notes);
+    const approved = {
+      ...maximum,
+      idempotencyKey: randomUUID(),
+      title: "Design & Engineering",
+      description: "Review options A & B.\nWhat does <draft> mean to you?",
+      notes: {
+        agenda: "  Welcome & introductions\nReview the <draft> together.  ",
+        suggestedGroups: ["Design & Engineering"],
+        starterIdeas: ["Try the literal label &amp; in the example"],
+      },
+    };
+    const saved = await create(approved);
+    expect(saved.statusCode, saved.body).toBe(201);
+    expect(saved.json().board).toMatchObject({
+      title: approved.title,
+      description: approved.description,
+      facilitatorSetup: { ...approved.notes, agenda: approved.notes.agenda.trim() },
+    });
+    expect((await create(approved)).json().board).toEqual(saved.json().board);
+  });
+
+  it("revision-fences draft edits, keeps provenance private, and keeps setup outside voting", async () => {
+    const { app, headers, repository } = await fixture();
+    const payload = await reviewedBoardInput(app, headers);
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/idea-boards/reviewed-brief-drafts",
+      headers,
+      payload,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { id } = created.json().board;
+    const path = `/v1/idea-boards/${id}`;
+    const draft = {
+      idempotencyKey: randomUUID(),
+      setupContext: payload.setupContext,
+      expectedRevision: 0,
+      title: "Updated Design & Engineering workshop",
+      description: "Which option works?\nChoose between A & B.",
+      notes: { ...payload.notes, agenda: "PRIVATE updated agenda\nReview A & B" },
+    };
+    const edit = (value = draft, requestHeaders = headers, boardPath = path) =>
+      app.inject({
+        method: "PATCH",
+        url: `${boardPath}/setup`,
+        headers: requestHeaders,
+        payload: value,
+      });
+    const legacy = await createBoard(app, headers);
+    expect((await edit(draft, headers, `/v1/idea-boards/${legacy.board.id}`)).statusCode).toBe(404);
+    const audit = vi.spyOn(repository, "recordAudit");
+    audit.mockRejectedValueOnce(new Error("Audit store unavailable"));
+    expect((await edit()).statusCode).toBe(500);
+    expect((await app.inject({ url: path, headers })).json().board).toMatchObject({
+      title: payload.title,
+      description: payload.description,
+      revision: 0,
+    });
+    expect(repository.audits.some((event) => event.action === "idea_board.setup.update")).toBe(
+      false,
+    );
+    const [edited, replayed] = await Promise.all([edit(), edit()]);
+    expect(edited.statusCode, edited.body).toBe(200);
+    const editResult = UpdateIdeaBoardSetupResponseSchema.parse(edited.json());
+    expect(editResult.board).toMatchObject({
+      title: draft.title,
+      description: draft.description,
+      revision: 1,
+      facilitatorSetup: {
+        ...draft.notes,
+        language: payload.language,
+        source: "reviewed_brief",
+        version: 1,
+      },
+    });
+    expect(replayed.statusCode, replayed.body).toBe(200);
+    expect(replayed.json().receipt).toEqual(editResult.receipt);
+    expect((await edit()).json().receipt).toEqual(editResult.receipt);
+    expect(repository.audits.filter((event) => event.action === "idea_board.setup.update")).toEqual(
+      [
+        expect.objectContaining({
+          workspaceId: payload.setupContext.workspaceId,
+          actorId: payload.setupContext.userId,
+          targetId: id,
+          metadata: {},
+        }),
+      ],
+    );
+    const stale = await edit({ ...draft, idempotencyKey: randomUUID() });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("STALE_DRAFT");
+    const mismatch = await edit({ ...draft, title: "Different retry" });
+    expect(mismatch.statusCode).toBe(409);
+    expect(mismatch.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    const viewer = await member(app, headers, "viewer");
+    expect((await edit(draft, viewer)).statusCode).toBe(403);
+    const other = await signIn(app, "review-setup-other@example.com");
+    const { setupContext: otherContext } = await reviewedBoardInput(app, other);
+    expect((await edit({ ...draft, setupContext: otherContext }, other)).statusCode).toBe(404);
+    expect((await app.inject({ url: path, headers: other })).statusCode).toBe(404);
+    const detail = await app.inject({ url: path, headers });
+    expect(detail.json().board.facilitatorSetup).toEqual(edited.json().board.facilitatorSetup);
+    const viewerDetail = await app.inject({ url: path, headers: viewer });
+    expect(viewerDetail.statusCode).toBe(200);
+    expect(viewerDetail.body).not.toContain("PRIVATE");
+    const publicDetail = await app.inject({ url: `${path}/public` });
+    expect(publicDetail.json().board.description).toBe(draft.description);
+    expect(publicDetail.body).not.toContain("PRIVATE");
+    expect(
+      JSON.stringify(await repository.exportAccount(payload.setupContext.userId)),
+    ).not.toContain("PRIVATE");
+    const collect = await app.inject({
+      method: "POST",
+      url: `${path}/commands`,
+      headers,
+      payload: { command: { type: "collect" }, expectedRevision: 1, idempotencyKey: randomUUID() },
+    });
+    expect(collect.statusCode, collect.body).toBe(200);
+    expect(collect.json().board).toMatchObject({
+      status: "collecting",
+      ideas: [],
+      totalIdeas: 0,
+      groups: [],
+    });
+    const latest = await edit({ ...draft, expectedRevision: 2, idempotencyKey: randomUUID() });
+    expect(latest.statusCode).toBe(422);
+    const guest = await join(app, id, guestHeaders());
+    expect(guest.board).toMatchObject({ ideas: [], totalIdeas: 0, groups: [] });
+    expect(JSON.stringify(guest)).not.toContain("PRIVATE");
+    const voting = await app.inject({
+      method: "POST",
+      url: `${path}/commands`,
+      headers,
+      payload: {
+        command: { type: "start_voting" },
+        expectedRevision: 2,
+        idempotencyKey: randomUUID(),
+      },
+    });
+    expect(voting.statusCode).toBe(422);
+  });
+});
 
 describe("independent idea board APIs", () => {
   it("accepts bounded private native canvas content through the guest submission API", async () => {

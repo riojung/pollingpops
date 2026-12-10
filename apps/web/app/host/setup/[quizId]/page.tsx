@@ -18,6 +18,7 @@ import {
 } from "@openround/contracts";
 import styles from "./setup.module.css";
 import { CreatorBrand } from "../../../../components/brand";
+import { contextualHelpHref } from "../../../../lib/contextual-help-links";
 import { EventCreditChoice } from "../../../../components/event-credit-choice";
 import { ExperiencePicker } from "../../../../components/experience-picker";
 import { RoomPasswordOption } from "../../../../components/room-password";
@@ -368,6 +369,14 @@ export default function HostSetupPage() {
           ) : null}
           <Link className="button-quiet small-button" href="/library">
             {t("workspace.nav.library")}
+          </Link>
+          <Link
+            className="button-quiet small-button"
+            href={contextualHelpHref("live")}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t("workspace.help")} <span aria-hidden="true">↗</span>
           </Link>
         </div>
       </header>

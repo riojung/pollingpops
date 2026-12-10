@@ -394,7 +394,7 @@ describe("professional workspace shell", () => {
     expect(markup).toContain('role="search"');
     expect(markup).toContain('placeholder="Search your library"');
     expect(markup).toContain('href="/activity"');
-    expect(markup).toContain('href="/help"');
+    expect(markup).toContain('href="/help?topic=library#contextual-help"');
     expect(markup).toContain('aria-label="Open account and workspace settings"');
     expect(markup).toMatch(/<summary[^>]*class="[^"]*createButton[^"]*"[^>]*role="button"[^>]*>/);
     expect(markup).toContain('aria-label="EN: Language: English (Canada)"');
@@ -427,9 +427,10 @@ describe("professional workspace shell", () => {
     const topbar = markup.match(/<header[^]*?<\/header>/)?.[0] ?? "";
     for (const [href, label] of [
       ["/activity", "Activity"],
-      ["/help", "Help"],
+      ["/help?topic=library#contextual-help", "Help"],
     ]) {
-      const control = topbar.match(new RegExp(`<a[^>]*href="${href}"[^>]*>[^]*?</a>`))?.[0] ?? "";
+      const control =
+        topbar.match(/<a[^>]*>[^]*?<\/a>/g)?.find((link) => link.includes(`href="${href}"`)) ?? "";
       expect(control).toContain(`aria-label="${label}"`);
       expect(control).toMatch(/title="[^"]+"/);
       expect(control).toContain("<svg");
@@ -449,6 +450,30 @@ describe("professional workspace shell", () => {
     expect(topbar).toContain('title="Language: English (Canada)"');
     expect(topbar).toMatch(/<summary[^>]*aria-label="Create"[^>]*>[^]*?<span>Create<\/span>/);
   });
+
+  it.each([
+    ["/create", "/help?topic=setup#contextual-help"],
+    ["/library/shared/private-artifact-id", "/help?topic=library#contextual-help"],
+    ["/sessions", "/help?topic=sessions#contextual-help"],
+    ["/results/surveys/private-artifact-id", "/help?topic=results#contextual-help"],
+    ["/account/setup", "/help?topic=workspace#contextual-help"],
+    ["/help/reports", "/help"],
+    ["/unrelated/library/private-artifact-id", "/help"],
+    ["/constructor", "/help"],
+  ])(
+    "links from %s to the matching Help topic without including page identifiers",
+    (path, href) => {
+      fixtures.pathname = path;
+      const markup = renderToStaticMarkup(
+        <WorkspaceShell title="Workspace">
+          <p>Workspace</p>
+        </WorkspaceShell>,
+      );
+      const helpLink = markup.match(/<a[^>]*aria-label="Help"[^>]*>/)?.[0];
+      expect(helpLink).toContain(`href="${href}"`);
+      expect(helpLink).not.toContain("private-artifact-id");
+    },
+  );
   it("adds the enabled Idea board creation link and removes it when its effective feature is paused", () => {
     fixtures.workspace.productFeatures.ideaBoards = true;
     const enabled = renderToStaticMarkup(

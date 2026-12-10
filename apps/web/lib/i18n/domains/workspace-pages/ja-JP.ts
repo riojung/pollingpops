@@ -1,7 +1,9 @@
+import { contextualHelpMessages } from "../../contextual-help-messages";
 import { resultsOverviewMessages } from "../../results-overview-messages";
 import type { WorkspacePageMessages } from "./index";
 
 const messages = {
+  ...contextualHelpMessages("ja-JP"),
   ...resultsOverviewMessages("ja-JP"),
   "pages.folders.loadingFailed": "フォルダーを読み込めませんでした。もう一度お試しください。",
   "pages.folders.description": "{type}をフォルダーとサブフォルダーで整理します。",

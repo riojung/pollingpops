@@ -125,6 +125,16 @@ for (const suffix of ["desktop", "@mobile"]) {
         ),
       ).toEqual({ cohostMatches: true, legacyRemoved: true });
       await expect(cohost.locator("details.staff-management")).toHaveCount(0);
+      const help = cohost.getByRole("link", { name: "Help", exact: true });
+      await expect(help).toHaveAttribute("href", "/resources/guides/hosting-and-qr");
+      const [guide] = await Promise.all([cohost.waitForEvent("popup"), help.click()]);
+      await expect(
+        guide.getByRole("heading", { name: "Host a round and share its QR code", level: 1 }),
+      ).toBeVisible();
+      await expect(
+        guide.getByRole("heading", { name: "Review host setup", exact: true }),
+      ).toBeVisible();
+      await guide.close();
       await cohost.reload();
       await expect(cohost.getByTestId("host-session")).toHaveAttribute("data-phase", "lobby");
       expect(idleReads).toBe(0);

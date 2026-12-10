@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { CreatorBrand, creatorLandingHref } from "../brand";
 import { useLocale } from "../locale-provider";
 import { humanError } from "../../lib/api";
+import { workspaceHelpHref } from "../../lib/contextual-help-links";
 import { librarySearchHref } from "../../lib/library-controls";
 import type { MessageKey } from "../../lib/i18n/catalog";
 import { ColorModeMenu } from "./color-mode-menu";
@@ -819,7 +820,7 @@ export function WorkspaceShell({
               }
               aria-label={t("workspace.help")}
               className={styles.utilityAction}
-              href="/help"
+              href={workspaceHelpHref(pathname)}
               title={t("workspace.help")}
             >
               <ShellIcon name="help" />

@@ -35,6 +35,7 @@ const fixtures = vi.hoisted(() => ({
   open: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => void>(),
   credentials: [] as SessionStaffCredential[],
+  signedIn: true,
   allowStaff: true,
   allowCohost: true as boolean | undefined,
   cohostReason: undefined as RoundCohostUnavailableReason | "future_reason" | undefined,
@@ -154,6 +155,7 @@ beforeEach(() => {
   fixtures.locale = "ko-KR";
   fixtures.handlers.clear();
   fixtures.credentials = [];
+  fixtures.signedIn = true;
   fixtures.allowStaff = true;
   fixtures.allowCohost = true;
   fixtures.cohostReason = undefined;
@@ -198,7 +200,11 @@ beforeEach(() => {
     uxBeta: true,
   });
   fixtures.apiFetch.mockReset().mockImplementation(async (path: string, init: RequestInit = {}) => {
-    if (path === "/v1/auth/me") return { entitlements: { cohosting: fixtures.allowCohost } };
+    if (path === "/v1/auth/me") {
+      if (!fixtures.signedIn)
+        throw new ApiClientError("Synthetic creator sign-in required", "UNAUTHORIZED", 401);
+      return { entitlements: { cohosting: fixtures.allowCohost } };
+    }
     if (path.endsWith("/entitlements"))
       return { entitlements: { cohosting: fixtures.allowCohost } };
     if (path.endsWith("/staff") && !init.method) {
@@ -405,6 +411,49 @@ describe("Live recovery panel", () => {
     expect(invalidated).not.toContain("4 of 5 recovered");
     expect(invalidated).not.toContain("80%");
     expect(invalidated).not.toContain("1 still incorrect");
+  });
+});
+
+describe("Live host Help", () => {
+  function helpLink() {
+    return elements(fixtures.tree).find(
+      (node) => text(node.props.children as ReactNode) === "Help ↗",
+    );
+  }
+
+  it.each(["an invite link", "a stored credential"])(
+    "opens the public hosting guide for a signed-out cohost using %s",
+    async (entry) => {
+      fixtures.locale = "en-CA";
+      fixtures.signedIn = false;
+      fixtures.allowStaff = false;
+      window.location.search = "?private=synthetic-private-session-parameter";
+      const cohost = "synthetic_cohost_capability_1234567890";
+      if (entry === "an invite link") window.location.hash = `#cohost=${cohost}`;
+      else storage.set(`openround:cohost:${sessionId}`, cohost);
+
+      await harness();
+
+      expect(
+        fixtures.emissions.find((event) => event.name === "sync.request")?.payload.hostToken,
+      ).toBe(cohost);
+      expect(helpLink()?.props).toMatchObject({
+        href: "/resources/guides/hosting-and-qr",
+        target: "_blank",
+        rel: "noopener noreferrer",
+      });
+    },
+  );
+
+  it("preserves contextual Help for a signed-in host", async () => {
+    fixtures.locale = "en-CA";
+    await harness();
+
+    expect(helpLink()?.props).toMatchObject({
+      href: "/help?topic=live#contextual-help",
+      target: "_blank",
+      rel: "noopener noreferrer",
+    });
   });
 });
 

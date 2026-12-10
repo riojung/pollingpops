@@ -56,6 +56,7 @@ import { TextLiveResults } from "../../../components/text-live-results";
 import { isTextQuestion } from "../../../lib/text-response";
 import { QnaPanel } from "../../../components/qna-panel";
 import { apiFetch, ApiClientError, humanError } from "../../../lib/api";
+import { contextualHelpHref } from "../../../lib/contextual-help-links";
 import {
   createHostCredentialRecovery,
   readHostCredential,
@@ -215,7 +216,9 @@ export default function HostPage() {
         staffAvailability?.embedOriginsConfigured === undefined
       ? STAFF_AVAILABILITY_UNKNOWN
       : undefined;
-  const [creatorHref, setCreatorHref] = useState<"/" | "/home" | "/dashboard">("/");
+  const [creatorHref, setCreatorHref] = useState<ReturnType<typeof creatorLandingHref> | null>(
+    null,
+  );
   const [audienceOpen, setAudienceOpen] = useState(false);
   const [audienceTab, setAudienceTab] = useState<"participants" | "pulse" | "qna" | "chat">(
     "participants",
@@ -525,15 +528,19 @@ export default function HostPage() {
   }, [loadStaff]);
 
   useEffect(() => {
-    apiFetch<{ productFeatures?: { workspaceShell?: boolean } }>("/v1/auth/me")
+    const request = new AbortController();
+    const { signal } = request;
+    apiFetch<{ productFeatures?: { workspaceShell?: boolean } }>("/v1/auth/me", { signal })
       .then(({ productFeatures }) => {
+        if (signal.aborted) return;
         setCreatorHref(
           creatorLandingHref({ workspaceShell: productFeatures?.workspaceShell === true }),
         );
       })
       .catch(() => {
-        setCreatorHref("/");
+        if (!signal.aborted) setCreatorHref(null);
       });
+    return () => request.abort();
   }, [sessionId]);
 
   useEffect(() => {
@@ -934,10 +941,18 @@ export default function HostPage() {
     >
       <header className={`shell live-topbar ${styles.topbar}`} inert={audienceOpen}>
         <span lang="">
-          <Brand href={creatorHref} inverted name={snapshot?.brandTheme?.organizationName} />
+          <Brand href={creatorHref ?? "/"} inverted name={snapshot?.brandTheme?.organizationName} />
         </span>
         <div className="button-row">
           <ExperiencePreferences />
+          <a
+            className="button-quiet small-button"
+            href={creatorHref ? contextualHelpHref("live") : "/resources/guides/hosting-and-qr"}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t("workspace.help")} <span aria-hidden="true">↗</span>
+          </a>
           <span className="connection" data-connected={connected} lang={locale} role="status">
             <span className="connection-dot" aria-hidden="true" />
             {connected ? t("live.common.connected") : copy("Reconnecting…")}

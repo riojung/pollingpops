@@ -1,7 +1,9 @@
+import { contextualHelpMessages } from "../../contextual-help-messages";
 import { resultsOverviewMessages } from "../../results-overview-messages";
 import type { WorkspacePageMessages } from "./index";
 
 const messages = {
+  ...contextualHelpMessages("it-IT"),
   ...resultsOverviewMessages("it-IT"),
   "pages.folders.loadingFailed": "Impossibile caricare le cartelle. Riprova.",
   "pages.folders.description": "Organizza {type} con cartelle e sottocartelle.",

@@ -1,0 +1,128 @@
+.panel {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: 1rem;
+  border: 1px solid var(--ui-border);
+  border-radius: 1.2rem;
+  background: var(--ui-surface);
+  color: var(--ui-text-strong);
+  padding: clamp(1rem, 3vw, 1.75rem);
+  scroll-margin-top: 6rem;
+  overflow-wrap: anywhere;
+}
+
+.heading h2 {
+  margin: 0;
+  font-size: clamp(1.375rem, 2.5vw, 1.75rem);
+  line-height: 1.2;
+}
+
+.heading p,
+.fallback,
+.steps p {
+  margin: 0.3rem 0 0;
+  color: var(--ui-text-muted);
+  line-height: 1.55;
+}
+
+.picker {
+  display: grid;
+  gap: 0.35rem;
+  width: min(100%, 31rem);
+}
+
+.picker label {
+  font-weight: 750;
+}
+
+.picker select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 0.65rem;
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-strong);
+  font: inherit;
+}
+
+.availability {
+  max-width: 66ch;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.65rem;
+  background: var(--ui-surface-soft);
+  color: var(--ui-text-strong);
+}
+
+.availability[data-state="available"] {
+  background: var(--ui-success-bg);
+  color: var(--ui-success-text);
+}
+
+.availability[data-state="unavailable"] {
+  background: var(--ui-warning-bg);
+  color: var(--ui-warning-text);
+}
+
+.availability p {
+  margin: 0;
+}
+
+.availability p + p {
+  margin-top: 0.3rem;
+}
+
+.answer {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  max-width: 72ch;
+  min-width: 0;
+}
+
+.answer h3 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.steps {
+  display: grid;
+  gap: 0.75rem;
+  padding-inline-start: 1.5rem;
+  margin: 0;
+}
+
+.steps .stepAccess {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
+  align-items: center;
+  color: var(--ui-text-muted);
+  font-size: 0.875rem;
+}
+
+.source a,
+.browse {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--ui-accent-ink);
+  font-weight: 700;
+}
+
+.picker select:focus-visible,
+.panel a:focus-visible {
+  outline: 3px solid var(--ui-focus);
+  outline-offset: 3px;
+}
+
+.panel > [role="status"]:empty {
+  position: absolute;
+}

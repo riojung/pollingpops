@@ -123,6 +123,8 @@ describe("native editor real localized shell", () => {
       expect(html).toContain(`aria-label="${copy("Native slide editor")}" lang="${locale}"`);
       expect(html).toContain(copy("Editing on this slide"));
       expect(html).toContain(copy("Writing assistance"));
+      expect(html).toContain(`aria-label="${copy("Simplify text")}"`);
+      expect(html).toContain(`>${copy("Simplify")}</span>`);
       expect(html).toContain(copy("Insert slide objects"));
       expect(html).toContain(copy("Object {field} (%)", { field: copy("width") }));
       expect(html).toContain(copy("Uploads are unavailable until malware scanning is configured."));

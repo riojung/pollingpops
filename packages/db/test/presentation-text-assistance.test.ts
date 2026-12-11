@@ -29,6 +29,9 @@ describe("Presentation single-node text assistance persistence", () => {
   it("binds exact text and complete intent, preserves original evidence and recovers accepted receipts after expiry and later edits", async () => {
     await expectPresentationTextAssistanceConformance(new MemoryRepository());
   });
+  it("retains the Simplify operation through proposal review, apply and receipt replay", async () => {
+    await expectPresentationTextAssistanceConformance(new MemoryRepository(), "simplify");
+  });
   it("shares the active cap, monthly allowance and consumed request identities with outline assistance", async () => {
     await expectPresentationTextAssistanceCapacity(new MemoryRepository());
   });

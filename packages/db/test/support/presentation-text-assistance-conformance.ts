@@ -419,16 +419,19 @@ export async function expectPresentationTranslationUnchangedWording(repository: 
     scene: { nodes: [{}, { text: privateText, lang: "ja" }] },
   });
 }
-export async function expectPresentationTextAssistanceConformance(repository: Repository) {
+export async function expectPresentationTextAssistanceConformance(
+  repository: Repository,
+  operation: "rewrite" | "simplify" = "rewrite",
+) {
   const f = await presentationTextAssistanceFixture(repository),
-    input = f.create();
+    input = { ...f.create(), request: { ...f.request(), operation } };
   const created = await Promise.all([f.jobs.create(input), f.jobs.create(input)]);
   expect(created.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
   const requestContract = {
     schemaVersion: 1,
     requestId: input.request.requestId,
     operation: "presentation_text",
-    promptVersion: 1,
+    promptVersion: operation === "simplify" ? 2 : 1,
     outputSchemaVersion: 1,
     sourceDigest: input.request.sourceDigest,
     destination: "presentation",
@@ -436,7 +439,7 @@ export async function expectPresentationTextAssistanceConformance(repository: Re
     blockId: f.blockId,
     nodeId: f.nodeId,
     sourceRevision: f.presentation.draftRevision,
-    textOperation: "rewrite",
+    textOperation: operation,
     inputLocale: null,
     outputLocale: null,
   };
@@ -470,7 +473,12 @@ export async function expectPresentationTextAssistanceConformance(repository: Re
   ).rejects.toMatchObject({ code: "CONFLICT" });
   const claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 1000)))!;
   expect(claim.originalText).toBe(privateText);
-  const proposal = textProposal(claim);
+  const proposal = textProposal(
+    claim,
+    operation === "simplify"
+      ? "Keep the spaces as they are. Keep the accent in café and the 🌱 emoji. Check this wording before you use it in a presentation."
+      : undefined,
+  );
   await expect(
     f.jobs.complete({
       ...textFence(claim, f.now),
@@ -488,6 +496,12 @@ export async function expectPresentationTextAssistanceConformance(repository: Re
   expect(accepted.draft.blocks[0]).toMatchObject({
     sourceDisclosure: f.presentation.draft.blocks[0]!.sourceDisclosure,
     citations: f.presentation.draft.blocks[0]!.citations,
+    textAssistance: { nodeId: f.nodeId, operation },
+    scene: {
+      nodes: expect.arrayContaining([
+        expect.objectContaining({ id: f.nodeId, text: proposal.text }),
+      ]),
+    },
   });
   expect(
     accepted.draft.blocks[0]!.kind === "content" && accepted.draft.blocks[0]!.scene?.schemaVersion,
@@ -680,11 +694,18 @@ export async function expectPresentationTextAssistanceLifecycle(repository: Repo
   );
 }
 
-export async function expectPresentationTextAssistanceActorErasure(repository: Repository) {
+export async function expectPresentationTextAssistanceActorErasure(
+  repository: Repository,
+  operation: "rewrite" | "simplify" = "rewrite",
+) {
   const f = await presentationTextAssistanceFixture(repository),
     author = await assistanceIdentity(repository);
   await summaryMember(repository, f.actor, author, "editor");
-  const created = await f.jobs.create({ ...f.create(), actorId: author.userId });
+  const created = await f.jobs.create({
+    ...f.create(),
+    actorId: author.userId,
+    request: { ...f.request(), operation },
+  });
   const claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 60000)))!,
     proposal = textProposal(claim);
   expect(await f.jobs.complete({ ...textFence(claim, f.now), proposal })).toBe(true);

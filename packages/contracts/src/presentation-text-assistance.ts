@@ -8,6 +8,7 @@ import {
 import { PresentationAssistanceErrorCodeSchema } from "./presentation-assistance";
 import {
   AuthoringModelVersionSchema,
+  PresentationTextAssistanceOperationSchema,
   PresentationTextAuthoringJobRequestV1Schema,
   presentationProposalV1Content,
 } from "./authoring-ai";
@@ -21,7 +22,7 @@ const uuid = z.string().uuid().toLowerCase();
 const nodeId = z.string().min(1).max(200);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const role = z.enum(["title", "body"]);
-const operation = z.enum(["rewrite", "shorten", "translate"]);
+const operation = PresentationTextAssistanceOperationSchema;
 const text = z
   .string()
   .min(1)

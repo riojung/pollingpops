@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { MemoryRepository, type PresentationRecord } from "@openround/db";
 import {
+  PRESENTATION_AI_JOB_ACCEPT,
   PresentationDraftSchema,
   PresentationTextAssistanceJobSchema,
   presentationTextAssistanceSourceDigest,
@@ -605,6 +606,95 @@ describe("Reviewed native text assistance API", () => {
       block.scene.nodes.find((node: { id: string }) => node.id === "unchanged-title").text,
     ).toBe("Other title");
     expect(block.textAssistance).toMatchObject({ nodeId, role: "body", operation: "rewrite" });
+  });
+  it("previews simpler wording and applies it to the selected text only after explicit current-revision approval", async () => {
+    const simplified = "Before you start the project, agree on what you want to do together.";
+    const generate = vi.fn().mockResolvedValue({ text: simplified });
+    const f = await fixture(generate);
+    const before = (await f.edit((draft) => {
+      draft.schemaVersion = 16;
+      const block = draft.blocks[0]!;
+      if (block.kind !== "content" || !block.scene) throw new Error("Missing native scene");
+      block.scene.schemaVersion = 7;
+      const node = block.scene.nodes.find((candidate) => candidate.id === nodeId);
+      if (node?.type !== "text") throw new Error("Missing selected text");
+      node.lang = "en";
+    }))!;
+    const request = {
+      ...f.request,
+      operation: "simplify",
+      expectedRevision: before.draftRevision,
+    };
+    expect(simplified.length).toBeGreaterThan(originalText.length);
+    const created = await f.post(request);
+    expect(created.statusCode, created.body).toBe(202);
+    expect(await f.presentationTextAssistanceWorker.runOnce()).toBe("completed");
+    expect(generate).toHaveBeenCalledExactlyOnceWith({
+      text: originalText,
+      role: "title",
+      operation: "simplify",
+    });
+    const preview = await f.app.inject({
+      method: "GET",
+      url: `/v1/presentation-text-assistance/jobs/${request.requestId}?presentationId=${request.presentationId}`,
+      headers: { cookie: f.cookie, accept: PRESENTATION_AI_JOB_ACCEPT },
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const job = PresentationTextAssistanceJobSchema.parse(preview.json().job);
+    expect(job).toMatchObject({
+      status: "ready",
+      operation: "simplify",
+      proposal: { originalText, text: simplified, modelVersion: testPresentationAiModelVersion },
+      requestContract: {
+        textOperation: "simplify",
+        sourceRevision: before.draftRevision,
+        inputLocale: null,
+        outputLocale: null,
+        promptVersion: 2,
+      },
+    });
+    expect(await f.presentations.getPresentation(workspaceId, f.presentation.id)).toEqual(before);
+    expect(
+      (await f.apply(job, { reviewed: false, expectedRevision: before.draftRevision })).statusCode,
+    ).toBe(400);
+    expect((await f.apply(job, { expectedRevision: before.draftRevision - 1 })).statusCode).toBe(
+      409,
+    );
+    expect(await f.presentations.getPresentation(workspaceId, f.presentation.id)).toEqual(before);
+    const mutationId = randomUUID();
+    const accepted = await f.apply(job, { mutationId, expectedRevision: before.draftRevision });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const result = accepted.json();
+    expect(result.receipt).toEqual({
+      schemaVersion: 1,
+      mutationId,
+      jobId: job.id,
+      destination: "presentation",
+      artifactId: f.presentation.id,
+      draftRevision: before.draftRevision + 1,
+    });
+    const expected = structuredClone(before.draft);
+    const block = expected.blocks[0]!;
+    if (block.kind !== "content" || !block.scene) throw new Error("Missing native scene");
+    const target = block.scene.nodes.find((candidate) => candidate.id === nodeId);
+    if (target?.type !== "text") throw new Error("Missing selected text");
+    target.text = simplified;
+    block.textAssistance = {
+      schemaVersion: 1,
+      nodeId,
+      role: "title",
+      operation: "simplify",
+      sourceDigest: request.sourceDigest,
+      outputDigest: presentationTextAssistanceSourceDigest(simplified),
+      provider: job.proposal!.provider,
+      model: job.proposal!.model,
+      generatedAt: job.proposal!.generatedAt,
+      reviewWarning: job.proposal!.reviewWarning,
+    };
+    expect(result.presentation.draft).toEqual(expected);
+    const replay = await f.apply(job, { mutationId, expectedRevision: before.draftRevision });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(result);
   });
   it("fences expiry between reviewing and saving a proposal", async () => {
     const f = await fixture(),

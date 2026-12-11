@@ -169,6 +169,16 @@ describe("selected text assistance review", () => {
     expect(markup).toContain("Speaker notes, other objects and citation excerpts are not sent");
     expect(props.onApplied).not.toHaveBeenCalled();
   });
+  it("shows a distinct simplification review with the complete original and no language picker", () => {
+    const markup = renderToStaticMarkup(
+      <PresentationTextAssistance {...props} target={{ ...props.target, operation: "simplify" }} />,
+    );
+    expect(markup).toContain('id="text-assistance-title">Simplify text');
+    expect(markup).toContain(originalText);
+    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>Generate simplification proposal/);
+    expect(markup).not.toContain("<select");
+    expect(props.onApplied).not.toHaveBeenCalled();
+  });
   it("hides private text and prevents generation after editor permission is revoked", () => {
     const markup = renderToStaticMarkup(<PresentationTextAssistance {...props} canEdit={false} />);
     expect(markup).toContain("Editor permission is required");

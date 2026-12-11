@@ -7,6 +7,8 @@ import {
   presentationTextAssistanceProposalHash,
   presentationTextAssistanceSourceDigest,
   type PresentationTextAssistanceJob,
+  type PresentationTextAssistanceOperation,
+  type PresentationTextAssistanceProvenance,
   type PresentationDraft,
   type PresentationTextLanguage,
 } from "@openround/contracts";
@@ -28,7 +30,7 @@ export interface TextAssistanceTarget {
   blockId: string;
   nodeId: string;
   role: "title" | "body";
-  operation: "rewrite" | "shorten" | "translate";
+  operation: PresentationTextAssistanceOperation;
   text: string;
   expectedRevision: number;
   targetLanguage?: PresentationTextLanguage;
@@ -41,7 +43,7 @@ export interface TextAssistanceAppliedReceipt {
   sourceDigest: string;
   acceptedRevision: number;
   acceptedDraft: PresentationDraft;
-  operation?: "translate";
+  operation?: "translate" | "simplify";
   targetLanguage?: PresentationTextLanguage;
   sourceLanguage?: PresentationTextLanguage | null;
 }
@@ -61,7 +63,7 @@ export interface TextAssistanceRecovery {
   blockId: string;
   nodeId: string;
   role: "title" | "body";
-  operation: "rewrite" | "shorten" | "translate";
+  operation: PresentationTextAssistanceOperation;
   sourceDigest: string;
   sourceRevision: number;
   expectedRevision: number;
@@ -207,20 +209,7 @@ export async function fetchTextAssistanceStatus(
   return status;
 }
 
-function provenanceDigest(value: {
-  schemaVersion: 1;
-  nodeId: string;
-  role: "title" | "body";
-  operation: "rewrite" | "shorten" | "translate";
-  sourceDigest: string;
-  outputDigest: string;
-  provider: string;
-  model: string;
-  generatedAt: string;
-  reviewWarning: string;
-  targetLanguage?: PresentationTextLanguage;
-  sourceLanguage?: PresentationTextLanguage | null;
-}) {
+function provenanceDigest(value: PresentationTextAssistanceProvenance) {
   return presentationTextAssistanceSourceDigest(
     JSON.stringify({
       schemaVersion: value.schemaVersion,
@@ -261,6 +250,7 @@ export function textAssistanceTargetMatches(
     sameTextAssistanceBlockId(target.blockId, recovery.blockId) &&
     target.nodeId === recovery.nodeId &&
     target.role === recovery.role &&
+    (target.operation === "simplify") === (recovery.operation === "simplify") &&
     (recovery.operation !== "translate" ||
       (target.operation === "translate" &&
         target.sourceLanguage === recovery.sourceLanguage &&
@@ -685,7 +675,9 @@ export function createPresentationTextAssistance({
                 targetLanguage: saved.targetLanguage,
                 sourceLanguage: saved.sourceLanguage,
               }
-            : {}),
+            : saved.operation === "simplify"
+              ? { operation: "simplify" as const }
+              : {}),
         });
         if (!current(captured)) return;
         write(null);

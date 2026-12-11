@@ -242,6 +242,62 @@ function fixture(input: TextAssistanceTarget = target, output = "Short title") {
   };
 }
 describe("selected text assistance controller", () => {
+  it("binds simplification to the selected target and retries the exact reviewed application", async () => {
+    const source: TextAssistanceTarget = {
+      ...target,
+      operation: "simplify",
+      text: "Start remediation.",
+    };
+    const output = "Start fixing the problem.";
+    const f = fixture(source, output);
+    f.loseCreate();
+    await f.controller.generate(source);
+    expect(JSON.parse(f.saved!.createBody)).toMatchObject({
+      operation: "simplify",
+      nodeId: source.nodeId,
+    });
+    expect(f.saved!.createBody).not.toContain("Language");
+    const reviewed = f.make();
+    reviewed.restore(f.saved);
+    await reviewed.retry();
+    expect(reviewed.state().job?.proposal).toMatchObject({ operation: "simplify", text: output });
+    expect(f.calls.filter((call) => call.init.method === "POST")).toHaveLength(1);
+    await reviewed.apply(source);
+    expect(f.applied).not.toHaveBeenCalled();
+    expect(() =>
+      reviewed.rebase({ ...source, operation: "rewrite", expectedRevision: 5 }),
+    ).toThrow();
+    reviewed.review(true);
+    await expect(reviewed.apply({ ...source, operation: "shorten" })).rejects.toThrow();
+    f.loseApply();
+    await reviewed.apply(source);
+    const saved = f.saved!;
+    expect(JSON.stringify(saved)).not.toContain(source.text);
+    expect(JSON.stringify(saved)).not.toContain(output);
+    expect(saved.applyBody).not.toContain("Language");
+    const recovered = f.make();
+    recovered.restore(saved);
+    f.loseApply(false);
+    await recovered.apply(null);
+    expect(
+      f.calls
+        .filter((call) => call.path.endsWith("/text-assistance/apply"))
+        .map((call) => call.init.body),
+    ).toEqual([saved.applyBody, saved.applyBody]);
+    expect(f.applied).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "simplify",
+        acceptedDraft: expect.objectContaining({
+          blocks: [
+            expect.objectContaining({
+              textAssistance: expect.objectContaining({ operation: "simplify" }),
+            }),
+          ],
+        }),
+      }),
+    );
+    expect(f.saved).toBeNull();
+  });
   it("saves an identity-only stable request before POST and preserves exact whitespace and case", async () => {
     const f = fixture();
     await f.controller.generate({ ...target, blockId: target.blockId.toUpperCase() });

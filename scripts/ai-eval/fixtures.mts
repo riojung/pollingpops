@@ -7,7 +7,7 @@ import type {
 type PastedRoundSource = { sourceType: "pasted_text"; sourceName: string; text: string };
 type ScannedRoundSource = { sourceType: "pdf"; sourceName: string; fixture: "image-only-pdf" };
 type TextEdit =
-  | { edit: "rewrite" | "shorten"; targetLanguage?: never }
+  | { edit: "rewrite" | "shorten" | "simplify"; targetLanguage?: never }
   | { edit: "translate"; targetLanguage: PresentationTextLanguage };
 
 export type EvaluationFixture = {
@@ -171,6 +171,16 @@ export const fixtures = [
     role: "title",
     edit: "shorten",
     text: "Comparing Written Handoff Cards with Spoken Recaps at the End of Practice Shifts",
+  },
+  {
+    id: "presentation-simplify",
+    operation: "presentation_text",
+    tags: ["unscored", "body", "simplify"],
+    reviewFocus:
+      "Check for plain English that preserves station NL-27, exactly two orange cards, and the rule to wait for every table to report its count before moving the cards to the tray.",
+    role: "body",
+    edit: "simplify",
+    text: "For station NL-27, retain exactly two orange cards until count submissions have been received from every table. Refrain from transferring the cards to the tray if any table has yet to report its count.",
   },
   {
     id: "presentation-translate",

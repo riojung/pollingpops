@@ -40,10 +40,11 @@ cheap model is sufficient and where escalation helps. Complete the provider appr
 the exact allowed data class before enabling hosted requests with real materials.
 [Existing approval record](evidence/privacy-legal-approval.md)
 
-**Current progress.** The reusable runner and nine synthetic cases are available through
-`pnpm ai:evaluate`. The local Qwen3 8B run exercises existing Round and Presentation adapters,
-their validators, and the source extractor. Independent scoring, correction and acceptance
-measurements, qualified candidate comparisons, and hosted provider approval are still pending.
+**Current progress.** The reusable runner is available through `pnpm ai:evaluate`. The original
+nine-case Qwen3 8B baseline exercises Round and Presentation adapters, their validators, and the
+source extractor. The runner also includes a Presentation simplification case. Independent
+scoring, correction and acceptance measurements, qualified candidate comparisons, and hosted
+provider approval are still pending.
 [Evaluation instructions, rubric, and baseline](evidence/ai-01-evaluation.md)
 
 ### AI-02 Approved provider registry and workspace controls
@@ -467,9 +468,16 @@ creators to that workflow to check the item's access. Unsupported topics and mis
 offer the guide catalog. Task selection uses local application logic and zero AI jobs.
 [Find contextual Help](quick-start.md#find-contextual-help)
 
-**Pending.** Measure next-action completion with facilitators. Expand the reviewed guide
-coverage using observed support needs. Add selected-item rewrite, simplification, and translation
-with preview, explicit revision-checked apply, and undo in the first eligible editors.
+Presentation authors can rewrite, simplify, shorten, or translate one selected plain title or
+body object. The proposal shows original and suggested wording before explicit apply. Apply checks
+edit access, the target, and draft revision. Undo and Redo use the current editor history.
+Simplification uses the shared text-assistance queue and requests plainer wording in the source
+language. A local Qwen3 8B synthetic check kept the station identifier, exact quantity, and
+condition for moving the cards. [Selected native text](user-guide.md#rewrite-simplify-or-shorten-selected-native-text)
+
+**Pending.** Measure next-action completion with facilitators and expand Help coverage based on
+their tasks. Qualify editing quality across source languages, then extend selected-item editing to
+other artifact editors with established review, revision, and undo paths.
 
 ## Report evidence and follow-up
 
@@ -647,7 +655,7 @@ when the workspace has page authoring enabled. Multilingual question quality, fa
 respondent validation, and rollout qualification remain open.
 AI-09 supports prompt-only and cited Idea Board creation with individually approved suggestions
 and editable private facilitator notes. Facilitator qualification remains open.
-AI-10 has cited contextual Help and workspace availability guidance. Contextual editing and
-facilitator usability validation remain open. AI-11–AI-20 cover reporting, visuals, reusable
-templates, and rollout.
+AI-10 has cited contextual Help, workspace availability guidance, and reviewed editing of selected
+Presentation text. Cross-editor expansion and facilitator validation remain open. AI-11–AI-20
+cover reporting, visuals, reusable templates, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

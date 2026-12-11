@@ -435,9 +435,13 @@ describe("CI efficiency without coverage bypasses", () => {
     const textTitles = [...textAssistance.matchAll(/^ {2}test\(`([^`]+)\$\{suffix\}/gm)].map(
       (match) => match[1]!,
     );
-    expect(textTitles).toHaveLength(4);
-    expect(textTitles.filter((title) => title.includes(receiptTitle))).toHaveLength(1);
-    expect(textTitles.filter((title) => !title.includes(receiptTitle))).toHaveLength(3);
+    expect(textTitles.filter((title) => title.includes(receiptTitle))).toEqual([receiptTitle]);
+    expect(textTitles.filter((title) => !title.includes(receiptTitle))).toEqual([
+      "simplification previews one object and applies and undoes only after review",
+      "changed exact text cannot be overwritten by an old proposal",
+      "conclusive generation refusals release editing and remain discardable after reload",
+      "invalid text recovery can be cleared after a verified saved-deck reload",
+    ]);
     const mediaRun = beta.steps.find(
       (step) =>
         step.name ===

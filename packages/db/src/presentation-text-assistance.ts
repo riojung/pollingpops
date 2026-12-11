@@ -8,6 +8,7 @@ import {
   PRESENTATION_TEXT_ASSISTANCE_MAX_ATTEMPTS,
   PRESENTATION_TEXT_ASSISTANCE_RETENTION_MS,
   PRESENTATION_TEXT_ASSISTANCE_ERROR_MESSAGES,
+  presentationTextAssistancePromptVersion,
   presentationTextAssistanceRequestHash,
   presentationTextAssistanceSourceDigest,
   presentationTextAssistanceProposalHash,
@@ -129,7 +130,7 @@ function requestContract({
     schemaVersion: 1,
     operation: "presentation_text",
     destination: "presentation",
-    promptVersion: 1,
+    promptVersion: presentationTextAssistancePromptVersion(operation),
     outputSchemaVersion: 1,
     textOperation: operation,
     inputLocale: sourceLanguage ?? null,
@@ -633,7 +634,7 @@ function mapped(row: QueryResultRow): Row {
     createdBy: row.created_by,
     requestHash: row.request_hash,
     originalText: row.original_text,
-    availableAt: new Date(row.available_at),
+    availableAt: new Date(row.simplify_available_at ?? row.available_at),
     leaseToken: row.lease_token,
     leaseUntil: row.lease_until ? new Date(row.lease_until) : null,
     job: PresentationTextAssistanceJobSchema.parse({
@@ -736,7 +737,11 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
   private async save(client: PoolClient, row: Row) {
     const { proposal } = row.job;
     await client.query(
-      `UPDATE presentation_text_assistance_jobs SET created_by=$2,original_text=$3,status=$4,attempts=$5,available_at=$6,lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,proposal_model_version=$13,canceled_at=COALESCE(canceled_at,$14) WHERE id=$1`,
+      `UPDATE presentation_text_assistance_jobs SET created_by=$2,original_text=$3,status=$4,attempts=$5,
+         available_at=CASE WHEN operation='simplify' THEN expires_at ELSE $6::timestamptz END,
+         simplify_available_at=CASE WHEN operation='simplify' THEN $6::timestamptz END,
+         lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,
+         proposal_model_version=$13,canceled_at=COALESCE(canceled_at,$14) WHERE id=$1`,
       [
         row.job.id,
         row.createdBy,
@@ -843,7 +848,10 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
       if (count >= PRESENTATION_TEXT_ASSISTANCE_MAX_ACTIVE_JOBS)
         throw new PresentationTextAssistanceError("ACTIVE_LIMIT_REACHED");
       const result = await client.query(
-        `INSERT INTO presentation_text_assistance_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,block_id,node_id,operation,role,source_revision,original_text,status,attempts,available_at,created_at,updated_at,expires_at,target_language,source_language,request_contract_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending',0,$13,$13,$13,$14,$15,$16,1) RETURNING *`,
+        `INSERT INTO presentation_text_assistance_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,block_id,node_id,operation,role,source_revision,original_text,status,attempts,available_at,created_at,updated_at,expires_at,target_language,source_language,request_contract_version,simplify_available_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending',0,
+           CASE WHEN $9='simplify' THEN $14::timestamptz ELSE $13::timestamptz END,
+           $13,$13,$14,$15,$16,1,CASE WHEN $9='simplify' THEN $13::timestamptz END) RETURNING *`,
         [
           row.job.id,
           row.workspaceId,
@@ -965,7 +973,9 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
     await this.purgeExpired(now);
     return this.tx(null, async (client) => {
       const candidates = await client.query(
-        "SELECT id,workspace_id,presentation_id,created_by FROM presentation_text_assistance_jobs WHERE status IN('pending','processing') AND available_at<=$1 AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1 ORDER BY created_at,id LIMIT 50",
+        `SELECT id,workspace_id,presentation_id,created_by FROM presentation_text_assistance_jobs
+         WHERE status IN('pending','processing') AND coalesce(simplify_available_at,available_at)<=$1
+           AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1 ORDER BY created_at,id LIMIT 50`,
         [now],
       );
       for (const candidate of candidates.rows) {

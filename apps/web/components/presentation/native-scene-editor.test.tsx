@@ -20,6 +20,7 @@ import { NativeSceneLayoutSuggestions } from "./native-scene-layout-suggestions"
 import type {
   PresentationScene,
   PresentationSceneDesign,
+  PresentationTextAssistanceOperation,
   SupportedLocale,
 } from "@openround/contracts";
 import { NativeSceneInteractionEditor } from "./native-scene-interaction-editor";
@@ -87,7 +88,7 @@ function editorHarness(
     onUndo?: () => void;
     onRedo?: () => void;
     onApplyDesignToDeck?: (design: PresentationSceneDesign) => void;
-    onTextAssistance?: (nodeId: string, operation: "rewrite" | "shorten" | "translate") => void;
+    onTextAssistance?: (nodeId: string, operation: PresentationTextAssistanceOperation) => void;
     textAssistanceDisabled?: boolean;
     layoutSuggestionsDisabled?: boolean;
     layoutSuggestionsSourceKey?: string;
@@ -1127,6 +1128,12 @@ describe("selected native text assistance", () => {
     )!;
     (shorten.props.onClick as () => void)();
     expect(assistance).toHaveBeenCalledWith("Imported Title / CASE", "shorten");
+    const simplify = elements(fieldset).find(
+      (node) => node.type === "button" && controlText(node) === "Simplify text",
+    );
+    expect(simplify?.props.disabled).toBe(false);
+    (simplify!.props.onClick as () => void)();
+    expect(assistance).toHaveBeenCalledWith("Imported Title / CASE", "simplify");
     const translate = elements(fieldset).find(
       (node) => node.type === "button" && controlText(node) === "Translate text",
     )!;
@@ -1149,12 +1156,18 @@ describe("selected native text assistance", () => {
     (rewrite.props.onClick as () => void)();
     expect(assistance).not.toHaveBeenCalled();
     const fieldset = editor.find((node) => node.props["data-native-text-fields"] === "true");
-    expect(JSON.stringify(fieldset)).toContain("Formatted text cannot be rewritten or shortened");
+    expect(JSON.stringify(fieldset)).toContain("Writing assistance requires plain text.");
     const translate = editor.find(
       (node) => node.type === "button" && controlText(node) === "Translate text",
     );
     expect(translate.props.disabled).toBe(true);
     (translate.props.onClick as () => void)();
+    expect(assistance).not.toHaveBeenCalled();
+    const simplify = editor.find(
+      (node) => node.type === "button" && controlText(node) === "Simplify text",
+    );
+    expect(simplify.props.disabled).toBe(true);
+    (simplify.props.onClick as () => void)();
     expect(assistance).not.toHaveBeenCalled();
     const pending = editorHarness({ onTextAssistance: assistance, textAssistanceDisabled: true });
     pending.render("idle");

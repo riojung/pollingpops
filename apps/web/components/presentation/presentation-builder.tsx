@@ -255,6 +255,11 @@ const inspectorTabIcons: Record<InspectorTab, EditorIconName> = {
 
 const HISTORY_LIMIT = 40;
 const TEXT_EDIT_COALESCE_MS = 750;
+const latestTextEditLabels = {
+  rewrite: "Rewritten",
+  shorten: "Shortened",
+  simplify: "Simplified",
+} as const;
 const slideLayouts: Array<{ id: ContentSlideLayout; label: string }> = [
   { id: "title", label: "Title" },
   { id: "title_body", label: "Title + body" },
@@ -4309,9 +4314,9 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
                               locale,
                             ).text,
                           })
-                        : selectedBlock.textAssistance.operation === "shorten"
-                          ? textAssistanceUi("Shortened")
-                          : textAssistanceUi("Rewritten")}
+                        : textAssistanceUi(
+                            latestTextEditLabels[selectedBlock.textAssistance.operation],
+                          )}
                       {" · "}
                       {textAssistanceUi("Text object")}:{" "}
                       {nativeControlUi(

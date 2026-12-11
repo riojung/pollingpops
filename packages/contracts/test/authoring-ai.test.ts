@@ -72,6 +72,12 @@ describe("shared authoring request and apply contracts", () => {
       inputLocale: null,
       outputLocale: "zh-Hant",
     };
+    const simplify = {
+      ...text,
+      textOperation: "simplify",
+      outputLocale: null,
+      promptVersion: 2,
+    };
     const questions = {
       ...common,
       operation: "presentation_questions",
@@ -86,6 +92,7 @@ describe("shared authoring request and apply contracts", () => {
       { ...text, inputLocale: "fr" },
       { ...text, textOperation: "rewrite", outputLocale: null },
       { ...text, textOperation: "shorten", outputLocale: null },
+      simplify,
       questions,
     ])
       expect(AuthoringJobRequestV1Schema.parse(descriptor)).toEqual(descriptor);
@@ -108,6 +115,10 @@ describe("shared authoring request and apply contracts", () => {
       { ...text, outputLocale: "zh-hant" },
       { ...text, textOperation: "rewrite" },
       { ...text, textOperation: "shorten", inputLocale: "fr", outputLocale: null },
+      { ...text, promptVersion: 2 },
+      { ...simplify, promptVersion: 1 },
+      { ...simplify, inputLocale: "fr" },
+      { ...simplify, outputLocale: "fr" },
       { ...questions, inputLocale: "en" },
       { ...questions, outputLocale: "fr" },
       { ...questions, destination: "source_proposal" },

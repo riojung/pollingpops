@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bindRoundSummaryEvidence } from "../src/round-summary-assistance-binding.js";
 import {
   materializeRoundSummaryDraft,
   RoundSummaryUnsupportedEvidenceError,
@@ -15,31 +16,47 @@ const evidence = [
 
 const correctiveStep = { evidenceId: "question-3", action: "review_and_recheck" };
 
+function bindFixtureEvidence(rows: readonly RoundSummaryEvidence[] = evidence) {
+  return bindRoundSummaryEvidence(
+    { kind: "synthetic_fixture", fixtureId: "draft-test", fixtureRevision: "a".repeat(64) },
+    rows,
+  );
+}
+
+const approved = bindFixtureEvidence();
+
 describe("materializeRoundSummaryDraft", () => {
-  it("renders exact accuracy metrics and cites the approved evidence by local JSON Pointer", () => {
+  it("renders exact accuracy metrics with revision-bound citations and local JSON Pointers", () => {
     const raw = {
       observations: ["question-3", "initial-accuracy", "recovery-2"],
       nextSteps: [correctiveStep, { evidenceId: "recovery-2", action: "review_and_recheck" }],
     };
-    const draft = materializeRoundSummaryDraft(raw, evidence);
+    const draft = materializeRoundSummaryDraft(raw, approved);
+    const { evidenceRevision } = approved.binding;
 
+    expect(draft.binding).toBe(approved.binding);
+    expect(draft.evidence).toBe(approved.evidence);
     expect(draft).toEqual({
       purpose: "private_review",
+      binding: approved.binding,
       evidence,
       observations: [
         {
           evidenceId: "question-3",
           evidencePointer: "/evidence/1",
+          evidenceRevision,
           text: "4 of 6 responses to question 3 were correct (66.7%).",
         },
         {
           evidenceId: "initial-accuracy",
           evidencePointer: "/evidence/0",
+          evidenceRevision,
           text: "13 of 20 scored initial responses across the Round were correct (65%).",
         },
         {
           evidenceId: "recovery-2",
           evidencePointer: "/evidence/3",
+          evidenceRevision,
           text: "5 of the 8 participants who answered the original question incorrectly and also answered the revote were correct on the revote (62.5%).",
         },
       ],
@@ -47,11 +64,13 @@ describe("materializeRoundSummaryDraft", () => {
         {
           ...correctiveStep,
           evidencePointer: "/evidence/1",
+          evidenceRevision,
           text: "Review the results for question 3 and consider checking the same concept again.",
         },
         {
           evidenceId: "recovery-2",
           evidencePointer: "/evidence/3",
+          evidenceRevision,
           action: "review_and_recheck",
           text: "Review the revote results and consider checking the same concept again.",
         },
@@ -60,6 +79,7 @@ describe("materializeRoundSummaryDraft", () => {
 
     const decoded = JSON.parse(JSON.stringify(draft)) as typeof draft;
     for (const row of [...decoded.observations, ...decoded.nextSteps]) {
+      expect(row.evidenceRevision).toBe(decoded.binding.evidenceRevision);
       const [, property, index] = row.evidencePointer.split("/");
       expect(property).toBe("evidence");
       expect(decoded.evidence[Number(index)]?.id).toBe(row.evidenceId);
@@ -69,7 +89,7 @@ describe("materializeRoundSummaryDraft", () => {
   it("preserves the exact linked recheck and revote denominators and allows zero next steps", () => {
     const draft = materializeRoundSummaryDraft(
       { observations: ["recovery-1", "recovery-2"], nextSteps: [] },
-      evidence,
+      approved,
     );
     expect(draft.observations.map(({ text }) => text)).toEqual([
       "4 of the 7 participants who answered the original question incorrectly and also answered the linked recheck were correct on the linked recheck (57.1%).",
@@ -86,7 +106,7 @@ describe("materializeRoundSummaryDraft", () => {
     ({ numerator, percent }) => {
       const draft = materializeRoundSummaryDraft(
         { observations: ["question-3"], nextSteps: [correctiveStep] },
-        [{ ...evidence[1], numerator, denominator: 10_000, percent }],
+        bindFixtureEvidence([{ ...evidence[1], numerator, denominator: 10_000, percent }]),
       );
       expect(draft.observations[0]?.text).toBe(
         `${numerator} of 10000 responses to question 3 were correct (${percent}%, rounded).`,
@@ -99,7 +119,7 @@ describe("materializeRoundSummaryDraft", () => {
     const evidenceWithPrivateText = [{ ...evidence[1], prompt: "PRIVATE_SYNTHETIC_TEXT" }];
     const draft = materializeRoundSummaryDraft(
       { observations: ["question-3"], nextSteps: [correctiveStep] },
-      evidenceWithPrivateText,
+      bindFixtureEvidence(evidenceWithPrivateText),
     );
     expect(draft.evidence).toEqual([evidence[1]]);
     expect(JSON.stringify(draft)).not.toContain("PRIVATE_SYNTHETIC_TEXT");
@@ -186,11 +206,18 @@ describe("materializeRoundSummaryDraft", () => {
       },
     ],
     [
+      "model-supplied evidence revision",
+      {
+        observations: ["question-3"],
+        nextSteps: [{ ...correctiveStep, evidenceRevision: "a".repeat(64) }],
+      },
+    ],
+    [
       "prototype key field",
       JSON.parse('{"observations":["question-3"],"nextSteps":[],"__proto__":{}}'),
     ],
   ])("rejects %s without echoing model content", (_name, raw) => {
-    expect(() => materializeRoundSummaryDraft(raw, evidence)).toThrow(
+    expect(() => materializeRoundSummaryDraft(raw, approved)).toThrow(
       /^Invalid Round summary assistance output$/,
     );
   });
@@ -202,27 +229,30 @@ describe("materializeRoundSummaryDraft", () => {
       nextSteps: [{ ...correctiveStep, action: "publish" }],
     };
     for (const raw of [unsupportedEvidence, unsupportedAction]) {
-      expect(() => materializeRoundSummaryDraft(raw, evidence)).toThrow(
+      expect(() => materializeRoundSummaryDraft(raw, approved)).toThrow(
         RoundSummaryUnsupportedEvidenceError,
       );
     }
     expect(() =>
-      materializeRoundSummaryDraft({ observations: ["question-3"] }, evidence),
+      materializeRoundSummaryDraft({ observations: ["question-3"] }, approved),
     ).not.toThrow(RoundSummaryUnsupportedEvidenceError);
   });
 
   it("rejects duplicate IDs in the approved evidence snapshot", () => {
     expect(() =>
-      materializeRoundSummaryDraft({ observations: ["question-3"], nextSteps: [] }, [
-        evidence[1],
-        { ...evidence[1], numerator: 6, percent: 100 },
-      ]),
+      materializeRoundSummaryDraft(
+        { observations: ["question-3"], nextSteps: [] },
+        bindFixtureEvidence([evidence[1], { ...evidence[1], numerator: 6, percent: 100 }]),
+      ),
     ).toThrow(RoundSummaryUnsupportedEvidenceError);
   });
 
   it("produces no draft when no evidence was approved", () => {
     expect(() =>
-      materializeRoundSummaryDraft({ observations: ["question-3"], nextSteps: [] }, []),
+      materializeRoundSummaryDraft(
+        { observations: ["question-3"], nextSteps: [] },
+        bindFixtureEvidence([]),
+      ),
     ).toThrow(/^Invalid Round summary assistance output$/);
   });
 });

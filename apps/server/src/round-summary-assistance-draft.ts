@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RoundSummaryBoundEvidence } from "./round-summary-assistance-binding.js";
 import type { RoundSummaryEvidence } from "./round-summary-assistance-evidence.js";
 
 const reviewAndRecheck = "review_and_recheck";
@@ -83,11 +84,8 @@ function nextStepText(evidence: RoundSummaryEvidence): string {
   }
 }
 
-/** Materialize parsed model selections against the approved synthetic evidence snapshot. */
-export function materializeRoundSummaryDraft(
-  raw: unknown,
-  approvedEvidence: readonly RoundSummaryEvidence[],
-) {
+/** Materialize parsed model selections against the approved evidence snapshot. */
+export function materializeRoundSummaryDraft(raw: unknown, approved: RoundSummaryBoundEvidence) {
   const selection = ModelSelectionSchema.safeParse(raw);
   if (!selection.success) throw new Error(invalidOutput);
 
@@ -97,13 +95,7 @@ export function materializeRoundSummaryDraft(
   if (observedIds.size !== observations.length || nextStepIds.size !== nextSteps.length)
     throw new RoundSummaryUnsupportedEvidenceError();
 
-  const evidence = approvedEvidence.map(({ id, kind, numerator, denominator, percent }) => ({
-    id,
-    kind,
-    numerator,
-    denominator,
-    percent,
-  }));
+  const { binding, evidence } = approved;
   const evidenceById = new Map(
     evidence.map((row, index) => [row.id, { row, evidencePointer: `/evidence/${index}` }]),
   );
@@ -112,6 +104,7 @@ export function materializeRoundSummaryDraft(
 
   return {
     purpose: "private_review" as const,
+    binding,
     evidence,
     observations: observations.map((evidenceId) => {
       const citation = evidenceById.get(evidenceId);
@@ -119,6 +112,7 @@ export function materializeRoundSummaryDraft(
       return {
         evidenceId,
         evidencePointer: citation.evidencePointer,
+        evidenceRevision: binding.evidenceRevision,
         text: observationText(citation.row),
       };
     }),
@@ -135,6 +129,7 @@ export function materializeRoundSummaryDraft(
       return {
         evidenceId,
         evidencePointer: citation.evidencePointer,
+        evidenceRevision: binding.evidenceRevision,
         action,
         text: nextStepText(citation.row),
       };

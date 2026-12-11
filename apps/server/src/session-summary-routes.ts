@@ -33,6 +33,13 @@ import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
 import { roomEntitlements } from "./room-entitlements.js";
 import {
+  bindRoundSummaryEvidence,
+  ROUND_SUMMARY_DISCLOSURE_REVISION,
+  RoundReportEvidenceBindingSchema,
+  roundReportBindingMatches,
+  roundSummaryCitationPointer,
+} from "./round-summary-assistance-binding.js";
+import {
   assessedRoundRecoveryPositions,
   MAX_ROUND_SUMMARY_EVIDENCE_ROWS,
   reviewRoundSummaryEvidence,
@@ -56,14 +63,18 @@ const ShareParams = z
   .object({ kind: SourceParams.shape.kind, id: z.string().uuid(), shareId: z.string().uuid() })
   .strict();
 const PublicParams = z.object({ id: z.string().uuid() }).strict();
+const RoundEvidenceId = z.string().regex(/^(initial-accuracy|(?:question|recovery)-[1-9]\d{0,2})$/);
 const RoundEvidenceReviewInput = z
   .object({
     evidenceIds: z
-      .array(z.string().regex(/^(initial-accuracy|(?:question|recovery)-[1-9]\d{0,2})$/))
+      .array(RoundEvidenceId)
       .max(MAX_ROUND_SUMMARY_EVIDENCE_ROWS)
       .refine((ids) => new Set(ids).size === ids.length),
+    expectedBinding: RoundReportEvidenceBindingSchema.optional(),
+    citationId: RoundEvidenceId.optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ citationId, expectedBinding }) => !citationId || expectedBinding !== undefined);
 
 function metadata(share: SessionSummaryShareRecord) {
   return {
@@ -142,7 +153,12 @@ export async function registerSessionSummaryRoutes(
       ],
     };
   };
-  const loadRoundSource = async (workspaceId: string, sessionId: string, now: Date) => {
+  const loadRoundSource = async (
+    workspaceId: string,
+    sessionId: string,
+    now: Date,
+    { includeRevision } = { includeRevision: false },
+  ) => {
     const session = await deps.repository.getSessionById(sessionId);
     if (
       !session ||
@@ -151,11 +167,18 @@ export async function registerSessionSummaryRoutes(
       session.state.phase !== "finished"
     )
       return null;
-    const report = await deps.repository.getReportBySession(workspaceId, sessionId);
+    const versioned = includeRevision
+      ? await deps.repository.getVersionedReportBySession(workspaceId, sessionId)
+      : null;
+    // Pre-migration reports can still be reviewed without issuing a binding.
+    const report =
+      versioned?.report ?? (await deps.repository.getReportBySession(workspaceId, sessionId));
     if (!report || report.status !== "ready" || new Date(report.expiresAt) <= now) return null;
     return {
       report,
+      revision: versioned?.revision ?? null,
       quiz: session.state.quiz,
+      quizVersionId: session.quizVersionId,
       finishedAt: session.updatedAt.toISOString(),
       expiresAt: new Date(
         Math.min(session.retentionExpiresAt.getTime(), Date.parse(report.expiresAt)),
@@ -356,30 +379,81 @@ export async function registerSessionSummaryRoutes(
           return failure(reply, 403, "UNAUTHORIZED", "An owner or editor must review evidence");
 
         const { id } = PublicParams.parse(request.params);
-        const { evidenceIds } = RoundEvidenceReviewInput.parse(request.body);
+        const { evidenceIds, expectedBinding, citationId } = RoundEvidenceReviewInput.parse(
+          request.body,
+        );
         if (!(await budget(request, reply, `evidence-review:${actor.workspaceId}`, 30))) return;
         if (
           (await workspaceOrganizationRestricted(deps.repository, actor.workspaceId)) ||
           !(await creationEnabled(actor.workspaceId, { kind: "round", id }))
         )
           return unavailable(reply);
-        const value = await loadRoundSource(actor.workspaceId, id, new Date());
-        if (
-          !value ||
-          (await deps.repository.workspaceDeletionStarted(actor.workspaceId)) ||
-          value.expiresAt <= new Date()
-        )
+        const loaded = await loadRoundSource(actor.workspaceId, id, new Date(), {
+          includeRevision: evidenceIds.length > 0 || expectedBinding !== undefined,
+        });
+        if (!loaded) return unavailable(reply);
+        if (expectedBinding) {
+          const current = await deps.auth.creatorFromRequest(request);
+          if (
+            current?.workspaceId !== actor.workspaceId ||
+            current.userId !== actor.userId ||
+            current.role === "viewer"
+          )
+            return unavailable(reply);
+        }
+        if (await deps.repository.workspaceDeletionStarted(actor.workspaceId))
           return unavailable(reply);
+        // A citation must observe report replacement or removal during access revalidation.
+        const value = expectedBinding
+          ? await loadRoundSource(actor.workspaceId, id, new Date(), { includeRevision: true })
+          : loaded;
+        if (!value || value.expiresAt <= new Date()) return unavailable(reply);
+        const review = reviewRoundSummaryEvidence(
+          projectRoundSummary(value.report, value.quiz, value.finishedAt),
+          evidenceIds,
+          assessedRoundRecoveryPositions(value.report, value.quiz),
+        );
+        const expiresAt = value.expiresAt.toISOString();
+        const approved =
+          review.selectedEvidence.length && value.report.generatedAt && value.revision
+            ? bindRoundSummaryEvidence(
+                {
+                  kind: "round_report",
+                  workspaceId: actor.workspaceId,
+                  actorId: actor.userId,
+                  sessionId: id,
+                  quizVersionId: value.quizVersionId,
+                  reportId: value.report.id,
+                  reportRevision: value.revision,
+                  expiresAt,
+                },
+                review.selectedEvidence,
+              )
+            : null;
+        if (
+          expectedBinding &&
+          (!approved || !roundReportBindingMatches(expectedBinding, approved.binding))
+        )
+          return failure(
+            reply,
+            409,
+            "EVIDENCE_REVIEW_CHANGED",
+            "The report, disclosure policy, or evidence selection changed. Review it again.",
+          );
+        if (citationId) {
+          if (!approved) return unavailable(reply);
+          const evidence = approved.evidence.find(({ id }) => id === citationId);
+          const reportPointer = evidence && roundSummaryCitationPointer(value.report, evidence);
+          if (!reportPointer) return unavailable(reply);
+          return { binding: approved.binding, citation: { evidence, reportPointer } };
+        }
         return {
-          policyVersion: 1,
+          policyVersion: ROUND_SUMMARY_DISCLOSURE_REVISION,
           reportId: value.report.id,
           reportGeneratedAt: value.report.generatedAt,
-          expiresAt: value.expiresAt.toISOString(),
-          ...reviewRoundSummaryEvidence(
-            projectRoundSummary(value.report, value.quiz, value.finishedAt),
-            evidenceIds,
-            assessedRoundRecoveryPositions(value.report, value.quiz),
-          ),
+          expiresAt,
+          ...review,
+          binding: approved?.binding ?? null,
         };
       },
     );

@@ -23,7 +23,10 @@ import {
 import { expectSessionHistoryConformance } from "./support/session-history-conformance.js";
 import { expectResultsHistorySearchConformance } from "./support/results-history-search-conformance.js";
 import { expectPresentationResultsHistoryConformance } from "./support/presentation-results-history-conformance.js";
-import { expectReportHistoryEvidenceConformance } from "./support/report-history-evidence-conformance.js";
+import {
+  expectReportHistoryEvidenceConformance,
+  expectRoundReportRevisionConformance,
+} from "./support/report-history-evidence-conformance.js";
 import { expectLivePollPersistenceConformance } from "./support/live-poll-conformance.js";
 import { expectTextOpinionPersistenceConformance } from "./support/text-opinion-conformance.js";
 import { expectIdeaBoardRichConformance } from "./support/idea-board-rich-conformance.js";
@@ -1382,6 +1385,68 @@ describe.skipIf(!adminUrl)("PostgreSQL Round report participant count migration"
   });
 });
 
+describe.skipIf(!adminUrl)("PostgreSQL Round report revision migration", () => {
+  it("keeps legacy rows in place and rotates payload revisions transactionally", async () => {
+    const migrations = await discoverMigrations(
+      join(dirname(fileURLToPath(import.meta.url)), "../migrations"),
+    );
+    const migration = migrations.find(({ version }) => version === 142);
+    expect(migration).toBeDefined();
+    const pool = new Pool({ connectionString: adminUrl });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const schema = `round_report_revision_${randomUUID().replaceAll("-", "")}`;
+      await client.query(`CREATE SCHEMA "${schema}"`);
+      await client.query(`SET LOCAL search_path = "${schema}"`);
+      await client.query(`CREATE TABLE reports (
+        id integer PRIMARY KEY,
+        workspace_id uuid NOT NULL DEFAULT gen_random_uuid(),
+        session_id uuid NOT NULL DEFAULT gen_random_uuid(),
+        metrics jsonb NOT NULL DEFAULT '{}',
+        generated_at timestamptz,
+        schema_version integer NOT NULL DEFAULT 1,
+        attempts integer NOT NULL DEFAULT 0
+      )`);
+      await client.query("INSERT INTO reports (id) VALUES (1), (2)");
+      const filenode = async () =>
+        (
+          await client.query<{ filenode: string }>(
+            "SELECT pg_relation_filenode('reports'::regclass)::text AS filenode",
+          )
+        ).rows[0]!.filenode;
+      const before = await filenode();
+      await client.query(migration!.sql);
+      expect(await filenode()).toBe(before);
+      const rows = await client.query<{ evidence_revision: string | null }>(
+        "SELECT evidence_revision FROM reports ORDER BY id",
+      );
+      expect(rows.rows.map(({ evidence_revision }) => evidence_revision)).toEqual([null, null]);
+      const revision = async (sql: string) =>
+        (await client.query<{ evidence_revision: string | null }>(sql)).rows[0]!.evidence_revision;
+      const inserted = await revision(
+        "INSERT INTO reports (id) VALUES (3) RETURNING evidence_revision",
+      );
+      expect(inserted).toEqual(expect.any(String));
+      expect(
+        await revision("UPDATE reports SET attempts = 1 WHERE id = 1 RETURNING evidence_revision"),
+      ).toBeNull();
+      await client.query("SAVEPOINT before_replacement");
+      expect(
+        await revision(
+          "UPDATE reports SET metrics = '{\"payload\": 1}' WHERE id = 1 RETURNING evidence_revision",
+        ),
+      ).toEqual(expect.any(String));
+      await client.query("ROLLBACK TO SAVEPOINT before_replacement");
+      expect(await revision("SELECT evidence_revision FROM reports WHERE id = 1")).toBeNull();
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+      await pool.end();
+    }
+  });
+});
+
 describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
   const clusterAdminUrl = process.env.TEST_DATABASE_ADMIN_URL;
   const clusterRuntimeUrl = process.env.TEST_DATABASE_URL;
@@ -1559,6 +1624,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 139, name: "round_brief_presentation_queue" },
       { version: 140, name: "round_brief_survey_queue" },
       { version: 141, name: "round_brief_board_queue" },
+      { version: 142, name: "round_report_evidence_revision" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.
@@ -2110,6 +2176,37 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       repository,
       await creator("report-history-evidence-owner"),
     );
+  });
+
+  it("persists opaque Round report revisions on writes and removes them with the report", async () => {
+    const owner = await creator("round-report-revision-owner");
+    const pool = new Pool({ connectionString: adminUrl });
+    try {
+      await expectRoundReportRevisionConformance(repository, owner, {
+        async storeLegacyReport(report) {
+          await pool.query(
+            `INSERT INTO reports (id, workspace_id, session_id, status, metrics, generated_at, evidence_revision)
+             VALUES ($1, $2, $3, $4, $5, $6, NULL)`,
+            [
+              report.id,
+              owner.workspaceId,
+              report.sessionId,
+              report.status,
+              JSON.stringify(report),
+              report.generatedAt,
+            ],
+          );
+        },
+        async prioritizeJob(reportId) {
+          await pool.query(
+            "UPDATE reports SET available_at = '2000-01-01T00:00:00Z' WHERE id = $1",
+            [reportId],
+          );
+        },
+      });
+    } finally {
+      await pool.end();
+    }
   });
 
   it("paginates and aggregates Presentation results through the restricted runtime role", async () => {

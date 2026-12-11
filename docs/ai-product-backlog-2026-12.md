@@ -475,7 +475,7 @@ with preview, explicit revision-checked apply, and undo in the first eligible ed
 
 ### AI-11 Post-session summary from approved evidence
 
-**P1 · L · Private evidence review, real report approval pending · Reporting and privacy.** Start with a synthetic
+**P1 · L · Private evidence and citation review, real report approval pending · Reporting and privacy.** Start with a synthetic
 report-to-summary prototype, then one eligible Round report. Use the existing aggregate
 projection to compute counts, sample rules and withheld states before constructing the model
 input. Every drafted observation or next step includes an evidence pointer that opens the
@@ -494,15 +494,18 @@ evidence pointers. The withheld fixture produces no inference request. The priva
 endpoint lets workspace owners and editors inventory eligible rows and validate an exact selection
 against a ready, retained Round report. Round-wide initial accuracy requires every potentially
 contributing assessed checkpoint to be selected, independently disclosable and reconciled to the
-reported totals. Selection validation runs without inference.
+reported totals. Selection validation runs without inference. Synthetic drafts carry a binding to
+the frozen evidence and disclosure revision. The private endpoint binds exact report selections
+and resolves one cited count row and its report pointer after checking the binding and current
+access.
 [Synthetic summary evaluation](evidence/ai-01-evaluation.md#evaluate-synthetic-round-summaries) ·
 [Round evidence qualification](evidence/ai-11-round-report-qualification.md)
 
 **Pending.** Identify an authorized non-fixture Round and record its evidence approval and
-processing scope. Bind each draft and citation to the frozen report and
-disclosure revision. Add private controls for correcting, hiding, and approving rows. Verify
-invalidation on report removal, expiry, role changes, and disclosure changes before connecting
-sharing or export. Qualify other content types separately.
+processing scope. Add durable saved approvals and drafts, and private controls for correcting,
+hiding, and approving rows. Verify invalidation of saved drafts on report removal, expiry, role
+changes, and disclosure changes before connecting sharing or export. Qualify other content types
+separately.
 
 ### AI-12 Evidence to next session
 
@@ -665,6 +668,7 @@ AI-09 supports prompt-only and cited Idea Board creation with individually appro
 and editable private facilitator notes. Facilitator qualification remains open.
 AI-10 has cited contextual Help and workspace availability guidance. Contextual editing and
 facilitator usability validation remain open. AI-11 has a synthetic summary evaluator and private
-Round evidence review. A real report qualification and processing approval are pending.
+Round evidence review with revision-bound citations. Real report qualification and processing
+approval are pending.
 AI-12–AI-20 cover evidence follow-up, visuals, reusable templates, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

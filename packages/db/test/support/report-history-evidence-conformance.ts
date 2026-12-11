@@ -1,14 +1,15 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { ReportSchema, type QuizDraft, type Report } from "@openround/contracts";
+import {
+  LegacyReportSchema,
+  ReportSchema,
+  type QuizDraft,
+  type Report,
+} from "@openround/contracts";
 import { createGameState } from "@openround/game-engine";
 import { expect } from "vitest";
 import type { CreatorContext, Repository } from "../../src/index.js";
 
-/** Both stores must project absent evidence without rewriting historical report payloads. */
-export async function expectReportHistoryEvidenceConformance(
-  repository: Repository,
-  owner: CreatorContext,
-) {
+async function createRoundReportFixture(repository: Repository, owner: CreatorContext) {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 86_400_000);
   const content: QuizDraft = {
@@ -50,6 +51,44 @@ export async function expectReportHistoryEvidenceConformance(
     contentHash: randomUUID(),
     publishedAt: now,
   });
+  let code = randomInt(1_000_000, 9_000_000);
+  const createSession = async () => {
+    const sessionId = randomUUID();
+    const session = {
+      id: sessionId,
+      workspaceId: owner.workspaceId,
+      quizVersionId: version.id,
+      hostId: owner.userId,
+      hostTokenHash: randomUUID(),
+      state: createGameState({
+        sessionId,
+        code: String(code++),
+        quiz: content,
+        settings: {
+          audienceLimit: 20,
+          scoringMode: "accuracy",
+          resultVisibility: "private",
+          allowLateJoin: true,
+          nicknamePolicy: "custom",
+        },
+      }),
+      expiresAt,
+      retentionExpiresAt: expiresAt,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await repository.createSession(session);
+    return session;
+  };
+  return { now, expiresAt, createSession };
+}
+
+/** Both stores must project absent evidence without rewriting historical report payloads. */
+export async function expectReportHistoryEvidenceConformance(
+  repository: Repository,
+  owner: CreatorContext,
+) {
+  const { now, expiresAt, createSession } = await createRoundReportFixture(repository, owner);
   const cases: Array<{
     name: string;
     schemaVersion: 1 | 2 | 3 | 4 | 5;
@@ -109,32 +148,8 @@ export async function expectReportHistoryEvidenceConformance(
     { name: "V4 measured percentage", schemaVersion: 4, responses: 2, percent: 50, expected: 50 },
   ];
   const reports: Array<{ report: Report; expected: number | null; name: string }> = [];
-  let code = randomInt(1_000_000, 9_000_000);
   for (const entry of cases) {
-    const sessionId = randomUUID();
-    await repository.createSession({
-      id: sessionId,
-      workspaceId: owner.workspaceId,
-      quizVersionId: version.id,
-      hostId: owner.userId,
-      hostTokenHash: randomUUID(),
-      state: createGameState({
-        sessionId,
-        code: String(code++),
-        quiz: content,
-        settings: {
-          audienceLimit: 20,
-          scoringMode: "accuracy",
-          resultVisibility: "private",
-          allowLateJoin: true,
-          nicknamePolicy: "custom",
-        },
-      }),
-      expiresAt,
-      retentionExpiresAt: expiresAt,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const { id: sessionId } = await createSession();
     const report = ReportSchema.parse({
       id: randomUUID(),
       sessionId,
@@ -200,4 +215,77 @@ export async function expectReportHistoryEvidenceConformance(
       reports.map(({ report }) => repository.getReport(owner.workspaceId, report.id)),
     ),
   ).toEqual(storedBefore);
+}
+
+export async function expectRoundReportRevisionConformance(
+  repository: Repository,
+  owner: CreatorContext,
+  fixtures: {
+    storeLegacyReport: (report: Report) => Promise<void> | void;
+    prioritizeJob?: (reportId: string) => Promise<void>;
+  },
+) {
+  const { now, expiresAt, createSession } = await createRoundReportFixture(repository, owner);
+  const session = await createSession();
+  const { workspaceId } = owner;
+  const report = LegacyReportSchema.parse({
+    id: randomUUID(),
+    sessionId: session.id,
+    status: "ready",
+    generatedAt: now.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+    metrics: { participantCount: 6, completedCount: 0, answerCount: 0, accuracyPercent: 0 },
+    questions: [],
+    participants: [],
+  });
+  const read = () => repository.getVersionedReportBySession(workspaceId, session.id);
+  expect(await read()).toBeNull();
+  await fixtures.storeLegacyReport(report);
+  expect(await read()).toEqual({ report, revision: report.id });
+  expect(await read()).toEqual({ report, revision: report.id });
+  await repository.saveReport(workspaceId, report);
+
+  const original = (await read())!;
+  expect(original).toEqual({ report, revision: expect.any(String) });
+  expect(original.revision).toMatch(
+    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
+  );
+  expect(original.revision).not.toBe(report.id);
+  expect(await read()).toEqual(original);
+  expect(await repository.getVersionedReportBySession(randomUUID(), session.id)).toBeNull();
+
+  const replacement = { ...report, metrics: { ...report.metrics, participantCount: 7 } };
+  await repository.saveReport(workspaceId, replacement);
+  expect(await read()).toEqual({ report: replacement, revision: expect.any(String) });
+  expect((await read())!.revision).not.toBe(original.revision);
+  const replaced = await read();
+  await repository.saveReport(workspaceId, replacement);
+  expect((await read())!.revision).not.toBe(replaced!.revision);
+  expect(await repository.getReportBySession(workspaceId, session.id)).toEqual(replacement);
+  expect(await repository.getReport(workspaceId, replacement.id)).toEqual(replacement);
+
+  const beforeRollback = await read();
+  const pending: Report = { ...replacement, status: "pending", generatedAt: null };
+  await expect(
+    repository.saveSession(session, session.state.version + 1, pending),
+  ).rejects.toThrow();
+  expect(await read()).toEqual(beforeRollback);
+  await repository.saveSession(session, session.state.version, pending);
+  const enqueued = (await read())!;
+  expect(enqueued.report).toEqual(pending);
+  expect(enqueued.revision).not.toBe(beforeRollback!.revision);
+
+  await fixtures.prioritizeJob?.(report.id);
+  const claimTime = new Date(now.getTime() + 60_000);
+  const job = await repository.claimReportJob(claimTime, new Date(claimTime.getTime() + 60_000));
+  expect(job).toMatchObject({ reportId: report.id, workspaceId, sessionId: report.sessionId });
+  expect(await read()).toEqual(enqueued);
+  await repository.completeReportJob(job!, replacement);
+  expect(await read()).toEqual({ report: replacement, revision: expect.any(String) });
+  expect((await read())!.revision).not.toBe(enqueued.revision);
+  expect(await repository.deleteSession(workspaceId, session.id)).toBe(true);
+  await expect(repository.completeReportJob(job!, replacement)).rejects.toThrow(
+    "The claimed report job is no longer pending",
+  );
+  expect(await read()).toBeNull();
 }

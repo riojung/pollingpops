@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   authoringAiOperations,
   authoringDraftContentHash,
@@ -133,6 +134,7 @@ import type {
   QuizDraftUpdate,
   QuizVersionRecord,
   ReportJob,
+  VersionedReport,
   ReportHistoryAnalyticsRecord,
   ReportHistoryFilters,
   ReportHistoryListOptions,
@@ -454,6 +456,7 @@ export class MemoryRepository implements Repository {
   readonly answers = new Map<string, EngineAnswer>();
   readonly reports = new Map<string, Report>();
   readonly reportCreatedAt = new Map<string, Date>();
+  private readonly reportEvidenceRevisions = new Map<string, string>();
   readonly followups = new Map<string, FollowupRecord>();
   readonly followupAccess = new Map<string, FollowupAccessRecord>();
   readonly followupAttempts = new Map<string, FollowupAttemptRecord>();
@@ -3094,12 +3097,8 @@ export class MemoryRepository implements Repository {
         ([, candidate]) => candidate.sessionId === storedReport.sessionId,
       );
       const createdAt = prior ? (this.reportCreatedAt.get(prior[0]) ?? new Date()) : new Date();
-      if (prior) {
-        this.reports.delete(prior[0]);
-        this.reportJobs.delete(prior[0]);
-        this.reportCreatedAt.delete(prior[0]);
-      }
-      this.reports.set(storedReport.id, storedReport);
+      if (prior) this.deleteReport(prior[0]);
+      this.replaceReportPayload(storedReport);
       this.reportCreatedAt.set(storedReport.id, createdAt);
       if (storedReport.status === "pending") {
         this.reportJobs.set(storedReport.id, {
@@ -3185,11 +3184,7 @@ export class MemoryRepository implements Repository {
       if (key.startsWith(`${sessionId}:`)) this.answers.delete(key);
     }
     for (const [id, report] of this.reports) {
-      if (report.sessionId === sessionId) {
-        this.reports.delete(id);
-        this.reportJobs.delete(id);
-        this.reportCreatedAt.delete(id);
-      }
+      if (report.sessionId === sessionId) this.deleteReport(id);
     }
   }
 
@@ -4833,17 +4828,26 @@ export class MemoryRepository implements Repository {
     return persisted;
   }
 
+  private replaceReportPayload(report: Report) {
+    this.reports.set(report.id, report);
+    this.reportEvidenceRevisions.set(report.id, randomUUID());
+  }
+
+  private deleteReport(id: string) {
+    this.reports.delete(id);
+    this.reportJobs.delete(id);
+    this.reportCreatedAt.delete(id);
+    this.reportEvidenceRevisions.delete(id);
+  }
+
   async saveReport(_workspaceId: string, report: Report) {
     const prior = [...this.reports.entries()].find(
       ([id, candidate]) => id !== report.id && candidate.sessionId === report.sessionId,
     );
     const createdAt = prior ? (this.reportCreatedAt.get(prior[0]) ?? new Date()) : new Date();
-    if (prior) {
-      this.reports.delete(prior[0]);
-      this.reportJobs.delete(prior[0]);
-      this.reportCreatedAt.delete(prior[0]);
-    }
-    this.reports.set(report.id, structuredClone(report));
+    const payload = structuredClone(report);
+    if (prior) this.deleteReport(prior[0]);
+    this.replaceReportPayload(payload);
     if (!this.reportCreatedAt.has(report.id)) this.reportCreatedAt.set(report.id, createdAt);
     if (report.status === "pending") {
       this.reportJobs.set(report.id, {
@@ -4882,7 +4886,15 @@ export class MemoryRepository implements Repository {
     if (job.reportId !== report.id || job.sessionId !== report.sessionId) {
       throw new Error("Completed report does not match the claimed job");
     }
-    this.reports.set(report.id, structuredClone(report));
+    const pending = this.reports.get(report.id);
+    if (
+      pending?.status !== "pending" ||
+      pending.sessionId !== job.sessionId ||
+      this.sessions.get(job.sessionId)?.workspaceId !== job.workspaceId
+    ) {
+      throw new Error("The claimed report job is no longer pending");
+    }
+    this.replaceReportPayload(structuredClone(report));
     if (!this.reportCreatedAt.has(report.id)) this.reportCreatedAt.set(report.id, new Date());
     this.reportJobs.delete(report.id);
   }
@@ -4908,13 +4920,27 @@ export class MemoryRepository implements Repository {
       : null;
   }
 
-  async getReportBySession(workspaceId: string, sessionId: string) {
+  private findReportBySession(workspaceId: string, sessionId: string) {
     const session = this.sessions.get(sessionId);
     if (!session || session.workspaceId !== workspaceId) return null;
-    const report = [...this.reports.values()].find(
-      (candidate) => candidate.sessionId === sessionId,
+    return (
+      [...this.reports.values()].find((candidate) => candidate.sessionId === sessionId) ?? null
     );
+  }
+
+  async getReportBySession(workspaceId: string, sessionId: string) {
+    const report = this.findReportBySession(workspaceId, sessionId);
     return report ? ReportSchema.parse(structuredClone(report)) : null;
+  }
+
+  async getVersionedReportBySession(
+    workspaceId: string,
+    sessionId: string,
+  ): Promise<VersionedReport | null> {
+    const report = this.findReportBySession(workspaceId, sessionId);
+    if (!report) return null;
+    const revision = this.reportEvidenceRevisions.get(report.id) ?? report.id;
+    return { report: ReportSchema.parse(structuredClone(report)), revision };
   }
 
   async listQuestionHealthObservationReports(
@@ -6619,7 +6645,7 @@ export class MemoryRepository implements Repository {
       if (deletedSessionIds.has(key.split(":", 1)[0]!)) this.answers.delete(key);
     }
     for (const [id, report] of this.reports) {
-      if (deletedSessionIds.has(report.sessionId)) this.reports.delete(id);
+      if (deletedSessionIds.has(report.sessionId)) this.deleteReport(id);
     }
     for (const [id, asset] of this.mediaAssets) {
       if (ownedWorkspaceIds.has(asset.workspaceId)) {

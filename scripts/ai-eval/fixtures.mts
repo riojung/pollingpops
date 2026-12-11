@@ -3,6 +3,7 @@ import type {
   PresentationTextLanguage,
   SupportedLocale,
 } from "../../packages/contracts/src/index.js";
+import type { RoundSummaryFixture } from "./round-summary-fixtures.mjs";
 
 type PastedRoundSource = { sourceType: "pasted_text"; sourceName: string; text: string };
 type ScannedRoundSource = { sourceType: "pdf"; sourceName: string; fixture: "image-only-pdf" };
@@ -17,6 +18,7 @@ export type EvaluationFixture = {
 } & (
   | { operation: "round"; source: PastedRoundSource | ScannedRoundSource }
   | { operation: "round_brief"; prompt: string; language: SupportedLocale }
+  | RoundSummaryFixture
   | { operation: "presentation_outline"; sourceName: string; outline: string; slideCount: number }
   | ({ operation: "presentation_text"; text: string; role: "title" | "body" } & TextEdit)
   | { operation: "presentation_questions"; source: PresentationQuestionSuggestionSource }

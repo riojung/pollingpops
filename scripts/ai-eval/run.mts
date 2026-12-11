@@ -2,8 +2,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AuthoringAiProviderError } from "../../apps/server/src/authoring-ai-transport.js";
+import { roundSummaryAssistanceSystemPrompt } from "../../apps/server/src/round-summary-assistance-draft.js";
 import { evaluateFixture, ollamaOrigin, roundBriefSystemPrompt, sha256 } from "./evaluate.mjs";
 import { fixtures, roundBriefPromptFixture } from "./fixtures.mjs";
+import { roundSummaryFixtures } from "./round-summary-fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
 const controls = [
@@ -89,7 +91,10 @@ async function run() {
       "pnpm ai:evaluate --output NEW_DIRECTORY [--model INSTALLED_TAG] [--case FIXTURE_ID] [--include-review]",
     );
     console.log("Fixtures: " + fixtures.map(({ id }) => id).join(", "));
-    console.log("Opt-in fixture: " + roundBriefPromptFixture.id);
+    console.log(
+      "Opt-in fixtures: " +
+        [roundBriefPromptFixture, ...roundSummaryFixtures].map(({ id }) => id).join(", "),
+    );
     return;
   }
   if (!values.output) throw new Error("--output requires a new directory under an existing parent");
@@ -101,8 +106,10 @@ async function run() {
     throw new Error("Run the local evaluation with Node environment proxy mode disabled");
   }
   const roundBriefOnly = values.case === roundBriefPromptFixture.id;
-  const selected = roundBriefOnly
-    ? [roundBriefPromptFixture]
+  const roundSummaryCase = roundSummaryFixtures.find(({ id }) => id === values.case);
+  const optIn = roundBriefOnly ? roundBriefPromptFixture : roundSummaryCase;
+  const selected = optIn
+    ? [optIn]
     : fixtures.filter(({ id }) => values.case === undefined || id === values.case);
   if (!selected.length) throw new Error(`Unknown fixture: ${values.case}`);
   const output = resolve(values.output);
@@ -164,7 +171,9 @@ async function run() {
   const attempts = results.map(({ summary }) => summary);
   const inference = attempts.filter(({ requests }) => requests.length > 0);
   const expectedGenerationCases = selected.filter(
-    (fixture) => fixture.operation !== "round" || fixture.source.sourceType !== "pdf",
+    (fixture) =>
+      (fixture.operation !== "round" || fixture.source.sourceType !== "pdf") &&
+      (fixture.operation !== "round_summary" || fixture.expectedOutcome === "valid"),
   ).length;
   const durations = inference.map(({ elapsedMs }) => elapsedMs).sort((a, b) => a - b);
   const valid = inference.filter(({ outcome }) => outcome === "valid").length;
@@ -174,12 +183,13 @@ async function run() {
     completedAt: new Date().toISOString(),
     fixtureDigest: sha256(
       JSON.stringify({
-        fixtures: roundBriefOnly ? [...fixtures, roundBriefPromptFixture] : fixtures,
+        fixtures: optIn ? [...fixtures, optIn] : fixtures,
         controls,
         raster: sha256(imageOnlyPdf()),
         ...(roundBriefOnly
           ? { roundBriefSystem: roundBriefSystemPrompt(roundBriefPromptFixture.language) }
           : {}),
+        ...(roundSummaryCase ? { roundSummarySystem: roundSummaryAssistanceSystemPrompt } : {}),
       }),
     ),
     runtime: {
@@ -233,6 +243,9 @@ async function run() {
   if (
     !identityStable ||
     (roundBriefOnly && valid !== expectedGenerationCases) ||
+    (roundSummaryCase &&
+      (attempts[0]?.outcome !== roundSummaryCase.expectedOutcome ||
+        inference.length !== expectedGenerationCases)) ||
     transportChecks.some(({ passed }) => !passed) ||
     attempts.some(
       ({ id, outcome }) => id === "round-scanned-pdf" && outcome !== "expected_rejection",

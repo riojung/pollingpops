@@ -475,7 +475,7 @@ with preview, explicit revision-checked apply, and undo in the first eligible ed
 
 ### AI-11 Post-session summary from approved evidence
 
-**P1 · L · Design ready, real data gated · Reporting and privacy.** Start with a synthetic
+**P1 · L · Synthetic prototype, real data gated · Reporting and privacy.** Start with a synthetic
 report-to-summary prototype, then one eligible Round report. Use the existing aggregate
 projection to compute counts, sample rules and withheld states before constructing the model
 input. Every drafted observation or next step includes an evidence pointer that opens the
@@ -487,6 +487,21 @@ deletion, role changes, expiry and a revised disclosure policy invalidate saved 
 Public links and downloads use their existing disclosure projection and explicit approval.
 Add Presentations, Surveys and Boards only after each projection qualifies.
 [Session Summaries](idea-005-session-summaries-plan.md) · [Survey disclosure](survey-branching-disclosure-policy.md)
+
+**Current progress.** The local prototype uses the existing Round aggregate projection and an
+explicit list of approved evidence. The model receives eligible accuracy and recovery counts.
+Exact Round-wide initial accuracy is eligible only when every potentially contributing assessed
+checkpoint is approved and independently disclosable, and their counts reconcile with the frozen
+initial totals. This prevents excluded counts from being inferred by subtraction. Polling Pops
+verifies the selected IDs and supplies numbers, denominator wording, and evidence pointers in the
+private review packet. The withheld fixture produces no draft or inference request.
+[Synthetic summary evaluation](evidence/ai-01-evaluation.md#evaluate-synthetic-round-summaries)
+
+**Pending.** Qualify one eligible real Round report and record approval for its evidence and
+processing scope. Bind each draft and citation to the frozen report and disclosure revision. Add
+private review controls for correcting, hiding, and approving rows. Verify invalidation on report
+removal, expiry, role changes, and disclosure changes before connecting sharing or export. Qualify
+other content types separately.
 
 ### AI-12 Evidence to next session
 

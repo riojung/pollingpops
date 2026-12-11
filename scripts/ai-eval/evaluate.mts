@@ -20,6 +20,13 @@ import {
   OpenAiCompatiblePresentationTextAssistanceProvider,
   validatePresentationTextAssistanceOutput,
 } from "../../apps/server/src/presentation-text-assistance-provider.js";
+import {
+  materializeRoundSummaryDraft,
+  RoundSummaryUnsupportedEvidenceError,
+  roundSummaryAssistanceSystemPrompt,
+  roundSummarySelectionResponseSchema,
+} from "../../apps/server/src/round-summary-assistance-draft.js";
+import { selectRoundSummaryEvidence } from "../../apps/server/src/round-summary-assistance-evidence.js";
 import { extractSource } from "../../apps/server/src/source-extraction.js";
 import {
   RoundBriefPromptSchema,
@@ -112,6 +119,7 @@ function failureOutcome(error: unknown, stage: Stage, status: number | null): Fa
     return "policy_availability";
   }
   if (stage === "validation") {
+    if (error instanceof RoundSummaryUnsupportedEvidenceError) return "unsupported_claims";
     if (error instanceof Error) {
       const issues = "issues" in error ? error.issues : undefined;
       if (Array.isArray(issues)) {
@@ -163,6 +171,7 @@ export async function evaluateFixture(
   let raw: unknown;
   let artifact: unknown;
   let failure: { error: unknown } | undefined;
+  let evidenceWithheld = false;
   let elapsedMs: number;
   let extraction: { characters: number; sections: number; truncated: boolean } | undefined;
 
@@ -216,6 +225,29 @@ export async function evaluateFixture(
         const brief = RoundBriefSchema.parse(raw);
         if (brief.language !== fixture.language) throw new Error("Unexpected Round brief language");
         artifact = brief;
+        break;
+      }
+      case "round_summary": {
+        const evidence = selectRoundSummaryEvidence(fixture.summary, fixture.approvedIds);
+        if (evidence.length === 0) {
+          stage = "validation";
+          evidenceWithheld = true;
+          break;
+        }
+        const selection = await requestAuthoringAiOutput({
+          operation: "presentation_text",
+          endpoint,
+          apiKey: undefined,
+          modelName: model,
+          providerName: provider,
+          messages: [
+            { role: "system", content: roundSummaryAssistanceSystemPrompt },
+            { role: "user", content: JSON.stringify({ evidence }) },
+          ],
+          responseSchema: roundSummarySelectionResponseSchema(evidence),
+        });
+        stage = "validation";
+        artifact = materializeRoundSummaryDraft(selection, evidence);
         break;
       }
       case "round": {
@@ -297,14 +329,19 @@ export async function evaluateFixture(
   }
 
   await metadataRead;
-  let outcome: Outcome = "valid";
+  let outcome: Outcome = evidenceWithheld ? "expected_rejection" : "valid";
   let errorDetail: { name: string; message: string } | undefined;
   if (failure) {
     const { error } = failure;
-    errorDetail =
-      error instanceof Error
-        ? { name: error.name, message: error.message }
-        : { name: "Error", message: String(error) };
+    if (fixture.operation === "round_summary") {
+      // Preserve error classification without storing unvalidated model text in the packet.
+      errorDetail = { name: "Error", message: "Round summary could not be prepared." };
+    } else {
+      errorDetail =
+        error instanceof Error
+          ? { name: error.name, message: error.message }
+          : { name: "Error", message: String(error) };
+    }
     outcome =
       fixture.operation === "round" &&
       fixture.source.sourceType === "pdf" &&
@@ -325,6 +362,19 @@ export async function evaluateFixture(
       extraction,
       requests,
     },
-    review: { fixture, error: errorDetail, raw, artifact },
+    review: {
+      fixture:
+        fixture.operation === "round_summary"
+          ? {
+              id: fixture.id,
+              operation: fixture.operation,
+              tags: fixture.tags,
+              reviewFocus: fixture.reviewFocus,
+            }
+          : fixture,
+      error: errorDetail,
+      raw,
+      artifact,
+    },
   };
 }

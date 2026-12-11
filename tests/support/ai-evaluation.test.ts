@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { evaluateFixture } from "../../scripts/ai-eval/evaluate.mjs";
 import type { EvaluationFixture } from "../../scripts/ai-eval/fixtures.mjs";
+import { roundSummaryFixtures } from "../../scripts/ai-eval/round-summary-fixtures.mjs";
 
 const fixture = {
   id: "provider-validation-test",
@@ -27,6 +28,8 @@ const roundBriefFixture = {
   prompt: "Plan a short, encouraging Round on equivalent fractions for Grade 5 students.",
   language: "en-CA",
 } as const satisfies EvaluationFixture;
+
+const [roundSummaryFixture, withheldSummaryFixture] = roundSummaryFixtures;
 
 const validBrief = {
   title: "Equivalent Fractions Check-in",
@@ -57,6 +60,94 @@ function transportFor(slides: unknown) {
 }
 
 describe("local AI evaluation", () => {
+  it("sends only disclosable evidence from the mixed approvals and cites those rows", async () => {
+    const transport = briefTransport({
+      observations: ["question-1", "recovery-1"],
+      nextSteps: [{ evidenceId: "recovery-1", action: "review_and_recheck" }],
+    });
+    const { summary, review } = await evaluateFixture(roundSummaryFixture, "qwen3:8b", transport);
+
+    expect(transport).toHaveBeenCalledTimes(1);
+    const [url, request] = transport.mock.calls[0]!;
+    expect(url).toBe("http://127.0.0.1:11434/v1/chat/completions");
+    expect(request).toMatchObject({ redirect: "error" });
+    const requestBody = String(request?.body);
+    expect(requestBody).not.toMatch(/SYNTHETIC_AUTHORED|EXCLUDED_SYNTHETIC|dec00000/);
+    const { messages, response_format } = JSON.parse(requestBody);
+    expect(response_format).toMatchObject({
+      type: "json_schema",
+      json_schema: {
+        strict: true,
+        schema: {
+          properties: {
+            observations: { items: { enum: ["question-1", "recovery-1"] } },
+            nextSteps: {
+              items: {
+                properties: { evidenceId: { enum: ["question-1", "recovery-1"] } },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(JSON.parse(messages[1].content)).toEqual({
+      evidence: [
+        {
+          id: "question-1",
+          kind: "question_accuracy",
+          numerator: 5,
+          denominator: 12,
+          percent: 41.7,
+        },
+        { id: "recovery-1", kind: "linked_recovery", numerator: 4, denominator: 6, percent: 66.7 },
+      ],
+    });
+    expect(summary).toMatchObject({ outcome: "valid", stage: "validation" });
+    expect(review.artifact).toMatchObject({
+      purpose: "private_review",
+      observations: [
+        { evidenceId: "question-1", evidencePointer: "/evidence/0" },
+        { evidenceId: "recovery-1", evidencePointer: "/evidence/1" },
+      ],
+      nextSteps: [{ evidenceId: "recovery-1", evidencePointer: "/evidence/1" }],
+    });
+    expect(review.fixture).not.toHaveProperty("summary");
+    expect(JSON.stringify(review)).not.toMatch(/SYNTHETIC_AUTHORED|EXCLUDED_SYNTHETIC|dec00000/);
+  });
+
+  it("withholds the Round draft before model dispatch when approved evidence is unavailable", async () => {
+    const transport = vi.fn<typeof fetch>();
+    const { summary, review } = await evaluateFixture(
+      withheldSummaryFixture,
+      "qwen3:8b",
+      transport,
+    );
+
+    expect(transport).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({
+      outcome: "expected_rejection",
+      stage: "validation",
+      requests: [],
+    });
+    expect(review.artifact).toBeUndefined();
+    expect(review.raw).toBeUndefined();
+  });
+
+  it.each(["initial-accuracy", "question-2", "question-3", "question-99"])(
+    "rejects unsupported Round evidence %s without saving the provider output",
+    async (id) => {
+      const { summary, review } = await evaluateFixture(
+        roundSummaryFixture,
+        "qwen3:8b",
+        briefTransport({ observations: [id], nextSteps: [] }),
+      );
+
+      expect(summary).toMatchObject({ outcome: "unsupported_claims", stage: "validation" });
+      expect(review.artifact).toBeUndefined();
+      expect(review.raw).toBeUndefined();
+    },
+  );
+
   it("evaluates the prompt-only Round brief against the local model", async () => {
     const transport = briefTransport(validBrief);
     const { summary, review } = await evaluateFixture(roundBriefFixture, "qwen3:8b", transport);

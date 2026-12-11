@@ -42,6 +42,38 @@ processing region (local host for this run), model tag and installed digest, Oll
 hardware, and whether the first request was cold. Record request settings and operation-specific
 deadlines when comparing configurations.
 
+## Evaluate synthetic Round summaries
+
+AI-11 uses two opt-in cases built from a frozen synthetic Round report. Choose a new directory
+for each run. With local Qwen3 8B installed, run the eligible and all-withheld cases separately.
+
+```sh
+pnpm ai:evaluate --case round-summary-synthetic --output /tmp/polling-pops-ai-11-eligible --include-review
+pnpm ai:evaluate --case round-summary-withheld --output /tmp/polling-pops-ai-11-withheld --include-review
+```
+
+The mixed case approves Round-wide initial accuracy, checkpoints 1 and 2, and a linked recheck.
+The model receives two rows. Five of 12 checkpoint 1 responses were correct. Four of the six
+initially incorrect participants who answered both checkpoints were correct on the linked
+recheck. Checkpoint 2 has only four responses, and checkpoint 3 has no approval. Exact
+Round-wide initial accuracy requires approval and independent disclosure eligibility for every
+potentially contributing assessed checkpoint. The sum of their correct counts and response
+counts must match the frozen initial totals. Withholding the total when either check fails
+prevents it from exposing excluded checkpoint counts by subtraction.
+
+The model selects evidence and an optional follow-up from the eligible rows. Polling Pops
+renders the wording from exact counts and rejects unsupported selections. Each `evidencePointer`
+in `review.json` resolves within that case's `artifact` to the cited approved row.
+
+The withheld case approves Round-wide initial accuracy, an undersampled checkpoint, and a
+participant-text checkpoint. All three approvals produce an empty evidence packet. Expect
+`expected_rejection` and zero generation requests. Opt-in case runs fail when the observed
+outcome differs from the expected one. Real report processing and in-product review remain gated
+by the [AI-11 backlog](../ai-product-backlog-2026-12.md#ai-11-post-session-summary-from-approved-evidence).
+
+Local Qwen3 8B passed first-pass validation on the revised mixed case. The all-withheld case
+recorded zero inference attempts. Follow-up selection and usefulness still need independent review.
+
 ## Read the report
 
 The full set has nine cases. Four source-grounded cases ask for checkpoint pairs using ordinary,

@@ -199,6 +199,7 @@ import type {
   QuizVersionRecord,
   RuntimeDatabasePrincipalSecurity,
   ReportJob,
+  VersionedReport,
   ReportHistoryAnalyticsRecord,
   ReportHistoryFilters,
   ReportHistoryListOptions,
@@ -7019,6 +7020,20 @@ export class PostgresRepository implements Repository {
   }
 
   async getReportBySession(workspaceId: string, sessionId: string) {
+    const row = await this.getReportRowBySession(workspaceId, sessionId);
+    return row ? this.mapReport(row) : null;
+  }
+
+  async getVersionedReportBySession(
+    workspaceId: string,
+    sessionId: string,
+  ): Promise<VersionedReport | null> {
+    const row = await this.getReportRowBySession(workspaceId, sessionId);
+    if (!row || row.evidence_revision === undefined) return null;
+    return { report: this.mapReport(row), revision: String(row.evidence_revision ?? row.id) };
+  }
+
+  private async getReportRowBySession(workspaceId: string, sessionId: string) {
     const result = await this.workspaceQuery(
       workspaceId,
       `SELECT reports.*, game_sessions.retention_expires_at
@@ -7026,7 +7041,7 @@ export class PostgresRepository implements Repository {
        WHERE reports.workspace_id = $1 AND reports.session_id = $2`,
       [workspaceId, sessionId],
     );
-    return result.rows[0] ? this.mapReport(result.rows[0]) : null;
+    return result.rows[0];
   }
 
   async listQuestionHealthObservationReports(

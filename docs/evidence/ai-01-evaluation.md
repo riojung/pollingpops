@@ -62,8 +62,12 @@ counts must match the frozen initial totals. Withholding the total when either c
 prevents it from exposing excluded checkpoint counts by subtraction.
 
 The model selects evidence and an optional follow-up from the eligible rows. Polling Pops
-renders the wording from exact counts and rejects unsupported selections. Each `evidencePointer`
-in `review.json` resolves within that case's `artifact` to the cited approved row.
+renders the wording from exact counts and rejects unsupported selections. In `review.json`,
+check that the case's `artifact.binding` has `sourceKind` set to `synthetic_fixture` and identifies
+the frozen fixture, disclosure revision, and selected evidence revision. Each observation and next
+step carries its `evidenceId`, an `evidencePointer` to the approved row within the artifact, and the
+same `evidenceRevision` as the binding. The provider receives eligible count rows only. Polling Pops
+includes the binding and citation pointers in the private artifact.
 
 The withheld case approves Round-wide initial accuracy, an undersampled checkpoint, and a
 participant-text checkpoint. All three approvals produce an empty evidence packet. Expect

@@ -480,6 +480,12 @@ export interface SessionDecisionEventWrite {
   eventOrdinal: number;
 }
 
+export interface VersionedReport {
+  report: Report;
+  /** Opaque revision of the stored Round report payload. */
+  revision: string;
+}
+
 export interface ReportJob {
   reportId: string;
   workspaceId: string;
@@ -1755,6 +1761,10 @@ export interface Repository {
   retryReportJob(job: ReportJob, error: string, availableAt: Date, failed: boolean): Promise<void>;
   getReport(workspaceId: string, reportId: string): Promise<Report | null>;
   getReportBySession(workspaceId: string, sessionId: string): Promise<Report | null>;
+  getVersionedReportBySession(
+    workspaceId: string,
+    sessionId: string,
+  ): Promise<VersionedReport | null>;
   listQuestionHealthObservationReports(
     workspaceId: string,
     quizId: string,

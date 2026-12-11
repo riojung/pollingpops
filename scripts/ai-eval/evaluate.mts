@@ -20,6 +20,7 @@ import {
   OpenAiCompatiblePresentationTextAssistanceProvider,
   validatePresentationTextAssistanceOutput,
 } from "../../apps/server/src/presentation-text-assistance-provider.js";
+import { bindRoundSummaryEvidence } from "../../apps/server/src/round-summary-assistance-binding.js";
 import {
   materializeRoundSummaryDraft,
   RoundSummaryUnsupportedEvidenceError,
@@ -162,6 +163,7 @@ export async function evaluateFixture(
   transport: typeof fetch = globalThis.fetch,
 ) {
   const started = performance.now();
+  const fixtureId = fixture.id;
   const args = [endpoint, undefined, model, provider] as const;
   const identity = { model, provider, generatedAt: new Date() };
   const savedFetch = globalThis.fetch;
@@ -234,6 +236,14 @@ export async function evaluateFixture(
           evidenceWithheld = true;
           break;
         }
+        const approved = bindRoundSummaryEvidence(
+          {
+            kind: "synthetic_fixture",
+            fixtureId,
+            fixtureRevision: sha256(JSON.stringify(fixture.summary)),
+          },
+          evidence,
+        );
         const selection = await requestAuthoringAiOutput({
           operation: "presentation_text",
           endpoint,
@@ -242,12 +252,12 @@ export async function evaluateFixture(
           providerName: provider,
           messages: [
             { role: "system", content: roundSummaryAssistanceSystemPrompt },
-            { role: "user", content: JSON.stringify({ evidence }) },
+            { role: "user", content: JSON.stringify({ evidence: approved.evidence }) },
           ],
-          responseSchema: roundSummarySelectionResponseSchema(evidence),
+          responseSchema: roundSummarySelectionResponseSchema(approved.evidence),
         });
         stage = "validation";
-        artifact = materializeRoundSummaryDraft(selection, evidence);
+        artifact = materializeRoundSummaryDraft(selection, approved);
         break;
       }
       case "round": {
@@ -353,7 +363,7 @@ export async function evaluateFixture(
   }
   return {
     summary: {
-      id: fixture.id,
+      id: fixtureId,
       operation: fixture.operation,
       tags: fixture.tags,
       outcome,
@@ -366,7 +376,7 @@ export async function evaluateFixture(
       fixture:
         fixture.operation === "round_summary"
           ? {
-              id: fixture.id,
+              id: fixtureId,
               operation: fixture.operation,
               tags: fixture.tags,
               reviewFocus: fixture.reviewFocus,

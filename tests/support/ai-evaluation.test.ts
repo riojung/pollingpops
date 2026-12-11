@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { evaluateFixture } from "../../scripts/ai-eval/evaluate.mjs";
+import { evaluateFixture, sha256 } from "../../scripts/ai-eval/evaluate.mjs";
 import type { EvaluationFixture } from "../../scripts/ai-eval/fixtures.mjs";
-import { roundSummaryFixtures } from "../../scripts/ai-eval/round-summary-fixtures.mjs";
+import {
+  roundSummaryFixtures,
+  type RoundSummaryFixture,
+} from "../../scripts/ai-eval/round-summary-fixtures.mjs";
 
 const fixture = {
   id: "provider-validation-test",
@@ -73,6 +76,10 @@ describe("local AI evaluation", () => {
     expect(request).toMatchObject({ redirect: "error" });
     const requestBody = String(request?.body);
     expect(requestBody).not.toMatch(/SYNTHETIC_AUTHORED|EXCLUDED_SYNTHETIC|dec00000/);
+    expect(requestBody).not.toMatch(
+      /sourceKind|sourceId|sourceRevision|disclosureRevision|evidenceRevision|evidencePointer/,
+    );
+    expect(requestBody).not.toContain(roundSummaryFixture.id);
     const { messages, response_format } = JSON.parse(requestBody);
     expect(response_format).toMatchObject({
       type: "json_schema",
@@ -103,16 +110,50 @@ describe("local AI evaluation", () => {
       ],
     });
     expect(summary).toMatchObject({ outcome: "valid", stage: "validation" });
+    const evidenceRevision = expect.stringMatching(/^[a-f\d]{64}$/u);
     expect(review.artifact).toMatchObject({
       purpose: "private_review",
+      binding: {
+        sourceKind: "synthetic_fixture",
+        sourceId: roundSummaryFixture.id,
+        sourceRevision: sha256(JSON.stringify(roundSummaryFixture.summary)),
+        evidenceRevision,
+      },
       observations: [
-        { evidenceId: "question-1", evidencePointer: "/evidence/0" },
-        { evidenceId: "recovery-1", evidencePointer: "/evidence/1" },
+        { evidenceId: "question-1", evidencePointer: "/evidence/0", evidenceRevision },
+        { evidenceId: "recovery-1", evidencePointer: "/evidence/1", evidenceRevision },
       ],
-      nextSteps: [{ evidenceId: "recovery-1", evidencePointer: "/evidence/1" }],
+      nextSteps: [{ evidenceId: "recovery-1", evidencePointer: "/evidence/1", evidenceRevision }],
     });
     expect(review.fixture).not.toHaveProperty("summary");
     expect(JSON.stringify(review)).not.toMatch(/SYNTHETIC_AUTHORED|EXCLUDED_SYNTHETIC|dec00000/);
+  });
+
+  it("keeps the dispatched evidence and its source revision when the input changes mid-request", async () => {
+    const fixture: RoundSummaryFixture = structuredClone(roundSummaryFixture);
+    const sourceRevision = sha256(JSON.stringify(fixture.summary));
+    const selection = {
+      observations: ["question-1"],
+      nextSteps: [{ evidenceId: "question-1", action: "review_and_recheck" }],
+    };
+    const original = await evaluateFixture(fixture, "qwen3:8b", briefTransport(selection));
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () => {
+      fixture.id = withheldSummaryFixture.id;
+      fixture.approvedIds = withheldSummaryFixture.approvedIds;
+      fixture.summary.questions[0]!.accuracy = { correct: 0, responses: 12, percent: 0 };
+      return Response.json({ choices: [{ message: { content: JSON.stringify(selection) } }] });
+    });
+
+    const changed = await evaluateFixture(fixture, "qwen3:8b", transport);
+
+    expect(sha256(JSON.stringify(fixture.summary))).not.toBe(sourceRevision);
+    expect(changed.summary.id).toBe(roundSummaryFixture.id);
+    expect(changed.review.fixture.id).toBe(roundSummaryFixture.id);
+    expect(changed.review.artifact).toEqual(original.review.artifact);
+    expect(changed.review.artifact).toMatchObject({
+      binding: { sourceId: roundSummaryFixture.id, sourceRevision },
+      evidence: [expect.objectContaining({ id: "question-1", numerator: 5 }), expect.any(Object)],
+    });
   });
 
   it("withholds the Round draft before model dispatch when approved evidence is unavailable", async () => {

@@ -32,6 +32,11 @@ import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
 import { roomEntitlements } from "./room-entitlements.js";
+import {
+  assessedRoundRecoveryPositions,
+  MAX_ROUND_SUMMARY_EVIDENCE_ROWS,
+  reviewRoundSummaryEvidence,
+} from "./round-summary-assistance-evidence.js";
 import { hashToken, opaqueToken } from "./security.js";
 import {
   projectPresentationSummary,
@@ -43,6 +48,7 @@ import {
   SessionSummaryExportError,
   type createSessionSummaryExportService,
 } from "./session-summary-export.js";
+import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 const formats: SummaryExportFormat[] = ["pdf", "png", "xlsx"];
 const SourceParams = SummarySourceSchema;
@@ -50,6 +56,14 @@ const ShareParams = z
   .object({ kind: SourceParams.shape.kind, id: z.string().uuid(), shareId: z.string().uuid() })
   .strict();
 const PublicParams = z.object({ id: z.string().uuid() }).strict();
+const RoundEvidenceReviewInput = z
+  .object({
+    evidenceIds: z
+      .array(z.string().regex(/^(initial-accuracy|(?:question|recovery)-[1-9]\d{0,2})$/))
+      .max(MAX_ROUND_SUMMARY_EVIDENCE_ROWS)
+      .refine((ids) => new Set(ids).size === ids.length),
+  })
+  .strict();
 
 function metadata(share: SessionSummaryShareRecord) {
   return {
@@ -128,27 +142,37 @@ export async function registerSessionSummaryRoutes(
       ],
     };
   };
+  const loadRoundSource = async (workspaceId: string, sessionId: string, now: Date) => {
+    const session = await deps.repository.getSessionById(sessionId);
+    if (
+      !session ||
+      session.workspaceId !== workspaceId ||
+      session.retentionExpiresAt <= now ||
+      session.state.phase !== "finished"
+    )
+      return null;
+    const report = await deps.repository.getReportBySession(workspaceId, sessionId);
+    if (!report || report.status !== "ready" || new Date(report.expiresAt) <= now) return null;
+    return {
+      report,
+      quiz: session.state.quiz,
+      finishedAt: session.updatedAt.toISOString(),
+      expiresAt: new Date(
+        Math.min(session.retentionExpiresAt.getTime(), Date.parse(report.expiresAt)),
+      ),
+    };
+  };
   const loadSource = async (
     workspaceId: string,
     source: SummarySource,
     now: Date,
   ): Promise<{ summary: AggregateSessionSummary; expiresAt: Date } | null> => {
     if (source.kind === "round") {
-      const session = await deps.repository.getSessionById(source.id);
-      if (
-        !session ||
-        session.workspaceId !== workspaceId ||
-        session.retentionExpiresAt <= now ||
-        session.state.phase !== "finished"
-      )
-        return null;
-      const report = await deps.repository.getReportBySession(workspaceId, source.id);
-      if (!report || report.status !== "ready" || new Date(report.expiresAt) <= now) return null;
+      const value = await loadRoundSource(workspaceId, source.id, now);
+      if (!value) return null;
       return {
-        summary: projectRoundSummary(report, session.state.quiz, session.updatedAt.toISOString()),
-        expiresAt: new Date(
-          Math.min(session.retentionExpiresAt.getTime(), Date.parse(report.expiresAt)),
-        ),
+        summary: projectRoundSummary(value.report, value.quiz, value.finishedAt),
+        expiresAt: value.expiresAt,
       };
     }
     if (source.kind === "presentation") {
@@ -322,6 +346,43 @@ export async function registerSessionSummaryRoutes(
         capabilities: await capabilities(actor, source),
       });
     });
+    scoped.post(
+      "/v1/session-summaries/round/:id/evidence-review",
+      { bodyLimit: 1024 },
+      async (request, reply) => {
+        const actor = await deps.auth.requireCreator(request, reply);
+        if (!actor) return;
+        if (actor.role === "viewer")
+          return failure(reply, 403, "UNAUTHORIZED", "An owner or editor must review evidence");
+
+        const { id } = PublicParams.parse(request.params);
+        const { evidenceIds } = RoundEvidenceReviewInput.parse(request.body);
+        if (!(await budget(request, reply, `evidence-review:${actor.workspaceId}`, 30))) return;
+        if (
+          (await workspaceOrganizationRestricted(deps.repository, actor.workspaceId)) ||
+          !(await creationEnabled(actor.workspaceId, { kind: "round", id }))
+        )
+          return unavailable(reply);
+        const value = await loadRoundSource(actor.workspaceId, id, new Date());
+        if (
+          !value ||
+          (await deps.repository.workspaceDeletionStarted(actor.workspaceId)) ||
+          value.expiresAt <= new Date()
+        )
+          return unavailable(reply);
+        return {
+          policyVersion: 1,
+          reportId: value.report.id,
+          reportGeneratedAt: value.report.generatedAt,
+          expiresAt: value.expiresAt.toISOString(),
+          ...reviewRoundSummaryEvidence(
+            projectRoundSummary(value.report, value.quiz, value.finishedAt),
+            evidenceIds,
+            assessedRoundRecoveryPositions(value.report, value.quiz),
+          ),
+        };
+      },
+    );
     scoped.get("/v1/session-summaries/:kind/:id/shares", async (request, reply) => {
       const actor = await deps.auth.requireCreator(request, reply);
       if (!actor) return;

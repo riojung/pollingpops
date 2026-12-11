@@ -1,6 +1,9 @@
 import type { AggregateSessionSummary, SummaryQuestion } from "@openround/contracts";
 import { describe, expect, it } from "vitest";
-import { selectRoundSummaryEvidence } from "../src/round-summary-assistance-evidence.js";
+import {
+  reviewRoundSummaryEvidence,
+  selectRoundSummaryEvidence,
+} from "../src/round-summary-assistance-evidence.js";
 import { summaryFixture } from "./fixtures/session-summary.js";
 
 function scoredQuestion(index: number, overrides: Partial<SummaryQuestion> = {}): SummaryQuestion {
@@ -35,6 +38,42 @@ function projectedRound(overrides: Partial<AggregateSessionSummary> = {}): Aggre
 }
 
 describe("approved Round summary evidence", () => {
+  it("offers only the eligible count triples and states dependencies for the total", () => {
+    const summary = projectedRound();
+    const assessedRecoveryPositions = new Set([0, 1]);
+    const inventory = reviewRoundSummaryEvidence(summary, [], assessedRecoveryPositions);
+
+    expect(inventory.initialAccuracyRequires).toEqual(["question-1", "question-2"]);
+    expect(inventory.eligibleEvidence.map((row) => row.id)).toEqual([
+      "question-1",
+      "question-2",
+      "recovery-1",
+      "recovery-2",
+    ]);
+    expect(inventory.selectedEvidence).toEqual([]);
+    expect(JSON.stringify(inventory)).not.toContain("Private");
+
+    const partial = reviewRoundSummaryEvidence(
+      summary,
+      ["initial-accuracy", "question-1"],
+      assessedRecoveryPositions,
+    );
+    expect(partial.ineligibleEvidenceIds).toEqual(["initial-accuracy"]);
+    expect(partial.selectedEvidence).toEqual([]);
+
+    const valid = reviewRoundSummaryEvidence(
+      summary,
+      ["initial-accuracy", "question-1", "question-2"],
+      assessedRecoveryPositions,
+    );
+    expect(valid.ineligibleEvidenceIds).toEqual([]);
+    expect(valid.selectedEvidence.map((row) => row.id)).toEqual([
+      "initial-accuracy",
+      "question-1",
+      "question-2",
+    ]);
+  });
+
   it("withholds a Round total that overlaps a below-floor checkpoint", () => {
     const summary = projectedRound({
       questionCount: 2,
@@ -57,6 +96,22 @@ describe("approved Round summary evidence", () => {
       { id: "question-1", kind: "question_accuracy", numerator: 5, denominator: 7, percent: 71.4 },
     ]);
     expect(selectRoundSummaryEvidence(summary, ["initial-accuracy"])).toEqual([]);
+    expect(
+      reviewRoundSummaryEvidence(summary, ["initial-accuracy", "question-1"], new Set()),
+    ).toEqual({
+      initialAccuracyRequires: null,
+      eligibleEvidence: [
+        {
+          id: "question-1",
+          kind: "question_accuracy",
+          numerator: 5,
+          denominator: 7,
+          percent: 71.4,
+        },
+      ],
+      ineligibleEvidenceIds: ["initial-accuracy"],
+      selectedEvidence: [],
+    });
   });
 
   it("requires approval for each assessed checkpoint before releasing the Round total", () => {

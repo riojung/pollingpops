@@ -78,6 +78,15 @@ function finish(summary: AggregateSessionSummary): AggregateSessionSummary {
   return result;
 }
 
+/** Preserve report order when assigning positions to projected recovery rows. */
+export function projectedRoundRecovery(report: Report) {
+  return "recovery" in report
+    ? report.recovery.filter(
+        (row) => row.initiallyIncorrectWithBoth >= 5 && row.recoveryPercent !== null,
+      )
+    : [];
+}
+
 export function projectRoundSummary(
   report: Report,
   quiz: QuizDraft,
@@ -149,17 +158,15 @@ export function projectRoundSummary(
         report.initialAccuracy.correct,
         report.initialAccuracy.responses,
       );
-    summary.recovery = report.recovery
-      .filter((row) => row.initiallyIncorrectWithBoth >= 5 && row.recoveryPercent !== null)
-      .map((row) => ({
-        kind: row.evidenceType === "revote" ? "revote" : "linked",
-        label: summaryPlainText(
-          quiz.questions.find((q) => q.id === row.sourceQuestionId)?.prompt ?? "",
-        ),
-        eligible: row.initiallyIncorrectWithBoth,
-        recovered: row.recovered,
-        percent: Math.round((row.recovered / row.initiallyIncorrectWithBoth) * 1000) / 10,
-      }));
+    summary.recovery = projectedRoundRecovery(report).map((row) => ({
+      kind: row.evidenceType === "revote" ? "revote" : "linked",
+      label: summaryPlainText(
+        quiz.questions.find((q) => q.id === row.sourceQuestionId)?.prompt ?? "",
+      ),
+      eligible: row.initiallyIncorrectWithBoth,
+      recovered: row.recovered,
+      percent: Math.round((row.recovered / row.initiallyIncorrectWithBoth) * 1000) / 10,
+    }));
   }
   return finish(summary);
 }

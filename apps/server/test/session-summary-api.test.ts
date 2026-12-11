@@ -2,9 +2,14 @@ import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PresentationContentSchema, type SummarySourceKind } from "@openround/contracts";
+import {
+  PresentationContentSchema,
+  QuizDraftSchema,
+  type SummarySourceKind,
+} from "@openround/contracts";
 import {
   MemoryRepository,
+  createPlatformRepository,
   createPresentationSessionRepository,
   createSessionSummaryRepository,
   createSurveyRepository,
@@ -234,6 +239,24 @@ async function source(f: Awaited<ReturnType<typeof fixture>>, kind: SummarySourc
 const path = (s: { kind: string; id: string }) => `/v1/session-summaries/${s.kind}/${s.id}`;
 const featuresPath = (s: { kind: string; id: string }) =>
   `/v1/session-summaries/features?${new URLSearchParams(s)}`;
+
+function scoredCheckpoint() {
+  return {
+    id: randomUUID(),
+    prompt: "Synthetic private checkpoint",
+    type: "single_select" as const,
+    timeLimitSeconds: 20,
+    basePoints: 1000,
+    explanation: "",
+    mediaId: null,
+    mediaAlt: null,
+    choices: [
+      { id: randomUUID(), label: "Synthetic private correct", isCorrect: true },
+      { id: randomUUID(), label: "Synthetic private incorrect", isCorrect: false },
+    ],
+  };
+}
+
 async function publish(
   f: Awaited<ReturnType<typeof fixture>>,
   s: { kind: string; id: string },
@@ -264,6 +287,225 @@ async function publish(
 }
 
 describe("session summary APIs", () => {
+  it("allows private Round evidence review only in the source workspace", async () => {
+    const f = await fixture();
+    const s = await source(f, "round");
+    const url = `${path(s)}/evidence-review`;
+    const request = { method: "POST", url, payload: { evidenceIds: [] } } as const;
+
+    expect((await f.app.inject(request)).statusCode).toBe(401);
+    const session = f.repository.sessions.get(s.id)!;
+    session.workspaceId = randomUUID();
+    expect((await f.app.inject({ ...request, headers: f.headers })).statusCode).toBe(404);
+    session.workspaceId = f.workspaceId;
+    const review = await f.app.inject({ ...request, headers: f.headers });
+    expect(review.statusCode, review.body).toBe(200);
+    expect(review.headers["cache-control"]).toContain("no-store");
+    expect(review.json()).toMatchObject({
+      policyVersion: 1,
+      reportId: expect.any(String),
+      reportGeneratedAt: expect.any(String),
+      expiresAt: expect.any(String),
+      eligibleEvidence: [],
+      initialAccuracyRequires: null,
+      selectedEvidence: [],
+      ineligibleEvidenceIds: [],
+    });
+    expect(review.body).not.toContain("Synthetic");
+    expect(
+      await createSessionSummaryRepository(f.repository).getSnapshot(f.workspaceId, s),
+    ).toBeNull();
+
+    const duplicates = await f.app.inject({
+      ...request,
+      headers: f.headers,
+      payload: { evidenceIds: ["question-1", "question-1"] },
+    });
+    expect(duplicates.statusCode).toBe(422);
+    const member = f.repository.users.get(f.creator.userId)!;
+    member.role = "editor";
+    f.config.FEATURE_SESSION_SUMMARIES = false;
+    expect((await f.app.inject({ ...request, headers: f.headers })).statusCode).toBe(404);
+    f.config.FEATURE_SESSION_SUMMARIES = true;
+    expect((await f.app.inject({ ...request, headers: f.headers })).statusCode).toBe(200);
+    const platform = createPlatformRepository(f.repository);
+    await platform.updateWorkspaceStatus(f.workspaceId, "suspended");
+    expect((await f.app.inject({ ...request, headers: f.headers })).statusCode).toBe(404);
+    await platform.updateWorkspaceStatus(f.workspaceId, "active");
+    const organization = (await platform.getOrganizationForWorkspace(f.workspaceId))!;
+    await platform.updateOrganizationStatus(organization.id, "suspended");
+    expect((await f.app.inject({ ...request, headers: f.headers })).statusCode).toBe(404);
+    await platform.updateOrganizationStatus(organization.id, "active");
+    member.role = "viewer";
+    expect((await f.app.inject({ ...request, headers: f.headers })).statusCode).toBe(403);
+  });
+
+  it("withholds private Round evidence when workspace deletion starts during report retrieval", async () => {
+    const f = await fixture();
+    const s = await source(f, "round");
+    const getReport = f.repository.getReportBySession.bind(f.repository);
+    vi.spyOn(f.repository, "getReportBySession").mockImplementationOnce(
+      async (workspaceId, sessionId) => {
+        const report = await getReport(workspaceId, sessionId);
+        await f.repository.claimWorkspaceMediaDeletion(workspaceId);
+        return report;
+      },
+    );
+
+    const review = await f.app.inject({
+      method: "POST",
+      url: `${path(s)}/evidence-review`,
+      headers: f.headers,
+      payload: { evidenceIds: [] },
+    });
+
+    expect(await f.repository.workspaceDeletionStarted(f.workspaceId)).toBe(true);
+    expect(await getReport(f.workspaceId, s.id)).toMatchObject({ status: "ready" });
+    expect(review.statusCode).toBe(404);
+    expect(review.json()).toEqual({
+      error: { code: "SUMMARY_UNAVAILABLE", message: "This summary is unavailable or has expired" },
+    });
+  });
+
+  it("reviews exact eligible report counts and still requires a retained, ready source", async () => {
+    const f = await fixture();
+    const s = await source(f, "round");
+    const session = f.repository.sessions.get(s.id)!;
+    const quiz = QuizDraftSchema.parse({
+      title: "Synthetic private title",
+      questions: Array.from({ length: 2 }, scoredCheckpoint),
+    });
+    session.state.quiz = quiz;
+    const report = (await f.repository.getReportBySession(f.workspaceId, s.id))!;
+    report.metrics.participantCount = 7;
+    report.metrics.answerCount = 11;
+    report.questions = quiz.questions.map(({ id, prompt }, index) => ({
+      questionId: id,
+      prompt,
+      responses: index === 0 ? 7 : 4,
+      correct: index === 0 ? 5 : 3,
+      accuracyPercent: index === 0 ? 71.4 : 75,
+      difficult: false,
+    }));
+    await f.repository.saveReport(f.workspaceId, report);
+
+    const review = (evidenceIds: string[]) =>
+      f.app.inject({
+        method: "POST",
+        url: `${path(s)}/evidence-review`,
+        headers: f.headers,
+        payload: { evidenceIds },
+      });
+    const evidence = {
+      id: "question-1",
+      kind: "question_accuracy",
+      numerator: 5,
+      denominator: 7,
+      percent: 71.4,
+    };
+    const valid = await review(["question-1"]);
+    expect(valid.statusCode, valid.body).toBe(200);
+    expect(valid.json()).toEqual({
+      policyVersion: 1,
+      reportId: report.id,
+      reportGeneratedAt: report.generatedAt,
+      expiresAt: session.retentionExpiresAt.toISOString(),
+      eligibleEvidence: [evidence],
+      initialAccuracyRequires: null,
+      selectedEvidence: [evidence],
+      ineligibleEvidenceIds: [],
+    });
+    expect(valid.body).not.toContain("Synthetic private");
+    expect((await review(["question-1", "question-2"])).json()).toMatchObject({
+      selectedEvidence: [],
+      ineligibleEvidenceIds: ["question-2"],
+    });
+
+    await f.repository.saveReport(f.workspaceId, { ...report, status: "pending" });
+    expect((await review(["question-1"])).statusCode).toBe(404);
+    await f.repository.saveReport(f.workspaceId, report);
+    session.retentionExpiresAt = new Date(Date.now() - 1000);
+    expect((await review(["question-1"])).statusCode).toBe(404);
+  });
+
+  it("excludes opinion follow-ups while keeping the projected IDs of assessed recovery rows", async () => {
+    const f = await fixture();
+    const s = await source(f, "round");
+    const session = f.repository.sessions.get(s.id)!;
+    const opinion = {
+      ...scoredCheckpoint(),
+      purpose: "opinion",
+      delivery: "recheck",
+      basePoints: 0,
+    };
+    const first = { ...scoredCheckpoint(), linkedRecheckQuestionId: opinion.id };
+    const second = scoredCheckpoint();
+    session.state.quiz = QuizDraftSchema.parse({
+      title: "Synthetic Round with an opinion follow-up",
+      questions: [first, second, opinion],
+    });
+    const report = (await f.repository.getReportBySession(f.workspaceId, s.id))!;
+    if (!("recovery" in report)) throw new Error("The fixture requires a paired recovery report");
+    report.metrics.participantCount = 12;
+    report.metrics.answerCount = 41;
+    report.questions = [first, second].map(({ id, prompt }) => ({
+      questionId: id,
+      prompt,
+      responses: 12,
+      correct: 3,
+      accuracyPercent: 25,
+      difficult: true,
+    }));
+    const recovery = (
+      sourceQuestionId: string,
+      recheckQuestionId: string,
+      eligible: number,
+    ): (typeof report.recovery)[number] => ({
+      sourceQuestionId,
+      recheckQuestionId,
+      sourceRoundId: randomUUID(),
+      recheckRoundId: randomUUID(),
+      evidenceType: sourceQuestionId === recheckQuestionId ? "revote" : "linked_recheck",
+      recovered: eligible / 2,
+      initiallyIncorrectWithBoth: eligible,
+      recoveryPercent: 50,
+      smallSample: eligible < 5,
+    });
+    report.recovery = [
+      recovery(first.id, first.id, 4),
+      recovery(first.id, opinion.id, 6),
+      recovery(second.id, second.id, 8),
+    ];
+    await f.repository.saveReport(f.workspaceId, report);
+
+    const review = (evidenceIds: string[]) =>
+      f.app.inject({
+        method: "POST",
+        url: `${path(s)}/evidence-review`,
+        headers: f.headers,
+        payload: { evidenceIds },
+      });
+    const valid = await review(["recovery-2"]);
+    expect(valid.statusCode, valid.body).toBe(200);
+    expect(valid.json().eligibleEvidence.map(({ id }: { id: string }) => id)).toEqual([
+      "question-1",
+      "question-2",
+      "recovery-2",
+    ]);
+    expect(valid.json()).toMatchObject({
+      selectedEvidence: [
+        { id: "recovery-2", kind: "revote_recovery", numerator: 4, denominator: 8, percent: 50 },
+      ],
+      ineligibleEvidenceIds: [],
+    });
+    expect((await review(["recovery-1", "recovery-2"])).json()).toMatchObject({
+      selectedEvidence: [],
+      ineligibleEvidenceIds: ["recovery-1"],
+    });
+    const preview = await f.app.inject({ url: path(s), headers: f.headers });
+    expect(preview.json().summary.recovery).toHaveLength(2);
+  });
+
   it.each(["revocation", "source deletion", "publisher demotion"] as const)(
     "withholds rendered bytes when %s occurs during export",
     async (mode) => {

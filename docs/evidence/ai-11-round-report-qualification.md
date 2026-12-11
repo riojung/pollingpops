@@ -2,8 +2,9 @@
 
 **Status.** No authorized, non-fixture Round report has been identified. Real report
 qualification and processing approval are pending. PR #425 evaluated synthetic cases. PR #426
-added private evidence review and tested it with fixture reports. The current work adds binding
-checks for exact selections and private citation lookup.
+added private evidence review and tested it with fixture reports. PR #427 added binding checks
+for exact selections and private citation lookup. The saved approval and draft workflow below
+covers private facilitator review.
 
 ## Review one report
 
@@ -38,14 +39,43 @@ writes assign a fresh opaque UUID even when the report ID and generation time st
 Reuse requires the same actor, workspace, session, delivered quiz version, report revision,
 disclosure revision, retention bound, and exact evidence set.
 
+## Save a private evidence approval and draft
+
+Saving requires database migration 143. Evidence review remains available during the upgrade.
+
+1. To approve the exact evidence set for private review, send
+   `{evidenceIds, expectedBinding}` to `POST /v1/session-summaries/round/:id/evidence-approvals`.
+   Use the IDs and binding returned by evidence review. Save the returned approval ID with the
+   private qualification record.
+2. Open the approval with `GET /v1/session-summaries/round/:id/evidence-approvals/:approvalId`.
+   Each successful approval or draft response returns `200` with `approval` (`id`, `evidenceIds`,
+   `binding`, `createdAt`, and `expiresAt`) and `draft`. The `draft` is `null` until a draft is
+   saved. A saved draft includes `savedAt`, the bound evidence, observations, next steps, and
+   their citations.
+3. Save a draft with `PUT /v1/session-summaries/round/:id/evidence-approvals/:approvalId/draft`.
+   Send `observations` as a list of one to three unique approved evidence IDs and `nextSteps`
+   as a list of up to two `{evidenceId, action: "review_and_recheck"}` objects. Each next step
+   references a distinct selected observation with a numerator below its denominator.
+
+An exact retry returns the existing approval or draft with its original timestamps while the
+binding is current. Each approval holds one immutable draft selection. A different valid draft
+selection returns `409 SUMMARY_DRAFT_ALREADY_SAVED`.
+
+The approving workspace owner or editor can access the receipt and draft while their access,
+the source report revision, and the disclosure policy remain current. Responses use
+`Cache-Control: no-store`. Expiry is bounded by the source report and its retention, and deleting
+the report removes the saved approval and draft. The server stores IDs, revision metadata, and
+constrained selections. It regenerates draft text and citations from the verified count projection
+for the same revision. Sharing, export, and provider processing are outside this workflow.
+
 ## Resolve a private citation
 
-Send the original `evidenceIds`, `expectedBinding`, and `citationId` to the same endpoint. To
-resolve a draft citation, use the draft item's `evidenceId` as the `citationId`. The response is
-`{binding, citation: {evidence, reportPointer}}`. The citation contains one selected count row
-and its JSON pointer relative to the private report. Use the returned `evidence` as the
-version-checked value. The pointer identifies a location within that particular report revision.
-Keep the pointer and binding within private review.
+Send the original `evidenceIds`, `expectedBinding`, and `citationId` to the `evidence-review`
+endpoint. To resolve a draft citation, use the draft item's `evidenceId` as the `citationId`.
+The response is `{binding, citation: {evidence, reportPointer}}`. Use the returned count row
+in `evidence` as the version-checked value. The JSON pointer identifies the row's location
+within that particular private report revision. Keep the pointer and binding within private
+review.
 
 A stale binding returns `409 EVIDENCE_REVIEW_CHANGED`. Review the current report and selection
 again when eligible. Current access and source availability checks also apply to citation
@@ -57,8 +87,8 @@ an unavailable recovery percentage. Number the remaining rows starting at 1. App
 and assessed checkpoint checks after numbering, so an ineligible row can leave a gap in the
 eligible IDs. Use the position to reconcile rows with identical counts.
 
-The endpoint checks eligibility. Approval is recorded manually. The review creates no provider
-request, job, saved approval, report snapshot, share link, or export.
+Evidence review and citation lookup are read-only. The approval endpoint records the explicit
+evidence selection.
 
 ## Evidence eligible for approval
 
@@ -75,15 +105,17 @@ any first-pilot model request. Recovery describes paired responses within the se
 
 ## Private approval record
 
-Record the private source reference and environment, report ID and generation time, expiry,
-binding, session origin and applicable consent or notice reference, workspace approver and
-reviewer, review date, approved evidence IDs, and the permitted purpose and audience. Keep report
-content, access details and consent records in the approved private evidence store.
+Record the saved approval ID, private source reference and environment, report ID and generation
+time, expiry, binding, session origin and applicable consent or notice reference, workspace
+approver and reviewer, review date, approved evidence IDs, and the permitted purpose and
+audience. Keep report content, access details and consent records in the approved private
+evidence store.
 
 Record processing approval separately, including any allowed provider, exact model and deployment,
-processing location, retention and deletion terms. Until that approval exists, the scope is
-private eligibility review. Keep the first pilot private. Recheck access, expiry, report version
-and disclosure before reuse. A missing report or lost access ends the qualification.
+processing location, retention and deletion terms. Until that approval exists, keep use to
+private evidence review and draft preparation. Keep the first pilot private. Recheck access,
+expiry, report version and disclosure before reuse. A missing report or lost access ends the
+qualification.
 
 [Synthetic evaluation](ai-01-evaluation.md#evaluate-synthetic-round-summaries) ·
 [Session Summary disclosure](../idea-005-session-summaries-plan.md#evidence-and-privacy) ·

@@ -9,7 +9,7 @@ import { createGameState } from "@openround/game-engine";
 import { expect } from "vitest";
 import type { CreatorContext, Repository } from "../../src/index.js";
 
-async function createRoundReportFixture(repository: Repository, owner: CreatorContext) {
+export async function createRoundReportFixture(repository: Repository, owner: CreatorContext) {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 86_400_000);
   const content: QuizDraft = {
@@ -52,7 +52,7 @@ async function createRoundReportFixture(repository: Repository, owner: CreatorCo
     publishedAt: now,
   });
   let code = randomInt(1_000_000, 9_000_000);
-  const createSession = async () => {
+  const createSession = async (finished = false) => {
     const sessionId = randomUUID();
     const session = {
       id: sessionId,
@@ -77,6 +77,7 @@ async function createRoundReportFixture(repository: Repository, owner: CreatorCo
       createdAt: now,
       updatedAt: now,
     };
+    if (finished) session.state.phase = "finished";
     await repository.createSession(session);
     return session;
   };

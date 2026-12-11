@@ -307,6 +307,7 @@ export interface MemoryRepositoryLifecycleExtension {
   authoringAiQueueSummary?(now: Date): AuthoringAiQueueSummary;
   deleteLibraryShareMetadata?(shareId: string): void;
   deleteOrganizationGroupMembership?(organizationId: string, userId: string): (() => void) | void;
+  deleteRoundSummaryApprovalsForMember?(workspaceId: string, userId: string): (() => void) | void;
   activePresentationAssistanceJobs?(workspaceId: string, now: Date): number;
   deleteCollaborationGroupMetadata?(groupId: string): void;
   deleteCanvasBoardMetadata?(boardId: string): void;
@@ -669,6 +670,16 @@ export class MemoryRepository implements Repository {
     const undo: Array<() => void> = [];
     for (const { lifecycle } of this.lifecycleExtensions.values()) {
       const rollback = lifecycle.deleteOrganizationGroupMembership?.(organizationId, userId);
+      if (rollback) undo.push(rollback);
+    }
+    return () => {
+      for (const rollback of undo.reverse()) rollback();
+    };
+  }
+  deleteRoundSummaryApprovalsForMember(workspaceId: string, userId: string) {
+    const undo: Array<() => void> = [];
+    for (const { lifecycle } of this.lifecycleExtensions.values()) {
+      const rollback = lifecycle.deleteRoundSummaryApprovalsForMember?.(workspaceId, userId);
       if (rollback) undo.push(rollback);
     }
     return () => {
@@ -1250,6 +1261,7 @@ export class MemoryRepository implements Repository {
     const membership = this.workspaceMembers.get(key);
     if (!membership || membership.role === "owner") return false;
     this.workspaceMembers.delete(key);
+    this.deleteRoundSummaryApprovalsForMember(workspaceId, userId);
     for (const session of this.creatorSessions.values()) {
       if (session.userId === userId && session.activeWorkspaceId === workspaceId) {
         const fallback = [...this.workspaceMembers.values()].find(
@@ -4943,6 +4955,30 @@ export class MemoryRepository implements Repository {
     return { report: ReportSchema.parse(structuredClone(report)), revision };
   }
 
+  getRoundSummaryApprovalSource(workspaceId: string, sessionId: string, now: Date) {
+    const session = this.sessions.get(sessionId);
+    const report = this.findReportBySession(workspaceId, sessionId);
+    if (
+      !session ||
+      session.state.phase !== "finished" ||
+      this.versions.get(session.quizVersionId)?.workspaceId !== workspaceId ||
+      report?.status !== "ready" ||
+      !report.generatedAt
+    ) {
+      return null;
+    }
+    const retentionExpiresAt = new Date(
+      Math.min(session.retentionExpiresAt.getTime(), Date.parse(report.expiresAt)),
+    );
+    if (!(retentionExpiresAt > now)) return null;
+    return {
+      quizVersionId: session.quizVersionId,
+      reportId: report.id,
+      reportRevision: this.reportEvidenceRevisions.get(report.id) ?? report.id,
+      retentionExpiresAt,
+    };
+  }
+
   async listQuestionHealthObservationReports(
     workspaceId: string,
     quizId: string,
@@ -6694,6 +6730,7 @@ export class MemoryRepository implements Repository {
     for (const [key, membership] of this.workspaceMembers) {
       if (membership.userId === userId || ownedWorkspaceIds.has(membership.workspaceId)) {
         this.workspaceMembers.delete(key);
+        this.deleteRoundSummaryApprovalsForMember(membership.workspaceId, membership.userId);
       }
     }
     for (const [id, invitation] of this.workspaceInvitations) {

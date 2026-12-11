@@ -32,18 +32,7 @@ import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
 import { roomEntitlements } from "./room-entitlements.js";
-import {
-  bindRoundSummaryEvidence,
-  ROUND_SUMMARY_DISCLOSURE_REVISION,
-  RoundReportEvidenceBindingSchema,
-  roundReportBindingMatches,
-  roundSummaryCitationPointer,
-} from "./round-summary-assistance-binding.js";
-import {
-  assessedRoundRecoveryPositions,
-  MAX_ROUND_SUMMARY_EVIDENCE_ROWS,
-  reviewRoundSummaryEvidence,
-} from "./round-summary-assistance-evidence.js";
+import { registerRoundSummaryReviewRoutes } from "./round-summary-review-routes.js";
 import { hashToken, opaqueToken } from "./security.js";
 import {
   projectPresentationSummary,
@@ -55,7 +44,6 @@ import {
   SessionSummaryExportError,
   type createSessionSummaryExportService,
 } from "./session-summary-export.js";
-import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 const formats: SummaryExportFormat[] = ["pdf", "png", "xlsx"];
 const SourceParams = SummarySourceSchema;
@@ -63,18 +51,6 @@ const ShareParams = z
   .object({ kind: SourceParams.shape.kind, id: z.string().uuid(), shareId: z.string().uuid() })
   .strict();
 const PublicParams = z.object({ id: z.string().uuid() }).strict();
-const RoundEvidenceId = z.string().regex(/^(initial-accuracy|(?:question|recovery)-[1-9]\d{0,2})$/);
-const RoundEvidenceReviewInput = z
-  .object({
-    evidenceIds: z
-      .array(RoundEvidenceId)
-      .max(MAX_ROUND_SUMMARY_EVIDENCE_ROWS)
-      .refine((ids) => new Set(ids).size === ids.length),
-    expectedBinding: RoundReportEvidenceBindingSchema.optional(),
-    citationId: RoundEvidenceId.optional(),
-  })
-  .strict()
-  .refine(({ citationId, expectedBinding }) => !citationId || expectedBinding !== undefined);
 
 function metadata(share: SessionSummaryShareRecord) {
   return {
@@ -369,94 +345,14 @@ export async function registerSessionSummaryRoutes(
         capabilities: await capabilities(actor, source),
       });
     });
-    scoped.post(
-      "/v1/session-summaries/round/:id/evidence-review",
-      { bodyLimit: 1024 },
-      async (request, reply) => {
-        const actor = await deps.auth.requireCreator(request, reply);
-        if (!actor) return;
-        if (actor.role === "viewer")
-          return failure(reply, 403, "UNAUTHORIZED", "An owner or editor must review evidence");
-
-        const { id } = PublicParams.parse(request.params);
-        const { evidenceIds, expectedBinding, citationId } = RoundEvidenceReviewInput.parse(
-          request.body,
-        );
-        if (!(await budget(request, reply, `evidence-review:${actor.workspaceId}`, 30))) return;
-        if (
-          (await workspaceOrganizationRestricted(deps.repository, actor.workspaceId)) ||
-          !(await creationEnabled(actor.workspaceId, { kind: "round", id }))
-        )
-          return unavailable(reply);
-        const loaded = await loadRoundSource(actor.workspaceId, id, new Date(), {
-          includeRevision: evidenceIds.length > 0 || expectedBinding !== undefined,
-        });
-        if (!loaded) return unavailable(reply);
-        if (expectedBinding) {
-          const current = await deps.auth.creatorFromRequest(request);
-          if (
-            current?.workspaceId !== actor.workspaceId ||
-            current.userId !== actor.userId ||
-            current.role === "viewer"
-          )
-            return unavailable(reply);
-        }
-        if (await deps.repository.workspaceDeletionStarted(actor.workspaceId))
-          return unavailable(reply);
-        // A citation must observe report replacement or removal during access revalidation.
-        const value = expectedBinding
-          ? await loadRoundSource(actor.workspaceId, id, new Date(), { includeRevision: true })
-          : loaded;
-        if (!value || value.expiresAt <= new Date()) return unavailable(reply);
-        const review = reviewRoundSummaryEvidence(
-          projectRoundSummary(value.report, value.quiz, value.finishedAt),
-          evidenceIds,
-          assessedRoundRecoveryPositions(value.report, value.quiz),
-        );
-        const expiresAt = value.expiresAt.toISOString();
-        const approved =
-          review.selectedEvidence.length && value.report.generatedAt && value.revision
-            ? bindRoundSummaryEvidence(
-                {
-                  kind: "round_report",
-                  workspaceId: actor.workspaceId,
-                  actorId: actor.userId,
-                  sessionId: id,
-                  quizVersionId: value.quizVersionId,
-                  reportId: value.report.id,
-                  reportRevision: value.revision,
-                  expiresAt,
-                },
-                review.selectedEvidence,
-              )
-            : null;
-        if (
-          expectedBinding &&
-          (!approved || !roundReportBindingMatches(expectedBinding, approved.binding))
-        )
-          return failure(
-            reply,
-            409,
-            "EVIDENCE_REVIEW_CHANGED",
-            "The report, disclosure policy, or evidence selection changed. Review it again.",
-          );
-        if (citationId) {
-          if (!approved) return unavailable(reply);
-          const evidence = approved.evidence.find(({ id }) => id === citationId);
-          const reportPointer = evidence && roundSummaryCitationPointer(value.report, evidence);
-          if (!reportPointer) return unavailable(reply);
-          return { binding: approved.binding, citation: { evidence, reportPointer } };
-        }
-        return {
-          policyVersion: ROUND_SUMMARY_DISCLOSURE_REVISION,
-          reportId: value.report.id,
-          reportGeneratedAt: value.report.generatedAt,
-          expiresAt,
-          ...review,
-          binding: approved?.binding ?? null,
-        };
-      },
-    );
+    registerRoundSummaryReviewRoutes(scoped, {
+      auth: deps.auth,
+      repository: deps.repository,
+      communityMode: deps.config.COMMUNITY_MODE,
+      creationEnabled,
+      loadRoundSource,
+      budget,
+    });
     scoped.get("/v1/session-summaries/:kind/:id/shares", async (request, reply) => {
       const actor = await deps.auth.requireCreator(request, reply);
       if (!actor) return;

@@ -2,13 +2,13 @@ import { z } from "zod";
 import type { RoundSummaryBoundEvidence } from "./round-summary-assistance-binding.js";
 import type { RoundSummaryEvidence } from "./round-summary-assistance-evidence.js";
 
-const reviewAndRecheck = "review_and_recheck";
+const reviewAndRecheck = "review_and_recheck" as const;
 const invalidOutput = "Invalid Round summary assistance output";
 const evidenceIdSchema = z.string().min(1).max(32);
 const maxObservations = 3;
 const maxNextSteps = 2;
 
-const ModelSelectionSchema = z.strictObject({
+export const RoundSummarySelectionSchema = z.strictObject({
   observations: z.array(evidenceIdSchema).min(1).max(maxObservations),
   nextSteps: z
     .array(z.strictObject({ evidenceId: evidenceIdSchema, action: z.string().min(1).max(32) }))
@@ -29,7 +29,7 @@ export function roundSummarySelectionResponseSchema(evidence: readonly RoundSumm
   const correctiveIds = evidence
     .filter(({ numerator, denominator }) => numerator < denominator)
     .map(({ id }) => id);
-  const schema = ModelSelectionSchema.extend({
+  const schema = RoundSummarySelectionSchema.extend({
     observations: z.array(z.enum(ids)).min(1).max(maxObservations),
     nextSteps: correctiveIds.length
       ? z
@@ -40,7 +40,7 @@ export function roundSummarySelectionResponseSchema(evidence: readonly RoundSumm
             }),
           )
           .max(maxNextSteps)
-      : ModelSelectionSchema.shape.nextSteps.max(0),
+      : RoundSummarySelectionSchema.shape.nextSteps.max(0),
   });
   return { name: "round_summary_selection", schema: z.toJSONSchema(schema) };
 }
@@ -86,7 +86,7 @@ function nextStepText(evidence: RoundSummaryEvidence): string {
 
 /** Materialize parsed model selections against the approved evidence snapshot. */
 export function materializeRoundSummaryDraft(raw: unknown, approved: RoundSummaryBoundEvidence) {
-  const selection = ModelSelectionSchema.safeParse(raw);
+  const selection = RoundSummarySelectionSchema.safeParse(raw);
   if (!selection.success) throw new Error(invalidOutput);
 
   const { observations, nextSteps } = selection.data;
@@ -130,7 +130,7 @@ export function materializeRoundSummaryDraft(raw: unknown, approved: RoundSummar
         evidenceId,
         evidencePointer: citation.evidencePointer,
         evidenceRevision: binding.evidenceRevision,
-        action,
+        action: reviewAndRecheck,
         text: nextStepText(citation.row),
       };
     }),

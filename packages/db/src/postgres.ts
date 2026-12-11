@@ -9837,6 +9837,16 @@ export class PostgresRepository implements Repository {
         );
         await client.query("DELETE FROM canvas_board_outbox WHERE expires_at<=$1", [now]);
         await client.query("DELETE FROM session_summary_snapshots WHERE expires_at <= $1", [now]);
+        const roundApprovals = await client.query(
+          "SELECT to_regclass('public.round_summary_approvals') AS relation",
+        );
+        if (roundApprovals.rows[0]?.relation) {
+          await client.query("SELECT set_config('app.round_summary_approval_expiry', $1, true)", [
+            now.toISOString(),
+          ]);
+          await client.query("DELETE FROM round_summary_approvals WHERE expires_at <= $1", [now]);
+          await client.query("SELECT set_config('app.round_summary_approval_expiry', '', true)");
+        }
         await client.query(
           "DELETE FROM presentation_shares WHERE expires_at <= $1::timestamptz - interval '7 days'",
           [now],

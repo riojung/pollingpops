@@ -352,8 +352,12 @@ export class MemoryPlatformStore implements PlatformStore {
       ),
     );
     for (const [key, membership] of this.repository.workspaceMembers) {
-      if (membership.userId === userId && affected.has(membership.workspaceId))
+      if (membership.userId === userId && affected.has(membership.workspaceId)) {
         this.repository.workspaceMembers.delete(key);
+        this.root().rollbackActions.push(
+          this.repository.deleteRoundSummaryApprovalsForMember(membership.workspaceId, userId),
+        );
+      }
     }
     // Keep the selected workspace pinned. Missing membership makes creator authorization
     // fail until the user explicitly selects another workspace; never redirect stale writes.
@@ -599,8 +603,14 @@ export class MemoryPlatformStore implements PlatformStore {
     );
   }
   async deleteUserMemberships(user: string) {
-    for (const [key, member] of this.repository.workspaceMembers)
-      if (member.userId === user) this.repository.workspaceMembers.delete(key);
+    for (const [key, member] of this.repository.workspaceMembers) {
+      if (member.userId === user) {
+        this.repository.workspaceMembers.delete(key);
+        this.root().rollbackActions.push(
+          this.repository.deleteRoundSummaryApprovalsForMember(member.workspaceId, user),
+        );
+      }
+    }
   }
   async transaction<T>(_scope: string, work: (store: PlatformStore) => Promise<T>): Promise<T> {
     if (this.bound) return work(this);

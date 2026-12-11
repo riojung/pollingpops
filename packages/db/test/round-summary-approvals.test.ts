@@ -1,0 +1,662 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { LegacyReportSchema } from "@openround/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  createPlatformRepository,
+  createRoundSummaryApprovalRepository,
+  MemoryRepository,
+  PostgresRepository,
+  type CreatorContext,
+  type MemoryPlatformRepository,
+  type Repository,
+  type RoundSummaryDraftSelection,
+} from "../src/index.js";
+import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
+import { createRoundReportFixture } from "./support/report-history-evidence-conformance.js";
+import { summaryMember } from "./support/session-summary-conformance.js";
+
+const selection: RoundSummaryDraftSelection = {
+  observations: ["question-1", "recovery-1"],
+  nextSteps: [{ evidenceId: "question-1", action: "review_and_recheck" }],
+};
+const different: RoundSummaryDraftSelection = {
+  observations: ["question-1"],
+  nextSteps: [],
+};
+
+async function fixture(repository: Repository, finished = true, creator?: CreatorContext) {
+  const owner = creator ?? (await assistanceIdentity(repository));
+  const { workspaceId } = owner;
+  const round = await createRoundReportFixture(repository, owner);
+  const session = await round.createSession(finished);
+  const report = LegacyReportSchema.parse({
+    id: randomUUID(),
+    sessionId: session.id,
+    status: "ready",
+    generatedAt: round.now.toISOString(),
+    expiresAt: round.expiresAt.toISOString(),
+    metrics: { participantCount: 6, completedCount: 6, answerCount: 6, accuracyPercent: 50 },
+    questions: [],
+    participants: [],
+  });
+  await repository.saveReport(workspaceId, report);
+  const versioned = (await repository.getVersionedReportBySession(workspaceId, session.id))!;
+  const approvals = createRoundSummaryApprovalRepository(repository);
+  const input = {
+    workspaceId,
+    actorId: owner.userId,
+    sessionId: session.id,
+    quizVersionId: session.quizVersionId,
+    reportId: report.id,
+    reportRevision: versioned.revision,
+    disclosureRevision: 1,
+    evidenceRevision: "a".repeat(64),
+    evidenceIds: ["question-1", "recovery-1"],
+    expiresAt: new Date(round.now.getTime() + 60_000),
+    now: round.now,
+  };
+  const scope = (approvalId: string) => ({
+    workspaceId,
+    actorId: input.actorId,
+    sessionId: session.id,
+    now: input.now,
+    approvalId,
+  });
+  return { owner, session, report, approvals, input, scope };
+}
+
+async function licensedFixture(repository: Repository) {
+  const owner = await assistanceIdentity(repository);
+  const platform = createPlatformRepository(repository);
+  const organization = await platform.createOrganization({
+    name: "Licensed approvals test",
+    actorId: owner.userId,
+    accountType: "organization",
+    licenseUnit: "user",
+  });
+  await platform.applySubscriptionSnapshot({
+    organizationId: organization.id,
+    customerId: null,
+    subscriptionId: null,
+    status: "active",
+    licenseQuantity: 1,
+    licenseUnit: "user",
+    offerId: null,
+    paidThrough: null,
+    graceUntil: null,
+    legacyPlan: "team",
+  });
+  const licenses = await platform.getOrganizationUserLicenses(organization.id, owner.userId);
+  const workspaceId = licenses.assignments[0]!.workspaceId;
+  return {
+    ...(await fixture(repository, true, { ...owner, workspaceId })),
+    platform,
+    organization,
+  };
+}
+
+function conformance(getRepository: () => Repository) {
+  it("replays approval and draft saves without extending expiry or replacing a selection", async () => {
+    const { approvals, input, scope } = await fixture(getRepository());
+    const [first, second] = await Promise.all([
+      approvals.saveApproval(input),
+      approvals.saveApproval(input),
+    ]);
+    const { now, ...fields } = input;
+    expect(first).toEqual({
+      ...fields,
+      id: expect.any(String),
+      createdAt: expect.any(Date),
+      draft: null,
+    });
+    expect(first!.createdAt.getTime()).toBeGreaterThanOrEqual(now.getTime());
+    expect(second).toEqual(first);
+    const identity = scope(first!.id);
+    expect(await approvals.getApproval(identity)).toEqual(first);
+    expect(await approvals.saveApproval({ ...input, evidenceIds: ["recovery-1"] })).toBeNull();
+    expect(
+      await approvals.saveDraft(identity, { observations: ["question-2"], nextSteps: [] }),
+    ).toBeNull();
+
+    const [saved, replay] = await Promise.all([
+      approvals.saveDraft(identity, selection),
+      approvals.saveDraft(identity, structuredClone(selection)),
+    ]);
+    expect(saved).toEqual({
+      status: "saved",
+      approval: { ...first, draft: { selection, savedAt: expect.any(Date) } },
+    });
+    expect(saved!.approval.draft!.savedAt.getTime()).toBeGreaterThanOrEqual(
+      first!.createdAt.getTime(),
+    );
+    expect(replay).toEqual(saved);
+    expect(await approvals.saveDraft(identity, different)).toEqual({
+      status: "conflict",
+      approval: saved!.approval,
+    });
+    expect(await approvals.getApproval(identity)).toEqual(saved!.approval);
+    expect(
+      await approvals.saveApproval({
+        ...input,
+        expiresAt: new Date(input.expiresAt.getTime() + 1_000),
+      }),
+    ).toEqual(saved!.approval);
+    expect(await approvals.getApproval({ ...identity, now: input.expiresAt })).toBeNull();
+    expect(await approvals.saveDraft({ ...identity, now: input.expiresAt }, selection)).toBeNull();
+  });
+
+  it("requires current owner or editor authority and scopes approvals to their actor and Round", async () => {
+    const repository = getRepository();
+    const { owner, approvals, input, scope } = await fixture(repository);
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, editor, "editor");
+    const editorInput = { ...input, actorId: editor.userId };
+    const own = (await approvals.saveApproval(input))!;
+    const other = (await approvals.saveApproval(editorInput))!;
+    expect(own.id).not.toBe(other.id);
+    const identity = scope(own.id);
+    for (const wrongScope of [
+      { ...identity, actorId: editor.userId },
+      { ...identity, sessionId: randomUUID() },
+      { ...identity, workspaceId: editor.workspaceId },
+    ]) {
+      expect(await approvals.getApproval(wrongScope)).toBeNull();
+      expect(await approvals.saveDraft(wrongScope, selection)).toBeNull();
+    }
+    await repository.updateWorkspaceMemberRole(input.workspaceId, editor.userId, "viewer");
+    const editorScope = { ...scope(other.id), actorId: editor.userId };
+    expect(await approvals.getApproval(editorScope)).toBeNull();
+    expect(await approvals.saveDraft(editorScope, selection)).toBeNull();
+    expect(await approvals.saveApproval(editorInput)).toBeNull();
+    await repository.removeWorkspaceMember(input.workspaceId, editor.userId);
+    await summaryMember(repository, owner, editor, "editor");
+    expect(await approvals.getApproval(editorScope)).toBeNull();
+    const reapproved = await approvals.saveApproval(editorInput);
+    expect(reapproved).not.toBeNull();
+    expect(reapproved!.id).not.toBe(other.id);
+  });
+
+  it("fails closed when the source is unfinished, unavailable, or replaced", async () => {
+    const repository = getRepository();
+    const { approvals, input, report, scope } = await fixture(repository);
+    const active = await fixture(repository, false);
+    expect(await active.approvals.saveApproval(active.input)).toBeNull();
+    for (const mismatch of [
+      { quizVersionId: randomUUID() },
+      { reportId: randomUUID() },
+      { reportRevision: randomUUID() },
+    ]) {
+      expect(await approvals.saveApproval({ ...input, ...mismatch })).toBeNull();
+    }
+    const approved = (await approvals.saveApproval(input))!;
+    await repository.saveReport(input.workspaceId, {
+      ...report,
+      status: "failed",
+      generatedAt: null,
+    });
+    expect(await approvals.getApproval(scope(approved.id))).toBeNull();
+    expect(await approvals.saveDraft(scope(approved.id), selection)).toBeNull();
+    await repository.saveReport(input.workspaceId, report);
+    const current = (await repository.getVersionedReportBySession(
+      input.workspaceId,
+      input.sessionId,
+    ))!;
+    expect(await approvals.saveApproval(input)).toBeNull();
+    const renewedInput = {
+      ...input,
+      reportRevision: current.revision,
+      evidenceRevision: "b".repeat(64),
+    };
+    const renewed = (await approvals.saveApproval(renewedInput))!;
+    expect(renewed.id).not.toBe(approved.id);
+    await repository.claimWorkspaceMediaDeletion(input.workspaceId);
+    expect(await approvals.saveApproval(renewedInput)).toBeNull();
+    expect(await approvals.getApproval(scope(renewed.id))).toBeNull();
+    expect(await approvals.saveDraft(scope(renewed.id), selection)).toBeNull();
+  });
+
+  it("requires active workspace and organization status", async () => {
+    const repository = getRepository();
+    const { approvals, input, scope } = await fixture(repository);
+    const approved = (await approvals.saveApproval(input))!;
+    const platform = createPlatformRepository(repository);
+    const organization = (await platform.getOrganizationForWorkspace(input.workspaceId))!;
+    await platform.updateOrganizationStatus(organization.id, "suspended");
+    expect(await approvals.getApproval(scope(approved.id))).toBeNull();
+    expect(await approvals.saveDraft(scope(approved.id), selection)).toBeNull();
+    expect(await approvals.saveApproval(input)).toBeNull();
+    await platform.updateOrganizationStatus(organization.id, "active");
+    await platform.updateWorkspaceStatus(input.workspaceId, "suspended");
+    expect(await approvals.getApproval(scope(approved.id))).toBeNull();
+    expect(await approvals.saveDraft(scope(approved.id), selection)).toBeNull();
+    expect(await approvals.saveApproval(input)).toBeNull();
+  });
+
+  it("applies effective creator licensing unless the deployment is in community mode", async () => {
+    const repository = getRepository();
+    const { approvals, input, scope, platform, organization } = await licensedFixture(repository);
+    const record = (await approvals.saveApproval(input))!;
+    await platform.setOrganizationCommercialHold(organization.id, true, "Fixture hold");
+    expect(await approvals.getApproval(scope(record.id))).toBeNull();
+    expect(await approvals.saveDraft(scope(record.id), selection)).toBeNull();
+    expect(await approvals.saveApproval({ ...input, evidenceRevision: "b".repeat(64) })).toBeNull();
+    const community = createRoundSummaryApprovalRepository(repository, { communityMode: true });
+    expect(await community.getApproval(scope(record.id))).toEqual(record);
+    expect((await community.saveDraft(scope(record.id), selection))?.status).toBe("saved");
+    await platform.updateWorkspaceStatus(input.workspaceId, "suspended");
+    expect(await community.getApproval(scope(record.id))).toBeNull();
+  });
+
+  it("rejects replay after the source retention is shortened and caps new approvals", async () => {
+    const repository = getRepository();
+    const { approvals, input, session, scope } = await fixture(repository);
+    const approved = (await approvals.saveApproval(input))!;
+    const retentionExpiresAt = new Date(input.now.getTime() + 30_000);
+    await repository.saveSession({ ...session, retentionExpiresAt }, session.state.version);
+    expect(await approvals.getApproval(scope(approved.id))).toBeNull();
+    expect(await approvals.saveDraft(scope(approved.id), selection)).toBeNull();
+    expect(await approvals.saveApproval(input)).toBeNull();
+    const renewed = await approvals.saveApproval({ ...input, evidenceRevision: "b".repeat(64) });
+    expect(renewed?.expiresAt).toEqual(retentionExpiresAt);
+  });
+
+  it("removes expired approvals through repository retention", async () => {
+    const repository = getRepository();
+    const { approvals, input, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    await repository.purgeExpired(input.expiresAt);
+    expect(await approvals.getApproval(scope(approval.id))).toBeNull();
+  });
+}
+
+describe("Private Round summary approvals in memory", () => {
+  conformance(() => new MemoryRepository());
+
+  it("rejects work expiring while an in-flight platform transaction is finishing", async () => {
+    const repository = new MemoryRepository();
+    const { approvals, input, scope } = await fixture(repository);
+    const platform = createPlatformRepository(repository) as MemoryPlatformRepository;
+    const expiresAt = new Date(Date.now() + 120);
+    const short = { ...input, expiresAt };
+    const approved = (await approvals.saveApproval(short))!;
+    let announce!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      announce = resolve;
+    });
+    const fence = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const blocked = platform.memoryStore.transaction("read", async () => {
+      announce();
+      await fence;
+    });
+    await entered;
+    const pending = [
+      approvals.getApproval(scope(approved.id)),
+      approvals.saveDraft(scope(approved.id), selection),
+      approvals.saveApproval({ ...short, evidenceRevision: "b".repeat(64) }),
+    ];
+    try {
+      await delay(Math.max(0, expiresAt.getTime() - Date.now()) + 20);
+    } finally {
+      release();
+      await blocked;
+    }
+    expect(await Promise.all(pending)).toEqual([null, null, null]);
+  });
+
+  it("honors a stored report expiry earlier than its Round retention", async () => {
+    const repository = new MemoryRepository();
+    const { approvals, input, report, scope } = await fixture(repository);
+    const expiresAt = new Date(input.now.getTime() + 30_000);
+    await repository.saveReport(input.workspaceId, {
+      ...report,
+      expiresAt: expiresAt.toISOString(),
+    });
+    const current = (await repository.getVersionedReportBySession(
+      input.workspaceId,
+      input.sessionId,
+    ))!;
+    const revision = { ...input, reportRevision: current.revision };
+    const approval = await approvals.saveApproval(revision);
+    expect(approval?.expiresAt).toEqual(expiresAt);
+    expect(await approvals.getApproval({ ...scope(approval!.id), now: expiresAt })).toBeNull();
+    expect(await approvals.saveApproval({ ...revision, now: expiresAt })).toBeNull();
+  });
+});
+
+const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
+const runtimeUrl = process.env.TEST_DATABASE_URL;
+
+describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in PostgreSQL", () => {
+  const database = `round_summary_approval_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+  let created = false;
+  let repository: PostgresRepository;
+  let administrator: PostgresRepository;
+
+  beforeAll(async () => {
+    await preparePostgresTestRuntime(adminUrl!, runtimeUrl!);
+    const cluster = new PostgresRepository(adminUrl!);
+    try {
+      await cluster.pool.query(`CREATE DATABASE "${database}"`);
+      created = true;
+    } finally {
+      await cluster.close();
+    }
+    const admin = new URL(adminUrl!);
+    const runtime = new URL(runtimeUrl!);
+    admin.pathname = runtime.pathname = `/${database}`;
+    administrator = new PostgresRepository(admin.toString());
+    await administrator.migrate();
+    repository = new PostgresRepository(runtime.toString());
+    await repository.initialize();
+  }, 60_000);
+
+  afterAll(async () => {
+    await repository?.close();
+    await administrator?.close();
+    if (created) {
+      const cluster = new PostgresRepository(adminUrl!);
+      try {
+        await cluster.pool.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+      } finally {
+        await cluster.close();
+      }
+    }
+  });
+
+  conformance(() => repository);
+
+  async function waitForLock(pattern: string) {
+    for (let index = 0; index < 100; index++) {
+      const status = await administrator.pool.query(
+        "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE $2",
+        [database, pattern],
+      );
+      if (status.rowCount) return true;
+      await delay(10);
+    }
+    return false;
+  }
+
+  it("serializes with ownership transfer before taking workspace and membership row locks", async () => {
+    const { owner, approvals, input } = await fixture(repository);
+    const successor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, successor, "editor");
+    const blocker = await administrator.pool.connect();
+    let transfer: Promise<void> | undefined;
+    let pending: ReturnType<typeof approvals.saveApproval> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query(
+        "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE",
+        [input.workspaceId, input.actorId],
+      );
+      transfer = createPlatformRepository(repository).transferWorkspaceOwnership(
+        input.workspaceId,
+        input.actorId,
+        successor.userId,
+      );
+      void transfer.catch(() => undefined);
+      expect(await waitForLock("%UPDATE workspace_members SET role='editor'%")).toBe(true);
+      pending = approvals.saveApproval(input);
+      void pending.catch(() => undefined);
+      expect(await waitForLock("%pg_advisory_xact_lock_shared%")).toBe(true);
+      await blocker.query("COMMIT");
+      await transfer;
+      expect(await pending).not.toBeNull();
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled([transfer, pending]);
+    }
+  });
+
+  it("does not accept a draft while a licensed workspace policy update is in flight", async () => {
+    const { approvals, input, scope, organization } = await licensedFixture(repository);
+    const record = (await approvals.saveApproval(input))!;
+    const blocker = await administrator.pool.connect();
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 73501))", [
+        `org:${organization.id}`,
+      ]);
+      await blocker.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", [organization.id]);
+      await blocker.query(
+        `INSERT INTO platform_records(kind,id,organization_id,data)
+         VALUES('commercial_hold',$1,$2,'{"held":true}')`,
+        [organization.id, organization.id],
+      );
+      expect(await approvals.saveDraft(scope(record.id), selection)).toBeNull();
+      await blocker.query("COMMIT");
+      expect(await approvals.getApproval(scope(record.id))).toBeNull();
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+    }
+  });
+
+  it("rejects approval creation if it expires while waiting on the source", async () => {
+    const { approvals, input } = await fixture(repository);
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.saveApproval> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM reports WHERE id=$1 FOR UPDATE", [input.reportId]);
+      const expiresAt = new Date(Date.now() + 500);
+      pending = approvals.saveApproval({ ...input, expiresAt });
+      expect(await waitForLock("%FROM reports WHERE workspace_id=%")).toBe(true);
+      await delay(Math.max(0, expiresAt.getTime() - Date.now()) + 30);
+      await blocker.query("COMMIT");
+      expect(await pending).toBeNull();
+      expect(
+        (
+          await administrator.pool.query(
+            "SELECT id FROM round_summary_approvals WHERE session_id=$1",
+            [input.sessionId],
+          )
+        ).rows,
+      ).toEqual([]);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  it("rolls back a draft that expires while waiting on the approval row", async () => {
+    const { approvals, input, scope } = await fixture(repository);
+    const expiresAt = new Date(Date.now() + 500);
+    const approval = (await approvals.saveApproval({ ...input, expiresAt }))!;
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.saveDraft> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM round_summary_approvals WHERE id=$1 FOR UPDATE", [
+        approval.id,
+      ]);
+      pending = approvals.saveDraft(scope(approval.id), selection);
+      expect(await waitForLock("%UPDATE round_summary_approvals%")).toBe(true);
+      await delay(Math.max(0, expiresAt.getTime() - Date.now()) + 30);
+      await blocker.query("COMMIT");
+      expect(await pending).toBeNull();
+      expect(
+        (
+          await administrator.pool.query(
+            "SELECT draft_saved_at FROM round_summary_approvals WHERE id=$1",
+            [approval.id],
+          )
+        ).rows,
+      ).toEqual([{ draft_saved_at: null }]);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  it.each([true, false])(
+    "rejects expired approval creation or replay after a unique-key wait (commit=%s)",
+    async (commit) => {
+      const { approvals, input } = await fixture(repository);
+      const blocker = await administrator.pool.connect();
+      let pending: ReturnType<typeof approvals.saveApproval> | undefined;
+      const id = randomUUID();
+      try {
+        await blocker.query("BEGIN");
+        const expiresAt = new Date(Date.now() + 500);
+        await blocker.query(
+          `INSERT INTO round_summary_approvals
+          (id, workspace_id, actor_id, session_id, quiz_version_id, report_id, report_revision,
+           disclosure_revision, evidence_revision, evidence_ids, created_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [
+            id,
+            input.workspaceId,
+            input.actorId,
+            input.sessionId,
+            input.quizVersionId,
+            input.reportId,
+            input.reportRevision,
+            input.disclosureRevision,
+            input.evidenceRevision,
+            input.evidenceIds,
+            input.now,
+            expiresAt,
+          ],
+        );
+        pending = approvals.saveApproval({ ...input, expiresAt });
+        expect(await waitForLock("%INSERT INTO round_summary_approvals%")).toBe(true);
+        await delay(Math.max(0, expiresAt.getTime() - Date.now()) + 30);
+        await blocker.query(commit ? "COMMIT" : "ROLLBACK");
+        expect(await pending).toBeNull();
+        expect(
+          (
+            await administrator.pool.query(
+              "SELECT id FROM round_summary_approvals WHERE session_id=$1",
+              [input.sessionId],
+            )
+          ).rows,
+        ).toEqual(commit ? [{ id }] : []);
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+        await pending?.catch(() => undefined);
+      }
+    },
+  );
+
+  it("rechecks report replacement after waiting for a source lock before saving a draft", async () => {
+    const { approvals, input, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.saveDraft> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("UPDATE reports SET metrics=metrics WHERE id=$1", [input.reportId]);
+      pending = approvals.saveDraft(scope(approval.id), selection);
+      let waiting = false;
+      for (let index = 0; index < 100 && !waiting; index++) {
+        const status = await administrator.pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE '%reports%'",
+          [database],
+        );
+        waiting = Boolean(status.rowCount);
+        if (!waiting) await delay(10);
+      }
+      expect(waiting).toBe(true);
+      await blocker.query("COMMIT");
+      expect(await pending).toBeNull();
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  it("enforces actor RLS and cascades stored approvals on session and account erasure", async () => {
+    const { owner, approvals, input, scope } = await fixture(repository);
+    const actor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, actor, "editor");
+    const own = (await approvals.saveApproval(input))!;
+    const other = (await approvals.saveApproval({ ...input, actorId: actor.userId }))!;
+    const client = await repository.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [input.workspaceId]);
+      expect((await client.query("SELECT id FROM round_summary_approvals")).rows).toEqual([]);
+      await client.query("SELECT set_config('app.round_summary_actor_id',$1,true)", [
+        input.actorId,
+      ]);
+      expect((await client.query("SELECT id FROM round_summary_approvals")).rows).toEqual([
+        { id: own.id },
+      ]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    await repository.deleteUserIdentity(actor.userId);
+    expect(
+      (
+        await administrator.pool.query("SELECT id FROM round_summary_approvals WHERE id=$1", [
+          other.id,
+        ])
+      ).rows,
+    ).toEqual([]);
+    expect(await approvals.getApproval(scope(own.id))).toEqual(own);
+    await repository.deleteSession(input.workspaceId, input.sessionId);
+    expect(
+      (
+        await administrator.pool.query("SELECT id FROM round_summary_approvals WHERE id=$1", [
+          own.id,
+        ])
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("keeps the original binding on report replacement and cascades report erasure", async () => {
+    const { approvals, input, report, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    await repository.saveReport(input.workspaceId, { ...report, id: randomUUID() });
+    expect(await approvals.getApproval(scope(approval.id))).toBeNull();
+    expect(
+      (
+        await administrator.pool.query(
+          "SELECT report_id,report_revision FROM round_summary_approvals WHERE id=$1",
+          [approval.id],
+        )
+      ).rows,
+    ).toEqual([{ report_id: input.reportId, report_revision: input.reportRevision }]);
+    await administrator.pool.query("DELETE FROM reports WHERE session_id=$1", [input.sessionId]);
+    expect(
+      (
+        await administrator.pool.query("SELECT id FROM round_summary_approvals WHERE id=$1", [
+          approval.id,
+        ])
+      ).rows,
+    ).toEqual([]);
+    expect(await repository.getSessionById(input.sessionId)).not.toBeNull();
+  });
+
+  it("returns unavailable on a pre-migration database without blocking report reads or retention", async () => {
+    const { approvals, input, report, scope } = await fixture(repository);
+    await administrator.pool.query(
+      "ALTER TABLE round_summary_approvals RENAME TO temporarily_unavailable",
+    );
+    try {
+      const identity = scope(randomUUID());
+      expect(await approvals.saveApproval(input)).toBeNull();
+      expect(await approvals.getApproval(identity)).toBeNull();
+      expect(await approvals.saveDraft(identity, selection)).toBeNull();
+      expect(await repository.getReport(input.workspaceId, input.reportId)).toEqual(report);
+      await expect(repository.purgeExpired(input.now)).resolves.toBeDefined();
+    } finally {
+      await administrator.pool.query(
+        "ALTER TABLE temporarily_unavailable RENAME TO round_summary_approvals",
+      );
+    }
+  });
+});

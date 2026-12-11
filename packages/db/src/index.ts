@@ -36,6 +36,7 @@ export * from "./round-brief-jobs.js";
 export { roundBriefCatalogRoundDigest } from "./round-brief-proposal.js";
 export { roundQuestionProposalRevision } from "./round-brief-proposal.js";
 export * from "./session-summaries.js";
+export * from "./round-summary-approvals.js";
 export * from "./operator-founder.js";
 export * from "./idea-boards.js";
 

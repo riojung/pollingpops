@@ -15,7 +15,7 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 | First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                 |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                     |
 | Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                |
-| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1 proposal. Real report inputs and new action paths require the named evidence and disclosure decisions.                                                                                 |
+| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round evidence review, approval, and draft storage. Real report approval and new action paths remain open.                                                                    |
 | Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                      |
 
 Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
@@ -475,7 +475,7 @@ with preview, explicit revision-checked apply, and undo in the first eligible ed
 
 ### AI-11 Post-session summary from approved evidence
 
-**P1 · L · Private evidence and citation review, real report approval pending · Reporting and privacy.** Start with a synthetic
+**P1 · L · Private evidence approval and draft storage, real report approval pending · Reporting and privacy.** Start with a synthetic
 report-to-summary prototype, then one eligible Round report. Use the existing aggregate
 projection to compute counts, sample rules and withheld states before constructing the model
 input. Every drafted observation or next step includes an evidence pointer that opens the
@@ -497,15 +497,17 @@ contributing assessed checkpoint to be selected, independently disclosable and r
 reported totals. Selection validation runs without inference. Synthetic drafts carry a binding to
 the frozen evidence and disclosure revision. The private endpoint binds exact report selections
 and resolves one cited count row and its report pointer after checking the binding and current
-access.
+access. The approving workspace owner or editor can record an exact evidence selection and save
+one immutable draft selection under that approval. The private API rebuilds the cited draft from
+the same verified report revision and disclosure policy. Receipts and drafts expire with their
+source and are removed on report deletion.
 [Synthetic summary evaluation](evidence/ai-01-evaluation.md#evaluate-synthetic-round-summaries) ·
 [Round evidence qualification](evidence/ai-11-round-report-qualification.md)
 
 **Pending.** Identify an authorized non-fixture Round and record its evidence approval and
-processing scope. Add durable saved approvals and drafts, and private controls for correcting,
-hiding, and approving rows. Verify invalidation of saved drafts on report removal, expiry, role
-changes, and disclosure changes before connecting sharing or export. Qualify other content types
-separately.
+processing scope. Add private controls for correcting, hiding, and approving rows. Exercise the
+full facilitator workflow, including draft invalidation, before connecting sharing or export.
+Qualify other content types separately.
 
 ### AI-12 Evidence to next session
 
@@ -668,7 +670,8 @@ AI-09 supports prompt-only and cited Idea Board creation with individually appro
 and editable private facilitator notes. Facilitator qualification remains open.
 AI-10 has cited contextual Help and workspace availability guidance. Contextual editing and
 facilitator usability validation remain open. AI-11 has a synthetic summary evaluator and private
-Round evidence review with revision-bound citations. Real report qualification and processing
-approval are pending.
+Round evidence review, revision-bound citations, saved approvals, and draft selections. Real
+report qualification, processing approval, private review controls, sharing, and export remain
+pending.
 AI-12–AI-20 cover evidence follow-up, visuals, reusable templates, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

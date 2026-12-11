@@ -99,6 +99,16 @@ draft, along with the normal title and description. Audience projections omit th
 citations and speaker cues. The creation receipt retains the existing identifiers and intent
 digest for exact retry.
 
+## Private Round summary approvals and drafts
+
+An evidence approval stores the approving actor, workspace and report references, exact evidence
+IDs, revision metadata, and timestamps. Its draft stores selected evidence IDs and allowed actions.
+The approving workspace owner or editor can read the draft while access and the bound report and
+disclosure policy remain current. The server regenerates wording and citations from the matching
+count projection. Raw participant data, report payloads, and free text stay outside these records.
+Expiry is bounded by the source report's retention, and report deletion cascades to the approval
+and draft. The workflow uses no provider processing, sharing, or export.
+
 ## Self-paced Survey participation
 
 Survey versions/rooms retain organizer-authored opinions, category/preset references, deadlines and

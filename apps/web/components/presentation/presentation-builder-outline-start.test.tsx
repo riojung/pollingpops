@@ -1598,7 +1598,10 @@ describe("Saved native text assistance", () => {
     expect(view.nativeEditor.scene.nodes[0]!.id).toBe(deck.node.id);
     expect(view.textAssistance.target?.nodeId).toBe(deck.node.id);
   });
-  function appliedReceipt(source: PresentationDraft) {
+  function appliedReceipt(
+    source: PresentationDraft,
+    operation: "rewrite" | "simplify" = "rewrite",
+  ) {
     const block = source.blocks[0]!;
     if (block.kind !== "content" || !block.scene) throw new Error("Expected native source");
     const node = block.scene.nodes[0]!;
@@ -1623,7 +1626,7 @@ describe("Saved native text assistance", () => {
             schemaVersion: 1,
             nodeId: node.id,
             role: "title",
-            operation: "rewrite",
+            operation,
             sourceDigest,
             outputDigest: presentationTextAssistanceSourceDigest("Reviewed title"),
             provider: "fixture",
@@ -1641,8 +1644,41 @@ describe("Saved native text assistance", () => {
       sourceDigest,
       acceptedRevision: 5,
       acceptedDraft,
+      ...(operation === "simplify" ? { operation } : {}),
     };
   }
+  it("shows simplified provenance and restores it with the text through Undo and Redo", async () => {
+    const deck = deckFixture();
+    const view = editor(false);
+    await view.settle();
+    view.nativeEditor.onTextAssistance!(deck.node.id, "simplify");
+    await view.settle();
+    expect(view.textAssistance.target).toMatchObject({
+      nodeId: deck.node.id,
+      operation: "simplify",
+    });
+    const receipt = appliedReceipt(deck.draft, "simplify");
+    deck.setRemote(receipt.acceptedDraft, 5);
+    await view.textAssistance.onApplied(receipt);
+    view.textAssistance.onClose();
+    await view.settle();
+    const simplified = () =>
+      view.nodes.some(
+        (node) =>
+          node.props["aria-label"] === "Latest AI text edit" &&
+          JSON.stringify(node).includes("Simplified"),
+      );
+    expect(view.nativeEditor.scene.nodes[0]).toMatchObject({ text: "Reviewed title" });
+    expect(simplified()).toBe(true);
+    view.nativeEditor.onUndo!();
+    await view.settle();
+    expect(view.nativeEditor.scene.nodes[0]).toMatchObject({ text: "Saved selected title" });
+    expect(simplified()).toBe(false);
+    view.nativeEditor.onRedo!();
+    await view.settle();
+    expect(view.nativeEditor.scene.nodes[0]).toMatchObject({ text: "Reviewed title" });
+    expect(simplified()).toBe(true);
+  });
   it("makes a fresh exact text application one normal Undo/Redo step with its metadata", async () => {
     const deck = deckFixture();
     const view = editor(false);

@@ -27,6 +27,17 @@ const sourceText =
 const rewritten =
   "Choose the team's next action and review the launch plan together before sharing.";
 const shortened = "Choose the next action and review the launch plan.";
+const complexText =
+  "Collectively review the launch plan and identify one useful action before sharing it.";
+const simplified =
+  "Go through the launch plan together. Pick one useful action. Then share the plan with others.";
+const proposalByOperation = { rewrite: rewritten, shorten: shortened, simplify: simplified };
+const actionByOperation = {
+  rewrite: "Rewrite text",
+  shorten: "Shorten text",
+  simplify: "Simplify text",
+};
+type TextOperation = keyof typeof actionByOperation;
 const privateMarker = "PRIVATE_TEXT_ASSISTANCE_NEVER_IN_PROMPT";
 const otherObject = "OTHER_OBJECT_TEXT_NEVER_IN_PROMPT";
 let provider: Server | undefined;
@@ -58,7 +69,7 @@ test.beforeAll(async () => {
         const input = JSON.parse(body.messages.find((entry) => entry.role === "user")!.content) as {
           text: string;
           role: string;
-          operation: string;
+          operation: TextOperation;
         };
         calls.push({ ...input, maxTokens: body.max_tokens, raw });
         response.writeHead(200, { "content-type": "application/json" }).end(
@@ -67,7 +78,7 @@ test.beforeAll(async () => {
               {
                 message: {
                   content: JSON.stringify({
-                    text: input.operation === "shorten" ? shortened : rewritten,
+                    text: proposalByOperation[input.operation],
                   }),
                 },
               },
@@ -99,7 +110,7 @@ function body(record: E01Record) {
   if (node?.type !== "text") throw new Error("Expected the exact original body object");
   return { block, node };
 }
-async function fixture(page: Page) {
+async function fixture(page: Page, selectedText = sourceText) {
   const slide = e01Slide(otherObject);
   slide.id = slide.id.toUpperCase();
   slide.speakerNotes = privateMarker;
@@ -116,13 +127,14 @@ async function fixture(page: Page) {
   const node = slide.scene!.nodes[1]!;
   node.id = "Body:ExactCase";
   if (node.type !== "text") throw new Error("Expected body");
-  node.text = sourceText;
+  node.text = selectedText;
   slide.scene!.readingOrder[1] = node.id;
   return createE01Deck(page, [slide], 14);
 }
-async function openText(page: Page, operation: "rewrite" | "shorten", recovering = false) {
+async function openText(page: Page, operation: TextOperation, recovering = false) {
+  const action = actionByOperation[operation];
   const dialog = page.getByRole("dialog", {
-    name: operation === "rewrite" ? "Rewrite text" : "Shorten text",
+    name: action,
     exact: true,
   });
   const resume = page.getByRole("button", { name: "Resume text assistance", exact: true });
@@ -138,7 +150,7 @@ async function openText(page: Page, operation: "rewrite" | "shorten", recovering
     if ((await writing.getAttribute("open")) === null) await writing.locator("summary").click();
     await page
       .getByRole("button", {
-        name: operation === "rewrite" ? "Rewrite text" : "Shorten text",
+        name: action,
         exact: true,
       })
       .click();
@@ -193,6 +205,50 @@ async function safeRecovery(page: Page) {
 }
 
 for (const suffix of ["", " @mobile"]) {
+  test(`simplification previews one object and applies and undoes only after review${suffix}`, async ({
+    page,
+  }, info) => {
+    test.setTimeout(180_000);
+    await signInBeta(page);
+    const record = await fixture(page, complexText);
+    const baseline = await readStatus(page, record.id);
+    await enterE01Editor(page, record.id, (info.project.use.viewport?.width ?? 1280) <= 700);
+    const dialog = await openText(page, "simplify");
+
+    expect((await readStatus(page, record.id)).used).toBe(baseline.used);
+    await dialog
+      .getByRole("button", { name: "Generate simplification proposal", exact: true })
+      .click();
+    const preview = dialog.getByRole("region", { name: "Review proposed text", exact: true });
+    await expect(preview).toBeVisible({ timeout: 60_000 });
+    await expect(preview).toContainText(complexText);
+    await expect(preview).toContainText(simplified);
+    expect((await readE01Record(page, record.id)).draftRevision).toBe(record.draftRevision);
+    expect(body(await readE01Record(page, record.id)).node.text).toBe(complexText);
+    const apply = dialog.getByRole("button", { name: "Apply reviewed text", exact: true });
+    await expect(apply).toBeDisabled();
+    await confirmation(page).check();
+    await apply.click();
+    await expect(dialog).toBeHidden();
+
+    const accepted = body(await readE01Record(page, record.id));
+    expect(accepted.node).toEqual({ ...body(record).node, text: simplified });
+    expect(accepted.block.citations).toEqual(body(record).block.citations);
+    expect(accepted.block.textAssistance?.operation).toBe("simplify");
+    const sent = calls.filter((entry) => entry.text === complexText);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.operation).toBe("simplify");
+    for (const excluded of [privateMarker, otherObject, "PRIVATE earlier exact evidence"])
+      expect(sent[0]?.raw).not.toContain(excluded);
+    await closeDrawers(page);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect
+      .poll(async () => body(await readE01Record(page, record.id)).node.text)
+      .toBe(complexText);
+    expect(body(await readE01Record(page, record.id)).block.textAssistance).toBeUndefined();
+    expect((await readStatus(page, record.id)).used).toBe(baseline.used + 1);
+  });
+
   test(`reviewed text edits recover exact acknowledgements and support safe Undo${suffix}`, async ({
     page,
   }, info) => {

@@ -14,6 +14,7 @@ import {
   type PresentationScene,
   type PresentationSceneDesign,
   type PresentationSceneNode,
+  type PresentationTextAssistanceOperation,
 } from "@openround/contracts";
 import { useLocale } from "../locale-provider";
 import { nativeEditorCopy, type NativeEditorCopyKey } from "./native-editor-copy";
@@ -75,6 +76,17 @@ const shapes = [
   "parallelogram",
 ] as const;
 const anchors = ["center", "top", "right", "bottom", "left"] as const;
+const writingActions = [
+  { operation: "rewrite", icon: "rewrite", label: "Rewrite", accessibleLabel: "Rewrite text" },
+  { operation: "shorten", icon: "shorten", label: "Shorten", accessibleLabel: "Shorten text" },
+  { operation: "simplify", icon: "text", label: "Simplify", accessibleLabel: "Simplify text" },
+  {
+    operation: "translate",
+    icon: "translate",
+    label: "Translate",
+    accessibleLabel: "Translate text",
+  },
+] as const;
 const shapeLabels: Record<(typeof shapes)[number], NativeEditorCopyKey> = {
   rectangle: "rectangle",
   rounded_rectangle: "rounded rectangle",
@@ -178,7 +190,7 @@ export function NativeSceneEditor({
   onRedo?: () => void;
   onApplyDesignToDeck?: (design: PresentationSceneDesign) => void;
   navigationTargets?: readonly { id: string; title: string }[];
-  onTextAssistance?: (nodeId: string, operation: "rewrite" | "shorten" | "translate") => void;
+  onTextAssistance?: (nodeId: string, operation: PresentationTextAssistanceOperation) => void;
   textAssistanceDisabled?: boolean;
   layoutSuggestionsDisabled?: boolean;
   layoutSuggestionsSourceKey?: string;
@@ -330,7 +342,7 @@ export function NativeSceneEditor({
     picker?.removeAttribute("open");
     picker?.querySelector("summary")?.focus({ preventScroll: true });
   }
-  function requestTextAssistance(operation: "rewrite" | "shorten" | "translate") {
+  function requestTextAssistance(operation: PresentationTextAssistanceOperation) {
     if (
       textAssistanceDisabled ||
       multiple ||
@@ -742,55 +754,26 @@ export function NativeSceneEditor({
                     {copy("Refine the selected text with AI.")}
                   </p>
                   <div className={inspectorStyles.assistanceActions}>
-                    <button
-                      type="button"
-                      aria-label={copy("Rewrite text")}
-                      disabled={
-                        textAssistanceDisabled ||
-                        multiple ||
-                        Boolean(selected.richText) ||
-                        !selected.text.trim()
-                      }
-                      onClick={() => requestTextAssistance("rewrite")}
-                    >
-                      <EditorIcon name="rewrite" />
-                      <span>{copy("Rewrite")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={copy("Shorten text")}
-                      disabled={
-                        textAssistanceDisabled ||
-                        multiple ||
-                        Boolean(selected.richText) ||
-                        !selected.text.trim()
-                      }
-                      onClick={() => requestTextAssistance("shorten")}
-                    >
-                      <EditorIcon name="shorten" />
-                      <span>{copy("Shorten")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={copy("Translate text")}
-                      disabled={
-                        textAssistanceDisabled ||
-                        multiple ||
-                        Boolean(selected.richText) ||
-                        !selected.text.trim()
-                      }
-                      onClick={() => requestTextAssistance("translate")}
-                    >
-                      <EditorIcon name="translate" />
-                      <span>{copy("Translate")}</span>
-                    </button>
+                    {writingActions.map(({ operation, icon, label, accessibleLabel }) => (
+                      <button
+                        key={operation}
+                        type="button"
+                        aria-label={copy(accessibleLabel)}
+                        disabled={
+                          textAssistanceDisabled ||
+                          multiple ||
+                          Boolean(selected.richText) ||
+                          !selected.text.trim()
+                        }
+                        onClick={() => requestTextAssistance(operation)}
+                      >
+                        <EditorIcon name={icon} />
+                        <span>{copy(label)}</span>
+                      </button>
+                    ))}
                   </div>
                   {selected.richText ? (
-                    <p>
-                      {copy(
-                        "Text assistance supports plain text only. Formatted text cannot be rewritten or shortened. Translation also requires plain text.",
-                      )}
-                    </p>
+                    <p>{copy("Writing assistance requires plain text.")}</p>
                   ) : multiple ? (
                     <p>{copy("Select one plain text object to use text assistance.")}</p>
                   ) : !selected.text.trim() ? (

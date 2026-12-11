@@ -82,6 +82,7 @@ describe("reviewed Presentation text assistance contracts", () => {
       { blockId: randomUUID() },
       { nodeId: input.nodeId.toLowerCase() },
       { operation: "shorten" },
+      { operation: "simplify" },
       { expectedRevision: 3 },
       { sourceDigest: "a".repeat(64) },
     ])
@@ -92,9 +93,32 @@ describe("reviewed Presentation text assistance contracts", () => {
       { nodeId: "x".repeat(201) },
       { expectedRevision: -1 },
       { operation: "translate" },
+      { operation: "simplify", targetLanguage: "fr", sourceLanguage: null },
     ])
       expect(
         CreatePresentationTextAssistanceJobSchema.safeParse({ ...input, ...patch }).success,
+      ).toBe(false);
+  });
+  it("validates changed, same-language simplification proposals without a shorter-text rule", () => {
+    const text =
+      "Before sharing the approved presentation, go over the current launch plan with the group.";
+    const simplified = {
+      ...proposal(),
+      operation: "simplify",
+      text,
+      outputDigest: presentationTextAssistanceSourceDigest(text),
+    };
+    expect(text.length).toBeGreaterThan(originalText.length);
+    expect(PresentationTextAssistanceProposalSchema.parse(simplified)).toEqual(simplified);
+    expect(presentationTextAssistanceProposalHash(simplified)).not.toBe(
+      presentationTextAssistanceProposalHash({ ...simplified, operation: "rewrite" }),
+    );
+    for (const patch of [
+      { text: originalText, outputDigest: simplified.sourceDigest },
+      { targetLanguage: "fr", sourceLanguage: "en" },
+    ])
+      expect(
+        PresentationTextAssistanceProposalSchema.safeParse({ ...simplified, ...patch }).success,
       ).toBe(false);
   });
   it("requires changed, bounded, honest proposals and complete canonical hashes", () => {

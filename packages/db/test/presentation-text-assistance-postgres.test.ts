@@ -107,6 +107,73 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation text assistance Postgre
       },
     ]);
   });
+  it("retains the Simplify operation through proposal review, apply and receipt replay", async () => {
+    await expectPresentationTextAssistanceConformance(repository, "simplify");
+  });
+  it("keeps Simplify out of the legacy worker schedule across defer, retry and cancellation", async () => {
+    const f = await presentationTextAssistanceFixture(repository);
+    const legacy = await f.jobs.create(f.create());
+    const afterLegacy = new Date(f.now.getTime() + 1);
+    const simplify = await f.jobs.create({
+      ...f.create(),
+      now: afterLegacy,
+      request: { ...f.request(), operation: "simplify" },
+    });
+    const legacyCandidates = await administrator.pool.query(
+      `SELECT id FROM presentation_text_assistance_jobs
+       WHERE workspace_id=$1 AND status IN('pending','processing') AND available_at<=$2
+         AND (lease_until IS NULL OR lease_until<=$2) AND expires_at>$2`,
+      [f.actor.workspaceId, afterLegacy],
+    );
+    expect(legacyCandidates.rows).toEqual([{ id: legacy.job.id }]);
+    expect(await f.jobs.usage({ ...f.context, since: f.since, now: afterLegacy })).toEqual({
+      used: 2,
+      active: 2,
+    });
+    const leaseUntil = new Date(f.now.getTime() + 60_000);
+    expect(await f.jobs.claim(afterLegacy, leaseUntil)).toMatchObject({ id: legacy.job.id });
+    const claim = (await f.jobs.claim(afterLegacy, leaseUntil))!;
+    expect(claim).toMatchObject({ id: simplify.job.id, attempt: 1 });
+    const availableAt = new Date(afterLegacy.getTime() + 1000);
+    expect(
+      await f.jobs.defer({
+        ...textFence(claim, afterLegacy),
+        previousErrorCode: null,
+        availableAt,
+      }),
+    ).toBe(true);
+    expect(await f.jobs.claim(afterLegacy, leaseUntil)).toBeNull();
+    const reclaimed = (await f.jobs.claim(availableAt, leaseUntil))!;
+    expect(reclaimed).toMatchObject({ id: simplify.job.id, attempt: 1 });
+    const retryAt = new Date(availableAt.getTime() + 1000);
+    expect(
+      await f.jobs.fail({
+        ...textFence(reclaimed, availableAt),
+        errorCode: "PROVIDER_UNAVAILABLE",
+        terminal: false,
+        availableAt: retryAt,
+      }),
+    ).toBe(true);
+    expect(await f.jobs.claim(availableAt, leaseUntil)).toBeNull();
+    const retried = (await f.jobs.claim(retryAt, leaseUntil))!;
+    expect(retried).toMatchObject({ id: simplify.job.id, attempt: 2 });
+    expect(
+      await f.jobs.cancel({ ...f.context, now: retryAt, jobId: simplify.job.id }),
+    ).toMatchObject({
+      status: "failed",
+      canceledAt: retryAt.toISOString(),
+      operation: "simplify",
+    });
+    expect(
+      (
+        await administrator.pool.query(
+          "SELECT original_text,proposal,available_at=expires_at AS legacy_hidden FROM presentation_text_assistance_jobs WHERE id=$1",
+          [simplify.job.id],
+        )
+      ).rows,
+    ).toEqual([{ original_text: null, proposal: null, legacy_hidden: true }]);
+    await repository.deleteAccount(f.actor.userId);
+  });
   it("serializes combined outline/text active capacity and monthly admissions including consumed cross-feature identities", async () => {
     await expectPresentationTextAssistanceCapacity(repository);
   });
@@ -162,25 +229,28 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation text assistance Postgre
   it("fences stale leases and attempt limits, and preserves request identities after deck erasure", async () => {
     await expectPresentationTextAssistanceLifecycle(repository);
   });
-  it("erases deleted-actor private data while preserving accepted receipts and compact allowance in a surviving workspace", async () => {
-    const f = await expectPresentationTextAssistanceActorErasure(repository);
-    expect(
-      (
-        await administrator.pool.query(
-          "SELECT original_text,proposal,proposal_hash,created_by,error_code FROM presentation_text_assistance_jobs WHERE id=$1",
-          [f.created.id],
-        )
-      ).rows,
-    ).toEqual([
-      {
-        original_text: null,
-        proposal: null,
-        proposal_hash: null,
-        created_by: null,
-        error_code: "SOURCE_UNAVAILABLE",
-      },
-    ]);
-  });
+  it.each(["rewrite", "simplify"] as const)(
+    "erases %s private data after actor deletion while preserving accepted receipts and compact allowance in a surviving workspace",
+    async (operation) => {
+      const f = await expectPresentationTextAssistanceActorErasure(repository, operation);
+      expect(
+        (
+          await administrator.pool.query(
+            "SELECT original_text,proposal,proposal_hash,created_by,error_code FROM presentation_text_assistance_jobs WHERE id=$1",
+            [f.created.id],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          original_text: null,
+          proposal: null,
+          proposal_hash: null,
+          created_by: null,
+          error_code: "SOURCE_UNAVAILABLE",
+        },
+      ]);
+    },
+  );
   it("rejects raw SQL identity changes, malformed proposals and dishonest metadata without weakening RLS", async () => {
     const f = await presentationTextAssistanceFixture(repository),
       createdJob = await f.jobs.create(f.create()),
@@ -436,13 +506,17 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation text assistance Postgre
       ).rejects.toMatchObject({ code: "23514" });
     }
   });
-  it.each([15, 16] as const)(
-    "retains existing response scores and exact uppercase-identity acknowledgements in composed spatial document%s sessions",
-    async (documentVersion) => {
+  it.each([
+    ["rewrite", 15],
+    ["simplify", 15],
+    ["translate", 16],
+  ] as const)(
+    "publishes %s provenance and retains response scores and uppercase-identity acknowledgements in spatial document%s sessions",
+    async (operation, documentVersion) => {
       const f = await presentationTextAssistanceFixture(repository);
       const input = f.create();
       await f.jobs.create(
-        documentVersion === 16
+        operation === "translate"
           ? {
               ...input,
               request: {
@@ -452,7 +526,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation text assistance Postgre
                 sourceLanguage: null,
               },
             }
-          : input,
+          : { ...input, request: { ...input.request, operation } },
       );
       const claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 60000)))!,
         proposal = textProposal(claim);
@@ -607,6 +681,11 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation text assistance Postgre
         },
         saved.draftRevision,
       );
+      const published = await f.presentations.getPresentationVersion(
+        f.actor.workspaceId,
+        version.id,
+      );
+      expect(published?.content.blocks[0]).toMatchObject({ textAssistance: { operation } });
       const sessions = createPresentationSessionRepository(repository);
       for (let index = 0; index < formats.length; index++) {
         const type = formats[index]!,

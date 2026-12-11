@@ -72,17 +72,39 @@ export type PresentationOutlineAuthoringJobRequestV1 = z.infer<
   typeof PresentationOutlineAuthoringJobRequestV1Schema
 >;
 
+export const PresentationTextAssistanceOperationSchema = z.enum([
+  "rewrite",
+  "shorten",
+  "translate",
+  "simplify",
+]);
+export type PresentationTextAssistanceOperation = z.infer<
+  typeof PresentationTextAssistanceOperationSchema
+>;
+
+// Stored jobs reconstruct their request descriptor from the immutable text operation.
+export const presentationTextAssistancePromptVersion = (
+  operation: PresentationTextAssistanceOperation,
+) => (operation === "simplify" ? 2 : 1);
+
 export const PresentationTextAuthoringJobRequestV1Schema = z
   .strictObject({
     ...presentationRequestFields,
+    promptVersion: z.literal([1, 2]),
     ...presentationBlockRequestFields,
     operation: z.literal("presentation_text"),
     nodeId: z.string().min(1).max(200),
-    textOperation: z.enum(["rewrite", "shorten", "translate"]),
+    textOperation: PresentationTextAssistanceOperationSchema,
     inputLocale: PresentationTextLanguageSchema.nullable(),
     outputLocale: PresentationTextLanguageSchema.nullable(),
   })
   .superRefine((request, context) => {
+    if (request.promptVersion !== presentationTextAssistancePromptVersion(request.textOperation))
+      context.addIssue({
+        code: "custom",
+        path: ["promptVersion"],
+        message: "The prompt version must match the selected text operation",
+      });
     if (request.textOperation === "translate") {
       if (request.outputLocale === null || request.inputLocale === request.outputLocale)
         context.addIssue({

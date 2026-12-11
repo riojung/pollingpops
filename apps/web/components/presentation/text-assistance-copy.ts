@@ -52,6 +52,7 @@ const sharedKeys = [
 const editorKeys = [
   "Rewrite text",
   "Shorten text",
+  "Simplify text",
   "Translate text",
 ] as const satisfies readonly NativeEditorCopyKey[];
 const messages = {
@@ -370,6 +371,17 @@ const messages = {
     "짧은 텍스트 제안 생성",
     "生成精简文本建议",
     "產生精簡文字建議",
+  ],
+  "Generate simplification proposal": [
+    "Générer une proposition de simplification",
+    "Vorschlag für einfacheren Text erstellen",
+    "Generar propuesta de simplificación",
+    "Genera una proposta di semplificazione",
+    "Gerar proposta de simplificação",
+    "分かりやすい表現を提案する",
+    "쉬운 표현 제안 생성",
+    "生成简化建议",
+    "產生簡化建議",
   ],
   "Generate rewrite proposal": [
     "Générer une proposition de reformulation",
@@ -790,6 +802,17 @@ const messages = {
     "줄임",
     "已精简",
     "已精簡",
+  ],
+  Simplified: [
+    "Simplifié",
+    "Vereinfacht",
+    "Simplificado",
+    "Semplificato",
+    "Simplificado",
+    "平易な表現に変更済み",
+    "쉬운 표현으로 바꿈",
+    "已简化",
+    "已簡化",
   ],
   Rewritten: [
     "Reformulé",

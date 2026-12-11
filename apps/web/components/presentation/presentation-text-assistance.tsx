@@ -6,6 +6,7 @@ import {
   PresentationTextLanguageSchema,
   type PresentationTextLanguage,
   type PresentationTextAssistanceProposal,
+  type PresentationTextAssistanceOperation,
   type SupportedLocale,
 } from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
@@ -28,11 +29,24 @@ import {
   type TextAssistanceStatus,
   type TextAssistanceTarget,
 } from "../../lib/presentation-text-assistance-client";
-import { textAssistanceCopy, textAssistanceFeedback } from "./text-assistance-copy";
+import {
+  textAssistanceCopy,
+  textAssistanceFeedback,
+  type TextAssistanceCopyKey,
+} from "./text-assistance-copy";
 import styles from "./presentation-assistance.module.css";
 
 const focusable =
   'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]';
+const operationCopy = {
+  rewrite: { title: "Rewrite text", generate: "Generate rewrite proposal" },
+  shorten: { title: "Shorten text", generate: "Generate shorter text proposal" },
+  simplify: { title: "Simplify text", generate: "Generate simplification proposal" },
+  translate: { title: "Translate text", generate: "Generate translation proposal" },
+} satisfies Record<
+  PresentationTextAssistanceOperation,
+  { title: TextAssistanceCopyKey; generate: TextAssistanceCopyKey }
+>;
 type Controller = ReturnType<typeof createPresentationTextAssistance>;
 interface Props {
   locale?: SupportedLocale;
@@ -485,13 +499,7 @@ export function PresentationTextAssistance(props: Props) {
         <div className={styles.heading}>
           <div>
             <p className={styles.eyebrow}>{copy("Optional AI assistance")}</p>
-            <h2 id="text-assistance-title">
-              {translating
-                ? copy("Translate text")
-                : operation === "shorten"
-                  ? copy("Shorten text")
-                  : copy("Rewrite text")}
-            </h2>
+            <h2 id="text-assistance-title">{copy(operationCopy[operation ?? "rewrite"].title)}</h2>
           </div>
           <button type="button" onClick={props.onClose}>
             {copy("Close")}
@@ -663,11 +671,7 @@ export function PresentationTextAssistance(props: Props) {
                 )
               }
             >
-              {target.operation === "translate"
-                ? copy("Generate translation proposal")
-                : target.operation === "shorten"
-                  ? copy("Generate shorter text proposal")
-                  : copy("Generate rewrite proposal")}
+              {copy(operationCopy[target.operation].generate)}
             </button>
           </>
         ) : null}

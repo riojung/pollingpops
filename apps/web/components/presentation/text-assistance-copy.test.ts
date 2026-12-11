@@ -27,7 +27,7 @@ describe("selected text assistance copy", () => {
   });
 
   it("defaults to English with a unique inventory and reuses existing catalogs", () => {
-    expect(textAssistanceCopyKeys).toHaveLength(94);
+    expect(textAssistanceCopyKeys).toHaveLength(97);
     expect(new Set(textAssistanceCopyKeys).size).toBe(textAssistanceCopyKeys.length);
     const shared = textAssistanceCopyKeys.filter((key) =>
       (assistanceCopyKeys as readonly string[]).includes(key),
@@ -42,7 +42,12 @@ describe("selected text assistance copy", () => {
         expect(textAssistanceCopy(locale)(key)).toBe(
           assistanceCopy(locale)(key as (typeof assistanceCopyKeys)[number]),
         );
-      for (const key of ["Rewrite text", "Shorten text", "Translate text"] as const)
+      for (const key of [
+        "Rewrite text",
+        "Shorten text",
+        "Simplify text",
+        "Translate text",
+      ] as const)
         expect(textAssistanceCopy(locale)(key)).toBe(nativeEditorCopy(locale)(key));
     }
   });
@@ -79,6 +84,9 @@ describe("selected text assistance copy", () => {
   it("provides concrete Korean review, recovery and attribution copy", () => {
     const copy = textAssistanceCopy("ko-KR");
     expect(copy("Review proposed text")).toBe("제안된 텍스트 검토");
+    expect(copy("Simplify text")).toBe("텍스트 쉽게 쓰기");
+    expect(copy("Generate simplification proposal")).toBe("쉬운 표현 제안 생성");
+    expect(copy("Simplified")).toBe("쉬운 표현으로 바꿈");
     expect(copy("Apply reviewed translation")).toBe("검토한 번역 적용");
     expect(copy("Resume text assistance")).toBe("텍스트 지원 계속");
     expect(copy("The exact target is unavailable.")).toBe("정확한 대상을 사용할 수 없습니다.");

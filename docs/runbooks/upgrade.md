@@ -949,6 +949,21 @@ rewrite immutable versions to fit an older binary. See the
 [translation record](../evidence/presentation-e12-translation.md) for the bounded language scope
 and software qualification.
 
+### Selected-text simplification
+
+Disable AI admission across HTTP instances with `AUTHORING_AI_MODE=disabled` before applying
+`142_presentation_text_simplify.sql`. Deploy matching HTTP, jobs, web, and Presentation
+draft, history, publication, private-review, and delivery readers. Refresh active editor assets
+before enabling the approved provider again. Older readers reject the new operation in jobs or
+saved provenance, so keep the compatible reader set and migration 142 for any rollback once
+simplification data exists.
+
+Simplification uses the existing text queue and document 15 or later. A separate schedule keeps
+older workers from claiming simplification jobs during a mixed-version rollout. A separate prompt
+version preserves the existing rewrite, shorten, and translate prompt and replay contracts. Check that
+simplification retains meaning and source language, survives an exact retry, and restores the
+earlier text and metadata through Undo. Existing publications retain their frozen content.
+
 ### Reviewed AI discussion suggestions
 
 Apply `104_presentation_question_suggestions.sql` after103 with AI admission disabled and

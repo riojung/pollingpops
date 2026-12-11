@@ -854,7 +854,7 @@ accepted insertion receipts remain recoverable.
 Select one plain native title/body object and choose **Translate text**. Pick a **Target
 language**, review the available authoring allowance, then choose **Generate translation
 proposal**. Opening the panel or choosing a language does not generate or consume allowance.
-Translation shares the existing outline/rewrite/shorten allowance and provider configuration.
+Translation shares the existing authoring allowance and provider configuration.
 
 Compare complete original and translated wording, the requested language and previous citations.
 Check meaning, terminology, unsupported claims and slide fit, confirm the review, then choose
@@ -872,16 +872,19 @@ with that object through later edits and formatting and helps screen readers pro
 Changing a source language during review requires a new request. Review expanded text in the
 slide preview before publishing; translation does not resize frames automatically.
 
-### Rewrite or shorten selected native text
+### Rewrite, simplify, or shorten selected native text
 
-Select a plain text object in a saved native slide, then choose **Rewrite text** or **Shorten
-text**. Rich text with formatting or links remains available for manual editing; this assistance
-does not flatten it. The editor saves pending changes before opening the review panel.
+Select a plain title or body text object on a native slide. In **Writing assistance**, choose
+**Rewrite text** for alternative wording, **Simplify text** for plainer language, or **Shorten text**
+to use fewer characters. Simplification can use extra words to explain an idea clearly. Rich text
+with formatting or links remains available for manual editing. The editor saves pending changes
+before opening the review panel.
 
 Check the shared AI allowance, then explicitly request a proposal. Only the selected text, its
 title/body role and the requested operation are sent to the configured provider. Notes, other
 objects and citation excerpts are excluded. Compare the complete original and proposed text,
-review the unsupported-claims warning, confirm the review and choose **Apply reviewed text**.
+review the unsupported-claims warning, then confirm the review and choose **Apply reviewed text**.
+For simplified wording, check that it preserves the original language, meaning, and conditions.
 Existing citations and original source disclosure stay intact; they do not verify the new
 wording. The slide records its **latest AI text edit** separately. Generation never publishes
 or changes the deck by itself.

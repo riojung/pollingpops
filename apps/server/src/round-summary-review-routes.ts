@@ -4,6 +4,7 @@ import {
   type CreatorContext,
   type Repository,
   type RoundSummaryApprovalRecord,
+  type RoundSummaryDraftReview,
 } from "@openround/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -26,6 +27,10 @@ import {
   MAX_ROUND_SUMMARY_EVIDENCE_ROWS,
   reviewRoundSummaryEvidence,
 } from "./round-summary-assistance-evidence.js";
+import {
+  materializeRoundSummaryDraftReview,
+  RoundSummaryDraftReviewInputSchema,
+} from "./round-summary-private-review.js";
 import { projectRoundSummary } from "./session-summary-projection.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
@@ -67,6 +72,14 @@ function failure(reply: FastifyReply, status: number, code: string, message: str
 const unavailable = (reply: FastifyReply) =>
   failure(reply, 404, "SUMMARY_UNAVAILABLE", "This summary is unavailable or has expired");
 
+const privateReviewUnavailable = (reply: FastifyReply) =>
+  failure(
+    reply,
+    503,
+    "PRIVATE_REVIEW_UNAVAILABLE",
+    "Private summary review is temporarily unavailable",
+  );
+
 const evidenceChanged = (reply: FastifyReply) =>
   failure(
     reply,
@@ -75,34 +88,40 @@ const evidenceChanged = (reply: FastifyReply) =>
     "The report, disclosure policy, or evidence selection changed. Review it again.",
   );
 
-function evaluateSelection(
+function roundSelectionEvaluator(
   { actor, sessionId }: ReviewContext,
+  { report, quiz, quizVersionId, finishedAt, revision, expiresAt }: RoundSource,
+) {
+  const projection = projectRoundSummary(report, quiz, finishedAt);
+  const assessedRecovery = assessedRoundRecoveryPositions(report, quiz);
+  return (evidenceIds: readonly string[]) => {
+    const review = reviewRoundSummaryEvidence(projection, evidenceIds, assessedRecovery);
+    const bound =
+      review.selectedEvidence.length && report.generatedAt && revision
+        ? bindRoundSummaryEvidence(
+            {
+              kind: "round_report",
+              workspaceId: actor.workspaceId,
+              actorId: actor.userId,
+              sessionId,
+              quizVersionId,
+              reportId: report.id,
+              reportRevision: revision,
+              expiresAt: expiresAt.toISOString(),
+            },
+            review.selectedEvidence,
+          )
+        : null;
+    return { review, bound };
+  };
+}
+
+function evaluateSelection(
+  context: ReviewContext,
   source: RoundSource,
   evidenceIds: readonly string[],
 ) {
-  const { report, quiz, quizVersionId, finishedAt, revision, expiresAt } = source;
-  const review = reviewRoundSummaryEvidence(
-    projectRoundSummary(report, quiz, finishedAt),
-    evidenceIds,
-    assessedRoundRecoveryPositions(report, quiz),
-  );
-  const bound =
-    review.selectedEvidence.length && report.generatedAt && revision
-      ? bindRoundSummaryEvidence(
-          {
-            kind: "round_report",
-            workspaceId: actor.workspaceId,
-            actorId: actor.userId,
-            sessionId,
-            quizVersionId,
-            reportId: report.id,
-            reportRevision: revision,
-            expiresAt: expiresAt.toISOString(),
-          },
-          review.selectedEvidence,
-        )
-      : null;
-  return { review, bound };
+  return roundSelectionEvaluator(context, source)(evidenceIds);
 }
 
 function approvalResponse(record: RoundSummaryApprovalRecord, bound: RoundSummaryBoundEvidence) {
@@ -133,13 +152,38 @@ function storedBinding(record: RoundSummaryApprovalRecord) {
   };
 }
 
-function approvalScope({ actor, sessionId }: ReviewContext, approvalId: string) {
+function roundScope({ actor, sessionId }: ReviewContext) {
   return {
     workspaceId: actor.workspaceId,
     actorId: actor.userId,
     sessionId,
-    approvalId,
     now: new Date(),
+  };
+}
+
+function approvalScope(context: ReviewContext, approvalId: string) {
+  return { ...roundScope(context), approvalId };
+}
+
+function draftReviewResponse(current: RoundSummaryDraftReview, bound: RoundSummaryBoundEvidence) {
+  const { approval, review } = current;
+  const original = approval.draft?.selection;
+  if (!original) return { current: null };
+  const choices = review ?? {
+    state: "editing" as const,
+    observations: original.observations.map((evidenceId) => ({ evidenceId, hidden: false })),
+    nextSteps: original.nextSteps.map(({ evidenceId }) => ({ evidenceId, hidden: false })),
+  };
+  return {
+    current: {
+      ...approvalResponse(approval, bound),
+      review: {
+        revision: review?.revision ?? 0,
+        state: choices.state,
+        updatedAt: review?.updatedAt.toISOString() ?? null,
+        ...materializeRoundSummaryDraftReview(choices, original, bound),
+      },
+    },
   };
 }
 
@@ -168,6 +212,11 @@ export function registerRoundSummaryReviewRoutes(
   const approvals = createRoundSummaryApprovalRepository(deps.repository, {
     communityMode: deps.communityMode,
   });
+
+  const missingDraftReview = async (reply: FastifyReply) =>
+    (await approvals.draftReviewStorageAvailable())
+      ? unavailable(reply)
+      : privateReviewUnavailable(reply);
 
   const requireReviewer = async (request: FastifyRequest, reply: FastifyReply) => {
     const actor = await deps.auth.requireCreator(request, reply);
@@ -221,6 +270,20 @@ export function registerRoundSummaryReviewRoutes(
     return source && source.expiresAt > new Date() ? source : null;
   };
 
+  const canReturnPrivateData = async (
+    request: FastifyRequest,
+    { actor, sessionId }: ReviewContext,
+  ) =>
+    (await isCurrentReviewer(request, actor)) &&
+    (await deps.creationEnabled(actor.workspaceId, { kind: "round", id: sessionId }));
+
+  const isCurrentApproval = (
+    record: RoundSummaryApprovalRecord,
+    bound: RoundSummaryBoundEvidence,
+  ) =>
+    record.expiresAt > new Date() &&
+    roundReportBindingMatches(storedBinding(record), bound.binding);
+
   const sendCurrentApproval = async (
     request: FastifyRequest,
     reply: FastifyReply,
@@ -228,22 +291,12 @@ export function registerRoundSummaryReviewRoutes(
     approvalId: string,
     bound: RoundSummaryBoundEvidence,
   ) => {
-    const { actor, sessionId } = context;
-    if (
-      !(await isCurrentReviewer(request, actor)) ||
-      !(await deps.creationEnabled(actor.workspaceId, { kind: "round", id: sessionId }))
-    )
-      return unavailable(reply);
+    if (!(await canReturnPrivateData(request, context))) return unavailable(reply);
 
     // Recheck the stored approval and its source together after the asynchronous projection
     // and session checks. No cached draft or report crosses this last access check.
     const record = await approvals.getApproval(approvalScope(context, approvalId));
-    if (
-      !record ||
-      record.expiresAt <= new Date() ||
-      !roundReportBindingMatches(storedBinding(record), bound.binding)
-    )
-      return unavailable(reply);
+    if (!record || !isCurrentApproval(record, bound)) return unavailable(reply);
     return approvalResponse(record, bound);
   };
 
@@ -310,17 +363,14 @@ export function registerRoundSummaryReviewRoutes(
     return sendCurrentApproval(request, reply, context, record.id, bound);
   });
 
-  const savedApproval = async (request: FastifyRequest, reply: FastifyReply) => {
-    const context = await requireReviewer(request, reply);
-    if (!context) return null;
-    const { approvalId } = SavedApprovalParams.parse(request.params);
-    if (!(await reviewAvailable(request, reply, context))) return null;
-
-    const scope = approvalScope(context, approvalId);
-    const record = await approvals.getApproval(scope);
-    const source =
-      record && (await retainedSource(request, context, { includeRevision: true, recheck: true }));
-    if (!record || !source) {
+  const boundForSavedApproval = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    context: ReviewContext,
+    record: RoundSummaryApprovalRecord,
+  ) => {
+    const source = await retainedSource(request, context, { includeRevision: true, recheck: true });
+    if (!source) {
       unavailable(reply);
       return null;
     }
@@ -329,13 +379,63 @@ export function registerRoundSummaryReviewRoutes(
       evidenceChanged(reply);
       return null;
     }
-    return { context, scope, bound };
+    return bound;
   };
+
+  const savedApproval = async (request: FastifyRequest, reply: FastifyReply) => {
+    const context = await requireReviewer(request, reply);
+    if (!context) return null;
+    const { approvalId } = SavedApprovalParams.parse(request.params);
+    if (!(await reviewAvailable(request, reply, context))) return null;
+
+    const scope = approvalScope(context, approvalId);
+    const record = await approvals.getApproval(scope);
+    if (!record) {
+      unavailable(reply);
+      return null;
+    }
+    const bound = await boundForSavedApproval(request, reply, context, record);
+    return bound ? { context, scope, record, bound } : null;
+  };
+
+  app.get(`${roundPath}/private-review`, async (request, reply) => {
+    const context = await requireReviewer(request, reply);
+    if (!context || !(await reviewAvailable(request, reply, context))) return;
+    const source = await retainedSource(request, context, { includeRevision: true, recheck: true });
+    if (!source || !(await canReturnPrivateData(request, context))) return unavailable(reply);
+
+    const evaluateEvidence = roundSelectionEvaluator(context, source);
+    const current = await approvals.findLatestDraftReview(roundScope(context), {
+      disclosureRevision: ROUND_SUMMARY_DISCLOSURE_REVISION,
+      matchesEvidence: (approval) => {
+        const { bound } = evaluateEvidence(approval.evidenceIds);
+        return !!bound && isCurrentApproval(approval, bound);
+      },
+    });
+    if (!current) {
+      if (!(await approvals.draftReviewStorageAvailable())) return privateReviewUnavailable(reply);
+      return { current: null };
+    }
+    const { bound } = evaluateEvidence(current.approval.evidenceIds);
+    return bound && isCurrentApproval(current.approval, bound)
+      ? draftReviewResponse(current, bound)
+      : { current: null };
+  });
 
   app.get(`${approvalPath}/:approvalId`, async (request, reply) => {
     const saved = await savedApproval(request, reply);
     if (!saved) return;
     return sendCurrentApproval(request, reply, saved.context, saved.scope.approvalId, saved.bound);
+  });
+
+  app.get(`${approvalPath}/:approvalId/review`, async (request, reply) => {
+    const saved = await savedApproval(request, reply);
+    if (!saved) return;
+    if (!(await canReturnPrivateData(request, saved.context))) return unavailable(reply);
+    const current = await approvals.getDraftReview({ ...saved.scope, now: new Date() });
+    if (!current) return missingDraftReview(reply);
+    if (!isCurrentApproval(current.approval, saved.bound)) return unavailable(reply);
+    return draftReviewResponse(current, saved.bound);
   });
 
   app.put(`${approvalPath}/:approvalId/draft`, { bodyLimit: 1024 }, async (request, reply) => {
@@ -367,5 +467,40 @@ export function registerRoundSummaryReviewRoutes(
         "This evidence approval already has a saved draft",
       );
     return sendCurrentApproval(request, reply, saved.context, result.approval.id, saved.bound);
+  });
+
+  app.put(`${approvalPath}/:approvalId/review`, { bodyLimit: 2048 }, async (request, reply) => {
+    const saved = await savedApproval(request, reply);
+    if (!saved) return;
+    const original = saved.record.draft?.selection;
+    if (!original) return unavailable(reply);
+    const input = RoundSummaryDraftReviewInputSchema.parse(request.body);
+    try {
+      materializeRoundSummaryDraftReview(input, original, saved.bound);
+    } catch (error) {
+      if (error instanceof RoundSummaryUnsupportedEvidenceError)
+        return failure(
+          reply,
+          422,
+          "VALIDATION_ERROR",
+          "Check the selected evidence and visible rows",
+        );
+      throw error;
+    }
+
+    const result = await approvals.saveDraftReview({ ...saved.scope, now: new Date() }, input);
+    if (!result) return missingDraftReview(reply);
+    if (result.status === "conflict")
+      return failure(
+        reply,
+        409,
+        "REVIEW_REVISION_CHANGED",
+        "The private review changed. Open the latest review before saving.",
+      );
+    if (!(await canReturnPrivateData(request, saved.context))) return unavailable(reply);
+    // Recheck the approval against the retained source, then acknowledge this write's revision.
+    const approval = await approvals.getApproval({ ...saved.scope, now: new Date() });
+    if (!approval || !isCurrentApproval(approval, saved.bound)) return unavailable(reply);
+    return draftReviewResponse({ approval, review: result.review }, saved.bound);
   });
 }

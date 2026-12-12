@@ -26,6 +26,7 @@ import { API_URL, AUTH_CHANGE_EVENT, apiFetch, humanError } from "../../../lib/a
 import { deriveRecoverySummary } from "../../../lib/report-summary";
 import { RankingDistribution } from "../../../components/ranking-distribution";
 import { TextResultsView } from "../../../components/text-results-view";
+import { PrivateRoundReviewButton } from "../../../components/session-summary/private-round-review";
 import { SessionSummaryButton } from "../../../components/session-summary/summary-dialog";
 import { useLocale } from "../../../components/locale-provider";
 import {
@@ -1555,6 +1556,13 @@ export default function ReportPage() {
           <div className="button-row">
             {report?.status === "ready" ? (
               <SessionSummaryButton source={{ kind: "round", id: report.sessionId }} />
+            ) : null}
+            {canEdit && report?.status === "ready" && report.id === id ? (
+              <PrivateRoundReviewButton
+                key={`${id}:${report.sessionId}:${authContextRevision}`}
+                reportId={report.id}
+                sessionId={report.sessionId}
+              />
             ) : null}
             {report?.status === "ready" ? (
               <button

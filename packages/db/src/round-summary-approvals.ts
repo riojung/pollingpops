@@ -18,7 +18,26 @@ import type {
   OrganizationWorkspaceRecord,
 } from "./platform-types.js";
 import { PostgresRepository } from "./postgres.js";
+import {
+  copyDraftReviewInput,
+  readPostgresDraftReview,
+  replayedDraftReview,
+  scopePostgresDraftReview,
+  validDraftReview,
+  writePostgresDraftReview,
+  type RoundSummaryDraftReview,
+  type RoundSummaryDraftReviewInput,
+  type RoundSummaryDraftReviewRecord,
+  type SaveRoundSummaryDraftReviewResult,
+} from "./round-summary-draft-reviews.js";
 import type { Repository } from "./types.js";
+
+export type {
+  RoundSummaryDraftReview,
+  RoundSummaryDraftReviewInput,
+  RoundSummaryDraftReviewRecord,
+  SaveRoundSummaryDraftReviewResult,
+} from "./round-summary-draft-reviews.js";
 
 export type RoundSummaryDraftSelection = {
   observations: string[];
@@ -63,7 +82,14 @@ type RoundSummaryDraftResult = {
   approval: RoundSummaryApprovalRecord;
 };
 
-function resultExpiry(result: RoundSummaryApprovalRecord | RoundSummaryDraftResult) {
+type RoundSummaryDraftDiscovery = {
+  disclosureRevision: number;
+  matchesEvidence: (approval: RoundSummaryApprovalRecord) => boolean;
+};
+
+type ApprovalBoundResult = RoundSummaryApprovalRecord | { approval: RoundSummaryApprovalRecord };
+
+function resultExpiry(result: ApprovalBoundResult) {
   return "approval" in result ? result.approval.expiresAt : result.expiresAt;
 }
 
@@ -74,6 +100,16 @@ export interface RoundSummaryApprovalRepository {
     scope: RoundSummaryApprovalScope,
     selection: RoundSummaryDraftSelection,
   ): Promise<RoundSummaryDraftResult | null>;
+  draftReviewStorageAvailable(): Promise<boolean>;
+  getDraftReview(scope: RoundSummaryApprovalScope): Promise<RoundSummaryDraftReview | null>;
+  findLatestDraftReview(
+    scope: RoundSummarySessionScope,
+    discovery: RoundSummaryDraftDiscovery,
+  ): Promise<RoundSummaryDraftReview | null>;
+  saveDraftReview(
+    scope: RoundSummaryApprovalScope,
+    input: RoundSummaryDraftReviewInput,
+  ): Promise<SaveRoundSummaryDraftReviewResult | null>;
 }
 
 const evidenceIdPattern = /^(initial-accuracy|(question|recovery)-[1-9][0-9]{0,2})$/;
@@ -106,6 +142,22 @@ function matchesReport(expected: RoundSummaryReportBinding, current: RoundSummar
     expected.quizVersionId === current.quizVersionId &&
     expected.reportId === current.reportId &&
     expected.reportRevision === current.reportRevision
+  );
+}
+
+function approvalIsCurrent(
+  approval: RoundSummaryApprovalRecord,
+  scope: RoundSummarySessionScope,
+  source: RoundSummaryReportSource,
+  now: Date,
+) {
+  return (
+    approval.workspaceId === scope.workspaceId &&
+    approval.actorId === scope.actorId &&
+    approval.sessionId === scope.sessionId &&
+    approval.expiresAt > now &&
+    approval.expiresAt <= source.retentionExpiresAt &&
+    matchesReport(approval, source)
   );
 }
 
@@ -167,6 +219,7 @@ function draftResult(
 
 class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension {
   private readonly approvals = new Map<string, RoundSummaryApprovalRecord>();
+  private readonly reviews = new Map<string, RoundSummaryDraftReviewRecord>();
 
   constructor(private readonly repository: MemoryRepository) {}
 
@@ -253,15 +306,7 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
     now: Date,
   ) {
     const approval = this.approvals.get(scope.approvalId);
-    return approval &&
-      approval.workspaceId === scope.workspaceId &&
-      approval.actorId === scope.actorId &&
-      approval.sessionId === scope.sessionId &&
-      approval.expiresAt > now &&
-      approval.expiresAt <= source.retentionExpiresAt &&
-      matchesReport(approval, source)
-      ? approval
-      : null;
+    return approval && approvalIsCurrent(approval, scope, source, now) ? approval : null;
   }
 
   getApproval(scope: RoundSummaryApprovalScope, communityMode: boolean) {
@@ -288,8 +333,89 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
     });
   }
 
+  getDraftReview(scope: RoundSummaryApprovalScope, communityMode: boolean) {
+    const snapshot = structuredClone(scope);
+    return this.withSource(snapshot, communityMode, (source, now) => {
+      const approval = this.activeApproval(snapshot, source, now);
+      if (!approval?.draft) return null;
+      return structuredClone({ approval, review: this.reviews.get(approval.id) ?? null });
+    });
+  }
+
+  findLatestDraftReview(
+    scope: RoundSummarySessionScope,
+    { disclosureRevision, matchesEvidence }: RoundSummaryDraftDiscovery,
+    communityMode: boolean,
+  ) {
+    const snapshot = structuredClone(scope);
+    return this.withSource(snapshot, communityMode, (source, now) => {
+      let latest: RoundSummaryApprovalRecord | null = null;
+      for (const approval of this.approvals.values()) {
+        if (
+          !approval.draft ||
+          approval.disclosureRevision !== disclosureRevision ||
+          !approvalIsCurrent(approval, snapshot, source, now)
+        )
+          continue;
+        const savedAt = approval.draft.savedAt.getTime();
+        const latestSavedAt = latest?.draft?.savedAt.getTime() ?? -Infinity;
+        if (
+          (!latest ||
+            savedAt > latestSavedAt ||
+            (savedAt === latestSavedAt && approval.id > latest.id)) &&
+          matchesEvidence(structuredClone(approval))
+        ) {
+          latest = approval;
+        }
+      }
+      return latest
+        ? structuredClone({ approval: latest, review: this.reviews.get(latest.id) ?? null })
+        : null;
+    });
+  }
+
+  saveDraftReview(
+    scope: RoundSummaryApprovalScope,
+    input: RoundSummaryDraftReviewInput,
+    communityMode: boolean,
+  ): Promise<SaveRoundSummaryDraftReviewResult | null> {
+    const snapshot = structuredClone(scope);
+    const proposed = copyDraftReviewInput(input);
+    return this.withSource(snapshot, communityMode, (source, now) => {
+      const approval = this.activeApproval(snapshot, source, now);
+      if (!approval?.draft || !validDraftReview(proposed, approval)) return null;
+      const current = this.reviews.get(approval.id);
+      if (current && replayedDraftReview(proposed, current)) {
+        return { status: "saved", ...structuredClone({ approval, review: current }) };
+      }
+      if ((current?.revision ?? 0) !== proposed.expectedRevision || current?.state === "approved")
+        return { status: "conflict" };
+      const { expectedRevision, ...selection } = proposed;
+      const review = {
+        ...selection,
+        revision: expectedRevision + 1,
+        updatedAt: new Date(
+          Math.max(
+            now.getTime(),
+            approval.draft.savedAt.getTime(),
+            current?.updatedAt.getTime() ?? 0,
+          ),
+        ),
+      };
+      this.reviews.set(approval.id, review);
+      return { status: "saved", ...structuredClone({ approval, review }) };
+    });
+  }
+
   private deleteApprovals(matches: (approval: RoundSummaryApprovalRecord) => boolean) {
-    for (const [id, approval] of this.approvals) if (matches(approval)) this.approvals.delete(id);
+    const removed: RoundSummaryDraftReview[] = [];
+    for (const [id, approval] of this.approvals) {
+      if (!matches(approval)) continue;
+      removed.push({ approval, review: this.reviews.get(id) ?? null });
+      this.approvals.delete(id);
+      this.reviews.delete(id);
+    }
+    return removed;
   }
 
   deleteSessionSummarySource(workspaceId: string, kind: string, sessionId: string) {
@@ -298,14 +424,14 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
   }
 
   deleteRoundSummaryApprovalsForMember(workspaceId: string, actorId: string) {
-    const removed: RoundSummaryApprovalRecord[] = [];
-    this.deleteApprovals((approval) => {
-      if (approval.workspaceId !== workspaceId || approval.actorId !== actorId) return false;
-      removed.push(approval);
-      return true;
-    });
+    const removed = this.deleteApprovals(
+      (approval) => approval.workspaceId === workspaceId && approval.actorId === actorId,
+    );
     return () => {
-      for (const approval of removed) this.approvals.set(approval.id, approval);
+      for (const { approval, review } of removed) {
+        this.approvals.set(approval.id, approval);
+        if (review) this.reviews.set(approval.id, review);
+      }
     };
   }
 
@@ -377,19 +503,20 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
     private readonly communityMode: boolean,
   ) {}
 
-  private async withSource<T extends RoundSummaryApprovalRecord | RoundSummaryDraftResult>(
+  private async withSource<T extends ApprovalBoundResult>(
     scope: RoundSummarySessionScope,
     work: (client: PoolClient, source: RoundSummaryReportSource, now: Date) => Promise<T | null>,
+    table: "round_summary_approvals" | "round_summary_draft_reviews" = "round_summary_approvals",
   ): Promise<T | null> {
     if (!Number.isFinite(scope.now.getTime())) return null;
     const client = await this.repository.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
       const scoped = await client.query<{ relation: string | null }>(
-        `SELECT to_regclass('public.round_summary_approvals') AS relation,
+        `SELECT to_regclass($3) AS relation,
                 set_config('app.workspace_id', $1, true),
                 set_config('app.round_summary_actor_id', $2, true)`,
-        [scope.workspaceId, scope.actorId],
+        [scope.workspaceId, scope.actorId, `public.${table}`],
       );
       const source = scoped.rows[0]?.relation ? await this.lockSource(client, scope) : null;
       if (!source) {
@@ -620,6 +747,124 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
       return saved && draftResult(saved, proposed);
     });
   }
+
+  private async getReview(client: PoolClient, approval: RoundSummaryApprovalRecord | null) {
+    if (!approval?.draft) return null;
+    await scopePostgresDraftReview(client, approval);
+    return { approval, review: await readPostgresDraftReview(client, approval.id) };
+  }
+
+  async draftReviewStorageAvailable() {
+    const result = await this.repository.pool.query<{ available: boolean }>(
+      "SELECT to_regclass('public.round_summary_draft_reviews') IS NOT NULL AS available",
+    );
+    return result.rows[0]?.available === true;
+  }
+
+  getDraftReview(scope: RoundSummaryApprovalScope) {
+    const snapshot = structuredClone(scope);
+    return this.withSource(
+      snapshot,
+      async (client, source, now) => {
+        return this.getReview(client, await this.activeApproval(client, snapshot, source, now));
+      },
+      "round_summary_draft_reviews",
+    );
+  }
+
+  findLatestDraftReview(
+    scope: RoundSummarySessionScope,
+    { disclosureRevision, matchesEvidence }: RoundSummaryDraftDiscovery,
+  ) {
+    const snapshot = structuredClone(scope);
+    return this.withSource(
+      snapshot,
+      async (client, source, now) => {
+        const { workspaceId, actorId, sessionId } = snapshot;
+        const { quizVersionId, reportId, reportRevision, retentionExpiresAt } = source;
+        const pageSize = 32;
+        let before: { draft_saved_at_cursor: string; id: string } | undefined;
+        // Recompute evidence bindings against the frozen projection in the caller. Read a page
+        // at a time so a run of stale drafts cannot force an unbounded query result.
+        while (true) {
+          const result = await client.query<ApprovalRow & { draft_saved_at_cursor: string }>(
+            `SELECT *, draft_saved_at::text AS draft_saved_at_cursor FROM round_summary_approvals
+             WHERE workspace_id=$1 AND actor_id=$2 AND session_id=$3
+               AND quiz_version_id=$4 AND report_id=$5 AND report_revision=$6
+               AND draft_saved_at IS NOT NULL AND disclosure_revision=$9
+               AND expires_at>greatest($7::timestamptz, clock_timestamp()) AND expires_at<=$8
+               AND ($10::timestamptz IS NULL OR (draft_saved_at, id) < ($10::timestamptz, $11::uuid))
+             ORDER BY draft_saved_at DESC, id DESC LIMIT $12`,
+            [
+              workspaceId,
+              actorId,
+              sessionId,
+              quizVersionId,
+              reportId,
+              reportRevision,
+              now,
+              retentionExpiresAt,
+              disclosureRevision,
+              before?.draft_saved_at_cursor ?? null,
+              before?.id ?? null,
+              pageSize,
+            ],
+          );
+          for (const row of result.rows) {
+            const candidate = mapApproval(row);
+            if (matchesEvidence(candidate)) return this.getReview(client, candidate);
+          }
+          if (result.rows.length < pageSize) return null;
+          before = result.rows.at(-1);
+        }
+      },
+      "round_summary_draft_reviews",
+    );
+  }
+
+  async saveDraftReview(
+    scope: RoundSummaryApprovalScope,
+    input: RoundSummaryDraftReviewInput,
+  ): Promise<SaveRoundSummaryDraftReviewResult | null> {
+    const snapshot = structuredClone(scope);
+    const proposed = copyDraftReviewInput(input);
+    try {
+      const result = await this.withSource(
+        snapshot,
+        async (client, source, now) => {
+          const approval = await this.activeApproval(client, snapshot, source, now);
+          if (!approval?.draft || !validDraftReview(proposed, approval)) return null;
+          await scopePostgresDraftReview(client, approval);
+          const updatedAt = new Date(Math.max(now.getTime(), approval.draft.savedAt.getTime()));
+          const saved = await writePostgresDraftReview(client, approval, proposed, updatedAt);
+          if (saved) return { status: "saved", approval, review: saved } as const;
+
+          // A write can wait for a competing revision. Classify the committed winner from a fresh read.
+          const current = await readPostgresDraftReview(client, approval.id);
+          if (current && replayedDraftReview(proposed, current)) {
+            return { status: "saved", approval, review: current } as const;
+          }
+          return current || (await this.activeApproval(client, snapshot, source, now))
+            ? ({ status: "conflict", approval } as const)
+            : null;
+        },
+        "round_summary_draft_reviews",
+      );
+      return result?.status === "conflict" ? { status: "conflict" } : result;
+    } catch (error) {
+      // A retention purge may remove the approval while the review insert waits on its FK.
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "23503" &&
+        "constraint" in error &&
+        error.constraint === "round_summary_draft_reviews_approval_id_fkey"
+      )
+        return null;
+      throw error;
+    }
+  }
 }
 
 export function createRoundSummaryApprovalRepository(
@@ -635,6 +880,11 @@ export function createRoundSummaryApprovalRepository(
       saveApproval: (input) => approvals.saveApproval(input, communityMode),
       getApproval: (scope) => approvals.getApproval(scope, communityMode),
       saveDraft: (scope, selection) => approvals.saveDraft(scope, selection, communityMode),
+      draftReviewStorageAvailable: async () => true,
+      getDraftReview: (scope) => approvals.getDraftReview(scope, communityMode),
+      findLatestDraftReview: (scope, discovery) =>
+        approvals.findLatestDraftReview(scope, discovery, communityMode),
+      saveDraftReview: (scope, input) => approvals.saveDraftReview(scope, input, communityMode),
     };
   }
   if (repository instanceof PostgresRepository)

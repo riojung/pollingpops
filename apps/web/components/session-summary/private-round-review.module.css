@@ -1,0 +1,154 @@
+.dialog {
+  max-width: 46rem;
+}
+
+.body {
+  display: block;
+  scrollbar-gutter: stable;
+}
+
+.stack,
+.evidenceList {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.stack + .stack {
+  margin-top: 8px;
+}
+
+.stack h3,
+.stack legend {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.stack fieldset,
+fieldset.stack {
+  border: 0;
+}
+
+.stack p {
+  margin: 0;
+}
+
+.evidenceList {
+  list-style: none;
+}
+
+.choice,
+.verifiedRow,
+.draftRow {
+  display: grid;
+  align-items: start;
+  gap: 6px 12px;
+  min-width: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--ui-surface);
+  overflow-wrap: anywhere;
+}
+
+.choice {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.choice input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+}
+
+.choice:has(input:checked) {
+  border-color: var(--ui-border-strong);
+  background: var(--ui-surface-soft);
+}
+
+.choiceCounts {
+  grid-column: 2;
+  color: var(--ui-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.draftRow {
+  gap: 8px;
+}
+
+.rowHeading,
+.rowActions {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.rowActions p {
+  flex-basis: 100%;
+  font-size: 0.8125rem;
+}
+
+.replacement {
+  display: grid;
+  gap: 4px;
+  width: min(100%, 19rem);
+  color: var(--ui-text-subtle);
+  font-size: 0.8125rem;
+}
+
+.replacement select {
+  width: 100%;
+  min-height: 44px;
+  min-width: 0;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+}
+
+.hiddenLabel {
+  border: 1px solid var(--ui-border);
+  border-radius: 1rem;
+  padding: 1px 8px;
+  color: var(--ui-text-subtle);
+  font-size: 0.75rem;
+}
+
+.citation {
+  color: var(--ui-text-subtle);
+  font-size: 0.8125rem;
+}
+
+.citation div {
+  margin-top: 4px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--ui-border);
+}
+
+.footer {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--ui-border);
+  padding-top: 12px;
+}
+
+.approved {
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--ui-surface-soft);
+  font-weight: 650;
+}
+
+.dialog button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}

@@ -68,6 +68,28 @@ the report removes the saved approval and draft. The server stores IDs, revision
 constrained selections. It regenerates draft text and citations from the verified count projection
 for the same revision. Sharing, export, and provider processing are outside this workflow.
 
+## Review the saved draft privately
+
+In a ready Round report, open **Review private summary**. A workspace owner or editor can open
+their current saved draft, or confirm selected evidence and create a first draft. The first
+draft uses up to three selected observations and the full confirmed set as correction choices.
+
+Choose another approved evidence row to correct a statement or citation. Hide rows to leave
+them out of the approval. A visible next step requires a visible observation that cites the
+same evidence. Choose **Save changes** to return to the review later, or **Approve private
+summary** and confirm the visible rows. At least one observation must be visible. Confirmation
+locks that private review.
+
+Migration 144 adds storage for review revisions. The private report review endpoint returns the
+approving creator’s newest draft that matches the current report, disclosure policy, and evidence
+binding. If no draft matches, the creator can select evidence again. Review storage must be
+available before the dialog offers first-draft creation. The dialog opens a newly saved draft
+using its exact approval ID.
+
+The review update compares the expected revision, preserves the original draft selection, and
+returns the revision saved by that request. If another tab advances the review, reload it after a
+revision conflict. Report replacement, expiry, and loss of access make the saved review unavailable.
+
 ## Resolve a private citation
 
 Send the original `evidenceIds`, `expectedBinding`, and `citationId` to the `evidence-review`
@@ -75,7 +97,7 @@ endpoint. To resolve a draft citation, use the draft item's `evidenceId` as the 
 The response is `{binding, citation: {evidence, reportPointer}}`. Use the returned count row
 in `evidence` as the version-checked value. The JSON pointer identifies the row's location
 within that particular private report revision. Keep the pointer and binding within private
-review.
+review. **View evidence** shows the verified count and report location for the selected row.
 
 A stale binding returns `409 EVIDENCE_REVIEW_CHANGED`. Review the current report and selection
 again when eligible. Current access and source availability checks also apply to citation

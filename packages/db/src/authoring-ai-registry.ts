@@ -1,5 +1,6 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
 import type { PoolClient } from "pg";
+import { authoringPausedSql, memoryAuthoringPaused } from "./authoring-worker-control.js";
 import { MemoryRepository } from "./memory.js";
 import { getMemoryPlatformRepository, MemoryPlatformStore } from "./platform-memory.js";
 import { PostgresPlatformStore } from "./platform-postgres.js";
@@ -13,7 +14,6 @@ import {
   type OrganizationRecord,
   type OrganizationWorkspaceRecord,
   type PlatformRepository,
-  type PlatformWorkerControl,
 } from "./platform-types.js";
 import { PostgresRepository } from "./postgres.js";
 import type { CreatorContext, Repository } from "./types.js";
@@ -281,18 +281,6 @@ class AuthoringAiRegistry implements AuthoringAiRegistryRepository {
 
 const registryKind = "authoring_ai_provider_registry";
 const profileKey = (id: string, revision: number) => JSON.stringify([id, revision]);
-const authoringPausedSql = `EXISTS (
-  SELECT 1 FROM platform_records
-  WHERE kind='worker_control' AND id IN ('authoring', 'authoring-ai')
-    AND data @> '{"paused": true}'::jsonb
-)`;
-
-function memoryAuthoringPaused(store: MemoryPlatformStore) {
-  return (
-    store.getSync<PlatformWorkerControl>("worker_control", "authoring")?.paused === true ||
-    store.getSync<PlatformWorkerControl>("worker_control", "authoring-ai")?.paused === true
-  );
-}
 
 export type RoundBriefDispatchState = "allowed" | "paused" | "unavailable" | "identity_changed";
 

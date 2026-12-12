@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { authoringPausedSql, memoryAuthoringPaused } from "./authoring-worker-control.js";
 import {
   MemoryRepository,
   type MemoryRepositoryLifecycleContext,
@@ -63,6 +64,11 @@ type RoundSummaryApprovalOptions = { communityMode?: boolean };
 
 export type RoundSummaryApprovalScope = RoundSummarySessionScope & { approvalId: string };
 
+type RoundSummaryGenerationDispatchScope = RoundSummaryApprovalScope & { creatorSessionId: string };
+
+type RoundSummaryGenerationDispatch =
+  { status: "ready"; approval: RoundSummaryApprovalRecord } | { status: "paused" | "unavailable" };
+
 export type SaveRoundSummaryApprovalInput = RoundSummarySessionScope &
   RoundSummaryReportBinding & {
     disclosureRevision: number;
@@ -96,6 +102,9 @@ function resultExpiry(result: ApprovalBoundResult) {
 export interface RoundSummaryApprovalRepository {
   saveApproval(input: SaveRoundSummaryApprovalInput): Promise<RoundSummaryApprovalRecord | null>;
   getApproval(scope: RoundSummaryApprovalScope): Promise<RoundSummaryApprovalRecord | null>;
+  getGenerationDispatch(
+    scope: RoundSummaryGenerationDispatchScope,
+  ): Promise<RoundSummaryGenerationDispatch>;
   saveDraft(
     scope: RoundSummaryApprovalScope,
     selection: RoundSummaryDraftSelection,
@@ -317,6 +326,33 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
     });
   }
 
+  async getGenerationDispatch(
+    scope: RoundSummaryGenerationDispatchScope,
+    communityMode: boolean,
+  ): Promise<RoundSummaryGenerationDispatch> {
+    const snapshot = structuredClone(scope);
+    const { memoryStore } = getMemoryPlatformRepository(this.repository);
+    const result = await this.withSource<RoundSummaryGenerationDispatch | null>(
+      snapshot,
+      communityMode,
+      (source, now) => {
+        const approval = this.activeApproval(snapshot, source, now);
+        const creator = this.repository.getCreatorBySessionId(snapshot.creatorSessionId, now);
+        if (
+          !approval ||
+          creator?.userId !== snapshot.actorId ||
+          creator.workspaceId !== snapshot.workspaceId ||
+          (creator.role !== "owner" && creator.role !== "editor")
+        )
+          return null;
+        return memoryAuthoringPaused(memoryStore)
+          ? { status: "paused" }
+          : { status: "ready", approval: structuredClone(approval) };
+      },
+    );
+    return result ?? { status: "unavailable" };
+  }
+
   saveDraft(
     scope: RoundSummaryApprovalScope,
     selection: RoundSummaryDraftSelection,
@@ -503,10 +539,36 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
     private readonly communityMode: boolean,
   ) {}
 
-  private async withSource<T extends ApprovalBoundResult>(
+  private withSource<T extends ApprovalBoundResult>(
     scope: RoundSummarySessionScope,
     work: (client: PoolClient, source: RoundSummaryReportSource, now: Date) => Promise<T | null>,
     table: "round_summary_approvals" | "round_summary_draft_reviews" = "round_summary_approvals",
+  ): Promise<T | null> {
+    return this.withLockedSource(scope, table, async (client, source, now) => {
+      const result = await work(client, source, now);
+      if (result) {
+        // An UPDATE or unique-index conflict can wait after the statement has checked expiry.
+        // Roll back a write or withhold a replay if its deadline passed during the wait.
+        const current = await this.wallTime(client, scope.now);
+        if (
+          resultExpiry(result) <= current ||
+          !(await this.hasWriterLicense(client, source, scope, current))
+        ) {
+          return null;
+        }
+      }
+      return { result };
+    });
+  }
+
+  private async withLockedSource<T>(
+    scope: RoundSummarySessionScope,
+    table: "round_summary_approvals" | "round_summary_draft_reviews",
+    work: (
+      client: PoolClient,
+      source: RoundSummaryReportSource & { requiresWriterLicense: boolean },
+      now: Date,
+    ) => Promise<{ result: T | null } | null>,
   ): Promise<T | null> {
     if (!Number.isFinite(scope.now.getTime())) return null;
     const client = await this.repository.pool.connect();
@@ -531,21 +593,9 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
         await client.query("ROLLBACK");
         return null;
       }
-      const result = await work(client, source, now);
-      if (result) {
-        // An UPDATE or unique-index conflict can wait after the statement has checked expiry.
-        // Roll back a write or withhold a replay if its deadline passed during the wait.
-        const current = await this.wallTime(client, scope.now);
-        if (
-          resultExpiry(result) <= current ||
-          !(await this.hasWriterLicense(client, source, scope, current))
-        ) {
-          await client.query("ROLLBACK");
-          return null;
-        }
-      }
-      await client.query("COMMIT");
-      return result;
+      const completed = await work(client, source, now);
+      await client.query(completed ? "COMMIT" : "ROLLBACK");
+      return completed?.result ?? null;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -716,6 +766,44 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
     );
   }
 
+  async getGenerationDispatch(
+    scope: RoundSummaryGenerationDispatchScope,
+  ): Promise<RoundSummaryGenerationDispatch> {
+    const snapshot = structuredClone(scope);
+    const { workspaceId, actorId, sessionId, approvalId, creatorSessionId } = snapshot;
+    const result = await this.withLockedSource<RoundSummaryGenerationDispatch>(
+      snapshot,
+      "round_summary_approvals",
+      async (client, source, now) => {
+        // Creator sessions and global worker controls require system RLS. This read still
+        // binds the approval and creator session to the already-locked actor and workspace.
+        await client.query("SELECT set_config('app.system_access', 'on', true)");
+        const {
+          rows: [row],
+        } = await client.query<ApprovalRow & { checked_at: Date; paused: boolean }>(
+          `WITH dispatch_clock AS MATERIALIZED (
+             SELECT greatest($6::timestamptz, clock_timestamp()) AS checked_at
+           )
+           SELECT approval.*, dispatch_clock.checked_at, ${authoringPausedSql} AS paused
+           FROM round_summary_approvals approval
+           JOIN creator_sessions creator ON creator.user_id=approval.actor_id
+                                        AND creator.active_workspace_id=approval.workspace_id
+           CROSS JOIN dispatch_clock
+           WHERE approval.workspace_id=$1 AND approval.actor_id=$2 AND approval.session_id=$3
+             AND approval.id=$4 AND creator.id=$5 AND creator.revoked_at IS NULL
+             AND creator.expires_at>dispatch_clock.checked_at
+             AND creator.idle_expires_at>dispatch_clock.checked_at`,
+          [workspaceId, actorId, sessionId, approvalId, creatorSessionId, now],
+        );
+        if (!row) return null;
+        const approval = mapApproval(row);
+        if (!approvalIsCurrent(approval, snapshot, source, row.checked_at)) return null;
+        return { result: row.paused ? { status: "paused" } : { status: "ready", approval } };
+      },
+    );
+    return result ?? { status: "unavailable" };
+  }
+
   saveDraft(scope: RoundSummaryApprovalScope, selection: RoundSummaryDraftSelection) {
     const snapshot = structuredClone(scope);
     const proposed = copySelection(selection);
@@ -879,6 +967,7 @@ export function createRoundSummaryApprovalRepository(
     return {
       saveApproval: (input) => approvals.saveApproval(input, communityMode),
       getApproval: (scope) => approvals.getApproval(scope, communityMode),
+      getGenerationDispatch: (scope) => approvals.getGenerationDispatch(scope, communityMode),
       saveDraft: (scope, selection) => approvals.saveDraft(scope, selection, communityMode),
       draftReviewStorageAvailable: async () => true,
       getDraftReview: (scope) => approvals.getDraftReview(scope, communityMode),

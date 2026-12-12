@@ -116,6 +116,131 @@ async function reviewFixture(repository: Repository) {
   return { ...f, input, approval, reviewScope: scope };
 }
 
+async function generationLogin(
+  repository: Repository,
+  actor: CreatorContext,
+  overrides: { createdAt?: Date; expiresAt?: Date } = {},
+) {
+  const id = randomUUID();
+  const tokenHash = randomUUID();
+  await repository.createCreatorSession({
+    id,
+    tokenHash,
+    userId: actor.userId,
+    activeWorkspaceId: actor.workspaceId,
+    expiresAt: new Date(Date.now() + 120_000),
+    ...overrides,
+  });
+  return { id, tokenHash };
+}
+
+function generationDispatchConformance(getRepository: () => Repository) {
+  it("requires the exact live creator session in the approved workspace with a writer role", async () => {
+    const repository = getRepository();
+    const { approvals, input, owner, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    const login = await generationLogin(repository, owner);
+    const replacement = await generationLogin(repository, owner);
+    const dispatch = { ...scope(approval.id), creatorSessionId: login.id };
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "ready", approval });
+    expect(
+      await approvals.getGenerationDispatch({ ...dispatch, creatorSessionId: randomUUID() }),
+    ).toEqual({ status: "unavailable" });
+
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, editor, "editor");
+    const editorLogin = await generationLogin(repository, {
+      ...editor,
+      workspaceId: input.workspaceId,
+    });
+    expect(
+      await approvals.getGenerationDispatch({ ...dispatch, creatorSessionId: editorLogin.id }),
+    ).toEqual({ status: "unavailable" });
+    const editorApproval = (await approvals.saveApproval({ ...input, actorId: editor.userId }))!;
+    const editorDispatch = {
+      ...scope(editorApproval.id),
+      actorId: editor.userId,
+      creatorSessionId: editorLogin.id,
+    };
+    expect(await approvals.getGenerationDispatch(editorDispatch)).toEqual({
+      status: "ready",
+      approval: editorApproval,
+    });
+    expect(
+      await repository.setCreatorSessionWorkspace(
+        editorLogin.tokenHash,
+        editor.userId,
+        editor.workspaceId,
+      ),
+    ).toBe(true);
+    expect(await approvals.getGenerationDispatch(editorDispatch)).toEqual({
+      status: "unavailable",
+    });
+    expect(
+      await repository.setCreatorSessionWorkspace(
+        editorLogin.tokenHash,
+        editor.userId,
+        input.workspaceId,
+      ),
+    ).toBe(true);
+    await repository.updateWorkspaceMemberRole(input.workspaceId, editor.userId, "viewer");
+    expect(await approvals.getGenerationDispatch(editorDispatch)).toEqual({
+      status: "unavailable",
+    });
+
+    await repository.revokeCreatorSession(login.tokenHash, login.id);
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "unavailable" });
+    expect(
+      await approvals.getGenerationDispatch({ ...dispatch, creatorSessionId: replacement.id }),
+    ).toEqual({ status: "ready", approval });
+  });
+
+  it("rejects both absolute and idle creator session expiry independently of approval expiry", async () => {
+    const repository = getRepository();
+    const { approvals, input, owner, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    const absolute = await generationLogin(repository, owner, { expiresAt: input.now });
+    const idle = await generationLogin(repository, owner, {
+      createdAt: new Date(input.now.getTime() - 86_400_000),
+    });
+    for (const creatorSessionId of [absolute.id, idle.id]) {
+      expect(
+        await approvals.getGenerationDispatch({ ...scope(approval.id), creatorSessionId }),
+      ).toEqual({ status: "unavailable" });
+    }
+    expect(await approvals.getApproval(scope(approval.id))).toEqual(approval);
+  });
+
+  it("checks both operator pauses and the exact current retained report approval", async () => {
+    const repository = getRepository();
+    const { approvals, input, owner, report, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    const login = await generationLogin(repository, owner);
+    const dispatch = { ...scope(approval.id), creatorSessionId: login.id };
+    const platform = createPlatformRepository(repository);
+    for (const worker of ["authoring", "authoring-ai"]) {
+      try {
+        await platform.setWorkerControl(worker, true);
+        expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "paused" });
+        expect(
+          await approvals.getGenerationDispatch({ ...dispatch, now: input.expiresAt }),
+        ).toEqual({ status: "unavailable" });
+      } finally {
+        await platform.setWorkerControl(worker, false);
+      }
+    }
+    await repository.setWorkspaceAuthoringAiOperation({
+      workspaceId: input.workspaceId,
+      actorId: input.actorId,
+      operation: "round_brief",
+      enabled: false,
+    });
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "ready", approval });
+    await repository.saveReport(input.workspaceId, report);
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "unavailable" });
+  });
+}
+
 function reviewConformance(getRepository: () => Repository) {
   it("saves private corrections, replays one committed request, and keeps approval terminal", async () => {
     const { approvals, reviewScope } = await reviewFixture(getRepository());
@@ -446,13 +571,25 @@ function conformance(getRepository: () => Repository) {
 
   it("applies effective creator licensing unless the deployment is in community mode", async () => {
     const repository = getRepository();
-    const { approvals, input, scope, platform, organization } = await licensedFixture(repository);
+    const { approvals, input, owner, scope, platform, organization } =
+      await licensedFixture(repository);
     const record = (await approvals.saveApproval(input))!;
+    const login = await generationLogin(repository, owner);
+    const dispatch = { ...scope(record.id), creatorSessionId: login.id };
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({
+      status: "ready",
+      approval: record,
+    });
     await platform.setOrganizationCommercialHold(organization.id, true, "Fixture hold");
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "unavailable" });
     expect(await approvals.getApproval(scope(record.id))).toBeNull();
     expect(await approvals.saveDraft(scope(record.id), selection)).toBeNull();
     expect(await approvals.saveApproval({ ...input, evidenceRevision: "b".repeat(64) })).toBeNull();
     const community = createRoundSummaryApprovalRepository(repository, { communityMode: true });
+    expect(await community.getGenerationDispatch(dispatch)).toEqual({
+      status: "ready",
+      approval: record,
+    });
     expect(await community.getApproval(scope(record.id))).toEqual(record);
     expect((await community.saveDraft(scope(record.id), selection))?.status).toBe("saved");
     await platform.updateWorkspaceStatus(input.workspaceId, "suspended");
@@ -484,6 +621,19 @@ function conformance(getRepository: () => Repository) {
 describe("Private Round summary approvals in memory", () => {
   conformance(() => new MemoryRepository());
   reviewConformance(() => new MemoryRepository());
+  generationDispatchConformance(() => new MemoryRepository());
+
+  it("requires the session's effective writer role as well as the stored workspace membership", async () => {
+    const repository = new MemoryRepository();
+    const { approvals, input, owner, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    const login = await generationLogin(repository, owner);
+    // Primary workspace sessions resolve the mirrored role on the user record.
+    repository.users.get(owner.userId)!.role = "viewer";
+    expect(
+      await approvals.getGenerationDispatch({ ...scope(approval.id), creatorSessionId: login.id }),
+    ).toEqual({ status: "unavailable" });
+  });
 
   it("rejects work expiring while an in-flight platform transaction is finishing", async () => {
     const repository = new MemoryRepository();
@@ -581,6 +731,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
 
   conformance(() => repository);
   reviewConformance(() => repository);
+  generationDispatchConformance(() => repository);
 
   it("cascades a stored review on approval retention and scopes restricted runtime reads", async () => {
     const { approvals, input, reviewScope } = await reviewFixture(repository);
@@ -657,6 +808,32 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
     }
     return false;
   }
+
+  it("samples the operator pause after a dispatch waits on its report lock", async () => {
+    const { approvals, input, owner, scope } = await fixture(repository);
+    const approval = (await approvals.saveApproval(input))!;
+    const login = await generationLogin(repository, owner);
+    const platform = createPlatformRepository(repository);
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.getGenerationDispatch> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM reports WHERE id=$1 FOR UPDATE", [input.reportId]);
+      pending = approvals.getGenerationDispatch({
+        ...scope(approval.id),
+        creatorSessionId: login.id,
+      });
+      expect(await waitForLock("%FROM reports WHERE workspace_id=%")).toBe(true);
+      await platform.setWorkerControl("authoring-ai", true);
+      await blocker.query("COMMIT");
+      expect(await pending).toEqual({ status: "paused" });
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+      await platform.setWorkerControl("authoring-ai", false);
+    }
+  });
 
   it("does not commit a review update that waits past approval expiry", async () => {
     const { approvals, input, reviewScope } = await reviewFixture(repository);
@@ -982,7 +1159,8 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
   });
 
   it("returns unavailable on a pre-migration database without blocking report reads or retention", async () => {
-    const { approvals, input, report, scope } = await fixture(repository);
+    const { approvals, input, owner, report, scope } = await fixture(repository);
+    const login = await generationLogin(repository, owner);
     await administrator.pool.query(
       "ALTER TABLE round_summary_approvals RENAME TO temporarily_unavailable",
     );
@@ -990,6 +1168,9 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
       const identity = scope(randomUUID());
       expect(await approvals.saveApproval(input)).toBeNull();
       expect(await approvals.getApproval(identity)).toBeNull();
+      expect(
+        await approvals.getGenerationDispatch({ ...identity, creatorSessionId: login.id }),
+      ).toEqual({ status: "unavailable" });
       expect(await approvals.saveDraft(identity, selection)).toBeNull();
       expect(await repository.getReport(input.workspaceId, input.reportId)).toEqual(report);
       await expect(repository.purgeExpired(input.now)).resolves.toBeDefined();

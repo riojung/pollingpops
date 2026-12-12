@@ -2,6 +2,7 @@ import { verifyEmailAndSignIn } from "./support/email-auth.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as db from "@openround/db";
 import {
   PresentationContentSchema,
   QuizDraftSchema,
@@ -28,6 +29,8 @@ import type { createSessionSummaryExportService } from "../src/session-summary-e
 
 const apps: FastifyInstance[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
@@ -47,6 +50,7 @@ async function fixture(
     enabled?: boolean;
     plan?: "free" | "pro";
     allowlisted?: boolean;
+    localSummaryProvider?: boolean;
     summaryExports?: ReturnType<typeof createSessionSummaryExportService>;
   } = {},
 ) {
@@ -67,6 +71,15 @@ async function fixture(
     FEATURE_FEEDBACK_ROOMS: "true",
     FEATURE_SURVEYS: "true",
     CORE_PARITY_WORKSPACE_ALLOWLIST: options.allowlisted === false ? "" : workspaceId,
+    ...(options.localSummaryProvider
+      ? {
+          OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+          AUTHORING_AI_MODE: "openai_compatible",
+          AUTHORING_AI_ENDPOINT: "http://127.0.0.1:11434/v1/chat/completions",
+          AUTHORING_AI_MODEL: "qwen3:8b",
+          AUTHORING_AI_PROVIDER_NAME: "ollama",
+        }
+      : {}),
   });
   const built = await buildApp(config, {
     repository,
@@ -374,6 +387,32 @@ async function savePrivateReviewDraft(
   };
 }
 
+function summaryProviderResponse(selection: unknown) {
+  return Response.json({
+    done: true,
+    message: { content: JSON.stringify(selection) },
+  });
+}
+
+async function approvedGeneration(
+  { app }: Awaited<ReturnType<typeof fixture>>,
+  reviewed: Awaited<ReturnType<typeof reviewScoredCheckpoint>>,
+) {
+  const approved = await app.inject(reviewed.approveRequest);
+  expect(approved.statusCode, approved.body).toBe(200);
+  const { approval } = approved.json();
+  const url = `${reviewed.approveRequest.url}/${approval.id}`;
+  return {
+    approval,
+    url,
+    request: {
+      method: "POST",
+      url: `${url}/generate-draft`,
+      headers: reviewed.approveRequest.headers,
+    } as const,
+  };
+}
+
 async function publish(
   f: Awaited<ReturnType<typeof fixture>>,
   s: { kind: string; id: string },
@@ -404,6 +443,227 @@ async function publish(
 }
 
 describe("session summary APIs", () => {
+  it("sends only the manually approved frozen evidence to local Round summary generation", async () => {
+    const f = await fixture({ localSummaryProvider: true });
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
+    const selected = await reviewScoredCheckpoint(f, round, ["question-1", "question-3"]);
+    const different = await reviewScoredCheckpoint(f, round, ["question-2"]);
+    const { request, url, approval } = await approvedGeneration(f, selected);
+    const other = await approvedGeneration(f, different);
+    const provider = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => summaryProviderResponse(checkpointDraftSelection));
+    vi.stubGlobal("fetch", provider);
+
+    const disabled = await f.app.inject(request);
+    expect(disabled.statusCode, disabled.body).toBe(503);
+    expect(disabled.json()).toMatchObject({ error: { code: "SUMMARY_GENERATION_UNAVAILABLE" } });
+    Object.assign(f.config, {
+      ROUND_SUMMARY_PILOT_EVIDENCE_REVISION: selected.binding.evidenceRevision,
+    });
+    const ready = await f.app.inject(selected.reviewRequest);
+    expect(ready.json()).toMatchObject({ canGenerateDraft: true });
+    expect((await f.app.inject(different.reviewRequest)).json().canGenerateDraft).toBeUndefined();
+    expect((await f.app.inject(other.request)).statusCode).toBe(503);
+    const platform = createPlatformRepository(f.repository);
+    await platform.setWorkerControl("authoring-ai", true);
+    expect((await f.app.inject(selected.reviewRequest)).json().canGenerateDraft).toBeUndefined();
+    expect((await f.app.inject(request)).statusCode).toBe(503);
+    await platform.setWorkerControl("authoring-ai", false);
+    expect(provider).not.toHaveBeenCalled();
+
+    const generated = await f.app.inject(request);
+    expect(generated.statusCode, generated.body).toBe(200);
+    expect(generated.headers["cache-control"]).toContain("no-store");
+    expect(provider).toHaveBeenCalledOnce();
+    const [endpoint, options] = provider.mock.calls[0]!;
+    expect(endpoint).toBe("http://127.0.0.1:11434/api/chat");
+    const outbound = JSON.parse(String(options?.body));
+    expect(JSON.parse(outbound.messages[1].content)).toEqual({
+      evidence: selected.review.selectedEvidence,
+    });
+    expect(JSON.stringify(outbound)).not.toContain(approval.id);
+    expect(generated.json()).toMatchObject({
+      approval,
+      draft: {
+        binding: selected.binding,
+        observations: [
+          {
+            evidenceId: "question-1",
+            text: "5 of 7 responses to question 1 were correct (71.4%).",
+          },
+        ],
+        nextSteps: [{ evidenceId: "question-1", action: "review_and_recheck" }],
+      },
+    });
+    const reload = await f.app.inject({ url: `${url}/review`, headers: f.headers });
+    expect(reload.json()).toMatchObject({ current: generated.json() });
+    expect((await f.app.inject(request)).json()).toEqual(generated.json());
+    expect(provider).toHaveBeenCalledOnce();
+  });
+
+  it("rejects unsupported provider picks and leaves the approved evidence available for manual drafting", async () => {
+    const f = await fixture({ localSummaryProvider: true });
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4]);
+    const selected = await reviewScoredCheckpoint(f, round, ["question-1"]);
+    Object.assign(f.config, {
+      ROUND_SUMMARY_PILOT_EVIDENCE_REVISION: selected.binding.evidenceRevision,
+    });
+    const { request, url } = await approvedGeneration(f, selected);
+    const provider = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(summaryProviderResponse({ observations: ["question-2"], nextSteps: [] }));
+    vi.stubGlobal("fetch", provider);
+    const generated = await f.app.inject(request);
+    expect(generated.statusCode, generated.body).toBe(502);
+    expect(generated.json()).toMatchObject({ error: { code: "SUMMARY_GENERATION_FAILED" } });
+    expect((await f.app.inject({ url, headers: f.headers })).json().draft).toBeNull();
+
+    const manual = await f.app.inject({
+      method: "PUT",
+      url: `${url}/draft`,
+      headers: f.headers,
+      payload: checkpointDraftSelection,
+    });
+    expect(manual.statusCode, manual.body).toBe(200);
+  });
+
+  it("keeps exact manual evidence review available when the AI registry cannot be read", async () => {
+    const createRegistry = db.createAuthoringAiRegistryRepository;
+    const readDispatchState = vi.fn().mockRejectedValue(new Error("Synthetic registry outage"));
+    vi.spyOn(db, "createAuthoringAiRegistryRepository").mockImplementation((repository) => {
+      const registry = createRegistry(repository);
+      vi.spyOn(registry, "getDispatchState").mockImplementation(readDispatchState);
+      return registry;
+    });
+    const f = await fixture({ localSummaryProvider: true });
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4]);
+    const pilot = await reviewScoredCheckpoint(f, round, ["question-1"]);
+    const other = await reviewScoredCheckpoint(f, round, ["question-2"]);
+    f.config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION = pilot.binding.evidenceRevision;
+    readDispatchState.mockClear();
+
+    const unrelated = await f.app.inject(other.reviewRequest);
+    expect(unrelated.statusCode, unrelated.body).toBe(200);
+    expect(unrelated.json()).toEqual(other.review);
+    expect(readDispatchState).not.toHaveBeenCalled();
+    const matching = await f.app.inject(pilot.reviewRequest);
+    expect(matching.statusCode, matching.body).toBe(200);
+    expect(matching.json()).toEqual(pilot.review);
+    expect(readDispatchState).toHaveBeenCalledOnce();
+    const { url } = await approvedGeneration(f, pilot);
+    const manual = await f.app.inject({
+      method: "PUT",
+      url: `${url}/draft`,
+      headers: f.headers,
+      payload: checkpointDraftSelection,
+    });
+    expect(manual.statusCode, manual.body).toBe(200);
+  });
+
+  it.each([
+    { change: "operator pauses generation", status: 503, code: "SUMMARY_GENERATION_UNAVAILABLE" },
+    { change: "creator session is revoked", status: 404, code: "SUMMARY_UNAVAILABLE" },
+  ])(
+    "does not send evidence if the $change after the initial checks",
+    async ({ change, status, code }) => {
+      const f = await fixture({ localSummaryProvider: true });
+      const { round } = await sourceWithScoredCheckpoint(f);
+      const selected = await reviewScoredCheckpoint(f, round, ["question-1"]);
+      f.config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION = selected.binding.evidenceRevision;
+      const { request } = await approvedGeneration(f, selected);
+      const provider = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => summaryProviderResponse(checkpointDraftSelection));
+      vi.stubGlobal("fetch", provider);
+
+      const getCreator = f.repository.getCreatorBySession.bind(f.repository);
+      let checks = 0;
+      let changed = false;
+      vi.spyOn(f.repository, "getCreatorBySession").mockImplementation(async (tokenHash, now) => {
+        const creator = await getCreator(tokenHash, now);
+        checks += 1;
+        if (checks === 3) {
+          // The provider path has loaded the approval and is rechecking request access.
+          if (change === "operator pauses generation") {
+            await createPlatformRepository(f.repository).setWorkerControl("authoring-ai", true);
+          } else {
+            await f.repository.revokeCreatorSession(tokenHash);
+          }
+          changed = true;
+        }
+        return creator;
+      });
+
+      const response = await f.app.inject(request);
+      expect(changed).toBe(true);
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json()).toMatchObject({ error: { code } });
+      expect(provider).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { change: "report is replaced", status: 409, code: "EVIDENCE_REVIEW_CHANGED" },
+    { change: "reviewer loses access", status: 404, code: "SUMMARY_UNAVAILABLE" },
+  ])(
+    "discards provider output if the $change during generation",
+    async ({ change, status, code }) => {
+      const f = await fixture({ localSummaryProvider: true });
+      const { round, report } = await sourceWithScoredCheckpoint(f, [5, 4]);
+      const selected = await reviewScoredCheckpoint(f, round, ["question-1"]);
+      Object.assign(f.config, {
+        ROUND_SUMMARY_PILOT_EVIDENCE_REVISION: selected.binding.evidenceRevision,
+      });
+      const { request } = await approvedGeneration(f, selected);
+      let signalStarted!: () => void;
+      let finishOutput!: (response: Response) => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const output = new Promise<Response>((resolve) => {
+        finishOutput = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>().mockImplementation(async () => {
+          signalStarted();
+          return output;
+        }),
+      );
+
+      const generation = f.app.inject(request).then((response) => response);
+      await Promise.race([started, generation]);
+      const reviewer = f.repository.users.get(f.creator.userId)!;
+      try {
+        const competing = await f.app.inject(request);
+        expect(competing.statusCode, competing.body).toBe(409);
+        expect(competing.json()).toMatchObject({
+          error: { code: "SUMMARY_GENERATION_IN_PROGRESS" },
+        });
+        if (change === "report is replaced") {
+          report.questions[0]!.prompt = "Replaced checkpoint";
+          await f.repository.saveReport(f.workspaceId, report);
+        } else {
+          reviewer.role = "viewer";
+        }
+      } finally {
+        finishOutput(summaryProviderResponse(checkpointDraftSelection));
+      }
+      const discarded = await generation;
+      expect(discarded.statusCode, discarded.body).toBe(status);
+      expect(discarded.json()).toEqual({
+        error: expect.objectContaining({ code }),
+      });
+      reviewer.role = "owner";
+      const latest = await f.app.inject({
+        url: `${path(round)}/private-review`,
+        headers: f.headers,
+      });
+      expect(latest.json()).toEqual({ current: null });
+    },
+  );
+
   it("keeps corrected and hidden Round summary rows through reload and final private approval", async () => {
     const f = await fixture();
     const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);

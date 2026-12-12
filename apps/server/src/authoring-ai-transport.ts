@@ -1,5 +1,12 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
-import { localOllamaPreset, localOllamaRequestOptions } from "./local-ollama.js";
+import {
+  hasOllamaProxyConfiguration,
+  localOllamaLoopbackEndpoint,
+  localOllamaPreset,
+  localOllamaRequestOptions,
+} from "./local-ollama.js";
+
+type TransportOperation = AuthoringAiOperation | "round_summary";
 
 const shortDraftTransportLimits = {
   requestBytes: 128 * 1_024,
@@ -29,8 +36,14 @@ export const authoringAiTransportLimits = {
   },
   presentation_questions: shortDraftTransportLimits,
   round_brief: shortDraftTransportLimits,
+  round_summary: {
+    requestBytes: 16 * 1_024,
+    responseBytes: 16 * 1_024,
+    maxOutputTokens: 512,
+    timeoutMs: 45_000,
+  },
 } as const satisfies Record<
-  AuthoringAiOperation,
+  TransportOperation,
   { requestBytes: number; responseBytes: number; maxOutputTokens: number; timeoutMs: number }
 >;
 
@@ -149,7 +162,7 @@ function reportUsage(
   }
 }
 
-function structuredOutput(envelope: unknown, operation: AuthoringAiOperation) {
+function structuredOutput(envelope: unknown, operation: TransportOperation) {
   const choice = isObject(envelope) && Array.isArray(envelope.choices) ? envelope.choices[0] : null;
   const message = isObject(choice) ? choice.message : null;
   let content = isObject(message) ? message.content : null;
@@ -172,7 +185,7 @@ function structuredOutput(envelope: unknown, operation: AuthoringAiOperation) {
 
 export async function requestAuthoringAiOutput(
   input: {
-    operation: AuthoringAiOperation;
+    operation: TransportOperation;
     endpoint: string;
     apiKey: string | undefined;
     modelName: string;
@@ -200,10 +213,16 @@ export async function requestAuthoringAiOutput(
   const signal = AbortSignal.timeout(limits.timeoutMs);
   const useNativeOllama = ollamaContextTokens !== undefined;
   try {
+    if (
+      operation === "round_summary" &&
+      (!useNativeOllama || clientRequestId !== undefined || hasOllamaProxyConfiguration())
+    ) {
+      throw new AuthoringAiProviderError("provider_unavailable", false);
+    }
     let body: string;
     if (useNativeOllama) {
       if (
-        endpoint !== "http://127.0.0.1:11434/v1/chat/completions" ||
+        endpoint !== localOllamaLoopbackEndpoint ||
         apiKey !== undefined ||
         modelName !== localOllamaPreset.AUTHORING_AI_MODEL ||
         providerName !== localOllamaPreset.AUTHORING_AI_PROVIDER_NAME ||
@@ -268,7 +287,11 @@ export async function requestAuthoringAiOutput(
     const bytes = await readBoundedResponse(response, limits.responseBytes);
     const envelope = parseJson(bytes);
     if (useNativeOllama) {
-      if (!isObject(envelope) || envelope.done !== true) {
+      if (
+        !isObject(envelope) ||
+        envelope.done !== true ||
+        (operation === "round_summary" && envelope.done_reason === "length")
+      ) {
         throw new AuthoringAiProviderError("invalid_response");
       }
       const { message, prompt_eval_count: inputTokens, eval_count: outputTokens } = envelope;

@@ -348,7 +348,7 @@ export async function registerSessionSummaryRoutes(
     registerRoundSummaryReviewRoutes(scoped, {
       auth: deps.auth,
       repository: deps.repository,
-      communityMode: deps.config.COMMUNITY_MODE,
+      config: deps.config,
       creationEnabled,
       loadRoundSource,
       budget,

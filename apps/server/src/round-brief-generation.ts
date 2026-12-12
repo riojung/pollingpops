@@ -21,7 +21,7 @@ import {
   type AuthoringAiUsageContext,
 } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
-import { localOllamaPreset } from "./local-ollama.js";
+import { localOllamaLoopbackProvider } from "./local-ollama.js";
 import {
   buildRoundQuestionProposal,
   roundQuestionProposalResponseSchema,
@@ -46,9 +46,6 @@ type RoundBriefProviderInput = Omit<RoundBriefJobPayload, "catalog"> & {
   rewriteQuestion?: RoundQuestionRewriteParent["question"];
 };
 
-const loopbackEndpoint = "http://127.0.0.1:11434/v1/chat/completions";
-const environmentProxyFlag = /^--use[-_]env[-_]proxy(?:=|$)/u;
-const environmentProxyOption = /(?:^|\s|")--use[-_]env[-_]proxy(?:=|\s|"|$)/u;
 const ollamaContextTokens = 16_384;
 const chatFramingTokens = 128;
 const transportOperation = "round_brief";
@@ -56,32 +53,7 @@ export const roundBriefMaxInputTokens =
   ollamaContextTokens - authoringAiTransportLimits[transportOperation].maxOutputTokens;
 
 export function localRoundBriefProvider(config: AppConfig): AuthoringAiProviderConfig | null {
-  if (
-    !config.ROUND_BRIEF_LOCAL_GENERATION ||
-    config.OPENROUND_DEPLOYMENT_ENVIRONMENT !== "development" ||
-    config.NODE_ENV === "production" ||
-    config.AUTHORING_AI_MODE !== localOllamaPreset.AUTHORING_AI_MODE ||
-    config.AUTHORING_AI_ENDPOINT !== loopbackEndpoint ||
-    config.AUTHORING_AI_MODEL !== localOllamaPreset.AUTHORING_AI_MODEL ||
-    config.AUTHORING_AI_PROVIDER_NAME !== localOllamaPreset.AUTHORING_AI_PROVIDER_NAME ||
-    config.AUTHORING_AI_API_KEY ||
-    Object.keys(config.AUTHORING_AI_CREDENTIALS).length ||
-    config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL ||
-    config.AUTHORING_AI_PROVIDER_PROFILE ||
-    config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE ||
-    config.AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT !== undefined ||
-    config.AUTHORING_AI_FALLBACK_USAGE_PROFILE ||
-    process.env.NODE_USE_ENV_PROXY === "1" ||
-    process.execArgv.some((argument) => environmentProxyFlag.test(argument)) ||
-    environmentProxyOption.test(process.env.NODE_OPTIONS ?? "")
-  )
-    return null;
-  return {
-    endpoint: loopbackEndpoint,
-    apiKey: undefined,
-    modelName: localOllamaPreset.AUTHORING_AI_MODEL,
-    providerName: localOllamaPreset.AUTHORING_AI_PROVIDER_NAME,
-  };
+  return config.ROUND_BRIEF_LOCAL_GENERATION ? localOllamaLoopbackProvider(config) : null;
 }
 
 const briefExample =

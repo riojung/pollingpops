@@ -66,7 +66,7 @@ the source report revision, and the disclosure policy remain current. Responses 
 `Cache-Control: no-store`. Expiry is bounded by the source report and its retention, and deleting
 the report removes the saved approval and draft. The server stores IDs, revision metadata, and
 constrained selections. It regenerates draft text and citations from the verified count projection
-for the same revision. Sharing, export, and provider processing are outside this workflow.
+for the same revision. Manual draft preparation uses zero provider requests.
 
 ## Review the saved draft privately
 
@@ -89,6 +89,31 @@ using its exact approval ID.
 The review update compares the expected revision, preserves the original draft selection, and
 returns the revision saved by that request. If another tab advances the review, reload it after a
 revision conflict. Report replacement, expiry, and loss of access make the saved review unavailable.
+
+## Generate a draft in the internal pilot
+
+After recording processing approval for the exact selection, put its `binding.evidenceRevision`
+in the development API environment as `ROUND_SUMMARY_PILOT_EVIDENCE_REVISION`. Keep that value in
+the private environment. It pins one evidence set, actor, report version, retention bound and
+disclosure policy. Leave it unset to keep generation disabled. The API accepts generation only
+in a non-production development runtime with credential-free Qwen3 8B at the fixed loopback
+Ollama endpoint `http://127.0.0.1:11434/v1/chat/completions`. Use a direct development process on
+the same machine as Ollama.
+
+Open **Review private summary**, choose the approved rows, then review the exact counts. Choose
+**Generate private draft** to send those counts for inference. The request uses the saved
+approval ID. It submits the evidence IDs, kinds, counts and percentages to Ollama. Report
+identifiers, authored prompts, and participant data stay in Polling Pops. The model returns
+evidence IDs and permitted follow-up actions. Polling Pops verifies the selection and renders all
+statements and citations from the frozen report. Results are available only to the approving
+facilitator in private review.
+
+Immediately before dispatch, generation checks the live creator session, operator AI pause, and
+retained evidence approval together. The development API allows one in-flight request per process
+and rate-limits attempts. After inference, it checks the report and access again before saving.
+Reopening an existing draft uses zero inference requests. Manual evidence review and drafting
+remain available if the AI registry cannot be read. Removing the pilot setting disables new
+inference.
 
 ## Resolve a private citation
 

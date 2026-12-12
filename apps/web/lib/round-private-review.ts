@@ -38,6 +38,7 @@ export interface RoundEvidenceSelection {
   selectedEvidence: RoundReviewEvidence[];
   ineligibleEvidenceIds: string[];
   binding: RoundReviewBinding | null;
+  canGenerateDraft?: boolean;
 }
 
 interface RoundEvidenceApproval {
@@ -245,10 +246,30 @@ export async function fetchPrivateRoundReview(
   return currentRoundReview(source, current);
 }
 
-export async function saveFirstRoundDraft(
+export function saveFirstRoundDraft(
   source: RoundReviewSource,
   selection: RoundEvidenceSelection,
   signal: AbortSignal,
+) {
+  return createFirstRoundDraft(source, selection, signal, "manual");
+}
+
+export async function generateFirstRoundDraft(
+  source: RoundReviewSource,
+  selection: RoundEvidenceSelection,
+  signal: AbortSignal,
+) {
+  if (selection.canGenerateDraft !== true) {
+    throw new Error("Draft generation is unavailable for this evidence");
+  }
+  return createFirstRoundDraft(source, selection, signal, "generate");
+}
+
+async function createFirstRoundDraft(
+  source: RoundReviewSource,
+  selection: RoundEvidenceSelection,
+  signal: AbortSignal,
+  method: "manual" | "generate",
 ) {
   const { binding, selectedEvidence } = selection;
   const evidenceIds = selectedEvidence.map(({ id }) => id);
@@ -277,15 +298,20 @@ export async function saveFirstRoundDraft(
   )
     throw new Error("The evidence approval does not match the current selection");
   if (!draft) {
-    await apiFetch(`${approvalPath(source, approval.id)}/draft`, {
-      method: "PUT",
-      cache: "no-store",
-      signal,
-      body: JSON.stringify({
-        observations: evidenceIds.slice(0, ROUND_DRAFT_OBSERVATION_LIMIT),
-        nextSteps: [],
-      }),
-    });
+    const path = approvalPath(source, approval.id);
+    if (method === "generate") {
+      await apiFetch(`${path}/generate-draft`, { method: "POST", cache: "no-store", signal });
+    } else {
+      await apiFetch(`${path}/draft`, {
+        method: "PUT",
+        cache: "no-store",
+        signal,
+        body: JSON.stringify({
+          observations: evidenceIds.slice(0, ROUND_DRAFT_OBSERVATION_LIMIT),
+          nextSteps: [],
+        }),
+      });
+    }
     signal.throwIfAborted();
   }
   const current = await fetchPrivateRoundReview(source, signal, approval.id);

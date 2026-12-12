@@ -10,6 +10,7 @@ const english = {
   checkingEvidence: "Checking selected evidence…",
   checkingCitation: "Checking the report source…",
   savingDraft: "Saving private draft…",
+  generatingDraft: "Generating private draft…",
   saving: "Saving private review…",
   unavailable: "Private review is unavailable for this Round.",
   storageUnavailable: "Private review is temporarily unavailable. Try again later.",
@@ -22,6 +23,14 @@ const english = {
   failed: "The private review could not be loaded.",
   citationFailed: "The report source could not be verified. Try again.",
   saveFailed: "The change could not be confirmed. Try again.",
+  generationUnavailable:
+    "Private draft generation is temporarily unavailable. Try again later or save a draft manually.",
+  generationInProgress:
+    "Private draft generation is already in progress. Try again shortly or save a draft manually.",
+  generationDraftAlreadySaved:
+    "A draft was saved for this selection. Choose Generate private draft again to review it.",
+  generationFailed: "The private draft could not be generated. Try again or save a draft manually.",
+  generationRateLimited: "Too many requests. Wait before trying again, or save a draft manually.",
   reload: "Reload review",
   selectEvidence: "Choose evidence for a draft",
   chooseHelp: "Choose up to {limit} rows. You’ll confirm the exact counts before saving.",
@@ -31,9 +40,12 @@ const english = {
   checkSelection: "Review selected evidence",
   confirmEvidence: "Confirm the evidence",
   confirmEvidenceHelp:
-    "The first {count} rows will become draft observations. All selected rows will be available as sources for corrections.",
+    "Saving manually uses the first {count} rows as observations. All selected rows are available as sources for corrections.",
+  generateDraftHelp:
+    "Generating a draft approves this selection. The local AI model uses only the aggregate counts listed above.",
   editSelection: "Change selection",
   saveDraft: "Approve evidence and save draft",
+  generateDraft: "Generate private draft",
   observations: "Observations",
   nextSteps: "Next steps",
   noNextSteps: "This draft has no next steps.",
@@ -94,6 +106,7 @@ const french: Copy = {
   checkingEvidence: "Vérification des éléments sélectionnés…",
   checkingCitation: "Vérification de la source du rapport…",
   savingDraft: "Enregistrement du brouillon privé…",
+  generatingDraft: "Génération du brouillon privé…",
   saving: "Enregistrement de l’examen privé…",
   unavailable: "L’examen privé est indisponible pour cette séance.",
   storageUnavailable: "L’examen privé est temporairement indisponible. Réessayez plus tard.",
@@ -107,6 +120,16 @@ const french: Copy = {
   failed: "Impossible de charger l’examen privé.",
   citationFailed: "Impossible de vérifier la source du rapport. Réessayez.",
   saveFailed: "Impossible de confirmer la modification. Réessayez.",
+  generationUnavailable:
+    "La génération du brouillon privé est temporairement indisponible. Réessayez plus tard ou enregistrez un brouillon manuellement.",
+  generationInProgress:
+    "La génération du brouillon privé est déjà en cours. Réessayez dans un instant ou enregistrez un brouillon manuellement.",
+  generationDraftAlreadySaved:
+    "Un brouillon a été enregistré pour cette sélection. Choisissez de nouveau Générer un brouillon privé pour l’examiner.",
+  generationFailed:
+    "Impossible de générer le brouillon privé. Réessayez ou enregistrez un brouillon manuellement.",
+  generationRateLimited:
+    "Trop de demandes. Attendez avant de réessayer, ou enregistrez un brouillon manuellement.",
   reload: "Recharger l’examen",
   selectEvidence: "Choisir les résultats du brouillon",
   chooseHelp:
@@ -118,9 +141,12 @@ const french: Copy = {
   checkSelection: "Examiner les résultats sélectionnés",
   confirmEvidence: "Confirmer les résultats",
   confirmEvidenceHelp:
-    "Les {count} premières lignes deviendront des observations. Toutes les lignes sélectionnées pourront servir de sources lors des corrections.",
+    "L’enregistrement manuel utilise les {count} premières lignes comme observations. Toutes les lignes sélectionnées peuvent servir de sources lors des corrections.",
+  generateDraftHelp:
+    "La génération d’un brouillon approuve cette sélection. Le modèle d’IA local utilise uniquement les chiffres agrégés ci-dessus.",
   editSelection: "Modifier la sélection",
   saveDraft: "Approuver les résultats et enregistrer le brouillon",
+  generateDraft: "Générer un brouillon privé",
   observations: "Observations",
   nextSteps: "Prochaines étapes",
   noNextSteps: "Ce brouillon ne comporte aucune prochaine étape.",

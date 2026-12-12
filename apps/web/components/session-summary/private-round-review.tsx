@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiClientError, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../lib/idle-session";
 import { formatNumber } from "../../lib/i18n/format";
@@ -12,6 +12,7 @@ import {
   evidenceReplacements,
   fetchPrivateRoundReview,
   fetchRoundEvidence,
+  generateFirstRoundDraft,
   matchesExactRoundEvidence,
   resolveRoundReviewCitation,
   ROUND_DRAFT_OBSERVATION_LIMIT,
@@ -65,7 +66,15 @@ type ReviewView =
         | "evidenceChanged";
     };
 
-type ReviewAction = "loading" | "checkingEvidence" | "checkingCitation" | "savingDraft" | "saving";
+type ReviewAction =
+  | "loading"
+  | "checkingEvidence"
+  | "checkingCitation"
+  | "savingDraft"
+  | "generatingDraft"
+  | "saving";
+
+type DraftCreation = "manual" | "generate";
 
 const authorityEvents = [
   AUTH_CHANGE_EVENT,
@@ -73,6 +82,26 @@ const authorityEvents = [
   SESSION_LOGOUT_EVENT,
   "polling-pops:workspace-updated",
 ];
+
+function generationError(error: unknown): RoundPrivateReviewCopyKey | null {
+  if (!(error instanceof ApiClientError)) return null;
+  if (error.status === 503 && error.code === "SUMMARY_GENERATION_UNAVAILABLE") {
+    return "generationUnavailable";
+  }
+  if (error.status === 409 && error.code === "SUMMARY_GENERATION_IN_PROGRESS") {
+    return "generationInProgress";
+  }
+  if (error.status === 409 && error.code === "SUMMARY_DRAFT_ALREADY_SAVED") {
+    return "generationDraftAlreadySaved";
+  }
+  if (error.status === 502 && error.code === "SUMMARY_GENERATION_FAILED") {
+    return "generationFailed";
+  }
+  if (error.status === 429 && error.code === "RATE_LIMITED") {
+    return "generationRateLimited";
+  }
+  return null;
+}
 
 function draftView(current: PrivateRoundReview): DraftView {
   return {
@@ -208,6 +237,7 @@ function PrivateRoundReviewDialog({
         );
       } catch (caught) {
         if (signal.aborted) return;
+        const generationMessage = action === "generatingDraft" ? generationError(caught) : null;
         if (caught instanceof ApiClientError && [401, 403, 404, 410].includes(caught.status)) {
           setView({ kind: "unavailable" });
         } else if (
@@ -215,6 +245,8 @@ function PrivateRoundReviewDialog({
           caught.code === "PRIVATE_REVIEW_UNAVAILABLE"
         ) {
           setView({ kind: "storageUnavailable" });
+        } else if (generationMessage) {
+          setError(generationMessage);
         } else if (caught instanceof ApiClientError && caught.status === 409) {
           setView({
             kind: caught.code === "EVIDENCE_REVIEW_CHANGED" ? "evidenceChanged" : "conflict",
@@ -314,9 +346,11 @@ function PrivateRoundReviewDialog({
     });
   }
 
-  function saveDraft(selection: RoundEvidenceSelection) {
-    void run("savingDraft", async (signal) =>
-      draftView(await saveFirstRoundDraft(source, selection, signal)),
+  function createDraft(selection: RoundEvidenceSelection, method: DraftCreation) {
+    const generate = method === "generate";
+    const create = generate ? generateFirstRoundDraft : saveFirstRoundDraft;
+    void run(generate ? "generatingDraft" : "savingDraft", async (signal) =>
+      draftView(await create(source, selection, signal)),
     );
   }
 
@@ -338,6 +372,20 @@ function PrivateRoundReviewDialog({
       return { ...draft, citation: { ...citation, section, index } };
     });
   }
+
+  const status = busy ?? (saved ? "saved" : null);
+  const feedback = (
+    <>
+      <p className={status ? "muted" : "sr-only"} role="status">
+        {status ? copy.text(status) : null}
+      </p>
+      {error ? (
+        <p className="error" role="alert">
+          {copy.text(error)}
+        </p>
+      ) : null}
+    </>
+  );
 
   return (
     <dialog
@@ -362,27 +410,19 @@ function PrivateRoundReviewDialog({
         <p className="muted" id="private-round-review-description">
           {copy.text("description")}
         </p>
-        {busy || saved ? (
-          <p className="muted" role="status">
-            {copy.text(busy ?? "saved")}
-          </p>
-        ) : null}
-        {error ? (
-          <p className="error" role="alert">
-            {copy.text(error)}
-          </p>
-        ) : null}
+        {stage === "verified" ? null : feedback}
         {view.kind === "evidence" ? (
           <EvidenceSetup
             copy={copy}
             view={view}
             busy={busy !== null}
+            feedback={stage === "verified" ? feedback : null}
             onChange={(next) => {
               setView(next);
               setError(null);
             }}
             onVerify={() => verifyEvidence(view)}
-            onSave={saveDraft}
+            onCreateDraft={createDraft}
           />
         ) : null}
         {view.kind === "draft" ? (
@@ -423,20 +463,23 @@ function EvidenceSetup({
   copy,
   view,
   busy,
+  feedback,
   onChange,
   onVerify,
-  onSave,
+  onCreateDraft,
 }: {
   copy: Copy;
   view: EvidenceView;
   busy: boolean;
+  feedback: ReactNode;
   onChange: (next: EvidenceView) => void;
   onVerify: () => void;
-  onSave: (selection: RoundEvidenceSelection) => void;
+  onCreateDraft: (selection: RoundEvidenceSelection, method: DraftCreation) => void;
 }) {
   const { inventory, chosen, verified } = view;
   const limit = formatNumber(copy.language, ROUND_REVIEW_EVIDENCE_LIMIT);
   if (verified) {
+    const canGenerate = verified.canGenerateDraft === true;
     return (
       <section className={styles.stack} aria-labelledby="round-confirm-evidence">
         <h3 id="round-confirm-evidence">{copy.text("confirmEvidence")}</h3>
@@ -456,17 +499,36 @@ function EvidenceSetup({
             </li>
           ))}
         </ul>
+        {canGenerate ? (
+          <p className="muted" id="round-generate-draft-help">
+            {copy.text("generateDraftHelp")}
+          </p>
+        ) : null}
+        {feedback}
         <div className={shared.actions}>
           <button
             type="button"
             className="button"
             aria-disabled={busy}
             onClick={() => {
-              if (!busy) onSave(verified);
+              if (!busy) onCreateDraft(verified, "manual");
             }}
           >
             {copy.text("saveDraft")}
           </button>
+          {canGenerate ? (
+            <button
+              type="button"
+              className="button-quiet"
+              aria-describedby="round-generate-draft-help"
+              aria-disabled={busy}
+              onClick={() => {
+                if (!busy) onCreateDraft(verified, "generate");
+              }}
+            >
+              {copy.text("generateDraft")}
+            </button>
+          ) : null}
           <button
             type="button"
             className="button-quiet"

@@ -109,7 +109,14 @@ The approving workspace owner or editor can read the draft while access and the 
 disclosure policy remain current. The server regenerates wording and citations from the matching
 count projection. Raw participant data, report payloads, and free text stay outside these records.
 Expiry is bounded by the source report's retention, and report deletion cascades to the approval,
-draft, and review. The workflow uses no provider processing, sharing, or export.
+draft, and review.
+
+The internal provider pilot also requires a private processing approval for the exact evidence
+revision. An explicit generation request sends only approved evidence IDs, kinds, counts and
+percentages to Qwen3 8B on local loopback Ollama. Participant records, report identifiers, links
+and authored text stay in Polling Pops. The returned selection and actions use existing private
+draft storage. The server rebuilds all wording and citations. Manual review uses zero provider
+requests. The pilot has no publishing or export action.
 
 ## Self-paced Survey participation
 

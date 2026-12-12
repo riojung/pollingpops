@@ -227,6 +227,13 @@ const configSchema = z
     REPORT_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     PRESENTATION_CONCURRENT_RESPONSE_WRITES: booleanString,
     ROUND_BRIEF_LOCAL_GENERATION: booleanString,
+    ROUND_SUMMARY_PILOT_EVIDENCE_REVISION: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+    ),
     AUTHORING_AI_MODE: z.enum(["disabled", "openai_compatible"]).default("disabled"),
     AUTHORING_AI_ENDPOINT: optionalUrl,
     AUTHORING_AI_API_KEY: optionalSecret,

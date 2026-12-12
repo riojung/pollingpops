@@ -3,6 +3,7 @@ import { apiFetch } from "./api";
 import {
   evidenceReplacements,
   fetchPrivateRoundReview,
+  generateFirstRoundDraft,
   resolveRoundReviewCitation,
   saveFirstRoundDraft,
   savePrivateRoundReview,
@@ -177,6 +178,110 @@ describe("private Round review request scope", () => {
       {
         cache: "no-store",
         signal,
+      },
+    );
+  });
+
+  it("generates on the exact approval without sending evidence or text to the generation route", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce({ approval, draft: null })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ current });
+    const signal = new AbortController().signal;
+
+    await expect(
+      generateFirstRoundDraft(source, { ...selection, canGenerateDraft: true }, signal),
+    ).resolves.toEqual(current);
+
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+    expect(apiFetch).toHaveBeenNthCalledWith(1, `${basePath}/evidence-approvals`, {
+      method: "POST",
+      cache: "no-store",
+      signal,
+      body: JSON.stringify({ evidenceIds: ["question-1", "question-2"], expectedBinding: binding }),
+    });
+    expect(apiFetch).toHaveBeenNthCalledWith(
+      2,
+      `${basePath}/evidence-approvals/${approvalId}/generate-draft`,
+      { method: "POST", cache: "no-store", signal },
+    );
+    expect(apiFetch).toHaveBeenNthCalledWith(
+      3,
+      `${basePath}/evidence-approvals/${approvalId}/review`,
+      { cache: "no-store", signal },
+    );
+  });
+
+  it.each([undefined, false])("requires explicit generation eligibility (%s)", async (allowed) => {
+    await expect(
+      generateFirstRoundDraft(
+        source,
+        { ...selection, canGenerateDraft: allowed },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...approval, evidenceIds: ["question-1", "question-3"] },
+    { ...approval, binding: { ...binding, disclosureRevision: 2 } },
+  ])(
+    "stops before generation when the approval does not match the reviewed selection",
+    async (receipt) => {
+      vi.mocked(apiFetch).mockResolvedValueOnce({ approval: receipt, draft: null });
+      await expect(
+        generateFirstRoundDraft(
+          source,
+          { ...selection, canGenerateDraft: true },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow();
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("opens an existing draft on the same approval without generating it again", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce({ approval, draft: current.draft })
+      .mockResolvedValueOnce({ current });
+    const signal = new AbortController().signal;
+
+    await expect(
+      generateFirstRoundDraft(source, { ...selection, canGenerateDraft: true }, signal),
+    ).resolves.toEqual(current);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(apiFetch).toHaveBeenNthCalledWith(
+      2,
+      `${basePath}/evidence-approvals/${approvalId}/review`,
+      { cache: "no-store", signal },
+    );
+  });
+
+  it("leaves a failed generation for an explicit retry or manual save", async () => {
+    const failure = new Error("Generation unavailable");
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce({ approval, draft: null })
+      .mockRejectedValueOnce(failure);
+    const signal = new AbortController().signal;
+    const eligibleSelection = { ...selection, canGenerateDraft: true };
+
+    await expect(generateFirstRoundDraft(source, eligibleSelection, signal)).rejects.toBe(failure);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce({ approval, draft: null })
+      .mockResolvedValueOnce({ approval, draft: current.draft })
+      .mockResolvedValueOnce({ current });
+    await expect(saveFirstRoundDraft(source, eligibleSelection, signal)).resolves.toEqual(current);
+    expect(apiFetch).toHaveBeenNthCalledWith(
+      4,
+      `${basePath}/evidence-approvals/${approvalId}/draft`,
+      {
+        method: "PUT",
+        cache: "no-store",
+        signal,
+        body: JSON.stringify({ observations: ["question-1", "question-2"], nextSteps: [] }),
       },
     );
   });

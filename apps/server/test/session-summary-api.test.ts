@@ -268,12 +268,15 @@ function scoredCheckpoint() {
   };
 }
 
-async function sourceWithScoredCheckpoint(f: Awaited<ReturnType<typeof fixture>>) {
-  const question = scoredCheckpoint();
+async function sourceWithScoredCheckpoint(
+  f: Awaited<ReturnType<typeof fixture>>,
+  correctAnswers: readonly number[] = [5],
+) {
+  const checkpoints = correctAnswers.map((correct) => ({ question: scoredCheckpoint(), correct }));
   const content = QuizDraftSchema.parse({
     title: "Synthetic frozen Round",
     description: "",
-    questions: [question],
+    questions: checkpoints.map(({ question }) => question),
   });
   const now = new Date();
   const quiz = await f.repository.createQuiz({
@@ -299,17 +302,15 @@ async function sourceWithScoredCheckpoint(f: Awaited<ReturnType<typeof fixture>>
   const round = await source(f, "round", version);
   const report = (await f.repository.getReportBySession(f.workspaceId, round.id))!;
   report.metrics.participantCount = 7;
-  report.metrics.answerCount = 7;
-  report.questions = [
-    {
-      questionId: question.id,
-      prompt: question.prompt,
-      responses: 7,
-      correct: 5,
-      accuracyPercent: 71.4,
-      difficult: false,
-    },
-  ];
+  report.metrics.answerCount = checkpoints.length * 7;
+  report.questions = checkpoints.map(({ question, correct }) => ({
+    questionId: question.id,
+    prompt: question.prompt,
+    responses: 7,
+    correct,
+    accuracyPercent: Math.round((correct / 7) * 1000) / 10,
+    difficult: false,
+  }));
   await f.repository.saveReport(f.workspaceId, report);
   return { round, report };
 }
@@ -322,12 +323,13 @@ const checkpointDraftSelection: RoundSummaryDraftSelection = {
 async function reviewScoredCheckpoint(
   f: Awaited<ReturnType<typeof fixture>>,
   round: { kind: string; id: string },
+  evidenceIds = checkpointDraftSelection.observations,
 ) {
   const reviewRequest = {
     method: "POST",
     url: `${path(round)}/evidence-review`,
     headers: f.headers,
-    payload: { evidenceIds: checkpointDraftSelection.observations },
+    payload: { evidenceIds },
   } as const;
   const review = await f.app.inject(reviewRequest);
   expect(review.statusCode, review.body).toBe(200);
@@ -339,6 +341,37 @@ async function reviewScoredCheckpoint(
     payload: { ...reviewRequest.payload, expectedBinding: binding },
   };
   return { reviewRequest, review: review.json(), binding, approveRequest };
+}
+
+async function savePrivateReviewDraft(
+  f: Awaited<ReturnType<typeof fixture>>,
+  round: { kind: string; id: string },
+  evidenceIds: string[],
+) {
+  const { reviewRequest, binding, approveRequest } = await reviewScoredCheckpoint(
+    f,
+    round,
+    evidenceIds,
+  );
+  const approved = await f.app.inject(approveRequest);
+  expect(approved.statusCode, approved.body).toBe(200);
+  const approvalUrl = `${approveRequest.url}/${approved.json().approval.id}`;
+  const saved = await f.app.inject({
+    method: "PUT",
+    url: `${approvalUrl}/draft`,
+    headers: f.headers,
+    payload: {
+      observations: ["question-1", "question-2"],
+      nextSteps: [{ evidenceId: "question-2", action: "review_and_recheck" }],
+    },
+  });
+  expect(saved.statusCode, saved.body).toBe(200);
+  return {
+    reviewRequest,
+    binding,
+    saved: saved.json(),
+    updateRequest: { method: "PUT", url: `${approvalUrl}/review`, headers: f.headers } as const,
+  };
 }
 
 async function publish(
@@ -371,6 +404,358 @@ async function publish(
 }
 
 describe("session summary APIs", () => {
+  it("keeps corrected and hidden Round summary rows through reload and final private approval", async () => {
+    const f = await fixture();
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
+    const currentRequest = { url: `${path(round)}/private-review`, headers: f.headers };
+    const beforeDraft = await f.app.inject(currentRequest);
+    expect(beforeDraft.statusCode, beforeDraft.body).toBe(200);
+    expect(beforeDraft.json()).toEqual({ current: null });
+
+    const { saved, reviewRequest, binding, updateRequest } = await savePrivateReviewDraft(
+      f,
+      round,
+      ["question-1", "question-2", "question-3"],
+    );
+    const { draft } = saved;
+    const initial = await f.app.inject(currentRequest);
+    expect(initial.statusCode, initial.body).toBe(200);
+    expect(initial.headers["cache-control"]).toContain("no-store");
+    expect(initial.json()).toEqual({
+      current: {
+        ...saved,
+        review: {
+          revision: 0,
+          state: "editing",
+          updatedAt: null,
+          observations: [
+            { ...draft.observations[0], hidden: false },
+            { ...draft.observations[1], hidden: false },
+          ],
+          nextSteps: [{ ...draft.nextSteps[0], hidden: false }],
+        },
+      },
+    });
+
+    const edit = {
+      expectedRevision: 0,
+      state: "editing",
+      observations: [
+        { evidenceId: "question-1", hidden: true },
+        { evidenceId: "question-3", hidden: false },
+      ],
+      nextSteps: [{ evidenceId: "question-2", hidden: true }],
+    };
+    const edited = await f.app.inject({ ...updateRequest, payload: edit });
+    expect(edited.statusCode, edited.body).toBe(200);
+    expect(edited.headers["cache-control"]).toContain("no-store");
+    const correctedCitation = {
+      evidenceId: "question-3",
+      evidencePointer: "/evidence/2",
+      evidenceRevision: binding.evidenceRevision,
+      hidden: false,
+    };
+    const expectedObservations = [
+      { ...draft.observations[0], hidden: true },
+      { ...correctedCitation, text: "6 of 7 responses to question 3 were correct (85.7%)." },
+    ];
+    expect(edited.json()).toEqual({
+      current: {
+        ...saved,
+        review: {
+          revision: 1,
+          state: "editing",
+          updatedAt: expect.any(String),
+          observations: expectedObservations,
+          nextSteps: [{ ...draft.nextSteps[0], hidden: true }],
+        },
+      },
+    });
+    const reloaded = await f.app.inject(currentRequest);
+    expect(reloaded.statusCode, reloaded.body).toBe(200);
+    expect(reloaded.json()).toEqual(edited.json());
+
+    const reportCitation = await f.app.inject({
+      ...reviewRequest,
+      payload: { ...reviewRequest.payload, expectedBinding: binding, citationId: "question-3" },
+    });
+    expect(reportCitation.statusCode, reportCitation.body).toBe(200);
+    expect(reportCitation.json()).toEqual({
+      binding,
+      citation: { evidence: draft.evidence[2], reportPointer: "/questions/2" },
+    });
+
+    const finalRequest = {
+      ...updateRequest,
+      payload: {
+        ...edit,
+        expectedRevision: 1,
+        state: "approved",
+        nextSteps: [{ evidenceId: "question-3", hidden: false }],
+      },
+    };
+    const finalized = await f.app.inject(finalRequest);
+    expect(finalized.statusCode, finalized.body).toBe(200);
+    expect(finalized.json()).toEqual({
+      current: {
+        ...saved,
+        review: {
+          revision: 2,
+          state: "approved",
+          updatedAt: expect.any(String),
+          observations: expectedObservations,
+          nextSteps: [
+            {
+              ...correctedCitation,
+              action: "review_and_recheck",
+              text: "Review the results for question 3 and consider checking the same concept again.",
+            },
+          ],
+        },
+      },
+    });
+    const replay = await f.app.inject(finalRequest);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(finalized.json());
+    const reopen = await f.app.inject({
+      ...updateRequest,
+      payload: { ...edit, expectedRevision: 2 },
+    });
+    expect(reopen.statusCode, reopen.body).toBe(409);
+    expect(reopen.json()).toMatchObject({ error: { code: "REVIEW_REVISION_CHANGED" } });
+    expect((await f.app.inject(currentRequest)).json()).toEqual(finalized.json());
+
+    const link = await publish(f, round);
+    const publicRead = await f.app.inject({ url: link.publicPath, headers: link.headers });
+    expect(publicRead.statusCode, publicRead.body).toBe(200);
+    expect(publicRead.json().summary.nextSteps).toBe(link.payload.nextSteps);
+    for (const body of [JSON.stringify(link.body), publicRead.body]) {
+      expect(body).not.toContain(saved.approval.id);
+      expect(body).not.toMatch(
+        /private_review|evidenceRevision|review_and_recheck|6 of 7 responses/,
+      );
+    }
+  });
+
+  it("rejects invalid and conflicting private reviews and keeps the current review actor-scoped", async () => {
+    const f = await fixture();
+    const { round, report } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
+    const { reviewRequest, updateRequest } = await savePrivateReviewDraft(f, round, [
+      "question-1",
+      "question-2",
+    ]);
+    const currentRequest = { url: `${path(round)}/private-review`, headers: f.headers };
+    const firstEdit = {
+      expectedRevision: 0,
+      state: "editing",
+      observations: [
+        { evidenceId: "question-1", hidden: true },
+        { evidenceId: "question-2", hidden: false },
+      ],
+      nextSteps: [{ evidenceId: "question-2", hidden: false }],
+    };
+    const otherEdit = {
+      ...firstEdit,
+      observations: firstEdit.observations.map((row) => ({ ...row, hidden: !row.hidden })),
+      nextSteps: [{ evidenceId: "question-2", hidden: true }],
+    };
+    const privateProse = "SYNTHETIC_UNAPPROVED_REVIEW_TEXT";
+    for (const payload of [
+      {
+        ...firstEdit,
+        observations: [{ evidenceId: "question-3", hidden: false }, firstEdit.observations[1]!],
+      },
+      { ...firstEdit, nextSteps: [{ evidenceId: "question-1", hidden: false }] },
+      {
+        ...otherEdit,
+        state: "approved",
+        observations: otherEdit.observations.map((row) => ({ ...row, hidden: true })),
+      },
+      { ...firstEdit, text: privateProse },
+    ]) {
+      const invalid = await f.app.inject({ ...updateRequest, payload });
+      expect(invalid.statusCode, invalid.body).toBe(422);
+      expect(invalid.body).not.toContain(privateProse);
+    }
+
+    const competing = await Promise.all(
+      [firstEdit, otherEdit].map((payload) => f.app.inject({ ...updateRequest, payload })),
+    );
+    expect(competing.map(({ statusCode }) => statusCode).sort()).toEqual([200, 409]);
+    const accepted = competing.find(({ statusCode }) => statusCode === 200)!;
+    const conflict = competing.find(({ statusCode }) => statusCode === 409)!;
+    expect(conflict.json()).toMatchObject({ error: { code: "REVIEW_REVISION_CHANGED" } });
+    expect(accepted.json()).toMatchObject({ current: { review: { revision: 1 } } });
+    expect((await f.app.inject(currentRequest)).json()).toEqual(accepted.json());
+
+    const editorHeaders = await signIn(f.app, "private-summary-review-editor@example.test");
+    const { userId } = (await f.repository.getCreatorBySession(
+      hashToken(editorHeaders.cookie.slice(editorHeaders.cookie.indexOf("=") + 1)),
+      new Date(),
+    ))!;
+    f.repository.workspaceMembers.set(`${f.workspaceId}:${userId}`, {
+      workspaceId: f.workspaceId,
+      userId,
+      role: "editor",
+      joinedAt: new Date(),
+    });
+    const selected = await f.app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${f.workspaceId}/select`,
+      headers: editorHeaders,
+    });
+    expect(selected.statusCode, selected.body).toBe(200);
+    expect((await f.app.inject({ ...reviewRequest, headers: editorHeaders })).statusCode).toBe(200);
+    const editorRead = await f.app.inject({ ...currentRequest, headers: editorHeaders });
+    expect(editorRead.statusCode, editorRead.body).toBe(200);
+    expect(editorRead.json()).toEqual({ current: null });
+    const editorDraft = await f.app.inject({ url: updateRequest.url, headers: editorHeaders });
+    expect(editorDraft.statusCode, editorDraft.body).toBe(404);
+    const editorWrite = await f.app.inject({
+      ...updateRequest,
+      headers: editorHeaders,
+      payload: firstEdit,
+    });
+    expect(editorWrite.statusCode, editorWrite.body).toBe(404);
+
+    report.questions[0]!.prompt = "Synthetic replacement after private review";
+    await f.repository.saveReport(f.workspaceId, report);
+    const replaced = await f.app.inject(currentRequest);
+    expect(replaced.statusCode, replaced.body).toBe(200);
+    expect(replaced.json()).toEqual({ current: null });
+    const staleWrite = await f.app.inject({
+      ...updateRequest,
+      payload: { ...firstEdit, expectedRevision: 1 },
+    });
+    expect(staleWrite.statusCode, staleWrite.body).toBe(404);
+  });
+
+  it("opens the private review for the requested approval when another draft exists", async () => {
+    const f = await fixture();
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
+    const first = await savePrivateReviewDraft(f, round, ["question-1", "question-2"]);
+    const second = await savePrivateReviewDraft(f, round, [
+      "question-1",
+      "question-2",
+      "question-3",
+    ]);
+    expect(first.saved.approval.id).not.toBe(second.saved.approval.id);
+
+    const reopened = await f.app.inject({ url: first.updateRequest.url, headers: f.headers });
+    expect(reopened.statusCode, reopened.body).toBe(200);
+    expect(reopened.headers["cache-control"]).toContain("no-store");
+    expect(reopened.json()).toMatchObject({
+      current: { ...first.saved, review: { revision: 0, state: "editing" } },
+    });
+  });
+
+  it("acknowledges the committed review even if another writer advances it before the response", async () => {
+    const f = await fixture();
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
+    const { saved, updateRequest } = await savePrivateReviewDraft(f, round, [
+      "question-1",
+      "question-2",
+    ]);
+    const approvals = createRoundSummaryApprovalRepository(f.repository);
+    const scope = {
+      workspaceId: f.workspaceId,
+      actorId: f.creator.userId,
+      sessionId: round.id,
+      approvalId: saved.approval.id,
+      now: new Date(),
+    };
+    const firstEdit = {
+      expectedRevision: 0,
+      state: "editing" as const,
+      observations: [
+        { evidenceId: "question-1", hidden: true },
+        { evidenceId: "question-2", hidden: false },
+      ],
+      nextSteps: [{ evidenceId: "question-2", hidden: false }],
+    };
+    const getCreator = f.repository.getCreatorBySession.bind(f.repository);
+    const creatorCheck = vi.spyOn(f.repository, "getCreatorBySession");
+    let advanced = false;
+    creatorCheck.mockImplementation(async (token, now) => {
+      if (!advanced && (await approvals.getDraftReview(scope))?.review?.revision === 1) {
+        advanced = true;
+        expect(
+          await approvals.saveDraftReview(scope, {
+            ...firstEdit,
+            expectedRevision: 1,
+            state: "approved",
+          }),
+        ).toMatchObject({ status: "saved", review: { revision: 2, state: "approved" } });
+      }
+      return getCreator(token, now);
+    });
+
+    const savedResponse = await f.app.inject({ ...updateRequest, payload: firstEdit });
+    creatorCheck.mockRestore();
+    expect(advanced).toBe(true);
+    expect(savedResponse.statusCode, savedResponse.body).toBe(200);
+    expect(savedResponse.json()).toMatchObject({
+      current: { review: { revision: 1, state: "editing", observations: firstEdit.observations } },
+    });
+    const current = await f.app.inject({ url: updateRequest.url, headers: f.headers });
+    expect(current.json()).toMatchObject({
+      current: { review: { revision: 2, state: "approved" } },
+    });
+  });
+
+  it("skips obsolete disclosure and evidence bindings during private review discovery", async () => {
+    const f = await fixture();
+    const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
+    const evidenceIds = ["question-1", "question-2"];
+    const { binding, review } = await reviewScoredCheckpoint(f, round, evidenceIds);
+    const approvals = createRoundSummaryApprovalRepository(f.repository);
+    const sessionScope = {
+      workspaceId: f.workspaceId,
+      actorId: f.creator.userId,
+      sessionId: round.id,
+    };
+    const request = { url: `${path(round)}/private-review`, headers: f.headers };
+    const saveOutdatedDraft = async (disclosureRevision: number, savedAt: Date) => {
+      const approval = await approvals.saveApproval({
+        ...sessionScope,
+        quizVersionId: f.repository.sessions.get(round.id)!.quizVersionId,
+        reportId: binding.sourceId,
+        reportRevision: binding.sourceRevision,
+        disclosureRevision,
+        evidenceRevision: hashToken(`synthetic-stale-binding-${disclosureRevision}`),
+        evidenceIds,
+        expiresAt: new Date(review.expiresAt),
+        now: savedAt,
+      });
+      if (!approval) throw new Error("Expected the stored approval fixture");
+      const draft = await approvals.saveDraft(
+        { ...sessionScope, approvalId: approval.id, now: savedAt },
+        checkpointDraftSelection,
+      );
+      expect(draft?.status).toBe("saved");
+      return `${path(round)}/evidence-approvals/${approval.id}/review`;
+    };
+
+    const oldPolicyUrl = await saveOutdatedDraft(binding.disclosureRevision + 1, new Date());
+    const empty = await f.app.inject(request);
+    expect(empty.statusCode, empty.body).toBe(200);
+    expect(empty.json()).toEqual({ current: null });
+
+    const valid = await savePrivateReviewDraft(f, round, evidenceIds);
+    const staleDigestUrl = await saveOutdatedDraft(
+      binding.disclosureRevision,
+      new Date(Date.parse(valid.saved.draft.savedAt) + 1),
+    );
+    const latest = await f.app.inject(request);
+    expect(latest.statusCode, latest.body).toBe(200);
+    expect(latest.json()).toMatchObject({ current: valid.saved });
+    for (const url of [oldPolicyUrl, staleDigestUrl]) {
+      const stale = await f.app.inject({ url, headers: f.headers });
+      expect(stale.statusCode, stale.body).toBe(409);
+      expect(stale.json()).toMatchObject({ error: { code: "EVIDENCE_REVIEW_CHANGED" } });
+    }
+  });
+
   it("saves one private draft from an exact approval and resolves its citation", async () => {
     const f = await fixture();
     const { round } = await sourceWithScoredCheckpoint(f);

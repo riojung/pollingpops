@@ -103,11 +103,13 @@ digest for exact retry.
 
 An evidence approval stores the approving actor, workspace and report references, exact evidence
 IDs, revision metadata, and timestamps. Its draft stores selected evidence IDs and allowed actions.
+A private review stores corrected evidence IDs, visibility flags, its revision, and the approval
+state. The original draft selection stays available within the approving facilitator's review.
 The approving workspace owner or editor can read the draft while access and the bound report and
 disclosure policy remain current. The server regenerates wording and citations from the matching
 count projection. Raw participant data, report payloads, and free text stay outside these records.
-Expiry is bounded by the source report's retention, and report deletion cascades to the approval
-and draft. The workflow uses no provider processing, sharing, or export.
+Expiry is bounded by the source report's retention, and report deletion cascades to the approval,
+draft, and review. The workflow uses no provider processing, sharing, or export.
 
 ## Self-paced Survey participation
 

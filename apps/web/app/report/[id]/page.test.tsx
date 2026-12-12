@@ -1125,3 +1125,29 @@ describe("report follow-up access management", () => {
     }
   });
 });
+
+describe("private Round review entry", () => {
+  it.each([
+    ["owner", true],
+    ["editor", true],
+    ["viewer", false],
+  ])("respects the refreshed workspace authority for a %s", async (role, available) => {
+    fixtures.apiFetch.mockImplementation(async (path: string) =>
+      path === "/v1/auth/me"
+        ? { creator: { role }, productFeatures: { uxBeta: false, workspaceShell: false } }
+        : { report: opinionReport(), entitlements: null, followup: null },
+    );
+    const page = hookView(() => ReportPage());
+    page.render();
+    const cleanup = await page.effects();
+    try {
+      const entryIsVisible = () =>
+        renderToStaticMarkup(withEnglishLocale(page.render())).includes("Review private summary");
+      expect(entryIsVisible()).toBe(available);
+      window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+      expect(entryIsVisible()).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+});

@@ -475,7 +475,7 @@ with preview, explicit revision-checked apply, and undo in the first eligible ed
 
 ### AI-11 Post-session summary from approved evidence
 
-**P1 · L · Private evidence approval and draft storage, real report approval pending · Reporting and privacy.** Start with a synthetic
+**P1 · L · Private facilitator review, real report approval pending · Reporting and privacy.** Start with a synthetic
 report-to-summary prototype, then one eligible Round report. Use the existing aggregate
 projection to compute counts, sample rules and withheld states before constructing the model
 input. Every drafted observation or next step includes an evidence pointer that opens the
@@ -498,15 +498,18 @@ reported totals. Selection validation runs without inference. Synthetic drafts c
 the frozen evidence and disclosure revision. The private endpoint binds exact report selections
 and resolves one cited count row and its report pointer after checking the binding and current
 access. The approving workspace owner or editor can record an exact evidence selection and save
-one immutable draft selection under that approval. The private API rebuilds the cited draft from
-the same verified report revision and disclosure policy. Receipts and drafts expire with their
-source and are removed on report deletion.
+one immutable draft selection under that approval. Round Results now opens the current private
+draft for review. A facilitator can choose another approved evidence row to correct a citation,
+hide or show rows, save changes, and explicitly approve the visible summary. Review revisions
+preserve the original draft and detect competing changes. The private API rebuilds the cited
+wording from the same verified report revision and disclosure policy. Receipts, drafts, and
+reviews expire with their source and are removed on report deletion.
 [Synthetic summary evaluation](evidence/ai-01-evaluation.md#evaluate-synthetic-round-summaries) ·
 [Round evidence qualification](evidence/ai-11-round-report-qualification.md)
 
 **Pending.** Identify an authorized non-fixture Round and record its evidence approval and
-processing scope. Add private controls for correcting, hiding, and approving rows. Exercise the
-full facilitator workflow, including draft invalidation, before connecting sharing or export.
+processing scope. Connect qualified provider generation and exercise the full workflow with a real
+facilitator, including draft invalidation. Sharing and export require their own disclosure checks.
 Qualify other content types separately.
 
 ### AI-12 Evidence to next session

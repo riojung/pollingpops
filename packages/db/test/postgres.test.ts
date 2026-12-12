@@ -1626,6 +1626,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       { version: 141, name: "round_brief_board_queue" },
       { version: 142, name: "round_report_evidence_revision" },
       { version: 143, name: "round_summary_approvals" },
+      { version: 144, name: "round_summary_draft_reviews" },
     ]);
 
     // Missing-ledger bootstrap is exercised against an isolated legacy baseline above.

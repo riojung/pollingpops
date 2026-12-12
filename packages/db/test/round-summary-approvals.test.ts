@@ -10,6 +10,7 @@ import {
   type CreatorContext,
   type MemoryPlatformRepository,
   type Repository,
+  type RoundSummaryDraftReviewInput,
   type RoundSummaryDraftSelection,
 } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
@@ -25,6 +26,16 @@ const different: RoundSummaryDraftSelection = {
   observations: ["question-1"],
   nextSteps: [],
 };
+const draftReview: RoundSummaryDraftReviewInput = {
+  expectedRevision: 0,
+  state: "editing",
+  observations: [
+    { evidenceId: "question-2", hidden: false },
+    { evidenceId: "recovery-1", hidden: true },
+  ],
+  nextSteps: [{ evidenceId: "question-2", hidden: false }],
+};
+const anyCurrentEvidence = { disclosureRevision: 1, matchesEvidence: () => true };
 
 async function fixture(repository: Repository, finished = true, creator?: CreatorContext) {
   const owner = creator ?? (await assistanceIdentity(repository));
@@ -95,6 +106,205 @@ async function licensedFixture(repository: Repository) {
     platform,
     organization,
   };
+}
+
+async function reviewFixture(repository: Repository) {
+  const f = await fixture(repository);
+  const input = { ...f.input, evidenceIds: [...f.input.evidenceIds, "question-2"] };
+  const approval = (await f.approvals.saveApproval(input))!;
+  const scope = f.scope(approval.id);
+  return { ...f, input, approval, reviewScope: scope };
+}
+
+function reviewConformance(getRepository: () => Repository) {
+  it("saves private corrections, replays one committed request, and keeps approval terminal", async () => {
+    const { approvals, reviewScope } = await reviewFixture(getRepository());
+    expect(await approvals.getDraftReview(reviewScope)).toBeNull();
+    expect(await approvals.findLatestDraftReview(reviewScope, anyCurrentEvidence)).toBeNull();
+    expect(await approvals.saveDraftReview(reviewScope, draftReview)).toBeNull();
+
+    const original = (await approvals.saveDraft(reviewScope, selection))!.approval;
+    expect(await approvals.getDraftReview(reviewScope)).toEqual({
+      approval: original,
+      review: null,
+    });
+    expect(await approvals.findLatestDraftReview(reviewScope, anyCurrentEvidence)).toEqual({
+      approval: original,
+      review: null,
+    });
+    const [saved, replay] = await Promise.all([
+      approvals.saveDraftReview(reviewScope, draftReview),
+      approvals.saveDraftReview(reviewScope, structuredClone(draftReview)),
+    ]);
+    expect(saved).toEqual({
+      status: "saved",
+      approval: original,
+      review: {
+        revision: 1,
+        state: draftReview.state,
+        observations: draftReview.observations,
+        nextSteps: draftReview.nextSteps,
+        updatedAt: expect.any(Date),
+      },
+    });
+    expect(replay).toEqual(saved);
+    expect(await approvals.getApproval(reviewScope)).toEqual(original);
+    expect(
+      await approvals.saveDraftReview(reviewScope, {
+        ...draftReview,
+        observations: [...draftReview.observations].reverse(),
+      }),
+    ).toEqual({ status: "conflict" });
+    const approve = { ...draftReview, expectedRevision: 1, state: "approved" as const };
+    const approved = await approvals.saveDraftReview(reviewScope, approve);
+    expect(approved).toMatchObject({ status: "saved", review: { state: "approved", revision: 2 } });
+    expect(await approvals.saveDraftReview(reviewScope, approve)).toEqual(approved);
+    expect(await approvals.saveDraftReview(reviewScope, draftReview)).toEqual({
+      status: "conflict",
+    });
+    expect(
+      await approvals.saveDraftReview(reviewScope, {
+        ...approve,
+        expectedRevision: 2,
+        state: "editing",
+      }),
+    ).toEqual({ status: "conflict" });
+  });
+
+  it("validates fixed lengths, approved evidence, and coherent hidden selections", async () => {
+    const { approvals, reviewScope } = await reviewFixture(getRepository());
+    await approvals.saveDraft(reviewScope, selection);
+    for (const correction of [
+      { observations: draftReview.observations.slice(0, 1) },
+      { nextSteps: [] },
+      { observations: [draftReview.observations[0]!, draftReview.observations[0]!] },
+      { nextSteps: [{ evidenceId: "question-3", hidden: true }] },
+      { nextSteps: [{ evidenceId: "question-1", hidden: false }] },
+      { nextSteps: [{ evidenceId: "recovery-1", hidden: false }] },
+      { observations: [{ evidenceId: "question-3", hidden: false }, draftReview.observations[0]!] },
+      {
+        state: "approved" as const,
+        observations: draftReview.observations.map((item) => ({ ...item, hidden: true })),
+        nextSteps: [{ evidenceId: "question-1", hidden: true }],
+      },
+    ]) {
+      expect(
+        await approvals.saveDraftReview(reviewScope, { ...draftReview, ...correction }),
+      ).toBeNull();
+    }
+    expect((await approvals.getDraftReview(reviewScope))?.review).toBeNull();
+    expect(
+      await approvals.saveDraftReview(reviewScope, {
+        ...draftReview,
+        observations: draftReview.observations.map((item) => ({ ...item, hidden: true })),
+        nextSteps: [{ evidenceId: "question-1", hidden: true }],
+      }),
+    ).toMatchObject({
+      status: "saved",
+      review: { revision: 1, nextSteps: [{ evidenceId: "question-1", hidden: true }] },
+    });
+  });
+
+  it("commits one of two differing concurrent requests for the same revision", async () => {
+    const { approvals, reviewScope } = await reviewFixture(getRepository());
+    await approvals.saveDraft(reviewScope, selection);
+    await approvals.saveDraftReview(reviewScope, draftReview);
+    const expectedRevision = 1;
+    const edits = await Promise.all([
+      approvals.saveDraftReview(reviewScope, { ...draftReview, expectedRevision }),
+      approvals.saveDraftReview(reviewScope, {
+        ...draftReview,
+        expectedRevision,
+        nextSteps: [{ evidenceId: "question-1", hidden: true }],
+      }),
+    ]);
+    expect(edits.map((result) => result?.status).sort()).toEqual(["conflict", "saved"]);
+    const saved = edits.find((result) => result?.status === "saved");
+    expect((await approvals.getDraftReview(reviewScope))?.review).toEqual(saved?.review);
+    expect(saved?.review.revision).toBe(2);
+  });
+
+  it("finds the latest current draft in actor scope and refuses expired or replaced sources", async () => {
+    const repository = getRepository();
+    const { approvals, input, owner, report, reviewScope } = await reviewFixture(repository);
+    await approvals.saveDraft(reviewScope, selection);
+    const prior = await approvals.saveDraftReview(reviewScope, draftReview);
+    expect(prior).toMatchObject({ status: "saved" });
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, editor, "editor");
+    const wrongActor = { ...reviewScope, actorId: editor.userId };
+    expect(await approvals.getDraftReview(wrongActor)).toBeNull();
+    expect(await approvals.findLatestDraftReview(wrongActor, anyCurrentEvidence)).toBeNull();
+    expect(await approvals.saveDraftReview(wrongActor, draftReview)).toBeNull();
+    const nextNow = new Date(input.now.getTime() + 2_000);
+    const next = (await approvals.saveApproval({
+      ...input,
+      now: nextNow,
+      evidenceRevision: "b".repeat(64),
+    }))!;
+    const latestScope = { ...reviewScope, approvalId: next.id, now: nextNow };
+    expect(
+      (await approvals.findLatestDraftReview(latestScope, anyCurrentEvidence))?.approval.id,
+    ).toBe(reviewScope.approvalId);
+    const latest = (await approvals.saveDraft(latestScope, selection))!.approval;
+    expect(await approvals.findLatestDraftReview(latestScope, anyCurrentEvidence)).toEqual({
+      approval: latest,
+      review: null,
+    });
+    const expired = { ...reviewScope, now: input.expiresAt };
+    expect(await approvals.getDraftReview(expired)).toBeNull();
+    expect(await approvals.findLatestDraftReview(expired, anyCurrentEvidence)).toBeNull();
+    expect(await approvals.saveDraftReview(expired, draftReview)).toBeNull();
+    await repository.saveReport(input.workspaceId, report);
+    expect(await approvals.getDraftReview(reviewScope)).toBeNull();
+    expect(await approvals.findLatestDraftReview(reviewScope, anyCurrentEvidence)).toBeNull();
+    expect(await approvals.saveDraftReview(reviewScope, draftReview)).toBeNull();
+  });
+
+  it("discovers an older current draft when later drafts have stale bindings", async () => {
+    const { approvals, approval, input, reviewScope, scope } = await reviewFixture(getRepository());
+    const original = (await approvals.saveDraft(reviewScope, selection))!.approval;
+    const matching = {
+      disclosureRevision: input.disclosureRevision,
+      matchesEvidence: (candidate: { evidenceRevision: string }) =>
+        candidate.evidenceRevision === approval.evidenceRevision,
+    };
+    const later = new Date(input.now.getTime() + 2_000);
+    // Force PostgreSQL discovery to continue past a full page of same-policy stale drafts.
+    for (let index = 0; index < 32; index++) {
+      const staleEvidence = (await approvals.saveApproval({
+        ...input,
+        now: later,
+        evidenceRevision: index.toString(16).padStart(64, "0"),
+      }))!;
+      expect(
+        await approvals.saveDraft({ ...scope(staleEvidence.id), now: later }, selection),
+      ).toMatchObject({ status: "saved" });
+    }
+    const staleDisclosure = (await approvals.saveApproval({
+      ...input,
+      now: later,
+      disclosureRevision: input.disclosureRevision + 1,
+      evidenceRevision: "c".repeat(64),
+    }))!;
+    expect(
+      await approvals.saveDraft({ ...scope(staleDisclosure.id), now: later }, selection),
+    ).toMatchObject({
+      status: "saved",
+    });
+    const discoveryScope = { ...reviewScope, now: later };
+    expect(await approvals.findLatestDraftReview(discoveryScope, matching)).toEqual({
+      approval: original,
+      review: null,
+    });
+    expect(
+      await approvals.findLatestDraftReview(discoveryScope, {
+        ...matching,
+        matchesEvidence: ({ evidenceRevision }) =>
+          evidenceRevision === staleDisclosure.evidenceRevision,
+      }),
+    ).toBeNull();
+  });
 }
 
 function conformance(getRepository: () => Repository) {
@@ -273,6 +483,7 @@ function conformance(getRepository: () => Repository) {
 
 describe("Private Round summary approvals in memory", () => {
   conformance(() => new MemoryRepository());
+  reviewConformance(() => new MemoryRepository());
 
   it("rejects work expiring while an in-flight platform transaction is finishing", async () => {
     const repository = new MemoryRepository();
@@ -369,6 +580,71 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
   });
 
   conformance(() => repository);
+  reviewConformance(() => repository);
+
+  it("cascades a stored review on approval retention and scopes restricted runtime reads", async () => {
+    const { approvals, input, reviewScope } = await reviewFixture(repository);
+    await approvals.saveDraft(reviewScope, selection);
+    expect(await approvals.saveDraftReview(reviewScope, draftReview)).toMatchObject({
+      status: "saved",
+    });
+    const client = await repository.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT set_config('app.workspace_id',$1,true), set_config('app.round_summary_actor_id',$2,true)",
+        [input.workspaceId, input.actorId],
+      );
+      expect(
+        (await client.query("SELECT approval_id FROM round_summary_draft_reviews")).rows,
+      ).toEqual([]);
+      await client.query(
+        "SELECT set_config('app.round_summary_review_approval_id',$1,true), set_config('app.round_summary_review_session_id',$2,true)",
+        [reviewScope.approvalId, reviewScope.sessionId],
+      );
+      expect(
+        (await client.query("SELECT approval_id FROM round_summary_draft_reviews")).rows,
+      ).toEqual([{ approval_id: reviewScope.approvalId }]);
+      await client.query("SELECT set_config('app.round_summary_actor_id',$1,true)", [randomUUID()]);
+      expect(
+        (await client.query("SELECT approval_id FROM round_summary_draft_reviews")).rows,
+      ).toEqual([]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    await repository.purgeExpired(input.expiresAt);
+    expect(
+      (
+        await administrator.pool.query(
+          "SELECT approval_id FROM round_summary_draft_reviews WHERE approval_id=$1",
+          [reviewScope.approvalId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(await approvals.getDraftReview(reviewScope)).toBeNull();
+  });
+
+  it("keeps original drafts usable before the draft review migration", async () => {
+    const { approvals, reviewScope } = await reviewFixture(repository);
+    expect(await approvals.draftReviewStorageAvailable()).toBe(true);
+    await administrator.pool.query(
+      "ALTER TABLE round_summary_draft_reviews RENAME TO unavailable_round_summary_draft_reviews",
+    );
+    try {
+      expect(await approvals.draftReviewStorageAvailable()).toBe(false);
+      expect(await approvals.saveDraft(reviewScope, selection)).toMatchObject({ status: "saved" });
+      expect(await approvals.getApproval(reviewScope)).toMatchObject({ draft: { selection } });
+      expect(await approvals.getDraftReview(reviewScope)).toBeNull();
+      expect(await approvals.findLatestDraftReview(reviewScope, anyCurrentEvidence)).toBeNull();
+      expect(await approvals.saveDraftReview(reviewScope, draftReview)).toBeNull();
+    } finally {
+      await administrator.pool.query(
+        "ALTER TABLE unavailable_round_summary_draft_reviews RENAME TO round_summary_draft_reviews",
+      );
+    }
+    expect(await approvals.draftReviewStorageAvailable()).toBe(true);
+  });
 
   async function waitForLock(pattern: string) {
     for (let index = 0; index < 100; index++) {
@@ -381,6 +657,70 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
     }
     return false;
   }
+
+  it("does not commit a review update that waits past approval expiry", async () => {
+    const { approvals, input, reviewScope } = await reviewFixture(repository);
+    const expiresAt = new Date(Date.now() + 750);
+    const approval = (await approvals.saveApproval({
+      ...input,
+      expiresAt,
+      evidenceRevision: "c".repeat(64),
+    }))!;
+    const scope = { ...reviewScope, approvalId: approval.id };
+    await approvals.saveDraft(scope, selection);
+    expect(await approvals.saveDraftReview(scope, draftReview)).toMatchObject({ status: "saved" });
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.saveDraftReview> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query(
+        "SELECT revision FROM round_summary_draft_reviews WHERE approval_id=$1 FOR UPDATE",
+        [approval.id],
+      );
+      pending = approvals.saveDraftReview(scope, {
+        ...draftReview,
+        expectedRevision: 1,
+        state: "approved",
+      });
+      expect(await waitForLock("%UPDATE round_summary_draft_reviews%")).toBe(true);
+      await delay(Math.max(0, expiresAt.getTime() - Date.now()) + 30);
+      await blocker.query("COMMIT");
+      expect(await pending).toBeNull();
+      expect(
+        (
+          await administrator.pool.query(
+            "SELECT revision,state FROM round_summary_draft_reviews WHERE approval_id=$1",
+            [approval.id],
+          )
+        ).rows,
+      ).toEqual([{ revision: 1, state: "editing" }]);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  it("returns unavailable when approval erasure wins a concurrent review insert", async () => {
+    const { approvals, reviewScope } = await reviewFixture(repository);
+    await approvals.saveDraft(reviewScope, selection);
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.saveDraftReview> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("DELETE FROM round_summary_approvals WHERE id=$1", [
+        reviewScope.approvalId,
+      ]);
+      pending = approvals.saveDraftReview(reviewScope, draftReview);
+      expect(await waitForLock("%INSERT INTO round_summary_draft_reviews%")).toBe(true);
+      await blocker.query("COMMIT");
+      expect(await pending).toBeNull();
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
 
   it("serializes with ownership transfer before taking workspace and membership row locks", async () => {
     const { owner, approvals, input } = await fixture(repository);

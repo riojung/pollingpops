@@ -126,6 +126,106 @@ export const assistanceFence = (claim: PresentationAssistanceClaim, now: Date) =
   leaseToken: claim.leaseToken,
   now,
 });
+export async function expectPresentationAssistanceLocales(repository: Repository) {
+  const f = await presentationAssistanceFixture(repository);
+  const legacyInput = f.create();
+  const later = new Date(f.now.getTime() + 100);
+  const localizedInput = {
+    ...f.create(),
+    now: later,
+    request: { ...f.request(), sourceName: 'Notes "2026" – 教育', outputLanguage: "en" as const },
+  };
+  const legacy = (await f.jobs.create(legacyInput)).job;
+  const localized = (await f.jobs.create(localizedInput)).job;
+  expect(legacy).not.toHaveProperty("outputLanguage");
+  expect(legacy.requestContract).toMatchObject({ promptVersion: 1, outputLocale: null });
+  expect(localized).toMatchObject({
+    outputLanguage: "en",
+    requestContract: { promptVersion: 2, outputLocale: "en" },
+  });
+  expect(await f.jobs.create({ ...localizedInput, monthlyLimit: 0 })).toEqual({
+    status: "duplicate",
+    job: localized,
+  });
+  for (const outputLanguage of [undefined, "fr"] as const) {
+    await expect(
+      f.jobs.create({ ...localizedInput, request: { ...localizedInput.request, outputLanguage } }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  }
+  await expect(
+    f.jobs.create({ ...legacyInput, request: { ...legacyInput.request, outputLanguage: "en" } }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const context = { ...f.context, now: later };
+  expect(await f.jobs.list({ ...context, limit: 1 })).toEqual([localized]);
+  expect(await f.jobs.list({ ...context, limit: 1, includeLocalized: false })).toEqual([legacy]);
+  expect(await f.jobs.cancel({ ...context, jobId: localized.id, includeLocalized: false })).toEqual(
+    localized,
+  );
+  const leaseUntil = new Date(later.getTime() + 60_000);
+  const legacyClaim = (await f.jobs.claim(later, leaseUntil))!;
+  expect(legacyClaim.id).toBe(legacy.id);
+  expect(legacyClaim.requestHash).toBe(
+    createHash("sha256").update(JSON.stringify(legacyInput.request)).digest("hex"),
+  );
+  const legacyProposal = assistanceProposal(legacyClaim);
+  await expect(
+    f.jobs.complete({
+      ...assistanceFence(legacyClaim, later),
+      proposal: { ...legacyProposal, outputLanguage: "en" },
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(
+    await f.jobs.complete({ ...assistanceFence(legacyClaim, later), proposal: legacyProposal }),
+  ).toBe(true);
+  expect((await f.jobs.get({ ...context, jobId: legacy.id }))?.proposalHash).toBe(
+    createHash("sha256").update(JSON.stringify(legacyProposal)).digest("hex"),
+  );
+  const localizedClaim = (await f.jobs.claim(later, leaseUntil))!;
+  expect(localizedClaim).toMatchObject({ id: localized.id, outputLanguage: "en" });
+  expect(localizedClaim.requestHash).toBe(
+    createHash("sha256").update(JSON.stringify(localizedInput.request)).digest("hex"),
+  );
+  const proposal = assistanceProposal(localizedClaim);
+  for (const outputLanguage of [undefined, "fr"] as const) {
+    await expect(
+      f.jobs.complete({
+        ...assistanceFence(localizedClaim, later),
+        proposal: { ...proposal, outputLanguage },
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  }
+  const localizedProposal = { ...proposal, outputLanguage: "en" as const };
+  expect(
+    await f.jobs.complete({
+      ...assistanceFence(localizedClaim, later),
+      proposal: localizedProposal,
+    }),
+  ).toBe(true);
+  const ready = await f.jobs.get({ ...context, jobId: localized.id });
+  expect(ready).toMatchObject({
+    status: "ready",
+    proposal: localizedProposal,
+    proposalHash: createHash("sha256").update(JSON.stringify(localizedProposal)).digest("hex"),
+  });
+  expect(presentationAssistanceProposalHash(localizedProposal)).not.toBe(
+    presentationAssistanceProposalHash(proposal),
+  );
+  expect(await f.jobs.cancel({ ...context, jobId: localized.id, includeLocalized: false })).toEqual(
+    ready,
+  );
+  expect(await f.jobs.cancel({ ...context, jobId: localized.id })).toMatchObject({
+    status: "failed",
+    canceledAt: later.toISOString(),
+    outputLanguage: "en",
+    proposal: null,
+    proposalHash: null,
+  });
+  expect((await f.jobs.create({ ...localizedInput, monthlyLimit: 0 })).job).toMatchObject({
+    status: "failed",
+    outputLanguage: "en",
+  });
+  expect(await f.jobs.usage({ ...context, since: f.since })).toEqual({ used: 2, active: 0 });
+}
 export async function expectPresentationAssistanceConformance(repository: Repository) {
   const f = await presentationAssistanceFixture(repository),
     input = f.create(),

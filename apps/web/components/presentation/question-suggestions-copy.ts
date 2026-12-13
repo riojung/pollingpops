@@ -27,6 +27,7 @@ type TranslationRow = readonly [
 ];
 const assistanceKeys = [
   "Optional AI assistance",
+  "AI output language",
   "Close",
   "Checking AI availability and allowance…",
   "Retry availability",
@@ -267,17 +268,6 @@ const messages = {
       "AI 生成的问题未经验证。精确引用用于标明来源措辞，并不能验证建议的表述方式或主张。插入一个问题前，请审阅两个问题。",
       "AI 產生的問題未經驗證。精確引用用於標明來源措辭，無法驗證建議的表述方式或主張。插入一個問題前，請審閱兩個問題。",
     ],
-  "AI output language": [
-    "Langue du contenu généré par l’IA",
-    "Sprache der KI-Ausgabe",
-    "Idioma del contenido generado por IA",
-    "Lingua dei contenuti generati dall’IA",
-    "Idioma dos conteúdos gerados pela IA",
-    "AIが生成する内容の言語",
-    "AI 생성 언어",
-    "AI 生成内容的语言",
-    "AI 生成內容的語言",
-  ],
   "Choose a language": [
     "Choisir une langue",
     "Sprache auswählen",

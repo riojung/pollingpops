@@ -26,6 +26,9 @@ export const PRESENTATION_AI_JOB_CANCELLATION_ACCEPT = `${PRESENTATION_AI_JOB_CA
 export const PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE =
   "application/vnd.pollingpops.question-locales+json";
 export const PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT = `${PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE}, ${PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE}, application/json`;
+export const PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE =
+  "application/vnd.pollingpops.outline-locales+json";
+export const PRESENTATION_ASSISTANCE_LOCALES_ACCEPT = `${PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE}, ${PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE}, application/json`;
 export const AUTHORING_APPLY_RECEIPT_MEDIA_TYPE =
   "application/vnd.pollingpops.authoring-apply-receipt+json";
 export const AUTHORING_APPLY_RECEIPT_ACCEPT = `${AUTHORING_APPLY_RECEIPT_MEDIA_TYPE}, application/json`;
@@ -66,12 +69,18 @@ const presentationBlockRequestFields = {
   blockId: AuthoringRequestIdSchema,
   sourceRevision: z.number().int().nonnegative(),
 };
-export const PresentationOutlineAuthoringJobRequestV1Schema = z.strictObject({
-  ...presentationRequestFields,
-  operation: z.literal("presentation_outline"),
-  inputLocale: z.null(),
-  outputLocale: z.null(),
-});
+export const PresentationOutlineAuthoringJobRequestV1Schema = z
+  .strictObject({
+    ...presentationRequestFields,
+    operation: z.literal("presentation_outline"),
+    inputLocale: z.null(),
+    outputLocale: PresentationTextLanguageSchema.nullable(),
+    promptVersion: z.literal([1, 2]),
+  })
+  .refine(({ outputLocale, promptVersion }) => promptVersion === (outputLocale === null ? 1 : 2), {
+    path: ["promptVersion"],
+    message: "The prompt version must match the selected output locale",
+  });
 export type PresentationOutlineAuthoringJobRequestV1 = z.infer<
   typeof PresentationOutlineAuthoringJobRequestV1Schema
 >;

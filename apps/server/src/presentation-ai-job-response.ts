@@ -4,6 +4,20 @@ import {
   presentationProposalV1Content,
 } from "@openround/contracts";
 
+export function acceptsPresentationAiJobMediaType(accept: string | undefined, mediaType: string) {
+  return (accept ?? "").split(",").some((entry) => {
+    const [type, ...params] = entry
+      .toLowerCase()
+      .split(";")
+      .map((part) => part.trim());
+    if (type !== mediaType) return false;
+    const quality = params.find((part) => part.startsWith("q="));
+    if (quality === undefined) return true;
+    const weight = Number(quality.slice(2));
+    return weight > 0 && weight <= 1;
+  });
+}
+
 export function presentationAiJobResponse<
   Job extends {
     canceledAt?: string;

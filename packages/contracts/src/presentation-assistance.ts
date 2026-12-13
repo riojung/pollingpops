@@ -6,6 +6,7 @@ import {
   PresentationOutlineAuthoringJobRequestV1Schema,
   presentationProposalV1Content,
 } from "./authoring-ai";
+import { PresentationTextLanguageSchema } from "./presentation-languages";
 
 export const PRESENTATION_ASSISTANCE_MAX_ACTIVE_JOBS = 2;
 export const PRESENTATION_ASSISTANCE_MAX_ATTEMPTS = 3;
@@ -23,6 +24,7 @@ export const CreatePresentationAssistanceJobSchema = z
     sourceName: name,
     outline: z.string().trim().min(50).max(12_000),
     slideCount: z.number().int().min(3).max(8),
+    outputLanguage: PresentationTextLanguageSchema.optional(),
   })
   .strict();
 export type CreatePresentationAssistanceJob = z.infer<typeof CreatePresentationAssistanceJobSchema>;
@@ -54,6 +56,7 @@ export const PresentationAssistanceProposalSchema = z
     model: z.string().trim().min(1).max(120),
     modelVersion: AuthoringModelVersionSchema.optional(),
     reviewWarning: z.literal(PRESENTATION_ASSISTANCE_REVIEW_WARNING),
+    outputLanguage: PresentationTextLanguageSchema.optional(),
   })
   .strict()
   .superRefine((proposal, context) => {
@@ -97,6 +100,7 @@ export const PresentationAssistanceJobSchema = z
     proposal: PresentationAssistanceProposalSchema.nullable(),
     proposalHash: digest.nullable(),
     sourceDigest: digest,
+    outputLanguage: PresentationTextLanguageSchema.optional(),
     requestContract: PresentationOutlineAuthoringJobRequestV1Schema.optional(),
     error: z
       .object({ code: PresentationAssistanceErrorCodeSchema, message: z.string().min(1).max(160) })
@@ -110,10 +114,12 @@ export const PresentationAssistanceJobSchema = z
   .superRefine((job, context) => {
     const request = job.requestContract;
     if (
-      request &&
-      (request.requestId !== job.requestId ||
-        request.presentationId !== job.presentationId ||
-        request.sourceDigest !== job.sourceDigest)
+      (!request && job.outputLanguage !== undefined) ||
+      (request &&
+        (request.requestId !== job.requestId ||
+          request.presentationId !== job.presentationId ||
+          request.sourceDigest !== job.sourceDigest ||
+          (request.outputLocale ?? undefined) !== job.outputLanguage))
     )
       context.addIssue({
         code: "custom",
@@ -140,6 +146,7 @@ export const PresentationAssistanceJobSchema = z
       (job.proposal.sourceName !== job.sourceName ||
         job.proposal.sourceDigest !== job.sourceDigest ||
         job.proposal.slides.length !== job.slideCount ||
+        job.proposal.outputLanguage !== job.outputLanguage ||
         presentationAssistanceProposalHash(job.proposal) !== job.proposalHash)
     )
       context.addIssue({

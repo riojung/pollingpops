@@ -3,8 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { createAuthoringAiAttemptRepository, MemoryRepository } from "@openround/db";
 import {
+  PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+  PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
+  PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE,
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+  PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
+  PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION,
+  PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
   PresentationAssistanceJobSchema,
   PresentationDraftSchema,
+  PresentationTextLanguageSchema,
   type AuthoringApplyReceiptV1,
   type PresentationAssistanceJob,
 } from "@openround/contracts";
@@ -107,23 +115,154 @@ async function fixture(
     outline,
     slideCount: 3,
   };
-  const post = (payload: unknown = request) =>
+  const post = (payload: unknown = request, headers?: Record<string, string>) =>
     app!.inject({
       method: "POST",
       url: "/v1/presentation-assistance/jobs",
-      headers: { cookie },
+      headers: { cookie, ...headers },
       payload: payload as object,
     });
-  const get = () =>
+  const get = (accept?: string) =>
     app!.inject({
       method: "GET",
       url: `/v1/presentation-assistance/jobs/${request.requestId}?presentationId=${presentation.id}`,
-      headers: { cookie },
+      headers: { cookie, ...(accept ? { accept } : {}) },
     });
-  return { ...built, repository, cookie, presentation, request, post, get };
+  const query = (path: "status" | "jobs", accept?: string) =>
+    app!.inject({
+      method: "GET",
+      url: `/v1/presentation-assistance/${path}?presentationId=${presentation.id}`,
+      headers: { cookie, ...(accept ? { accept } : {}) },
+    });
+  return { ...built, repository, cookie, presentation, request, post, get, query };
 }
 
 describe("Presentation outline assistance API", () => {
+  it("requires locale opt-in even for explicitly selected English and protects unnegotiated cancellations", async () => {
+    const f = await fixture();
+    const accept = PRESENTATION_ASSISTANCE_LOCALES_ACCEPT;
+    const localized = { ...f.request, outputLanguage: "en" };
+    expect((await f.query("status")).json().status).not.toHaveProperty("outputLanguages");
+    expect((await f.query("status", accept)).json().status.outputLanguages).toEqual(
+      PresentationTextLanguageSchema.options,
+    );
+    for (const unsupported of [
+      "application/json",
+      PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+      `${PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE};q=0, */*`,
+    ]) {
+      const rejected = await f.post(localized, { accept: unsupported });
+      expect(rejected.statusCode, rejected.body).toBe(406);
+      expect(rejected.json().error.code).toBe("NOT_ACCEPTABLE");
+    }
+    const invalid = await f.post({ ...localized, outputLanguage: "zh-hant" }, { accept });
+    expect(invalid.statusCode, invalid.body).toBe(400);
+    expect((await f.query("status")).json().status.used).toBe(0);
+
+    const queued = await f.post(localized, { accept });
+    expect(queued.statusCode, queued.body).toBe(202);
+    const job = PresentationAssistanceJobSchema.parse(queued.json().job);
+    expect(job).toMatchObject({
+      outputLanguage: "en",
+      requestContract: { promptVersion: 2, inputLocale: null, outputLocale: "en" },
+    });
+    const replay = await f.post(localized, { accept });
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json().job).toEqual(job);
+    expect((await f.post({ ...localized, outputLanguage: "fr" }, { accept })).statusCode).toBe(409);
+    expect((await f.post()).statusCode).toBe(409);
+
+    const legacy = await f.post({ ...f.request, requestId: randomUUID() });
+    expect(legacy.statusCode, legacy.body).toBe(202);
+    expect(legacy.json().job).not.toHaveProperty("outputLanguage");
+    expect((await f.query("jobs")).json().jobs).toEqual([legacy.json().job]);
+    expect((await f.query("jobs", accept)).json().jobs).toEqual(
+      expect.arrayContaining([job, expect.objectContaining({ id: legacy.json().job.id })]),
+    );
+    expect((await f.get()).statusCode).toBe(406);
+    const cancel = (header: string) =>
+      cancelPresentationAiJob(
+        f.app,
+        "/v1/presentation-assistance/jobs",
+        f.cookie,
+        f.request,
+        header,
+      );
+    expect((await cancel(PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE)).statusCode).toBe(406);
+    expect((await f.get(accept)).json().job.status).toBe("pending");
+    const canceled = await cancel(PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE);
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    expect(canceled.json().job).toMatchObject({
+      outputLanguage: "en",
+      requestContract: job.requestContract,
+      canceledAt: expect.any(String),
+    });
+    expect((await f.query("jobs")).json().jobs).toEqual([legacy.json().job]);
+  });
+
+  it("dispatches the admitted outline language and tags reviewed native slide text on insertion", async () => {
+    const generated = {
+      slides: rawOutput.slides.map((slide) => ({
+        ...slide,
+        title: `目的 (${slide.title})`,
+        body: "チームで目標を話し合う。",
+      })),
+    };
+    const generate = vi.fn().mockResolvedValue(generated);
+    const f = await fixture(generate);
+    const accept = PRESENTATION_ASSISTANCE_LOCALES_ACCEPT;
+    const admitted = await f.post(
+      { ...f.request, outputLanguage: "ja" },
+      { accept, "accept-language": "fr" },
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.presentationAssistanceWorker.runOnce()).toBe("completed");
+    expect(generate).toHaveBeenCalledExactlyOnceWith({
+      sourceName: f.request.sourceName,
+      outline: f.request.outline,
+      slideCount: f.request.slideCount,
+      outputLanguage: "ja",
+    });
+    const job = PresentationAssistanceJobSchema.parse((await f.get(accept)).json().job);
+    const slide = job.proposal!.slides[0]!;
+    expect(job).toMatchObject({ outputLanguage: "ja", proposal: { outputLanguage: "ja" } });
+    expect(slide.citations).toEqual(rawOutput.slides[0]!.citations);
+
+    const payload = {
+      schemaVersion: 1,
+      jobId: job.id,
+      proposalHash: job.proposalHash,
+      selectedSlideIds: [slide.id],
+      reviewed: true,
+      expectedRevision: f.presentation.draftRevision,
+      mutationId: randomUUID(),
+      afterBlockId: f.presentation.draft.blocks[0]!.id,
+    };
+    const insert = () =>
+      f.app.inject({
+        method: "POST",
+        url: `/v1/presentations/${f.presentation.id}/blocks/assistance-proposals`,
+        headers: { cookie: f.cookie, accept },
+        payload,
+      });
+    const inserted = await insert();
+    expect(inserted.statusCode, inserted.body).toBe(200);
+    const result = inserted.json();
+    const draft = PresentationDraftSchema.parse(result.presentation.draft);
+    expect(draft.schemaVersion).toBe(PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION);
+    expect(draft.blocks[0]).toMatchObject({
+      citations: slide.citations,
+      scene: {
+        schemaVersion: PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
+        nodes: [
+          { role: "title", lang: "ja", text: slide.title },
+          { role: "body", lang: "ja", text: slide.body },
+        ],
+      },
+    });
+    expect((await insert()).json()).toEqual(result);
+  });
+
   it("cancels an in-flight outline without retaining the late proposal or charging admission twice", async () => {
     let started!: () => void, release!: (value: unknown) => void;
     const began = new Promise<void>((resolve) => {
@@ -489,6 +628,7 @@ describe("Presentation outline assistance API", () => {
   it.each([
     "design",
     "motionBackground",
+    "localizedPalette",
     "geometry",
     "richText",
     "groups",
@@ -519,6 +659,11 @@ describe("Presentation outline assistance API", () => {
           draft.schemaVersion = 17;
           scene.schemaVersion = 8;
           scene.design!.motionBackground = "waves";
+          break;
+        case "localizedPalette":
+          draft.schemaVersion = PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION;
+          scene.schemaVersion = PRESENTATION_STYLED_SCENE_SCHEMA_VERSION;
+          scene.design!.palette = "forest";
           break;
         case "geometry":
           title.frame.x = 8;
@@ -575,9 +720,14 @@ describe("Presentation outline assistance API", () => {
         payload: { schemaVersion: 2, draft, expectedRevision: 0, mutationId: randomUUID() },
       });
       expect(saved.statusCode, saved.body).toBe(200);
-      expect((await f.post()).statusCode).toBe(202);
+      const accept =
+        customization === "localizedPalette" ? PRESENTATION_ASSISTANCE_LOCALES_ACCEPT : undefined;
+      const admitted = accept
+        ? await f.post({ ...f.request, outputLanguage: "en" }, { accept })
+        : await f.post();
+      expect(admitted.statusCode, admitted.body).toBe(202);
       expect(await f.presentationAssistanceWorker.runOnce()).toBe("completed");
-      const job = PresentationAssistanceJobSchema.parse((await f.get()).json().job);
+      const job = PresentationAssistanceJobSchema.parse((await f.get(accept)).json().job);
       const applied = await app!.inject({
         method: "POST",
         url: `/v1/presentations/${f.presentation.id}/blocks/assistance-proposals`,
@@ -602,6 +752,17 @@ describe("Presentation outline assistance API", () => {
         for (const block of inserted.blocks)
           expect(block).toMatchObject({
             scene: { schemaVersion: 8, design: { motionBackground: "waves" } },
+          });
+      }
+      if (customization === "localizedPalette") {
+        expect(inserted.schemaVersion).toBe(PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION);
+        for (const block of inserted.blocks.slice(1))
+          expect(block).toMatchObject({
+            scene: {
+              schemaVersion: PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
+              design: { palette: "forest" },
+              nodes: [{ lang: "en" }, { lang: "en" }],
+            },
           });
       }
     },

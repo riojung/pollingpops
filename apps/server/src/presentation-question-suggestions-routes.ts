@@ -18,7 +18,10 @@ import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import type { SessionCache } from "./cache.js";
 import { workspaceEntitlements } from "./entitlements.js";
-import { presentationAiJobResponse } from "./presentation-ai-job-response.js";
+import {
+  acceptsPresentationAiJobMediaType,
+  presentationAiJobResponse,
+} from "./presentation-ai-job-response.js";
 import {
   PresentationQuestionSuggestionsServiceError,
   requireQuestionSuggestionsOutputLanguage,
@@ -40,17 +43,10 @@ const failure = (
 ) => reply.code(status).send({ error: { code, message, requestId } });
 
 function questionSuggestionsResponseFormat(accept: string | undefined) {
-  const acceptsLocales = accept?.split(",").some((entry) => {
-    const [type, ...params] = entry
-      .toLowerCase()
-      .split(";")
-      .map((part) => part.trim());
-    if (type !== PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE) return false;
-    const quality = params.find((part) => part.startsWith("q="));
-    if (quality === undefined) return true;
-    const weight = Number(quality.slice(2));
-    return weight > 0 && weight <= 1;
-  });
+  const acceptsLocales = acceptsPresentationAiJobMediaType(
+    accept,
+    PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE,
+  );
   return acceptsLocales
     ? { accept: PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE, outputLanguage: undefined }
     : { accept, outputLanguage: "en" as const };

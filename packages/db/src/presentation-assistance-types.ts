@@ -42,12 +42,13 @@ export interface PresentationAssistanceRepository {
   ): Promise<PresentationAssistanceJob | null>;
   /** Discard a pending, processing or ready job and return its persisted state.
    * Returns null if the job is outside the actor's current access scope.
+   * With includeLocalized=false, an explicit output language prevents cancellation.
    */
   cancel(
-    input: PresentationAssistanceContext & { jobId: string },
+    input: PresentationAssistanceContext & { jobId: string; includeLocalized?: boolean },
   ): Promise<PresentationAssistanceJob | null>;
   list(
-    input: PresentationAssistanceContext & { limit?: number },
+    input: PresentationAssistanceContext & { limit?: number; includeLocalized?: boolean },
   ): Promise<PresentationAssistanceJob[]>;
   usage(
     input: PresentationAssistanceContext & { since: Date },

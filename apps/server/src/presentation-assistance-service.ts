@@ -5,6 +5,8 @@ import {
   CreatePresentationAssistanceJobSchema,
   InsertPresentationAssistanceProposalsSchema,
   PRESENTATION_ASSISTANCE_MAX_ACTIVE_JOBS,
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+  PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
   PresentationDraftSchema,
   presentationAssistanceProposalHash,
   type CreatePresentationAssistanceJob,
@@ -12,6 +14,7 @@ import {
   type PresentationBlockDraft,
   type PresentationAssistanceProposal,
   type PresentationSceneDesign,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import {
   createPresentationAssistanceRepository,
@@ -31,6 +34,18 @@ export class PresentationAssistanceServiceError extends Error {
     super(message);
     this.name = "PresentationAssistanceServiceError";
   }
+}
+
+export function requirePresentationAssistanceLocaleSupport(
+  outputLanguage: PresentationTextLanguage | undefined,
+  includeLocalized: boolean,
+) {
+  if (outputLanguage && !includeLocalized)
+    throw new PresentationAssistanceServiceError(
+      "NOT_ACCEPTABLE",
+      406,
+      "Update the editor to access outline assistance in a selected language",
+    );
 }
 
 function uuid(seed: string) {
@@ -168,11 +183,17 @@ export class PresentationAssistanceService {
     return job;
   }
 
-  async cancel(actor: CreatorContext, presentationId: string, jobId: string) {
+  async cancel(
+    actor: CreatorContext,
+    presentationId: string,
+    jobId: string,
+    includeLocalized = true,
+  ) {
     await this.authorize(actor, presentationId);
     const job = await this.jobs.cancel({
       ...this.context(actor, presentationId),
       jobId: jobId.toLowerCase(),
+      includeLocalized,
     });
     if (!job || job.status === "expired")
       throw new PresentationAssistanceServiceError(
@@ -180,6 +201,7 @@ export class PresentationAssistanceService {
         404,
         "Presentation assistance job not found or expired",
       );
+    requirePresentationAssistanceLocaleSupport(job.outputLanguage, includeLocalized);
     if (!job.canceledAt)
       throw new PresentationAssistanceServiceError(
         "CONFLICT",
@@ -189,9 +211,9 @@ export class PresentationAssistanceService {
     return job;
   }
 
-  async list(actor: CreatorContext, presentationId: string) {
+  async list(actor: CreatorContext, presentationId: string, includeLocalized = true) {
     await this.authorize(actor, presentationId);
-    return this.jobs.list(this.context(actor, presentationId));
+    return this.jobs.list({ ...this.context(actor, presentationId), includeLocalized });
   }
 
   private blocks(
@@ -206,6 +228,14 @@ export class PresentationAssistanceService {
         422,
         "Select slides from this reviewed proposal",
       );
+    const { outputLanguage } = proposal;
+    const sceneVersion = design?.palette
+      ? 9
+      : design?.motionBackground !== undefined
+        ? 8
+        : outputLanguage
+          ? PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION
+          : 6;
     return proposal.slides
       .filter((slide) => selectedIds.includes(slide.id))
       .map((slide): PresentationBlockDraft => {
@@ -227,7 +257,7 @@ export class PresentationAssistanceService {
             conversionNotes: [proposal.reviewWarning],
           },
           scene: {
-            schemaVersion: design?.palette ? 9 : design?.motionBackground === undefined ? 6 : 8,
+            schemaVersion: sceneVersion,
             aspectRatio: "16:9",
             ...(design ? { design } : {}),
             nodes: [
@@ -236,6 +266,7 @@ export class PresentationAssistanceService {
                 type: "text",
                 role: "title",
                 text: slide.title,
+                ...(outputLanguage ? { lang: outputLanguage } : {}),
                 frame: { x: 7, y: 8, width: 86, height: 18 },
               },
               {
@@ -243,6 +274,7 @@ export class PresentationAssistanceService {
                 type: "text",
                 role: "body",
                 text: slide.body,
+                ...(outputLanguage ? { lang: outputLanguage } : {}),
                 frame: { x: 7, y: 31, width: 86, height: 59 },
               },
             ],
@@ -367,7 +399,10 @@ export class PresentationAssistanceService {
     } else blocks.splice(anchor + 1, 0, ...inserted);
     const draft = PresentationDraftSchema.parse({
       ...current.draft,
-      schemaVersion: Math.max(13, current.draft.schemaVersion),
+      schemaVersion: Math.max(
+        job.proposal.outputLanguage ? PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION : 13,
+        current.draft.schemaVersion,
+      ),
       blocks,
       ...(sections ? { sections } : {}),
       ...(spatial ? { spatial } : {}),

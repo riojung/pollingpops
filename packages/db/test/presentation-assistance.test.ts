@@ -3,6 +3,7 @@ import { MemoryRepository, createPresentationAssistanceRepository } from "../src
 import {
   expectPresentationAssistanceConformance,
   expectPresentationAssistanceCreatorRevocation,
+  expectPresentationAssistanceLocales,
   expectPresentationAssistanceQuota,
   expectPresentationAssistanceErasure,
   presentationAssistanceFixture,
@@ -12,6 +13,9 @@ import {
 } from "./support/presentation-assistance-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
 describe("Presentation outline assistance persistence", () => {
+  it("binds optional output languages to claims, history, cancellation and fingerprints", async () => {
+    await expectPresentationAssistanceLocales(new MemoryRepository());
+  });
   it("deduplicates exact intent before limits and fences bounded worker attempts, exact citations and expiry", async () => {
     await expectPresentationAssistanceConformance(new MemoryRepository());
   });

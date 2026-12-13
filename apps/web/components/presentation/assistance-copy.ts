@@ -27,6 +27,28 @@ type TranslationRow = readonly [
 
 // Display-only system copy. Authored/generated text and recovery identities never enter this catalog.
 const messages = {
+  "AI output language": [
+    "Langue du contenu généré par l’IA",
+    "Sprache der KI-Ausgabe",
+    "Idioma del contenido generado por IA",
+    "Lingua dei contenuti generati dall’IA",
+    "Idioma dos conteúdos gerados pela IA",
+    "AIが生成する内容の言語",
+    "AI 생성 언어",
+    "AI 生成内容的语言",
+    "AI 生成內容的語言",
+  ],
+  Default: [
+    "Par défaut",
+    "Standard",
+    "Predeterminado",
+    "Predefinita",
+    "Predefinido",
+    "既定",
+    "기본값",
+    "默认",
+    "預設",
+  ],
   "Optional AI assistance": [
     "Assistance IA facultative",
     "Optionale KI-Unterstützung",

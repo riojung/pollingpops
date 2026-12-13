@@ -42,7 +42,7 @@ const assistanceKeys = [
 ] as const satisfies readonly AssistanceCopyKey[];
 const controlKeys = ["Slide title"] as const satisfies readonly NativeControlsCopyKey[];
 
-// Display-only system copy. Source text, English prompts, citations and provenance are never keys.
+// Display-only system copy. Source text, generated prompts, citations and provenance are never keys.
 const messages = {
   "AI discussion suggestions": [
     "Suggestions de discussion par IA",
@@ -77,17 +77,17 @@ const messages = {
     "建议讨论问题",
     "建議討論問題",
   ],
-  "Review your source and shared AI allowance before generating two English discussion suggestions.":
+  "Review your source and shared AI allowance before generating questions in your chosen language.":
     [
-      "Vérifiez votre source et le quota IA partagé avant de générer deux suggestions de discussion en anglais.",
-      "Prüfen Sie Ihre Quelle und das gemeinsame KI-Kontingent, bevor Sie zwei englische Diskussionsvorschläge generieren.",
-      "Revisa el origen y la cuota compartida de IA antes de generar dos sugerencias de debate en inglés.",
-      "Rivedi la fonte e la quota IA condivisa prima di generare due suggerimenti di discussione in inglese.",
-      "Reveja a fonte e a quota de IA partilhada antes de gerar duas sugestões de discussão em inglês.",
-      "英語のディスカッション提案を2つ生成する前に、出典と共通のAI利用枠を確認してください。",
-      "영어 토론 제안 두 개를 생성하기 전에 출처와 공유 AI 한도를 검토하세요.",
-      "生成两个英语讨论建议前，请审阅来源及共享 AI 额度。",
-      "產生兩個英語討論建議前，請審閱來源及共用 AI 額度。",
+      "Vérifiez la source et le quota IA partagé avant de générer des questions dans la langue de votre choix.",
+      "Prüfen Sie die Quelle und das gemeinsame KI-Kontingent, bevor Sie Fragen in der gewünschten Sprache generieren.",
+      "Revisa la fuente y el cupo compartido de IA antes de generar preguntas en el idioma que elijas.",
+      "Controlla la fonte e la quota IA condivisa prima di generare domande nella lingua che hai scelto.",
+      "Reveja a fonte e a quota de IA partilhada antes de gerar perguntas no idioma escolhido.",
+      "選択した言語で質問を生成する前に、出典と共通のAI利用枠を確認してください。",
+      "선택한 언어로 질문을 생성하기 전에 출처와 공유 AI 한도를 확인하세요.",
+      "以所选语言生成问题前，请检查来源及共享 AI 额度。",
+      "以所選語言產生問題前，請檢查來源及共用 AI 額度。",
     ],
   "Resume discussion suggestions": [
     "Reprendre les suggestions de discussion",
@@ -267,16 +267,38 @@ const messages = {
       "AI 生成的问题未经验证。精确引用用于标明来源措辞，并不能验证建议的表述方式或主张。插入一个问题前，请审阅两个问题。",
       "AI 產生的問題未經驗證。精確引用用於標明來源措辭，無法驗證建議的表述方式或主張。插入一個問題前，請審閱兩個問題。",
     ],
-  "Suggestions use English; source wording keeps its authored language.": [
-    "Les suggestions sont en anglais ; le texte source conserve sa langue d’origine.",
-    "Vorschläge sind auf Englisch; der Quelltext behält seine verfasste Sprache.",
-    "Las sugerencias están en inglés; el texto de origen conserva su idioma original.",
-    "I suggerimenti sono in inglese; il testo della fonte mantiene la lingua originale.",
-    "As sugestões estão em inglês; o texto de origem mantém a língua em que foi escrito.",
-    "提案は英語です。出典の文言は執筆時の言語を保持します。",
-    "제안은 영어로 제공되며 출처 문구는 작성된 언어를 유지합니다.",
-    "建议使用英语；来源措辞保留其原始语言。",
-    "建議使用英語；來源措辭保留其原始語言。",
+  "AI output language": [
+    "Langue du contenu généré par l’IA",
+    "Sprache der KI-Ausgabe",
+    "Idioma del contenido generado por IA",
+    "Lingua dei contenuti generati dall’IA",
+    "Idioma dos conteúdos gerados pela IA",
+    "AIが生成する内容の言語",
+    "AI 생성 언어",
+    "AI 生成内容的语言",
+    "AI 生成內容的語言",
+  ],
+  "Choose a language": [
+    "Choisir une langue",
+    "Sprache auswählen",
+    "Elige un idioma",
+    "Scegli una lingua",
+    "Escolher um idioma",
+    "言語を選択",
+    "언어 선택",
+    "选择语言",
+    "選擇語言",
+  ],
+  "Exact source excerpts keep their original wording and language.": [
+    "Les extraits exacts conservent les mots et la langue de la source.",
+    "Wörtliche Quellauszüge behalten ihre ursprüngliche Formulierung und Sprache.",
+    "Los fragmentos exactos de la fuente conservan su redacción e idioma originales.",
+    "Gli estratti esatti della fonte conservano le parole e la lingua originali.",
+    "Os excertos exatos da fonte mantêm o texto e o idioma originais.",
+    "出典からの正確な引用は、原文の表現と言語を保持します。",
+    "정확한 출처 발췌문은 원문 표현과 언어를 유지합니다.",
+    "来源的准确摘录保留原文措辞和语言。",
+    "來源的精確摘錄保留原文措辭和語言。",
   ],
   "Both questions: Opinion · 0 points · confidence off · no correct answer · no linked recheck · 20-second response time. Participants write an open-text response.":
     [
@@ -369,17 +391,17 @@ const messages = {
     "审阅讨论建议",
     "審閱討論建議",
   ],
-  "Generate two source-specific English discussion and reflection questions. Review both and choose one to insert after this exact slide. Generation leaves the presentation unchanged.":
+  "Generate a discussion question and a reflection question in the selected language. Review both and choose one to insert after this slide. Generation leaves the presentation unchanged.":
     [
-      "Générez deux questions de discussion et de réflexion en anglais adaptées à cette source. Vérifiez les deux et choisissez-en une à insérer après cette diapositive précise. La génération ne modifie pas la présentation.",
-      "Generieren Sie zwei quellenbezogene Diskussions- und Reflexionsfragen auf Englisch. Prüfen Sie beide und wählen Sie eine zum Einfügen nach genau dieser Folie. Die Generierung lässt die Präsentation unverändert.",
-      "Genera dos preguntas en inglés de debate y reflexión específicas del origen. Revisa ambas y elige una para insertar después de esta diapositiva exacta. La generación deja la presentación sin cambios.",
-      "Genera due domande in inglese di discussione e riflessione specifiche per la fonte. Rivedile entrambe e scegline una da inserire dopo questa esatta diapositiva. La generazione lascia invariata la presentazione.",
-      "Gere duas perguntas em inglês de discussão e reflexão específicas da fonte. Reveja ambas e escolha uma para inserir após este diapositivo exato. A geração mantém a apresentação inalterada.",
-      "出典に即した英語のディスカッションと振り返りの質問を2つ生成します。両方を確認し、このスライドの直後に挿入する1つを選んでください。生成だけでは資料は変更されません。",
-      "출처에 맞는 영어 토론 및 성찰 질문 두 개를 생성합니다. 둘 다 검토한 후 이 슬라이드 바로 뒤에 삽입할 하나를 선택하세요. 생성만으로 프레젠테이션은 변경되지 않습니다.",
-      "生成两个针对该来源的英语讨论与反思问题。审阅两个问题后，选择一个插入此幻灯片之后。生成操作不会更改演示文稿。",
-      "產生兩個針對該來源的英語討論與反思問題。審閱兩個問題後，選擇一個插入此投影片之後。產生操作不會變更簡報。",
+      "Générez une question de discussion et une question de réflexion dans la langue sélectionnée. Vérifiez les deux et choisissez-en une à insérer après cette diapositive. La génération ne modifie pas la présentation.",
+      "Generieren Sie eine Diskussionsfrage und eine Reflexionsfrage in der ausgewählten Sprache. Prüfen Sie beide und wählen Sie eine aus, die Sie nach dieser Folie einfügen möchten. Die Generierung lässt die Präsentation unverändert.",
+      "Genera una pregunta de debate y una de reflexión en el idioma seleccionado. Revisa ambas y elige una para insertarla después de esta diapositiva. La generación deja la presentación sin cambios.",
+      "Genera una domanda di discussione e una di riflessione nella lingua selezionata. Rivedile entrambe e scegline una da inserire dopo questa diapositiva. La generazione lascia invariata la presentazione.",
+      "Gere uma pergunta de discussão e uma de reflexão no idioma selecionado. Reveja ambas e escolha uma para inserir após este diapositivo. A geração mantém a apresentação inalterada.",
+      "選択した言語でディスカッション用の質問と振り返り用の質問を1つずつ生成します。両方を確認し、このスライドの直後に挿入する質問を1つ選んでください。生成だけでは資料は変更されません。",
+      "선택한 언어로 토론 질문과 성찰 질문을 하나씩 생성합니다. 두 질문을 검토하고 이 슬라이드 뒤에 삽입할 질문을 하나 선택하세요. 생성만으로 프레젠테이션은 변경되지 않습니다.",
+      "以所选语言分别生成一个讨论问题和一个反思问题。审阅两个问题后，选择一个插入此幻灯片之后。生成操作不会更改演示文稿。",
+      "以所選語言分別產生一個討論問題和一個反思問題。審閱兩個問題後，選擇一個插入此投影片之後。產生操作不會變更簡報。",
     ],
   "Free question starters and manual questions remain available. This is optional; no generation starts until you choose Generate.":
     [
@@ -738,6 +760,17 @@ const messages = {
     "讨论提案与保存的来源请求不匹配。",
     "討論提案與儲存的來源請求不符。",
   ],
+  "The selected output language is no longer available.": [
+    "La langue de génération sélectionnée n’est plus disponible.",
+    "Die ausgewählte Ausgabesprache ist nicht mehr verfügbar.",
+    "El idioma de generación seleccionado ya no está disponible.",
+    "La lingua selezionata per la generazione non è più disponibile.",
+    "O idioma selecionado para a geração já não está disponível.",
+    "選択した生成言語は利用できなくなりました。",
+    "선택한 생성 언어를 더 이상 사용할 수 없습니다.",
+    "所选生成语言已不可用。",
+    "所選產生語言已無法使用。",
+  ],
   "The discussion proposal receipt could not be verified. Recover the saved request.": [
     "Le reçu de proposition de discussion n’a pas pu être vérifié. Récupérez la demande enregistrée.",
     "Der Beleg für den Diskussionsvorschlag konnte nicht überprüft werden. Stellen Sie die gespeicherte Anfrage wieder her.",
@@ -1031,6 +1064,7 @@ export const questionSuggestionsFeedbackKeys = [
   AI_AUTHORING_UNAVAILABLE_MESSAGE,
   "The saved discussion suggestion request could not be verified. No request was sent.",
   "The discussion proposal does not match the saved source request.",
+  "The selected output language is no longer available.",
   "The discussion proposal receipt could not be verified. Recover the saved request.",
   "The saved choice does not match the recovered proposal.",
   "The recovered proposal does not match the exact saved insertion.",

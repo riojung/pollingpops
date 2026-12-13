@@ -140,6 +140,26 @@
   color: var(--ui-text-muted);
 }
 
+.language {
+  display: grid;
+  gap: 4px;
+  width: min(100%, 22rem);
+  color: var(--ui-text-strong);
+  font-weight: 650;
+}
+
+.language select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 8px;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font: inherit;
+  font-weight: 400;
+}
+
 .notice,
 .status,
 .error,
@@ -460,7 +480,7 @@
   background: var(--ui-accent-hover);
 }
 
-.dialog :is(button, input, summary, [tabindex]):focus-visible {
+.dialog :is(button, input, select, summary, [tabindex]):focus-visible {
   outline: 3px solid var(--ui-focus);
   outline-offset: 3px;
 }

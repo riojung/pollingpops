@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type {
   PresentationQuestionSuggestionSource,
   PresentationQuestionSuggestionsProposal,
+  PresentationTextLanguage,
   SupportedLocale,
 } from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
@@ -15,6 +16,7 @@ import {
 } from "../../lib/authoring-job-cancellation";
 import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
 import { formatDateTime } from "../../lib/i18n/format";
+import { presentationTextLanguageDisplay } from "../../lib/i18n/presentation-text-language-display";
 import {
   createPresentationQuestionSuggestions,
   fetchQuestionSuggestionsStatus,
@@ -104,6 +106,7 @@ export function QuestionSuggestionsProposalReview({
   const choiceId = useId();
   const t = questionSuggestionsCopy(locale);
   const warning = questionSuggestionsFeedback(locale, proposal.reviewWarning);
+  const language = presentationTextLanguageDisplay(proposal.outputLanguage, locale);
   return (
     <section
       className={styles.proposalReview}
@@ -135,7 +138,7 @@ export function QuestionSuggestionsProposalReview({
                       ? t("Discussion question")
                       : t("Reflection question")}
                   </strong>
-                  <span className={styles.prompt} id={promptId} lang="en">
+                  <span className={styles.prompt} id={promptId} lang={proposal.outputLanguage}>
                     {suggestion.prompt}
                   </span>
                 </span>
@@ -203,7 +206,12 @@ export function QuestionSuggestionsProposalReview({
             {formatDateTime(locale, proposal.generatedAt)}
           </time>
           {" · "}
-          {t("Suggestions use English; source wording keeps its authored language.")}
+          {t("AI output language")}
+          {" · "}
+          <span lang={language.lang}>{language.text}</span>
+        </p>
+        <p className={styles.help}>
+          {t("Exact source excerpts keep their original wording and language.")}
         </p>
       </details>
     </section>
@@ -223,6 +231,7 @@ export function PresentationQuestionSuggestions(props: Props) {
   const availabilityRead = useRef<AbortController | null>(null);
   const [availabilityError, setAvailabilityError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [selectedLanguage, setSelectedLanguage] = useState<PresentationTextLanguage>("en");
   const [formError, setFormError] = useState("");
   const [authInvalid, setAuthInvalid] = useState(false);
   const [invalidRecovery, setInvalidRecovery] = useState(false);
@@ -301,6 +310,7 @@ export function PresentationQuestionSuggestions(props: Props) {
     setReloadBusy(false);
     setFormError("");
     setReloadedTarget(null);
+    setSelectedLanguage("en");
     setState(initialQuestionSuggestionsState());
     latest.current.onPendingChange(false);
     latest.current.onRecoveryChange(false);
@@ -362,7 +372,10 @@ export function PresentationQuestionSuggestions(props: Props) {
     return () => abort.abort();
   }, [open, canEdit, authInvalid, actorKey, presentationId, attempt]);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSelectedLanguage("en");
+      return;
+    }
     suppressFocusReturn.current = false;
     const target = dialog.current;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -539,6 +552,8 @@ export function PresentationQuestionSuggestions(props: Props) {
       : questionSuggestionsFeedback(locale, state.message);
   const jobFeedback = questionSuggestionsFeedback(locale, state.job?.error?.message ?? "");
   const generationTarget = !invalidRecovery && !saved && canEdit && !authInvalid ? target : null;
+  const outputLanguages = status?.outputLanguages ?? [];
+  const outputLanguage = outputLanguages.includes(selectedLanguage) ? selectedLanguage : "";
   if (!open) return null;
   const readyDescription = "Both questions are ready. Review them and choose one to insert.";
   const availabilityPanel = (
@@ -617,7 +632,7 @@ export function PresentationQuestionSuggestions(props: Props) {
             {proposal
               ? t(readyDescription)
               : t(
-                  "Generate two source-specific English discussion and reflection questions. Review both and choose one to insert after this exact slide. Generation leaves the presentation unchanged.",
+                  "Generate a discussion question and a reflection question in the selected language. Review both and choose one to insert after this slide. Generation leaves the presentation unchanged.",
                 )}
           </p>
           <button type="button" className={styles.closeButton} onClick={props.onClose}>
@@ -684,6 +699,33 @@ export function PresentationQuestionSuggestions(props: Props) {
                   : t("Reload saved deck and clear invalid recovery")}
               </button>
             </section>
+          ) : null}
+          {generationTarget && status?.enabled ? (
+            <label className={styles.language}>
+              <span>{t("AI output language")}</span>
+              <select
+                value={outputLanguage}
+                disabled={disabled}
+                onChange={(event) => {
+                  const language = outputLanguages.find((code) => code === event.target.value);
+                  if (language) setSelectedLanguage(language);
+                }}
+              >
+                {!outputLanguage ? (
+                  <option value="" disabled>
+                    {t("Choose a language")}
+                  </option>
+                ) : null}
+                {outputLanguages.map((code) => {
+                  const display = presentationTextLanguageDisplay(code, locale);
+                  return (
+                    <option key={code} value={code} lang={display.lang}>
+                      {display.text}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
           ) : null}
           {generationTarget ? (
             <QuestionSuggestionsSourceReview source={generationTarget.source} locale={locale} />
@@ -818,8 +860,11 @@ export function PresentationQuestionSuggestions(props: Props) {
             <button
               type="button"
               className={styles.primaryButton}
-              disabled={disabled || unavailable}
-              onClick={() => void run(() => controller.current?.generate(generationTarget))}
+              disabled={disabled || unavailable || !outputLanguage}
+              onClick={() => {
+                if (!disabled && !unavailable && outputLanguage)
+                  void run(() => controller.current?.generate(generationTarget, outputLanguage));
+              }}
             >
               {t("Generate discussion suggestions")}
             </button>

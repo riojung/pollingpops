@@ -229,7 +229,7 @@ export const CreatePresentationQuestionSuggestionsJobSchema = z
     blockId: uuid,
     expectedRevision: z.number().int().nonnegative(),
     sourceDigest: digest,
-    outputLanguage: z.literal("en"),
+    outputLanguage: PresentationTextLanguageSchema,
   })
   .strict();
 export type CreatePresentationQuestionSuggestionsJob = z.infer<
@@ -257,7 +257,7 @@ export const PresentationQuestionSuggestionsProposalSchema = z
     blockId: uuid,
     source: PresentationQuestionSuggestionSourceSchema,
     sourceDigest: digest,
-    outputLanguage: z.literal("en"),
+    outputLanguage: PresentationTextLanguageSchema,
     suggestions: z.array(PresentationQuestionSuggestionSchema).length(2),
     provider: canonicalVisibleText(80),
     model: canonicalVisibleText(120),
@@ -358,7 +358,7 @@ export const PresentationQuestionSuggestionsJobSchema = z
     blockId: uuid,
     sourceRevision: z.number().int().nonnegative(),
     sourceDigest: digest,
-    outputLanguage: z.literal("en"),
+    outputLanguage: PresentationTextLanguageSchema,
     status: z.enum(["pending", "processing", "ready", "failed", "expired"]),
     canceledAt: z.string().datetime().optional(),
     attempts: z.number().int().min(0).max(PRESENTATION_QUESTION_SUGGESTIONS_MAX_ATTEMPTS),

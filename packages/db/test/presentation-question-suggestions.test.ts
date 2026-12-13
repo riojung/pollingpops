@@ -9,6 +9,7 @@ import {
   expectQuestionSuggestionsLifecycle,
   expectQuestionSuggestionsRevocation,
   expectQuestionSuggestionsConformance,
+  expectQuestionSuggestionsLanguageFilter,
   expectQuestionSuggestionsCapacity,
   expectQuestionSuggestionsSourceFence,
   expectQuestionSuggestionsInsertionFence,
@@ -17,6 +18,9 @@ import {
 describe("Presentation question suggestions memory", () => {
   it.each(presentationAiQueues)("cancels queued, leased and ready %s jobs", async (queue) => {
     await expectPresentationAiCancellation(new MemoryRepository(), queue);
+  });
+  it("filters list before the limit and fences cancellation by output language", async () => {
+    await expectQuestionSuggestionsLanguageFilter(new MemoryRepository());
   });
   it("replays the accepted apply receipt after canceling the historical proposal", async () => {
     await expectCanceledQuestionsPreserveApplyReceipts(new MemoryRepository());

@@ -3,6 +3,9 @@ import { z } from "zod";
 import {
   InsertPresentationQuestionSuggestionSchema,
   CreatePresentationQuestionSuggestionsJobSchema,
+  PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE,
+  PresentationTextLanguageSchema,
 } from "@openround/contracts";
 import {
   AuthoringJobCanceledError,
@@ -18,6 +21,7 @@ import { workspaceEntitlements } from "./entitlements.js";
 import { presentationAiJobResponse } from "./presentation-ai-job-response.js";
 import {
   PresentationQuestionSuggestionsServiceError,
+  requireQuestionSuggestionsOutputLanguage,
   type PresentationQuestionSuggestionsService,
 } from "./presentation-question-suggestions-service.js";
 
@@ -34,6 +38,23 @@ const failure = (
   message: string,
   requestId: string,
 ) => reply.code(status).send({ error: { code, message, requestId } });
+
+function questionSuggestionsResponseFormat(accept: string | undefined) {
+  const acceptsLocales = accept?.split(",").some((entry) => {
+    const [type, ...params] = entry
+      .toLowerCase()
+      .split(";")
+      .map((part) => part.trim());
+    if (type !== PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE) return false;
+    const quality = params.find((part) => part.startsWith("q="));
+    if (quality === undefined) return true;
+    const weight = Number(quality.slice(2));
+    return weight > 0 && weight <= 1;
+  });
+  return acceptsLocales
+    ? { accept: PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE, outputLanguage: undefined }
+    : { accept, outputLanguage: "en" as const };
+}
 
 export async function registerPresentationQuestionSuggestionsRoutes(
   app: FastifyInstance,
@@ -123,8 +144,14 @@ export async function registerPresentationQuestionSuggestionsRoutes(
     const actor = await auth.requireCreator(request, reply);
     if (!actor) return;
     const { presentationId } = Query.parse(request.query);
+    const format = questionSuggestionsResponseFormat(request.headers.accept);
     return safe(reply, request.id, async () => ({
-      status: await service.status(actor, presentationId, await allowance(actor)),
+      status: {
+        ...(await service.status(actor, presentationId, await allowance(actor))),
+        ...(format.outputLanguage
+          ? {}
+          : { outputLanguages: PresentationTextLanguageSchema.options }),
+      },
     }));
   });
   app.post(
@@ -134,11 +161,13 @@ export async function registerPresentationQuestionSuggestionsRoutes(
       const actor = await auth.requireCreator(request, reply);
       if (!actor) return;
       const input = CreatePresentationQuestionSuggestionsJobSchema.parse(request.body);
+      const format = questionSuggestionsResponseFormat(request.headers.accept);
       return safe(reply, request.id, async () => {
+        requireQuestionSuggestionsOutputLanguage(input.outputLanguage, format.outputLanguage);
         await admit(actor.workspaceId, actor.userId);
         const result = await service.create(actor, input, await allowance(actor));
         return reply.code(result.status === "created" ? 202 : 200).send({
-          job: presentationAiJobResponse(result.job, request.headers.accept),
+          job: presentationAiJobResponse(result.job, format.accept),
         });
       });
     },
@@ -147,9 +176,10 @@ export async function registerPresentationQuestionSuggestionsRoutes(
     const actor = await auth.requireCreator(request, reply);
     if (!actor) return;
     const { presentationId } = Query.parse(request.query);
+    const format = questionSuggestionsResponseFormat(request.headers.accept);
     return safe(reply, request.id, async () => ({
-      jobs: (await service.list(actor, presentationId)).map((job) =>
-        presentationAiJobResponse(job, request.headers.accept),
+      jobs: (await service.list(actor, presentationId, format.outputLanguage)).map((job) =>
+        presentationAiJobResponse(job, format.accept),
       ),
     }));
   });
@@ -158,22 +188,23 @@ export async function registerPresentationQuestionSuggestionsRoutes(
     if (!actor) return;
     const { presentationId } = Query.parse(request.query),
       { id } = Params.parse(request.params);
-    return safe(reply, request.id, async () => ({
-      job: presentationAiJobResponse(
-        await service.get(actor, presentationId, id),
-        request.headers.accept,
-      ),
-    }));
+    const format = questionSuggestionsResponseFormat(request.headers.accept);
+    return safe(reply, request.id, async () => {
+      const job = await service.get(actor, presentationId, id);
+      requireQuestionSuggestionsOutputLanguage(job.outputLanguage, format.outputLanguage);
+      return { job: presentationAiJobResponse(job, format.accept) };
+    });
   });
   app.post("/v1/presentation-question-suggestions/jobs/:id/cancel", async (request, reply) => {
     const actor = await auth.requireCreator(request, reply);
     if (!actor) return;
     const { presentationId } = Query.parse(request.query),
       { id } = Params.parse(request.params);
+    const format = questionSuggestionsResponseFormat(request.headers.accept);
     return safe(reply, request.id, async () => ({
       job: presentationAiJobResponse(
-        await service.cancel(actor, presentationId, id),
-        request.headers.accept,
+        await service.cancel(actor, presentationId, id, format.outputLanguage),
+        format.accept,
       ),
     }));
   });

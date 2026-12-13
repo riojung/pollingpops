@@ -23,6 +23,9 @@ export const PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE =
   "application/vnd.pollingpops.presentation-ai-job-v2+json";
 // Keep the complete Accept value within the browser's 128-byte CORS safelist limit.
 export const PRESENTATION_AI_JOB_CANCELLATION_ACCEPT = `${PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE}, ${PRESENTATION_AI_JOB_ACCEPT}`;
+export const PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE =
+  "application/vnd.pollingpops.question-locales+json";
+export const PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT = `${PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE}, ${PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE}, application/json`;
 export const AUTHORING_APPLY_RECEIPT_MEDIA_TYPE =
   "application/vnd.pollingpops.authoring-apply-receipt+json";
 export const AUTHORING_APPLY_RECEIPT_ACCEPT = `${AUTHORING_APPLY_RECEIPT_MEDIA_TYPE}, application/json`;
@@ -103,13 +106,19 @@ export type PresentationTextAuthoringJobRequestV1 = z.infer<
   typeof PresentationTextAuthoringJobRequestV1Schema
 >;
 
-export const PresentationQuestionsAuthoringJobRequestV1Schema = z.strictObject({
-  ...presentationRequestFields,
-  ...presentationBlockRequestFields,
-  operation: z.literal("presentation_questions"),
-  inputLocale: z.null(),
-  outputLocale: z.literal("en"),
-});
+export const PresentationQuestionsAuthoringJobRequestV1Schema = z
+  .strictObject({
+    ...presentationRequestFields,
+    ...presentationBlockRequestFields,
+    operation: z.literal("presentation_questions"),
+    inputLocale: z.null(),
+    outputLocale: PresentationTextLanguageSchema,
+    promptVersion: z.literal([1, 2]),
+  })
+  .refine(({ outputLocale, promptVersion }) => promptVersion === (outputLocale === "en" ? 1 : 2), {
+    path: ["promptVersion"],
+    message: "The prompt version must match the selected output locale",
+  });
 export type PresentationQuestionsAuthoringJobRequestV1 = z.infer<
   typeof PresentationQuestionsAuthoringJobRequestV1Schema
 >;

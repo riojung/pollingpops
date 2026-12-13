@@ -971,6 +971,18 @@ admission/mutation receipts to make an older binary appear compatible. Free loca
 manual editing remain available without the AI provider. See the
 [discussion-suggestion record](../evidence/presentation-question-suggestions.md).
 
+### Output languages for AI discussion suggestions
+
+Apply migration 146 before deploying the locale-aware API and jobs images. Deploy them before
+refreshing the web editor and drain older API replicas before accepting localized jobs. English
+jobs keep their existing prompt, serialized descriptor, proposal hashes, and apply receipts.
+Older workers skip localized jobs. The upgraded API keeps the English queue readable to earlier
+editors and serves localized jobs to clients that request the locale-aware response.
+
+After accepting a localized job, use a rollback image that can read localized rows. Earlier API
+images require English job rows, including expired records. Keep migration 146 and the existing
+admission and mutation receipts when choosing a compatible rollback or forward repair.
+
 ### Shared Presentation AI job metadata
 
 Apply `131_presentation_authoring_request_contracts.sql` before activating the new API and jobs

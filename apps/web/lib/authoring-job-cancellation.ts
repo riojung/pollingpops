@@ -57,10 +57,11 @@ export async function cancelPresentationAuthoringJob(
   id: string,
   presentationId: string,
   signal: AbortSignal,
+  accept = PRESENTATION_AI_JOB_CANCELLATION_ACCEPT,
 ) {
   const { job } = await request<{ job: unknown }>(
     `${base}/jobs/${encodeURIComponent(id)}/cancel?presentationId=${encodeURIComponent(presentationId)}`,
-    { method: "POST", headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT }, signal },
+    { method: "POST", headers: { Accept: accept }, signal },
   );
   verifyAuthoringJobCancellation(job, id);
   return job;

@@ -127,6 +127,32 @@ export function questionInsertion(
     questionSuggestionsSuggestionId: suggestionId,
   };
 }
+export async function expectQuestionSuggestionsLanguageFilter(repository: Repository) {
+  const f = await questionSuggestionsFixture(repository);
+  const { job: english } = await f.jobs.create(f.create());
+  const input = f.create();
+  const later = new Date(f.now.getTime() + 1);
+  const { job: localized } = await f.jobs.create({
+    ...input,
+    now: later,
+    request: { ...input.request, outputLanguage: "fr" },
+  });
+  const context = { ...f.context, now: later };
+  await expect(f.jobs.list({ ...context, limit: 1 })).resolves.toEqual([localized]);
+  await expect(f.jobs.list({ ...context, limit: 1, outputLanguage: "en" })).resolves.toEqual([
+    english,
+  ]);
+  await expect(f.jobs.list({ ...context, outputLanguage: "fr" })).resolves.toEqual([localized]);
+  const cancel = { ...context, jobId: localized.id };
+  await expect(f.jobs.cancel({ ...cancel, outputLanguage: "en" })).resolves.toEqual(localized);
+  await expect(f.jobs.get(cancel)).resolves.toEqual(localized);
+  await expect(f.jobs.cancel({ ...cancel, outputLanguage: "fr" })).resolves.toMatchObject({
+    status: "failed",
+    canceledAt: later.toISOString(),
+  });
+  await repository.deleteAccount(f.actor.userId);
+}
+
 export async function expectQuestionSuggestionsConformance(repository: Repository) {
   const f = await questionSuggestionsFixture(repository),
     input = f.create();

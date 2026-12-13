@@ -4,6 +4,7 @@ import type {
   PresentationQuestionSuggestionsProposal,
   PresentationQuestionSuggestionsErrorCode,
   PresentationQuestionSuggestionSource,
+  PresentationTextLanguage,
 } from "@openround/contracts";
 import type { PresentationAiActiveClaim } from "./presentation-ai-job-state.js";
 export interface PresentationQuestionSuggestionsContext {
@@ -43,13 +44,19 @@ export interface PresentationQuestionSuggestionsRepository {
     input: PresentationQuestionSuggestionsContext & { jobId: string },
   ): Promise<PresentationQuestionSuggestionsJob | null>;
   /** Discard a pending, processing or ready job and return its persisted state.
-   * Returns null if the job is outside the actor's current access scope.
+   * Returns the current job when the optional output language differs, or null outside the actor's access scope.
    */
   cancel(
-    input: PresentationQuestionSuggestionsContext & { jobId: string },
+    input: PresentationQuestionSuggestionsContext & {
+      jobId: string;
+      outputLanguage?: PresentationTextLanguage;
+    },
   ): Promise<PresentationQuestionSuggestionsJob | null>;
   list(
-    input: PresentationQuestionSuggestionsContext & { limit?: number },
+    input: PresentationQuestionSuggestionsContext & {
+      limit?: number;
+      outputLanguage?: PresentationTextLanguage;
+    },
   ): Promise<PresentationQuestionSuggestionsJob[]>;
   usage(
     input: PresentationQuestionSuggestionsContext & { since: Date },

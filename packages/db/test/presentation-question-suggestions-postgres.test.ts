@@ -4,6 +4,7 @@ import {
   presentationQuestionSuggestionsSourceFingerprint,
   presentationQuestionSuggestionsSourceDigest,
   presentationQuestionSuggestionsRequestHash,
+  presentationQuestionSuggestionsProposalHash,
 } from "@openround/contracts";
 import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
@@ -14,6 +15,7 @@ import {
 } from "./support/presentation-ai-cancellation-conformance.js";
 import {
   expectQuestionSuggestionsConformance,
+  expectQuestionSuggestionsLanguageFilter,
   expectQuestionSuggestionsCapacity,
   expectQuestionSuggestionsSourceFence,
   expectQuestionSuggestionsInsertionFence,
@@ -21,6 +23,7 @@ import {
   expectQuestionSuggestionsRevocation,
   expectQuestionSuggestionsMotionConformance,
   questionSuggestionsFixture,
+  questionInsertion,
   questionProposal,
   questionFence,
 } from "./support/presentation-question-suggestions-conformance.js";
@@ -110,6 +113,9 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
       });
     },
   );
+  it("filters list before the limit and fences cancellation by output language", async () => {
+    await expectQuestionSuggestionsLanguageFilter(repository);
+  });
   it("replays the accepted apply receipt after canceling the historical proposal", async () => {
     await expectCanceledQuestionsPreserveApplyReceipts(repository);
   });
@@ -437,6 +443,130 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
       client.release();
     }
   }
+  it("binds localized rows to their exact locale and schedules them only for locale-aware workers", async () => {
+    const f = await questionSuggestionsFixture(repository);
+    const input = f.create();
+    const request = { ...input.request, outputLanguage: "zh-Hant" as const };
+    const { job } = await f.jobs.create({ ...input, request });
+    expect(job).toMatchObject({
+      outputLanguage: "zh-Hant",
+      requestContract: { promptVersion: 2, outputLocale: "zh-Hant" },
+    });
+    await expect(f.jobs.create({ ...input, request, source: null })).resolves.toEqual({
+      status: "duplicate",
+      job,
+    });
+    await expect(f.jobs.create(input)).rejects.toMatchObject({ code: "CONFLICT" });
+    const oldWorkerCandidates = async (now: Date) =>
+      administrator.pool.query(
+        `SELECT id FROM presentation_question_suggestions_jobs WHERE id=$1
+          AND status IN ('pending','processing') AND available_at<=$2
+          AND (lease_until IS NULL OR lease_until<=$2) AND expires_at>$2`,
+        [job.id, now],
+      );
+    expect((await oldWorkerCandidates(f.now)).rows).toEqual([]);
+    await rawReject(
+      "UPDATE presentation_question_suggestions_jobs SET available_at=localized_available_at WHERE id=$1",
+      [job.id],
+      f.actor.workspaceId,
+    );
+    const leaseUntil = new Date(f.now.getTime() + 60_000);
+    const first = (await f.jobs.claim(f.now, leaseUntil))!;
+    expect(first).toMatchObject({ id: job.id, attempt: 1, outputLanguage: "zh-Hant" });
+    const retryAt = new Date(f.now.getTime() + 2_000);
+    const firstFence = questionFence(first, f.now);
+    expect(
+      await f.jobs.fail({
+        ...firstFence,
+        errorCode: "PROVIDER_UNAVAILABLE",
+        terminal: false,
+        availableAt: retryAt,
+      }),
+    ).toBe(true);
+    expect((await oldWorkerCandidates(retryAt)).rows).toEqual([]);
+    await expect(f.jobs.claim(new Date(retryAt.getTime() - 1), leaseUntil)).resolves.toBeNull();
+    const retry = (await f.jobs.claim(retryAt, leaseUntil))!;
+    expect(retry).toMatchObject({ id: job.id, attempt: 2, outputLanguage: "zh-Hant" });
+    const deferredUntil = new Date(retryAt.getTime() + 5_000);
+    expect(
+      await f.jobs.defer({
+        ...questionFence(retry, retryAt),
+        availableAt: deferredUntil,
+        previousErrorCode: retry.previousErrorCode,
+      }),
+    ).toBe(true);
+    expect((await oldWorkerCandidates(deferredUntil)).rows).toEqual([]);
+    await expect(
+      f.jobs.claim(new Date(deferredUntil.getTime() - 1), leaseUntil),
+    ).resolves.toBeNull();
+    const resumed = (await f.jobs.claim(deferredUntil, leaseUntil))!;
+    expect(resumed).toMatchObject({ id: job.id, attempt: 2, outputLanguage: "zh-Hant" });
+    expect(resumed.leaseToken).not.toBe(retry.leaseToken);
+    const english = questionProposal(resumed);
+    const proposal = structuredClone({ ...english, outputLanguage: request.outputLanguage });
+    proposal.suggestions[0]!.prompt = "這段文字如何影響共同討論？";
+    proposal.suggestions[1]!.prompt = "在採用這段文字之前，你會如何審查它？";
+    const resumedFence = questionFence(resumed, deferredUntil);
+    await expect(f.jobs.complete({ ...resumedFence, proposal: english })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    for (const outputLanguage of ["fr", "zh-hant", null]) {
+      await rawReject(
+        `UPDATE presentation_question_suggestions_jobs SET status='ready',source_snapshot=NULL,
+           lease_token=NULL,lease_until=NULL,proposal=$2,updated_at=$3,
+           proposal_hash=encode(sha256(convert_to(openround_question_suggestions_proposal_json($2::jsonb),'UTF8')),'hex') WHERE id=$1`,
+        [job.id, JSON.stringify({ ...proposal, outputLanguage }), deferredUntil],
+        f.actor.workspaceId,
+      );
+    }
+    expect(await f.jobs.complete({ ...resumedFence, proposal })).toBe(true);
+    const proposalHash = presentationQuestionSuggestionsProposalHash(proposal);
+    expect(
+      (
+        await administrator.pool.query(
+          `SELECT request_hash,proposal_hash,available_at=expires_at AS legacy_queue_fenced,
+                  localized_available_at,openround_question_suggestions_proposal_json(proposal) AS canonical
+             FROM presentation_question_suggestions_jobs WHERE id=$1`,
+          [job.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        request_hash: presentationQuestionSuggestionsRequestHash(request),
+        proposal_hash: proposalHash,
+        legacy_queue_fenced: true,
+        localized_available_at: deferredUntil,
+        canonical: JSON.stringify(proposal),
+      },
+    ]);
+    await expect(
+      f.jobs.get({ ...f.context, jobId: job.id, now: deferredUntil }),
+    ).resolves.toMatchObject({
+      status: "ready",
+      outputLanguage: "zh-Hant",
+      proposal,
+      proposalHash,
+    });
+    const application = questionInsertion(f, { jobId: job.id, claim: resumed, proposal });
+    const accepted = await f.presentations.updatePresentationDraft(application);
+    expect(accepted?.draft.blocks[1]).toMatchObject({
+      kind: "question",
+      question: { prompt: proposal.suggestions[0]!.prompt },
+      citations: proposal.suggestions[0]!.citations,
+    });
+    const expiration = new Date(job.expiresAt);
+    await expect(f.jobs.purgeExpired(expiration)).resolves.toContain(job.id);
+    await expect(
+      f.jobs.get({ ...f.context, jobId: job.id, now: expiration }),
+    ).resolves.toMatchObject({
+      status: "expired",
+      outputLanguage: "zh-Hant",
+      proposal: null,
+      proposalHash: null,
+    });
+    await expect(f.presentations.updatePresentationDraft(application)).resolves.toEqual(accepted);
+    await repository.deleteAccount(f.actor.userId);
+  });
   it("enforces the same two-active cap in all three raw SQL admission guards", async () => {
     const f = await questionSuggestionsFixture(repository);
     const outline = await f.outlineJobs.create(f.outlineCreate());

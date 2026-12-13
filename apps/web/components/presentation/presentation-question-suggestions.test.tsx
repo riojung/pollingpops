@@ -5,18 +5,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING,
   PRESENTATION_QUESTION_SUGGESTIONS_ERROR_MESSAGES,
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
   buildPresentationQuestionSuggestionBlock,
   presentationQuestionSuggestionInsertedBlockHash,
   presentationQuestionSuggestionsProposalHash,
   presentationQuestionSuggestionsSourceDigest,
   supportedLocales,
   type PresentationQuestionSuggestionsProposal,
+  type PresentationTextLanguage,
   type SupportedLocale,
 } from "@openround/contracts";
 import type * as ApiModule from "../../lib/api";
 import { AUTH_CHANGE_EVENT, ApiClientError } from "../../lib/api";
 import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
-import type { QuestionSuggestionsRecovery } from "../../lib/presentation-question-suggestions-client";
+import type {
+  QuestionSuggestionsRecovery,
+  QuestionSuggestionsStatus,
+} from "../../lib/presentation-question-suggestions-client";
 import { createNativeContentBlock } from "../../lib/presentation-native-scene";
 interface Slot {
   value?: unknown;
@@ -192,7 +197,7 @@ let tab: EventTarget & {
 };
 let trigger: FocusTarget;
 let currentJob: string | null;
-let allowance = {
+let allowance: QuestionSuggestionsStatus = {
   enabled: true,
   monthlyLimit: 10,
   used: 0,
@@ -268,7 +273,7 @@ beforeEach(() => {
     throw new Error("Unexpected request");
   });
 });
-function readyJob() {
+function readyJob(value: PresentationQuestionSuggestionsProposal = proposal) {
   return {
     schemaVersion: 1,
     id: currentJob,
@@ -277,11 +282,11 @@ function readyJob() {
     blockId: source.blockId,
     sourceRevision: 4,
     sourceDigest: proposal.sourceDigest,
-    outputLanguage: "en",
+    outputLanguage: value.outputLanguage,
     status: "ready",
     attempts: 1,
-    proposal,
-    proposalHash: presentationQuestionSuggestionsProposalHash(proposal),
+    proposal: value,
+    proposalHash: presentationQuestionSuggestionsProposalHash(value),
     error: null,
     createdAt: proposal.generatedAt,
     updatedAt: proposal.generatedAt,
@@ -420,6 +425,14 @@ function harness(open = true, locale?: SupportedLocale) {
     get review() {
       return elements(tree).find((node) => node.type === QuestionSuggestionsProposalReview);
     },
+    get language() {
+      return elements(tree).find((node) => node.type === "select");
+    },
+    chooseLanguage(language: PresentationTextLanguage) {
+      const select = elements(tree).find((node) => node.type === "select")!;
+      (select.props.onChange as (event: unknown) => void)({ target: { value: language } });
+      flush();
+    },
     async click(label: string) {
       (button(label).props.onClick as () => void)();
       await settle();
@@ -485,7 +498,10 @@ describe("optional discussion suggestion review", () => {
     await h.click("Cancel proposal");
     expect(fixture.request).toHaveBeenCalledWith(
       `/v1/presentation-question-suggestions/jobs/${job.id}/cancel?presentationId=${h.props.presentationId}`,
-      expect.objectContaining({ method: "POST" }),
+      expect.objectContaining({
+        method: "POST",
+        headers: { Accept: PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT },
+      }),
     );
     const statuses = h.nodes
       .filter((node) => node.type === "p" && node.props.role === "status")
@@ -538,6 +554,116 @@ describe("optional discussion suggestion review", () => {
       h.unmount();
     },
   );
+
+  it("offers only the advertised languages and keeps the chosen language across a reload in a different UI locale", async () => {
+    const outputLanguage: PresentationTextLanguage = "zh-Hant";
+    allowance = { ...allowance, outputLanguages: ["en", outputLanguage] };
+    const localizedProposal: PresentationQuestionSuggestionsProposal = {
+      ...proposal,
+      outputLanguage,
+      suggestions: [
+        { ...proposal.suggestions[0]!, prompt: "釐清範圍會如何幫助您的團隊？" },
+        { ...proposal.suggestions[1]!, prompt: "選擇團隊時您會考慮什麼？" },
+      ],
+    };
+    const ordinary = fixture.request.getMockImplementation()!;
+    fixture.request.mockImplementation(async (path: string, init: RequestInit = {}) => {
+      if (path.endsWith("/jobs") && init.method === "POST") {
+        currentJob = JSON.parse(String(init.body)).requestId;
+        throw new Error("Lost generation acknowledgement");
+      }
+      if (path.includes("/jobs/") && currentJob) return { job: readyJob(localizedProposal) };
+      return ordinary(path, init);
+    });
+    const h = harness(true, "ko-KR");
+    await h.settle();
+    expect(h.language?.props.value).toBe("en");
+    expect(
+      h.nodes.filter((node) => node.type === "option").map((node) => node.props.value),
+    ).toEqual(["en", outputLanguage]);
+    h.chooseLanguage(outputLanguage);
+    const t = questionSuggestionsCopy("ko-KR");
+    await h.click(t("Generate discussion suggestions"));
+    const saved = JSON.parse(storage.get(storageKey)!);
+    expect(JSON.parse(saved.createBody).outputLanguage).toBe(outputLanguage);
+    expect(h.language).toBeUndefined();
+    h.unmount();
+
+    const recovered = harness(true, "de-DE");
+    await recovered.settle();
+    await recovered.click(questionSuggestionsCopy("de-DE")("Recover saved request"));
+    expect(JSON.parse(storage.get(storageKey)!).createBody).toBe(saved.createBody);
+    expect(recovered.review?.props.locale).toBe("de-DE");
+    expect(recovered.review?.props.reviewed).toBe(false);
+    const markup = renderToStaticMarkup(recovered.review!);
+    expect(markup).toContain('lang="zh-Hant">釐清範圍會如何幫助您的團隊？');
+    expect(markup).toContain('lang="zh-Hant">選擇團隊時您會考慮什麼？');
+    expect(markup).toContain('<blockquote lang="fr">Clarifier le périmètre</blockquote>');
+    expect(fixture.request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(
+      1,
+    );
+    recovered.unmount();
+  });
+
+  it("keeps the choice during an open review and defaults to English on reopening before generation", async () => {
+    allowance = { ...allowance, outputLanguages: ["en", "fr"] };
+    const h = harness();
+    await h.settle();
+    h.chooseLanguage("fr");
+
+    h.props.locale = "de-DE";
+    h.props.target = { ...h.props.target!, expectedRevision: 5 };
+    h.render();
+    await h.settle();
+    expect(h.language?.props.value).toBe("fr");
+
+    await h.click(questionSuggestionsCopy("de-DE")("Close"));
+    expect(h.dialog).toBeUndefined();
+    expect(storage.has(storageKey)).toBe(false);
+    h.props.open = true;
+    h.render();
+    await h.settle();
+    expect(h.language?.props.value).toBe("en");
+    h.unmount();
+  });
+
+  it("defaults to English for a different slide after inserting a non-English suggestion", async () => {
+    allowance = { ...allowance, outputLanguages: ["en", "ja"] };
+    const selectedProposal: PresentationQuestionSuggestionsProposal = {
+      ...proposal,
+      outputLanguage: "ja",
+    };
+    const ordinary = fixture.request.getMockImplementation()!;
+    fixture.request.mockImplementation(async (path: string, init: RequestInit = {}) => {
+      if (path.endsWith("/jobs") && init.method === "POST") {
+        currentJob = JSON.parse(String(init.body)).requestId;
+        return { job: readyJob(selectedProposal) };
+      }
+      return ordinary(path, init);
+    });
+    const h = harness();
+    await h.settle();
+    h.chooseLanguage("ja");
+    await h.click("Generate discussion suggestions");
+    await h.reviewAndChoose();
+    await h.click("Insert reviewed question");
+    expect(h.props.onInserted).toHaveBeenCalledOnce();
+    expect(h.dialog).toBeUndefined();
+    expect(storage.has(storageKey)).toBe(false);
+
+    const nextSource = { ...source, blockId: id(9) };
+    h.props.target = {
+      blockId: nextSource.blockId,
+      expectedRevision: 5,
+      source: nextSource,
+      sourceDigest: presentationQuestionSuggestionsSourceDigest(nextSource),
+    };
+    h.props.open = true;
+    h.render();
+    await h.settle();
+    expect(h.language?.props.value).toBe("en");
+    h.unmount();
+  });
 
   it("keeps a pending generation and exact saved request through a locale change", async () => {
     const h = harness(true, "ko-KR");
@@ -775,6 +901,10 @@ describe("optional discussion suggestion review", () => {
     expect(h.dialog?.props.open).toBeUndefined();
     expect(h.dialog?.props["aria-modal"]).toBe("true");
     expect(h.button("Generate discussion suggestions").props.disabled).toBe(false);
+    expect(h.nodes.find((node) => node.type === "select")?.props.value).toBe("en");
+    expect(
+      h.nodes.filter((node) => node.type === "option").map((node) => node.props.value),
+    ).toEqual(["en"]);
     expect(fixture.request.mock.calls.every((call) => String(call[0]).includes("/status?"))).toBe(
       true,
     );

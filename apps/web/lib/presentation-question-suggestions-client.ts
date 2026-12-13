@@ -1,9 +1,10 @@
 import {
-  PRESENTATION_AI_JOB_CANCELLATION_ACCEPT,
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
   CreatePresentationQuestionSuggestionsJobSchema,
   InsertPresentationQuestionSuggestionSchema,
   PresentationDraftSchema,
   PresentationQuestionSuggestionsJobSchema,
+  PresentationTextLanguageSchema,
   buildPresentationQuestionSuggestionBlock,
   presentationQuestionSuggestionInsertedBlockHash,
   presentationQuestionSuggestionSource,
@@ -12,6 +13,7 @@ import {
   type PresentationDraft,
   type PresentationQuestionSuggestionsJob,
   type PresentationQuestionSuggestionsProposal,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
 import {
@@ -51,6 +53,7 @@ export interface QuestionSuggestionsStatus {
   remaining: number | null;
   active: number;
   maxActiveJobs: number;
+  outputLanguages?: PresentationTextLanguage[];
 }
 export interface QuestionSuggestionsRecovery {
   schemaVersion: 1;
@@ -87,6 +90,10 @@ export const initialQuestionSuggestionsState = (): QuestionSuggestionsState => (
 });
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 const base = "/v1/presentation-question-suggestions";
+const jobHeaders = { Accept: PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT };
+const outputLanguagesSchema = PresentationTextLanguageSchema.array()
+  .min(1)
+  .refine((languages) => new Set(languages).size === languages.length);
 const sameId = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
 const digest = /^[a-f0-9]{64}$/;
 const recoveryKeys = [
@@ -105,6 +112,9 @@ const recoveryKeys = [
   "insertProjectionHash",
 ];
 
+const parseSavedCreate = (saved: QuestionSuggestionsRecovery) =>
+  CreatePresentationQuestionSuggestionsJobSchema.parse(JSON.parse(saved.createBody));
+
 /** The tab retains identities and exact mutation JSON, never the source or generated questions. */
 export function parseQuestionSuggestionsRecovery(
   value: unknown,
@@ -119,9 +129,7 @@ export function parseQuestionSuggestionsRecovery(
       Object.keys(value).some((key) => !recoveryKeys.includes(key))
     )
       throw new Error();
-    const create = CreatePresentationQuestionSuggestionsJobSchema.parse(
-      JSON.parse(saved.createBody),
-    );
+    const create = parseSavedCreate(saved);
     if (
       saved.schemaVersion !== 1 ||
       saved.actorKey !== actorKey ||
@@ -169,7 +177,10 @@ export async function fetchQuestionSuggestionsStatus(
 ) {
   const { status } = await request<{ status: QuestionSuggestionsStatus }>(
     `${base}/status?presentationId=${encodeURIComponent(presentationId)}`,
-    { signal, cache: "no-store" },
+    { headers: jobHeaders, signal, cache: "no-store" },
+  );
+  const outputLanguages = outputLanguagesSchema.safeParse(
+    status?.outputLanguages === undefined ? ["en"] : status.outputLanguages,
   );
   if (
     !status ||
@@ -181,12 +192,13 @@ export async function fetchQuestionSuggestionsStatus(
     (status.remaining !== null && (!Number.isInteger(status.remaining) || status.remaining < 0)) ||
     !Number.isInteger(status.active) ||
     status.active < 0 ||
-    status.maxActiveJobs !== 2
+    status.maxActiveJobs !== 2 ||
+    !outputLanguages.success
   )
     throw new Error(
       "The AI allowance could not be verified. Retry availability before generating.",
     );
-  return status;
+  return { ...status, outputLanguages: outputLanguages.data };
 }
 
 export function questionSuggestionsTargetMatches(
@@ -252,7 +264,7 @@ export function createPresentationQuestionSuggestions({
       !sameId(job.blockId, saved.blockId) ||
       job.sourceRevision !== saved.sourceRevision ||
       job.sourceDigest !== saved.sourceDigest ||
-      job.outputLanguage !== "en"
+      job.outputLanguage !== parseSavedCreate(saved).outputLanguage
     )
       throw new Error("The discussion proposal does not match the saved source request.");
     if (
@@ -310,7 +322,7 @@ export function createPresentationQuestionSuggestions({
       let result: { job: unknown };
       try {
         result = await request<{ job: unknown }>(jobPath(saved.jobId), {
-          headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
+          headers: jobHeaders,
           signal,
           cache: "no-store",
         });
@@ -325,6 +337,8 @@ export function createPresentationQuestionSuggestions({
         generationUnavailable = !status.enabled;
         if (generationUnavailable)
           throw new Error(AI_AUTHORING_UNAVAILABLE_MESSAGE, { cause: error });
+        if (!status.outputLanguages.includes(parseSavedCreate(saved).outputLanguage))
+          throw new Error("The selected output language is no longer available.", { cause: error });
         if (status.remaining === 0 || status.active >= status.maxActiveJobs)
           throw new Error(
             "AI generation is unavailable with the current allowance. Continue manually or retry availability later.",
@@ -335,7 +349,7 @@ export function createPresentationQuestionSuggestions({
         posted = true;
         result = await request<{ job: unknown }>(`${base}/jobs`, {
           method: "POST",
-          headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
+          headers: jobHeaders,
           body: saved.createBody,
           signal,
         });
@@ -400,6 +414,7 @@ export function createPresentationQuestionSuggestions({
           job.id,
           presentationId,
           signal,
+          PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
         );
         if (!current(captured)) return false;
         acceptJob(result);
@@ -432,7 +447,7 @@ export function createPresentationQuestionSuggestions({
       if (!cancelled && canEdit() && !state.busy && !state.pending && state.job?.proposal)
         publish({ ...state, reviewed });
     },
-    async generate(target: QuestionSuggestionsTarget) {
+    async generate(target: QuestionSuggestionsTarget, outputLanguage: PresentationTextLanguage) {
       if (cancelled || !canEdit() || state.busy || state.recovery) return;
       if (!questionSuggestionsTargetMatches(target, target))
         throw new Error("The selected source could not be verified. Reload the exact slide.");
@@ -443,7 +458,7 @@ export function createPresentationQuestionSuggestions({
         blockId: target.blockId,
         expectedRevision: target.expectedRevision,
         sourceDigest: target.sourceDigest,
-        outputLanguage: "en",
+        outputLanguage,
       });
       write({
         schemaVersion: 1,

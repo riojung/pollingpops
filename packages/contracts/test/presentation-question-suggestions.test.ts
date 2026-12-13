@@ -158,6 +158,45 @@ function freeze<T>(value: T): T {
 }
 
 describe("source-grounded presentation question suggestion contracts", () => {
+  it("binds an explicit question language to the reviewed proposal and keeps citations verbatim", () => {
+    const english = proposal();
+    const localized = PresentationQuestionSuggestionsProposalSchema.parse({
+      ...english,
+      outputLanguage: "fr",
+      suggestions: [
+        { ...english.suggestions[0], prompt: "Que voudriez-vous apprendre des entretiens ?" },
+        {
+          ...english.suggestions[1],
+          prompt: "Comment ce test changerait-il votre prochaine étape ?",
+        },
+      ],
+    });
+    expect(localized.source).toEqual(english.source);
+    expect(localized.suggestions.map(({ citations }) => citations)).toEqual(
+      english.suggestions.map(({ citations }) => citations),
+    );
+    expect(built(localized).question.prompt).toBe(localized.suggestions[0]?.prompt);
+    const ready = { ...job(localized), outputLanguage: "fr" };
+    expect(PresentationQuestionSuggestionsJobSchema.parse(ready).outputLanguage).toBe("fr");
+    expect(
+      PresentationQuestionSuggestionsJobSchema.safeParse({ ...ready, outputLanguage: "en" })
+        .success,
+    ).toBe(false);
+    const frenchRequest = { ...request(), outputLanguage: "fr" };
+    expect(CreatePresentationQuestionSuggestionsJobSchema.parse(frenchRequest)).toEqual(
+      frenchRequest,
+    );
+    expect(presentationQuestionSuggestionsRequestHash(frenchRequest)).not.toBe(
+      presentationQuestionSuggestionsRequestHash(request()),
+    );
+    expect(
+      CreatePresentationQuestionSuggestionsJobSchema.safeParse({
+        ...frenchRequest,
+        outputLanguage: "fr-FR",
+      }).success,
+    ).toBe(false);
+  });
+
   it("preserves the exact PR209 source fingerprint bytes and canonical SHA256 without importing private context", () => {
     const current = freeze(block()),
       before = JSON.stringify(current),
@@ -349,7 +388,7 @@ describe("source-grounded presentation question suggestion contracts", () => {
     ]);
   });
 
-  it("requires a strict explicit English request and hashes complete canonical intent independent of JSON key order", () => {
+  it("requires an explicit supported language and hashes complete intent independent of JSON key order", () => {
     const valid = request(),
       parsed = CreatePresentationQuestionSuggestionsJobSchema.parse(valid);
     expect(presentationQuestionSuggestionsRequestHash(valid)).toBe(hash(JSON.stringify(parsed)));
@@ -359,7 +398,7 @@ describe("source-grounded presentation question suggestion contracts", () => {
       ),
     ).toBe(presentationQuestionSuggestionsRequestHash(valid));
     for (const patch of [
-      { outputLanguage: "fr" },
+      { outputLanguage: "fr-FR" },
       { outputLanguage: undefined },
       { expectedRevision: -1 },
       { sourceDigest: "invalid" },
@@ -436,7 +475,7 @@ describe("source-grounded presentation question suggestion contracts", () => {
     for (const patch of [
       { blockId: id(5) },
       { sourceDigest: "b".repeat(64) },
-      { outputLanguage: "fr" },
+      { outputLanguage: "fr-FR" },
       { reviewWarning: "Verified" },
       { provider: "x".repeat(81) },
       { model: "x".repeat(121) },

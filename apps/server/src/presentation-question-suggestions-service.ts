@@ -9,6 +9,7 @@ import {
   type InsertPresentationQuestionSuggestion,
   type CreatePresentationQuestionSuggestionsJob,
   type PresentationDraft,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import {
   createPresentationQuestionSuggestionsRepository,
@@ -31,6 +32,18 @@ export class PresentationQuestionSuggestionsServiceError extends Error {
     super(message);
     this.name = "PresentationQuestionSuggestionsServiceError";
   }
+}
+
+export function requireQuestionSuggestionsOutputLanguage(
+  outputLanguage: PresentationTextLanguage,
+  requiredLanguage?: PresentationTextLanguage,
+) {
+  if (requiredLanguage && outputLanguage !== requiredLanguage)
+    throw new PresentationQuestionSuggestionsServiceError(
+      "NOT_ACCEPTABLE",
+      406,
+      "Update the editor to access question suggestions in this language",
+    );
 }
 
 export class PresentationQuestionSuggestionsService {
@@ -180,11 +193,17 @@ export class PresentationQuestionSuggestionsService {
     return job;
   }
 
-  async cancel(actor: CreatorContext, presentationId: string, jobId: string) {
+  async cancel(
+    actor: CreatorContext,
+    presentationId: string,
+    jobId: string,
+    outputLanguage?: PresentationTextLanguage,
+  ) {
     await this.authorize(actor, presentationId);
     const job = await this.jobs.cancel({
       ...this.context(actor, presentationId),
       jobId: jobId.toLowerCase(),
+      outputLanguage,
     });
     if (!job || job.status === "expired")
       throw new PresentationQuestionSuggestionsServiceError(
@@ -192,6 +211,7 @@ export class PresentationQuestionSuggestionsService {
         404,
         "Question suggestions job not found or expired",
       );
+    requireQuestionSuggestionsOutputLanguage(job.outputLanguage, outputLanguage);
     if (!job.canceledAt)
       throw new PresentationQuestionSuggestionsServiceError(
         "CONFLICT",
@@ -201,9 +221,13 @@ export class PresentationQuestionSuggestionsService {
     return job;
   }
 
-  async list(actor: CreatorContext, presentationId: string) {
+  async list(
+    actor: CreatorContext,
+    presentationId: string,
+    outputLanguage?: PresentationTextLanguage,
+  ) {
     await this.authorize(actor, presentationId);
-    return this.jobs.list(this.context(actor, presentationId));
+    return this.jobs.list({ ...this.context(actor, presentationId), outputLanguage });
   }
 
   private identities(input: InsertPresentationQuestionSuggestion) {

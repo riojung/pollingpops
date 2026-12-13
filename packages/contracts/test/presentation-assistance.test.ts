@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   CreatePresentationAssistanceJobSchema,
@@ -46,6 +46,30 @@ function reverse(value: unknown): unknown {
   return value;
 }
 describe("presentation outline assistance contracts", () => {
+  it("preserves original hashes and binds explicit output languages to requests and proposals", () => {
+    const input = request();
+    const output = proposal();
+    const oldHash = (value: unknown) =>
+      createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    expect(presentationAssistanceRequestHash(input)).toBe(oldHash(input));
+    expect(presentationAssistanceProposalHash(output)).toBe(oldHash(output));
+    for (const outputLanguage of ["en", "ja", "zh-Hant"] as const) {
+      expect(presentationAssistanceRequestHash({ ...input, outputLanguage })).toBe(
+        oldHash({ ...input, outputLanguage }),
+      );
+      expect(presentationAssistanceProposalHash(reverse({ ...output, outputLanguage }))).toBe(
+        oldHash({ ...output, outputLanguage }),
+      );
+    }
+    expect(
+      CreatePresentationAssistanceJobSchema.safeParse({ ...input, outputLanguage: "ja-JP" })
+        .success,
+    ).toBe(false);
+    expect(
+      PresentationAssistanceProposalSchema.safeParse({ ...output, outputLanguage: null }).success,
+    ).toBe(false);
+  });
+
   it("bounds strict native content requests and hashes the complete normalized intent", () => {
     const input = request(),
       hash = presentationAssistanceRequestHash(input);
@@ -165,6 +189,24 @@ describe("presentation outline assistance contracts", () => {
     expect(
       PresentationAssistanceJobSchema.parse({ ...job, requestContract }).requestContract,
     ).toEqual(requestContract);
+    const localized = {
+      ...job,
+      outputLanguage: "ja",
+      proposal: { ...output, outputLanguage: "ja" },
+      proposalHash: presentationAssistanceProposalHash({ ...output, outputLanguage: "ja" }),
+      requestContract: { ...requestContract, outputLocale: "ja", promptVersion: 2 },
+    };
+    expect(PresentationAssistanceJobSchema.parse(localized)).toEqual(localized);
+    for (const patch of [
+      { requestContract: undefined },
+      { requestContract: { ...localized.requestContract, outputLocale: "ko" } },
+      { requestContract: { ...localized.requestContract, promptVersion: 1 } },
+      { outputLanguage: undefined },
+      { proposal: output, proposalHash: job.proposalHash },
+    ])
+      expect(PresentationAssistanceJobSchema.safeParse({ ...localized, ...patch }).success).toBe(
+        false,
+      );
     for (const patch of [
       { requestId: randomUUID() },
       { presentationId: randomUUID() },

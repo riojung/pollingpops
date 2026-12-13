@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  presentationAssistanceProposalHash,
   presentationAssistanceRequestHash,
   presentationAssistanceSourceDigest,
 } from "@openround/contracts";
@@ -14,6 +15,7 @@ import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
   expectPresentationAssistanceConformance,
   expectPresentationAssistanceCreatorRevocation,
+  expectPresentationAssistanceLocales,
   expectPresentationAssistanceQuota,
   expectPresentationAssistanceErasure,
   presentationAssistanceFixture,
@@ -114,6 +116,164 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation outline assistance Post
         )
       ).rows[0].used,
     ).toBe(3);
+  });
+  it("binds optional output languages to claims, history, cancellation and fingerprints", async () => {
+    await expectPresentationAssistanceLocales(repository);
+  });
+  it("fences explicitly localized rows from older claim queries across defer and retry", async () => {
+    const f = await presentationAssistanceFixture(repository);
+    const request = { ...f.request(), outputLanguage: "fr" as const };
+    const { job } = await f.jobs.create({ ...f.create(), request });
+    const { job: english } = await f.jobs.create({
+      ...f.create(),
+      request: { ...f.request(), outputLanguage: "en" },
+    });
+    const beforeExpiry = new Date(Date.parse(job.expiresAt) - 1);
+    const legacyCandidates = () =>
+      administrator.pool.query(
+        `SELECT id FROM presentation_assistance_jobs
+        WHERE status IN('pending','processing') AND available_at<=$1
+          AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1 AND workspace_id=$2`,
+        [beforeExpiry, f.actor.workspaceId],
+      );
+    expect((await legacyCandidates()).rows).toEqual([]);
+    expect(await f.jobs.cancel({ ...f.context, jobId: english.id })).toMatchObject({
+      status: "failed",
+      outputLanguage: "en",
+    });
+    for (const sql of [
+      "UPDATE presentation_assistance_jobs SET available_at=localized_available_at WHERE id=$1",
+      "UPDATE presentation_assistance_jobs SET output_language='ja' WHERE id=$1",
+      "UPDATE presentation_assistance_jobs SET request_contract_version=1 WHERE id=$1",
+    ]) {
+      await expect(administrator.pool.query(sql, [job.id])).rejects.toMatchObject({
+        code: "23514",
+      });
+    }
+    const claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 10_000)))!;
+    expect(claim).toMatchObject({ id: job.id, outputLanguage: "fr", attempt: 1 });
+    const deferredUntil = new Date(f.now.getTime() + 1000);
+    expect(
+      await f.jobs.defer({
+        ...assistanceFence(claim, f.now),
+        availableAt: deferredUntil,
+        previousErrorCode: null,
+      }),
+    ).toBe(true);
+    expect(await f.jobs.claim(f.now, deferredUntil)).toBeNull();
+    expect((await legacyCandidates()).rows).toEqual([]);
+    const retryAt = new Date(deferredUntil.getTime() + 1000);
+    const next = (await f.jobs.claim(deferredUntil, retryAt))!;
+    expect(next).toMatchObject({ id: job.id, outputLanguage: "fr", attempt: 1 });
+    expect(
+      await f.jobs.fail({
+        ...assistanceFence(next, deferredUntil),
+        terminal: false,
+        errorCode: "PROVIDER_UNAVAILABLE",
+        availableAt: retryAt,
+      }),
+    ).toBe(true);
+    expect(await f.jobs.claim(deferredUntil, retryAt)).toBeNull();
+    expect((await legacyCandidates()).rows).toEqual([]);
+    const last = (await f.jobs.claim(retryAt, new Date(retryAt.getTime() + 1000)))!;
+    expect(last).toMatchObject({ id: job.id, outputLanguage: "fr", attempt: 2 });
+    const baseProposal = assistanceProposal(last);
+    const proposal = {
+      ...baseProposal,
+      slides: baseProposal.slides.map((slide) => ({
+        ...slide,
+        title: "Une « diapositive » 🗒️",
+        body: 'Un résumé.\nSuivi avec "exemples".',
+      })),
+      outputLanguage: "fr" as const,
+      modelVersion: "qualified-2026-12",
+    };
+    const { modelVersion, ...proposalContent } = proposal;
+    const wrongLanguage = { ...proposalContent, outputLanguage: "ja" as const };
+    const proposalHash = presentationAssistanceProposalHash(proposal);
+    for (const [storedProposal, hash] of [
+      [wrongLanguage, presentationAssistanceProposalHash(wrongLanguage)],
+      [proposalContent, "c".repeat(64)],
+    ]) {
+      await expect(
+        administrator.pool.query(
+          `UPDATE presentation_assistance_jobs
+            SET status='ready',outline=NULL,lease_token=NULL,lease_until=NULL,proposal=$2,proposal_hash=$3
+            WHERE id=$1`,
+          [job.id, JSON.stringify(storedProposal), hash],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    }
+    expect(await f.jobs.complete({ ...assistanceFence(last, retryAt), proposal })).toBe(true);
+    expect(
+      (
+        await administrator.pool.query(
+          `SELECT request_hash,proposal_hash,output_language,request_contract_version,
+              localized_available_at,available_at=expires_at AS legacy_queue_fenced,
+              outline,proposal_model_version
+         FROM presentation_assistance_jobs WHERE id=$1`,
+          [job.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        request_hash: presentationAssistanceRequestHash(request),
+        proposal_hash: proposalHash,
+        output_language: "fr",
+        request_contract_version: 2,
+        localized_available_at: retryAt,
+        legacy_queue_fenced: true,
+        outline: null,
+        proposal_model_version: modelVersion,
+      },
+    ]);
+    expect(await f.jobs.purgeExpired(new Date(job.expiresAt))).toContain(job.id);
+    expect(
+      (await f.jobs.create({ ...f.create(), request, now: new Date(job.expiresAt) })).job,
+    ).toMatchObject({
+      status: "expired",
+      outputLanguage: "fr",
+      proposal: null,
+      proposalHash: null,
+      sourceName: "Erased outline",
+    });
+  });
+  it("rejects mismatched localized request fingerprints before recording admission", async () => {
+    const f = await presentationAssistanceFixture(repository);
+    const { request } = f.create();
+    const client = await repository.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [f.actor.workspaceId]);
+      await expect(
+        client.query(
+          `INSERT INTO presentation_assistance_jobs
+           (id,workspace_id,presentation_id,created_by,request_hash,source_digest,source_name,slide_count,outline,
+            status,attempts,available_at,localized_available_at,created_at,updated_at,expires_at,request_contract_version,output_language)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$11,$10,$10,$10,$11,2,'fr')`,
+          [
+            request.requestId,
+            f.actor.workspaceId,
+            f.presentation.id,
+            f.actor.userId,
+            presentationAssistanceRequestHash({ ...request, outputLanguage: "en" }),
+            presentationAssistanceSourceDigest(request.outline),
+            request.sourceName,
+            request.slideCount,
+            request.outline,
+            f.now,
+            new Date(f.now.getTime() + 60_000),
+          ],
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        message: "Assistance localized request fingerprint invalid",
+      });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    expect(await f.jobs.usage({ ...f.context, since: f.since })).toEqual({ used: 0, active: 0 });
   });
   it("reads and replays a historical outline job with its original response shape", async () => {
     const f = await presentationAssistanceFixture(repository);
@@ -302,89 +462,95 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation outline assistance Post
       status: "failed",
     });
   });
-  it("keeps identity reads scoped while admitting and atomically applying a reviewed draft under the restricted runtime", async () => {
-    const f = await presentationAssistanceFixture(repository),
-      created = await f.jobs.create(f.create()),
-      claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 60_000)))!;
-    expect(
-      await f.jobs.complete({
-        ...assistanceFence(claim, f.now),
-        proposal: assistanceProposal(claim),
-      }),
-    ).toBe(true);
-    const ready = (await f.jobs.get({ ...f.context, jobId: created.job.id }))!;
-    const draft = { ...f.presentation.draft, title: "Reviewed outline insertion" },
-      input = {
-        workspaceId: f.actor.workspaceId,
-        presentationId: f.presentation.id,
-        draft,
-        expectedRevision: 0,
-        mutationId: randomUUID(),
-        editorId: f.actor.userId,
-        draftHash: createHash("sha256").update(JSON.stringify(draft)).digest("hex"),
-        assistanceJobId: ready.id,
-        assistanceProposalHash: ready.proposalHash!,
-      };
-    const inserted = await f.presentations.updatePresentationDraft(input);
-    expect(inserted?.draftRevision).toBe(1);
-    expect(inserted?.draft.title).toBe(draft.title);
-    await f.jobs.purgeExpired(new Date(ready.expiresAt));
-    expect(await f.presentations.updatePresentationDraft(input)).toEqual(inserted);
-    await expect(
-      f.presentations.updatePresentationDraft({
-        ...input,
-        expectedRevision: 1,
-        mutationId: randomUUID(),
-      }),
-    ).rejects.toMatchObject({ code: "CONFLICT" });
-    expect(
-      (await f.presentations.getPresentation(f.actor.workspaceId, f.presentation.id))
-        ?.draftRevision,
-    ).toBe(1);
-    const client = await repository.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT set_config('app.workspace_id',$1,true)", [f.actor.workspaceId]);
+  it.each([undefined, "de"] as const)(
+    "keeps identity reads scoped while atomically applying a reviewed draft in locale %s",
+    async (outputLanguage) => {
+      const f = await presentationAssistanceFixture(repository),
+        created = await f.jobs.create({
+          ...f.create(),
+          request: { ...f.request(), outputLanguage },
+        }),
+        claim = (await f.jobs.claim(f.now, new Date(f.now.getTime() + 60_000)))!;
       expect(
-        (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
-      ).toBe(0);
-      expect((await lockPresentationAssistanceActors(client, [f.actor.userId])).rows).toEqual([
-        { id: f.actor.userId },
-      ]);
-      expect(
-        (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
-      ).toBe(0);
-      await expect(
-        lockPresentationAssistanceActors(client, ["invalid-uuid"]),
-      ).rejects.toMatchObject({ code: "22P02" });
-      expect(
-        (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
-      ).toBe(0);
-      expect(
-        (
-          await client.query("SELECT presentation_assistance_author_active($1,$2) AS active", [
-            f.actor.workspaceId,
-            f.actor.userId,
-          ])
-        ).rows[0].active,
+        await f.jobs.complete({
+          ...assistanceFence(claim, f.now),
+          proposal: { ...assistanceProposal(claim), outputLanguage },
+        }),
       ).toBe(true);
-      await client.query("SELECT set_config('app.workspace_id',$1,true)", [randomUUID()]);
+      const ready = (await f.jobs.get({ ...f.context, jobId: created.job.id }))!;
+      const draft = { ...f.presentation.draft, title: "Reviewed outline insertion" },
+        input = {
+          workspaceId: f.actor.workspaceId,
+          presentationId: f.presentation.id,
+          draft,
+          expectedRevision: 0,
+          mutationId: randomUUID(),
+          editorId: f.actor.userId,
+          draftHash: createHash("sha256").update(JSON.stringify(draft)).digest("hex"),
+          assistanceJobId: ready.id,
+          assistanceProposalHash: ready.proposalHash!,
+        };
+      const inserted = await f.presentations.updatePresentationDraft(input);
+      expect(inserted?.draftRevision).toBe(1);
+      expect(inserted?.draft.title).toBe(draft.title);
+      await f.jobs.purgeExpired(new Date(ready.expiresAt));
+      expect(await f.presentations.updatePresentationDraft(input)).toEqual(inserted);
+      await expect(
+        f.presentations.updatePresentationDraft({
+          ...input,
+          expectedRevision: 1,
+          mutationId: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
       expect(
-        (
-          await client.query("SELECT presentation_assistance_author_active($1,$2) AS active", [
-            f.actor.workspaceId,
-            f.actor.userId,
-          ])
-        ).rows[0].active,
-      ).toBe(false);
-      expect(
-        (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
-      ).toBe(0);
-      await client.query("ROLLBACK");
-    } finally {
-      client.release();
-    }
-  });
+        (await f.presentations.getPresentation(f.actor.workspaceId, f.presentation.id))
+          ?.draftRevision,
+      ).toBe(1);
+      const client = await repository.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.workspace_id',$1,true)", [f.actor.workspaceId]);
+        expect(
+          (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
+        ).toBe(0);
+        expect((await lockPresentationAssistanceActors(client, [f.actor.userId])).rows).toEqual([
+          { id: f.actor.userId },
+        ]);
+        expect(
+          (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
+        ).toBe(0);
+        await expect(
+          lockPresentationAssistanceActors(client, ["invalid-uuid"]),
+        ).rejects.toMatchObject({ code: "22P02" });
+        expect(
+          (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
+        ).toBe(0);
+        expect(
+          (
+            await client.query("SELECT presentation_assistance_author_active($1,$2) AS active", [
+              f.actor.workspaceId,
+              f.actor.userId,
+            ])
+          ).rows[0].active,
+        ).toBe(true);
+        await client.query("SELECT set_config('app.workspace_id',$1,true)", [randomUUID()]);
+        expect(
+          (
+            await client.query("SELECT presentation_assistance_author_active($1,$2) AS active", [
+              f.actor.workspaceId,
+              f.actor.userId,
+            ])
+          ).rows[0].active,
+        ).toBe(false);
+        expect(
+          (await client.query("SELECT count(*)::integer AS count FROM users")).rows[0].count,
+        ).toBe(0);
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+    },
+  );
   it("erases ready source/proposal bodies before get or list when their creator is removed or downgraded", async () => {
     const scenarios = await expectPresentationAssistanceCreatorRevocation(repository);
     expect(scenarios).toHaveLength(4);

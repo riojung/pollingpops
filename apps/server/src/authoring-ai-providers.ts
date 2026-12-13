@@ -10,6 +10,7 @@ import {
   type AuthoringAssistant,
 } from "./authoring-assistant.js";
 import type { AppConfig } from "./config.js";
+import { localOllamaLoopbackProvider } from "./local-ollama.js";
 import {
   OpenAiCompatiblePresentationAssistanceProvider,
   presentationAssistanceProviderAvailable,
@@ -56,11 +57,29 @@ export function configureAuthoringAiProviders(
   }
 
   const round = route(OpenAiCompatibleAuthoringAssistant, overrides.authoringAssistant);
-  const outline = route(
-    OpenAiCompatiblePresentationAssistanceProvider,
-    overrides.presentationAssistanceProvider,
-    presentationAssistanceProviderAvailable,
-  );
+  // The registry probe qualifies JSON-object mode. Strict outline output is
+  // reserved for the direct development preset verified with local Qwen3.
+  const localOutline =
+    overrides.presentationAssistanceProvider === undefined
+      ? localOllamaLoopbackProvider(config)
+      : null;
+  const outline = localOutline
+    ? {
+        primary: new OpenAiCompatiblePresentationAssistanceProvider(
+          localOutline.endpoint,
+          localOutline.apiKey,
+          localOutline.modelName,
+          localOutline.providerName,
+          undefined,
+          "json_schema",
+        ),
+        fallback: null,
+      }
+    : route(
+        OpenAiCompatiblePresentationAssistanceProvider,
+        overrides.presentationAssistanceProvider,
+        presentationAssistanceProviderAvailable,
+      );
   const text = route(
     OpenAiCompatiblePresentationTextAssistanceProvider,
     overrides.presentationTextAssistanceProvider,

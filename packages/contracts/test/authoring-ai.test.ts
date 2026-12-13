@@ -8,6 +8,8 @@ import {
   CreateAuthoringJobSchema,
   InsertAuthoringProposalsIntoPresentationSchema,
   PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+  PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
+  PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE,
   PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
   PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE,
   authoringAiOperations,
@@ -21,16 +23,24 @@ describe("shared authoring request and apply contracts", () => {
   const presentationId = "22222222-2222-4222-8222-bbbbbbbbbbbb";
   const blockId = "33333333-3333-4333-8333-cccccccccccc";
 
-  it("keeps discussion locale negotiation in the browser Accept safelist", () => {
-    expect(PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT.split(", ")).toEqual([
+  it.each([
+    [
+      "discussion",
+      PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
       PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE,
-      PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
-      "application/json",
-    ]);
-    expect(Buffer.byteLength(PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT)).toBeLessThanOrEqual(
-      128,
-    );
-  });
+    ],
+    ["outline", PRESENTATION_ASSISTANCE_LOCALES_ACCEPT, PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE],
+  ])(
+    "keeps %s locale negotiation in the browser Accept safelist",
+    (_operation, accept, mediaType) => {
+      expect(accept.split(", ")).toEqual([
+        mediaType,
+        PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+        "application/json",
+      ]);
+      expect(Buffer.byteLength(accept)).toBeLessThanOrEqual(128);
+    },
+  );
 
   it("accepts legacy source requests and stamps the canonical keyed descriptor", () => {
     const source = {
@@ -96,6 +106,8 @@ describe("shared authoring request and apply contracts", () => {
     };
     for (const descriptor of [
       outline,
+      { ...outline, outputLocale: "en", promptVersion: 2 },
+      { ...outline, outputLocale: "ja", promptVersion: 2 },
       text,
       { ...text, inputLocale: "fr" },
       { ...text, textOperation: "rewrite", outputLocale: null },
@@ -115,6 +127,7 @@ describe("shared authoring request and apply contracts", () => {
     ).toEqual(text);
     for (const invalid of [
       { ...outline, outputLocale: "en" },
+      { ...outline, promptVersion: 2 },
       { ...outline, blockId },
       { ...text, nodeId: "" },
       { ...text, sourceRevision: -1 },

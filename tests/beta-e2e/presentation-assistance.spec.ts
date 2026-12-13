@@ -4,6 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import {
   PresentationAssistanceJobSchema,
+  PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
   PRESENTATION_ASSISTANCE_REVIEW_WARNING,
   type CreatePresentationAssistanceJob,
   type InsertPresentationAssistanceProposals,
@@ -31,6 +32,12 @@ const outlineLines = [
 ];
 const outline = outlineLines.join("\n");
 const titles = ["Launch overview", "Review plan", "Next steps"];
+const japaneseTitles = ["発表の概要", "確認計画", "次の手順"];
+const japaneseBodies = [
+  "小規模な発表の開始と次回の確認時期を紹介します。",
+  "スライドを作成し、表現を一緒に確認してから承認版を共有します。",
+  "各作業の担当者を決め、短いフォローアップを予定します。",
+];
 let provider: Server | undefined;
 const providerCalls: Array<{ sourceName: string; tokenLimit: number; text: string }> = [];
 
@@ -59,6 +66,7 @@ test.beforeAll(async () => {
           sourceName: string;
           slideCount: number;
           outline: Array<{ locator: string; text: string }>;
+          outputLanguage?: string;
         };
         providerCalls.push({
           sourceName: input.sourceName,
@@ -68,8 +76,14 @@ test.beforeAll(async () => {
         const slides = Array.from({ length: input.slideCount }, (_, index) => {
           const section = input.outline[index % input.outline.length]!;
           return {
-            title: titles[index % titles.length],
-            body: section.text,
+            title:
+              input.outputLanguage === "ja"
+                ? japaneseTitles[index % japaneseTitles.length]
+                : titles[index % titles.length],
+            body:
+              input.outputLanguage === "ja"
+                ? japaneseBodies[index % japaneseBodies.length]
+                : section.text,
             citations: [
               {
                 locator: input.sourceName.startsWith("Failure ")
@@ -114,6 +128,7 @@ async function noOverflow(page: Page) {
 async function readJob(page: Page, presentationId: string, jobId: string) {
   const response = await page.request.get(
     `${e01ApiUrl}/v1/presentation-assistance/jobs/${jobId}?presentationId=${presentationId}`,
+    { headers: { Accept: PRESENTATION_ASSISTANCE_LOCALES_ACCEPT } },
   );
   expect(response.status()).toBe(200);
   return PresentationAssistanceJobSchema.parse((await response.json()).job);
@@ -183,6 +198,9 @@ for (const suffix of ["", " @mobile"]) {
     await dialog.getByLabel("Outline name", { exact: true }).fill(`Launch ${run}`);
     await dialog.getByRole("textbox", { name: /^Outline text/ }).fill(outline);
     await dialog.getByRole("combobox", { name: /Number of slides/ }).selectOption("3");
+    await dialog
+      .getByRole("combobox", { name: "AI output language", exact: true })
+      .selectOption("ja");
     const statusPath = `${e01ApiUrl}/v1/presentation-assistance/status?presentationId=${record.id}`;
     const beforeStatus = (await (await page.request.get(statusPath)).json()).status;
     expect(beforeStatus.enabled).toBe(true);
@@ -205,6 +223,7 @@ for (const suffix of ["", " @mobile"]) {
     });
     await dialog.getByRole("button", { name: "Create slide proposal", exact: true }).click();
     await expect.poll(() => creations.length).toBe(1);
+    expect(creations[0]?.outputLanguage).toBe("ja");
     await expect(
       dialog.getByRole("button", { name: "Recover proposal", exact: true }),
     ).toBeVisible();
@@ -215,11 +234,18 @@ for (const suffix of ["", " @mobile"]) {
     await expect
       .poll(async () => (await readJob(page, record.id, jobId)).status, { timeout: 60_000 })
       .toBe("ready");
+    const ready = await readJob(page, record.id, jobId);
+    expect(ready.requestContract).toMatchObject({ outputLocale: "ja", promptVersion: 2 });
+    expect(ready.proposal?.outputLanguage).toBe("ja");
     const proposal = dialog.getByRole("region", { name: "Review proposed slides", exact: true });
     await expect(proposal).toBeVisible({ timeout: 30_000 });
     await expect(dialog).toContainText(PRESENTATION_ASSISTANCE_REVIEW_WARNING);
     await expect(proposal).toContainText("outline line 1");
     await expect(proposal).toContainText(outlineLines[0]!);
+    await expect(
+      proposal.locator('[lang="ja"]').filter({ hasText: japaneseBodies[0]! }),
+    ).toBeVisible();
+    await expect(proposal.locator('[lang="ja"] blockquote, blockquote[lang="ja"]')).toHaveCount(0);
     await expect(
       proposal.locator("blockquote").filter({ hasText: outlineLines[0]! }),
     ).toBeVisible();
@@ -239,7 +265,7 @@ for (const suffix of ["", " @mobile"]) {
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.screenshot({ path: info.outputPath("e12-outline-review-320.png"), fullPage: true });
     await proposal
-      .getByRole("checkbox", { name: "Include slide 2: Review plan", exact: true })
+      .getByRole("checkbox", { name: `Include slide 2: ${japaneseTitles[1]}`, exact: true })
       .uncheck();
     const confirmation = dialog.getByRole("checkbox", {
       name: "I reviewed the selected slide text and exact excerpts, including any unsupported claims.",
@@ -283,8 +309,9 @@ for (const suffix of ["", " @mobile"]) {
     for (const block of recovered.draft.blocks.slice(1)) {
       expect(block.kind).toBe("content");
       if (block.kind === "content") {
-        expect(block.scene?.schemaVersion).toBe(6);
-        expect(block.scene?.nodes.filter((node) => node.type === "text")).toHaveLength(2);
+        expect(block.scene?.schemaVersion).toBe(7);
+        const textNodes = block.scene?.nodes.filter((node) => node.type === "text");
+        expect(textNodes?.map((node) => node.lang)).toEqual(["ja", "ja"]);
         expect(block.citations).toHaveLength(1);
       }
     }
@@ -412,7 +439,7 @@ for (const suffix of ["", " @mobile"]) {
     if (await mapButton.isVisible()) await mapButton.click();
     await page
       .getByRole("complementary", { name: "Presentation map", exact: true })
-      .getByRole("button", { name: new RegExp(titles[0]!) })
+      .getByRole("button", { name: new RegExp(japaneseTitles[0]!) })
       .first()
       .click();
     const collapse = page.getByRole("button", { name: "Collapse map", exact: true });

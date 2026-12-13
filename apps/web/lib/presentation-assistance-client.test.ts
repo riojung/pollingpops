@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  PRESENTATION_AI_JOB_ACCEPT,
+  PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
   PRESENTATION_ASSISTANCE_REVIEW_WARNING,
   presentationAssistanceProposalHash,
   presentationAssistanceSourceDigest,
   type PresentationAssistanceJob,
   type PresentationAssistanceProposal,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import { ApiClientError } from "./api";
 import {
@@ -21,7 +22,10 @@ const outline =
 const input = { sourceName: "Project outline", outline, slideCount: 3 };
 const time = "2026-11-05T12:00:00.000Z";
 
-function ready(jobId: string): PresentationAssistanceJob {
+function ready(
+  jobId: string,
+  outputLanguage?: PresentationTextLanguage,
+): PresentationAssistanceJob {
   const proposal: PresentationAssistanceProposal = {
     schemaVersion: 1 as const,
     sourceName: input.sourceName,
@@ -38,6 +42,7 @@ function ready(jobId: string): PresentationAssistanceJob {
     provider: "fixture",
     model: "fixture",
     reviewWarning: PRESENTATION_ASSISTANCE_REVIEW_WARNING,
+    ...(outputLanguage ? { outputLanguage } : {}),
   };
   return {
     schemaVersion: 1,
@@ -55,6 +60,23 @@ function ready(jobId: string): PresentationAssistanceJob {
     createdAt: time,
     updatedAt: time,
     expiresAt: "2026-11-06T12:00:00.000Z",
+    ...(outputLanguage
+      ? {
+          outputLanguage,
+          requestContract: {
+            schemaVersion: 1 as const,
+            requestId: jobId,
+            operation: "presentation_outline" as const,
+            destination: "presentation" as const,
+            presentationId,
+            sourceDigest: proposal.sourceDigest,
+            inputLocale: null,
+            outputLocale: outputLanguage,
+            promptVersion: 2 as const,
+            outputSchemaVersion: 1 as const,
+          },
+        }
+      : {}),
   };
 }
 
@@ -66,11 +88,12 @@ function fixture() {
   let insertError: Error | null = null;
   let malformed = false;
   let expired = false;
+  let outputLanguage: PresentationTextLanguage | undefined;
   const calls: Array<{ path: string; init: RequestInit }> = [];
   const inserted = vi.fn();
   function receipt(body: string) {
     const intent = JSON.parse(body);
-    const job = ready(recovery!.jobId);
+    const job = ready(recovery!.jobId, outputLanguage);
     const selected = job.proposal!.slides.filter((slide) =>
       intent.selectedSlideIds.includes(slide.id),
     );
@@ -137,7 +160,7 @@ function fixture() {
     return {
       job: expired
         ? {
-            ...ready(recovery!.jobId),
+            ...ready(recovery!.jobId, outputLanguage),
             status: "expired",
             proposal: null,
             proposalHash: null,
@@ -147,8 +170,8 @@ function fixture() {
             },
           }
         : malformed
-          ? { ...ready(recovery!.jobId), unexpected: "unreviewed field" }
-          : ready(recovery!.jobId),
+          ? { ...ready(recovery!.jobId, outputLanguage), unexpected: "unreviewed field" }
+          : ready(recovery!.jobId, outputLanguage),
     } as T;
   }
   const make = () =>
@@ -177,6 +200,9 @@ function fixture() {
     setMalformed: (value: boolean) => {
       malformed = value;
     },
+    setOutputLanguage: (value?: PresentationTextLanguage) => {
+      outputLanguage = value;
+    },
     expire: () => {
       expired = true;
     },
@@ -201,15 +227,50 @@ describe("Outline assistance retained requests", () => {
     await reloaded.refresh();
     expect(reloaded.state().job?.id).toBe(retainedId);
     expect(f.calls.filter(({ init }) => init.method === "POST")).toHaveLength(1);
-    const accept = `application/vnd.pollingpops.presentation-ai-job-v2+json, ${PRESENTATION_AI_JOB_ACCEPT}`;
+    expect(f.recovery()).not.toHaveProperty("outputLanguage");
     const jobAccepts = f.calls
       .filter(({ path }) => path.includes("/jobs"))
       .map(({ init }) => new Headers(init.headers).get("Accept"));
-    expect(jobAccepts).toEqual([accept, accept, accept]);
+    expect(jobAccepts).toEqual(Array(3).fill(PRESENTATION_ASSISTANCE_LOCALES_ACCEPT));
     // Cross-origin API deployments rely on the browser's CORS-safelisted Accept header.
     expect(new TextEncoder().encode(jobAccepts[0]!).length).toBeLessThanOrEqual(128);
     expect(f.inserted).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, "fr"] as const)(
+    "rejects %s output after recovering a saved Traditional Chinese request",
+    async (wrongLanguage) => {
+      const f = fixture();
+      const client = f.make();
+      f.setCreateLost();
+      f.setOutputLanguage("zh-Hant");
+      await client.generate({ ...input, outputLanguage: "zh-Hant" });
+      expect(client.state().error).toContain("Connection lost");
+      expect(f.recovery()?.outputLanguage).toBe("zh-Hant");
+      expect(JSON.stringify(f.recovery())).not.toContain(outline);
+      const persisted = JSON.parse(JSON.stringify(f.recovery()));
+      expect(() =>
+        parseAssistanceRecovery({ ...persisted, outputLanguage: "ar" }, presentationId),
+      ).toThrow("The saved assistance request could not be verified.");
+      client.cancel();
+
+      const reloaded = f.make();
+      reloaded.restore(persisted);
+      f.setOutputLanguage(wrongLanguage);
+      await reloaded.refresh();
+      expect(reloaded.state().job).toBeNull();
+      expect(reloaded.state().error).toBe(
+        "The AI proposal does not match this outline request. Retry the saved request.",
+      );
+      expect(f.recovery()).toEqual(persisted);
+
+      f.setOutputLanguage("zh-Hant");
+      await reloaded.refresh();
+      expect(reloaded.state().job?.proposal?.outputLanguage).toBe("zh-Hant");
+      expect(reloaded.state().reviewed).toBe(false);
+      expect(f.calls.filter(({ init }) => init.method === "POST")).toHaveLength(1);
+    },
+  );
 
   it("requires explicit review and insertion; a changed selection resets review and survives recovery", async () => {
     const f = fixture();

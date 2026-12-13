@@ -1,13 +1,15 @@
 import {
-  PRESENTATION_AI_JOB_CANCELLATION_ACCEPT,
+  PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
   CreatePresentationAssistanceJobSchema,
   InsertPresentationAssistanceProposalsSchema,
   PresentationAssistanceJobSchema,
   PresentationDraftSchema,
+  PresentationTextLanguageSchema,
   presentationAssistanceProposalHash,
   presentationAssistanceSourceDigest,
   presentationAssistanceSlideProjectionHash,
   type PresentationAssistanceJob,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import { ApiClientError, apiFetch, humanError } from "./api";
 import {
@@ -32,6 +34,7 @@ export interface PresentationAssistanceStatus {
   maxActiveJobs: number;
   minimumSlides: number;
   maximumSlides: number;
+  outputLanguages?: PresentationTextLanguage[];
 }
 
 export interface AssistanceRecovery {
@@ -40,6 +43,7 @@ export interface AssistanceRecovery {
   sourceName: string;
   slideCount: number;
   sourceDigest: string;
+  outputLanguage?: PresentationTextLanguage;
   selectionInitialized: boolean;
   selectedSlideIds: string[];
   insertBody: string | null;
@@ -68,6 +72,10 @@ const initialState = (): AssistanceState => ({
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 const base = "/v1/presentation-assistance";
+const jobHeaders = { Accept: PRESENTATION_ASSISTANCE_LOCALES_ACCEPT };
+const outputLanguagesSchema = PresentationTextLanguageSchema.array().refine(
+  (languages) => new Set(languages).size === languages.length,
+);
 
 /** Recovery contains request identities and review choices, never the pasted outline. */
 export function parseAssistanceRecovery(
@@ -82,6 +90,7 @@ export function parseAssistanceRecovery(
     "sourceName",
     "slideCount",
     "sourceDigest",
+    "outputLanguage",
     "selectionInitialized",
     "selectedSlideIds",
     "insertBody",
@@ -98,6 +107,8 @@ export function parseAssistanceRecovery(
     recovery.slideCount < 3 ||
     recovery.slideCount > 8 ||
     !/^[a-f0-9]{64}$/.test(recovery.sourceDigest) ||
+    (recovery.outputLanguage !== undefined &&
+      !PresentationTextLanguageSchema.safeParse(recovery.outputLanguage).success) ||
     typeof recovery.selectionInitialized !== "boolean" ||
     !Array.isArray(recovery.selectedSlideIds) ||
     recovery.selectedSlideIds.length > 8 ||
@@ -127,7 +138,7 @@ export async function fetchPresentationAssistanceStatus(
 ) {
   const result = await apiFetch<{ status: PresentationAssistanceStatus }>(
     `${base}/status?presentationId=${encodeURIComponent(presentationId)}`,
-    { signal, cache: "no-store" },
+    { headers: jobHeaders, signal, cache: "no-store" },
   );
   const status = result?.status;
   if (
@@ -143,7 +154,9 @@ export async function fetchPresentationAssistanceStatus(
     !Number.isInteger(status.maxActiveJobs) ||
     status.maxActiveJobs < 1 ||
     status.minimumSlides !== 3 ||
-    status.maximumSlides !== 8
+    status.maximumSlides !== 8 ||
+    (status.outputLanguages !== undefined &&
+      !outputLanguagesSchema.safeParse(status.outputLanguages).success)
   )
     throw new Error(
       "The AI allowance could not be verified. Retry availability before generating.",
@@ -201,6 +214,7 @@ export function createPresentationAssistance({
       job.sourceName !== recovery.sourceName ||
       job.slideCount !== recovery.slideCount ||
       job.sourceDigest !== recovery.sourceDigest ||
+      job.outputLanguage !== recovery.outputLanguage ||
       (job.proposal &&
         (job.proposal.sourceDigest !== job.sourceDigest ||
           job.proposal.sourceName !== job.sourceName ||
@@ -242,7 +256,7 @@ export function createPresentationAssistance({
     publish({ ...state, busy: "refresh", error: "" });
     try {
       const result = await request<{ job: unknown }>(jobPath(recovery.jobId), {
-        headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
+        headers: jobHeaders,
         signal,
         cache: "no-store",
       });
@@ -292,6 +306,7 @@ export function createPresentationAssistance({
           job.id,
           presentationId,
           signal,
+          PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
         );
         if (!current(captured)) return false;
         acceptJob(result);
@@ -326,7 +341,12 @@ export function createPresentationAssistance({
     review(reviewed: boolean) {
       if (!state.busy && !state.pendingInsert && canEdit()) publish({ ...state, reviewed });
     },
-    async generate(input: { sourceName: string; outline: string; slideCount: number }) {
+    async generate(input: {
+      sourceName: string;
+      outline: string;
+      slideCount: number;
+      outputLanguage?: PresentationTextLanguage;
+    }) {
       if (cancelled || !canEdit() || state.busy || state.pendingInsert) return;
       const candidate = CreatePresentationAssistanceJobSchema.parse({
         schemaVersion: 1,
@@ -348,6 +368,7 @@ export function createPresentationAssistance({
         sourceName: candidate.sourceName,
         slideCount: candidate.slideCount,
         sourceDigest: presentationAssistanceSourceDigest(candidate.outline),
+        ...(candidate.outputLanguage ? { outputLanguage: candidate.outputLanguage } : {}),
         selectionInitialized: false,
         selectedSlideIds: [],
         insertBody: null,
@@ -366,7 +387,7 @@ export function createPresentationAssistance({
         let result: { job: unknown };
         try {
           result = await request<{ job: unknown }>(jobPath(candidate.requestId), {
-            headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
+            headers: jobHeaders,
             signal,
             cache: "no-store",
           });
@@ -376,7 +397,7 @@ export function createPresentationAssistance({
           attemptedPost = true;
           result = await request<{ job: unknown }>(`${base}/jobs`, {
             method: "POST",
-            headers: { Accept: PRESENTATION_AI_JOB_CANCELLATION_ACCEPT },
+            headers: jobHeaders,
             body: createBody,
             signal,
           });

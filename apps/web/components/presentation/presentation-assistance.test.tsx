@@ -5,6 +5,7 @@ import type * as ApiModule from "../../lib/api";
 import { ApiClientError, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
   PRESENTATION_ASSISTANCE_REVIEW_WARNING,
   presentationAssistanceProposalHash,
   presentationAssistanceSourceDigest,
@@ -12,6 +13,7 @@ import {
   type CreatePresentationAssistanceJob,
   type PresentationAssistanceJob,
   type PresentationAssistanceProposal,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
@@ -308,8 +310,8 @@ function outlineModal(overrides: Partial<ComponentProps<typeof PresentationAssis
       if (!result) throw new Error("Missing proposal review");
       return result as ReactElement<ComponentProps<typeof AssistanceProposalReview>>;
     },
-    change: (type: "input" | "textarea" | "select", value: string) => {
-      const field = nodes().find((node) => node.type === type);
+    change: (type: "input" | "textarea" | "select", value: string, index = 0) => {
+      const field = nodes().filter((node) => node.type === type)[index];
       if (!field) throw new Error(`Missing ${type}`);
       (field.props.onChange as (event: { target: { value: string } }) => void)({
         target: { value },
@@ -347,9 +349,11 @@ describe("outline locale changes with the real assistance controller", () => {
   let storage: Map<string, string>;
   let events: Map<string, () => void>;
   let job: PresentationAssistanceJob | null;
+  let status: typeof availableStatus & { outputLanguages?: unknown };
   beforeEach(() => {
     vi.clearAllMocks();
     job = null;
+    status = availableStatus;
     storage = new Map();
     events = new Map();
     vi.stubGlobal("window", {
@@ -366,18 +370,24 @@ describe("outline locale changes with the real assistance controller", () => {
     vi.stubGlobal("HTMLElement", class {});
     vi.stubGlobal("document", { activeElement: null });
     fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path.includes("/status?")) return { status: availableStatus };
+      if (path.includes("/status?")) return { status };
       if (path.includes("/jobs/")) {
         if (!job) throw new ApiClientError("Not found", "NOT_FOUND", 404);
         return { job };
       }
       if (path.endsWith("/jobs") && init?.method === "POST") {
         const input = JSON.parse(String(init.body)) as CreatePresentationAssistanceJob;
+        const outputLanguage = input.outputLanguage;
         const proposed: PresentationAssistanceProposal = {
           ...proposal,
           sourceName: input.sourceName,
           sourceDigest: presentationAssistanceSourceDigest(input.outline),
-          slides: proposal.slides.map((slide) => ({ ...slide, title: "Review proposed slides" })),
+          slides: proposal.slides.map((slide) =>
+            outputLanguage === "zh-Hant"
+              ? { ...slide, title: "客戶訪談", body: "與團隊一起檢視訪談結果。" }
+              : { ...slide, title: "Review proposed slides" },
+          ),
+          ...(outputLanguage ? { outputLanguage } : {}),
         };
         job = {
           schemaVersion: 1,
@@ -395,6 +405,23 @@ describe("outline locale changes with the real assistance controller", () => {
           createdAt: "2026-11-05T12:00:00.000Z",
           updatedAt: "2026-11-05T12:00:00.000Z",
           expiresAt: "2026-11-06T12:00:00.000Z",
+          ...(outputLanguage
+            ? {
+                outputLanguage,
+                requestContract: {
+                  schemaVersion: 1 as const,
+                  requestId: input.requestId,
+                  operation: "presentation_outline" as const,
+                  destination: "presentation" as const,
+                  presentationId: input.presentationId,
+                  sourceDigest: proposed.sourceDigest,
+                  inputLocale: null,
+                  outputLocale: outputLanguage,
+                  promptVersion: 2 as const,
+                  outputSchemaVersion: 1 as const,
+                },
+              }
+            : {}),
         };
         return { job };
       }
@@ -407,19 +434,21 @@ describe("outline locale changes with the real assistance controller", () => {
     vi.unstubAllGlobals();
   });
 
-  async function generateProposal() {
+  async function generateProposal(outputLanguage?: PresentationTextLanguage) {
     const modal = outlineModal({ locale: "ko-KR" });
     modal.render();
     await modal.settle();
     modal.change("input", "Review proposed slides");
     modal.change("textarea", outline);
+    if (outputLanguage) modal.change("select", outputLanguage, 1);
     modal.render();
     await modal.generate();
     return modal;
   }
 
   it("lets an explicit cancellation supersede an in-flight refresh without restoring the proposal", async () => {
-    const modal = await generateProposal();
+    status = { ...availableStatus, outputLanguages: ["en", "zh-Hant"] };
+    const modal = await generateProposal("zh-Hant");
     modal.props.locale = "en-CA";
     modal.render();
     const oldJob = job!;
@@ -455,9 +484,7 @@ describe("outline locale changes with the real assistance controller", () => {
       expect.objectContaining({
         method: "POST",
         headers: {
-          Accept: expect.stringContaining(
-            "application/vnd.pollingpops.presentation-ai-job-v2+json",
-          ),
+          Accept: PRESENTATION_ASSISTANCE_LOCALES_ACCEPT,
         },
       }),
     );
@@ -470,6 +497,11 @@ describe("outline locale changes with the real assistance controller", () => {
     const modal = outlineModal({ locale: "ko-KR" });
     modal.render();
     await modal.settle();
+    expect(modal.nodes().filter((node) => node.type === "select")).toHaveLength(1);
+    expect(fixture.request).toHaveBeenCalledWith(
+      `/v1/presentation-assistance/status?presentationId=${modal.props.presentationId}`,
+      expect.objectContaining({ headers: { Accept: PRESENTATION_ASSISTANCE_LOCALES_ACCEPT } }),
+    );
     modal.change("input", "Review proposed slides");
     modal.change("textarea", outline);
     modal.change("select", "3");
@@ -498,6 +530,81 @@ describe("outline locale changes with the real assistance controller", () => {
     expect(modal.review().props.proposal.slides[0]!.title).toBe("Review proposed slides");
     expect(modal.markup()).toContain(assistanceCopy("de-DE")("Review proposed slides"));
     expect(modal.props.onInserted).not.toHaveBeenCalled();
+    modal.unmount();
+  });
+
+  it.each(["en", "zh-Hant"] as const)(
+    "keeps explicit %s and marks generated slide text in the localized review",
+    async (outputLanguage) => {
+      status = { ...availableStatus, outputLanguages: ["en", "zh-Hant"] };
+      const modal = outlineModal();
+      modal.render();
+      await modal.settle();
+      expect(modal.markup()).toContain("AI output language");
+      const options = modal.nodes().filter((node) => node.type === "select")[1];
+      expect(options?.props.value).toBe("");
+      expect(
+        elements(options?.props.children as ReactNode).map((node) => node.props.value),
+      ).toEqual(["", "en", "zh-Hant"]);
+      expect(modal.markup()).toContain('value="" selected="">Default</option>');
+
+      modal.change("input", "Customer interview outline");
+      modal.change("textarea", outline);
+      modal.change("select", outputLanguage, 1);
+      modal.props.open = false;
+      modal.render();
+      modal.props.open = true;
+      modal.props.locale = "fr-FR";
+      modal.render();
+      await modal.settle();
+      expect(modal.nodes().filter((node) => node.type === "select")[1]?.props.value).toBe(
+        outputLanguage,
+      );
+      await modal.generate();
+
+      const create = fixture.request.mock.calls.find(
+        ([path, init]) => String(path).endsWith("/jobs") && init?.method === "POST",
+      );
+      expect(JSON.parse(String(create?.[1].body))).toMatchObject({ outline, outputLanguage });
+      const markup = modal.markup();
+      expect(markup).toContain('lang="fr-FR"');
+      expect(markup).toContain("Langue du contenu généré par l’IA");
+      const slide = modal.review().props.proposal.slides[0]!;
+      expect(markup).toContain(`<span lang="${outputLanguage}">${slide.title}</span>`);
+      expect(markup).toContain(`<h4 lang="${outputLanguage}">${slide.title}</h4>`);
+      expect(markup).toContain(`lang="${outputLanguage}">${slide.body}</p>`);
+      expect(markup).toContain('<ul lang=""><li><strong>outline line 1</strong>');
+      expect(markup).toContain("<blockquote>Exact original evidence 1.</blockquote>");
+      expect(modal.review().props.reviewed).toBe(false);
+
+      const copy = assistanceCopy("fr-FR");
+      (modal.button(copy("Start another outline")).props.onClick as () => void)();
+      await modal.settle();
+      expect(modal.nodes().filter((node) => node.type === "select")[1]?.props.value).toBe("");
+      expect(modal.nodes().find((node) => node.type === "textarea")?.props.value).toBe(outline);
+      modal.unmount();
+    },
+  );
+
+  it("requires a fresh choice if a staged output language disappears from availability", async () => {
+    status = { ...availableStatus, outputLanguages: ["en", "fr"] };
+    const modal = outlineModal();
+    modal.render();
+    await modal.settle();
+    modal.change("input", "Review proposed slides");
+    modal.change("textarea", outline);
+    modal.change("select", "fr", 1);
+    modal.render();
+    status = availableStatus;
+    (modal.button("Retry availability").props.onClick as () => void)();
+    await modal.settle();
+    expect(modal.button("Create slide proposal").props.disabled).toBe(true);
+    await modal.generate();
+    expect(fixture.request.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    modal.change("select", "", 1);
+    modal.render();
+    await modal.generate();
+    expect(modal.review().props.proposal.outputLanguage).toBeUndefined();
     modal.unmount();
   });
 
@@ -654,36 +761,41 @@ describe("outline locale changes with the real assistance controller", () => {
     },
   );
 
-  it("localizes an admission refusal and keeps the exact outline request for retry", async () => {
-    const ordinary = fixture.request.getMockImplementation()!;
-    const rawRejection = "Outline generation was disabled";
-    let reject = true;
-    fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path.endsWith("/jobs") && init?.method === "POST" && reject)
-        throw new ApiClientError(rawRejection, "AUTHORING_DISABLED", 503);
-      return ordinary(path, init);
-    });
-    const copy = assistanceCopy("ko-KR");
-    const modal = await generateProposal();
-    expect(modal.markup()).toContain(copy(AI_AUTHORING_UNAVAILABLE_MESSAGE));
-    expect(modal.markup()).not.toContain(rawRejection);
-    expect(modal.markup()).toContain(
-      copy(
-        "Generation was not confirmed. Retry this request to recover its result without creating a second job.",
-      ),
-    );
-    expect(storage.size).toBe(1);
+  it.each([undefined, "zh-Hant"] as const)(
+    "localizes an admission refusal and retries the exact outline request with language %s",
+    async (outputLanguage) => {
+      const ordinary = fixture.request.getMockImplementation()!;
+      const rawRejection = "Outline generation was disabled";
+      let reject = true;
+      fixture.request.mockImplementation(async (path: string, init?: RequestInit) => {
+        if (path.endsWith("/jobs") && init?.method === "POST" && reject)
+          throw new ApiClientError(rawRejection, "AUTHORING_DISABLED", 503);
+        return ordinary(path, init);
+      });
+      const copy = assistanceCopy("ko-KR");
+      if (outputLanguage) status = { ...availableStatus, outputLanguages: ["en", outputLanguage] };
+      const modal = await generateProposal(outputLanguage);
+      expect(modal.markup()).toContain(copy(AI_AUTHORING_UNAVAILABLE_MESSAGE));
+      expect(modal.markup()).not.toContain(rawRejection);
+      expect(modal.markup()).toContain(
+        copy(
+          "Generation was not confirmed. Retry this request to recover its result without creating a second job.",
+        ),
+      );
+      expect(storage.size).toBe(1);
 
-    reject = false;
-    await modal.generate();
-    const bodies = fixture.request.mock.calls
-      .filter(([, init]) => init?.method === "POST")
-      .map(([, init]) => init.body);
-    expect(bodies).toHaveLength(2);
-    expect(bodies[1]).toBe(bodies[0]);
-    expect(modal.review().props.proposal).toBeTruthy();
-    modal.unmount();
-  });
+      reject = false;
+      await modal.generate();
+      const bodies = fixture.request.mock.calls
+        .filter(([, init]) => init?.method === "POST")
+        .map(([, init]) => init.body);
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toBe(bodies[0]);
+      expect(JSON.parse(String(bodies[0])).outputLanguage).toBe(outputLanguage);
+      expect(modal.review().props.proposal.outputLanguage).toBe(outputLanguage);
+      modal.unmount();
+    },
+  );
 
   it.each([
     {

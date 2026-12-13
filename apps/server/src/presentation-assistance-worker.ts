@@ -90,6 +90,12 @@ export class PresentationAssistanceWorker {
     };
     const claimDecision = await checkPolicy();
     if (claimDecision) return claimDecision;
+    const providerInput = {
+      sourceName: job.sourceName,
+      outline: job.outline,
+      slideCount: job.slideCount,
+      ...(job.outputLanguage ? { outputLanguage: job.outputLanguage } : {}),
+    };
     const execution = await executeAuthoringAiAttempt({
       budget: this.executionBudget,
       claim: {
@@ -123,17 +129,11 @@ export class PresentationAssistanceWorker {
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),
-      send: (...observer) =>
-        provider.generate(
-          { sourceName: job.sourceName, outline: job.outline, slideCount: job.slideCount },
-          ...observer,
-        ),
+      send: (...observer) => provider.generate(providerInput, ...observer),
       validate: (raw) =>
         validatePresentationAssistanceOutput({
           raw,
-          sourceName: job.sourceName,
-          outline: job.outline,
-          slideCount: job.slideCount,
+          ...providerInput,
           provider: provider.providerName,
           model: provider.modelName,
           modelVersion: provider.modelVersion,

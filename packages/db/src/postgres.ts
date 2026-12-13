@@ -9339,7 +9339,7 @@ export class PostgresRepository implements Repository {
            ORDER BY created_at, id`,
         );
         const presentationAssistanceJobs = await client.query(
-          `SELECT id,workspace_id,presentation_id,created_by,source_name,source_digest,slide_count,
+          `SELECT id,workspace_id,presentation_id,created_by,source_name,source_digest,slide_count,output_language,
                   status,attempts,
                   CASE WHEN proposal_model_version IS NULL THEN proposal
                        ELSE proposal || jsonb_build_object('modelVersion',proposal_model_version) END AS proposal,

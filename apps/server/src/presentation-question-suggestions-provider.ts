@@ -15,6 +15,7 @@ import {
   requestAuthoringAiOutput,
   type AuthoringAiUsageContext,
 } from "./authoring-ai-transport.js";
+import { hasPresentationLanguageScript } from "./presentation-language-script.js";
 export { presentationAssistanceProviderAvailable as presentationQuestionSuggestionsProviderAvailable } from "./presentation-assistance-provider.js";
 
 export interface PresentationQuestionSuggestionsProvider {
@@ -47,23 +48,6 @@ const GeneratedSuggestion = z
   .strict();
 const GeneratedOutput = z.object({ suggestions: z.array(GeneratedSuggestion).length(2) }).strict();
 
-// A script check catches clear mismatches and permits names and quotations in other scripts.
-const latinLetter = /(?=\p{Letter})\p{Script=Latin}/u;
-const hanLetter = /(?=\p{Letter})\p{Script=Han}/u;
-const localizedPromptScripts = {
-  fr: latinLetter,
-  es: latinLetter,
-  de: latinLetter,
-  it: latinLetter,
-  pt: latinLetter,
-  nl: latinLetter,
-  pl: latinLetter,
-  ja: /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u,
-  ko: /(?=\p{Letter})\p{Script=Hangul}/u,
-  "zh-Hans": hanLetter,
-  "zh-Hant": hanLetter,
-} satisfies Record<Exclude<PresentationTextLanguage, "en">, RegExp>;
-
 export function questionSuggestionsProviderInput(
   source: PresentationQuestionSuggestionSource,
   outputLanguage: PresentationTextLanguage = "en",
@@ -93,7 +77,9 @@ export function validatePresentationQuestionSuggestionsOutput(input: {
   const outputLanguage = PresentationTextLanguageSchema.parse(input.outputLanguage ?? "en");
   if (
     outputLanguage !== "en" &&
-    generated.suggestions.some(({ prompt }) => !localizedPromptScripts[outputLanguage].test(prompt))
+    generated.suggestions.some(
+      ({ prompt }) => !hasPresentationLanguageScript(prompt, outputLanguage),
+    )
   )
     throw new Error("Generated question prompts must use the requested writing system");
   return PresentationQuestionSuggestionsProposalSchema.parse({

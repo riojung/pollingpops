@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import type { PresentationAssistanceProposal, SupportedLocale } from "@openround/contracts";
+import type {
+  PresentationAssistanceProposal,
+  PresentationTextLanguage,
+  SupportedLocale,
+} from "@openround/contracts";
 import { AUTH_CHANGE_EVENT, humanError } from "../../lib/api";
 import { AI_AUTHORING_UNAVAILABLE_MESSAGE } from "../../lib/authoring-ai-availability";
 import {
@@ -10,6 +14,7 @@ import {
   canCancelPresentationAuthoringJob,
 } from "../../lib/authoring-job-cancellation";
 import { authoringJobCancellationCopy } from "../../lib/i18n/authoring-job-cancellation-copy";
+import { presentationTextLanguageDisplay } from "../../lib/i18n/presentation-text-language-display";
 import {
   createPresentationAssistance,
   fetchPresentationAssistanceStatus,
@@ -57,6 +62,9 @@ export function AssistanceProposalReview({
 }) {
   const copy = assistanceCopy(locale);
   const warning = localizeAssistanceFeedback(locale, proposal.reviewWarning);
+  const language = proposal.outputLanguage
+    ? presentationTextLanguageDisplay(proposal.outputLanguage, locale)
+    : null;
   return (
     <section className={styles.proposal} aria-label={copy("Review proposed slides")} lang={locale}>
       <h3>{copy("Review proposed slides")}</h3>
@@ -76,6 +84,11 @@ export function AssistanceProposalReview({
           "Only selected slides will be inserted. No questions, media or speaker notes are generated.",
         )}
       </p>
+      {language ? (
+        <p className={styles.help}>
+          {copy("AI output language")} · <span lang={language.lang}>{language.text}</span>
+        </p>
+      ) : null}
       <fieldset disabled={disabled} className={styles.slides}>
         <legend>{copy("Slides to insert")}</legend>
         {proposal.slides.map((slide, index) => (
@@ -88,11 +101,11 @@ export function AssistanceProposalReview({
               />
               <span>
                 {copy("Include slide {number}:", { number: index + 1 })}{" "}
-                <span lang="">{slide.title}</span>
+                <span lang={proposal.outputLanguage ?? ""}>{slide.title}</span>
               </span>
             </label>
-            <h4 lang="">{slide.title}</h4>
-            <p className={styles.slideBody} lang="">
+            <h4 lang={proposal.outputLanguage ?? ""}>{slide.title}</h4>
+            <p className={styles.slideBody} lang={proposal.outputLanguage ?? ""}>
               {slide.body}
             </p>
             <h5>{copy("Exact outline excerpts")}</h5>
@@ -151,6 +164,7 @@ export function PresentationAssistance(props: Props) {
   const [sourceName, setSourceName] = useState("");
   const [outline, setOutline] = useState("");
   const [slideCount, setSlideCount] = useState(3);
+  const [outputLanguage, setOutputLanguage] = useState<PresentationTextLanguage>();
   const [recovered, setRecovered] = useState(false);
   const [formError, setFormError] = useState("");
   const [authInvalid, setAuthInvalid] = useState(false);
@@ -179,6 +193,7 @@ export function PresentationAssistance(props: Props) {
       },
       onInserted: async (ids) => {
         await current.current.onInserted(ids);
+        setOutputLanguage(undefined);
         current.current.onClose();
       },
     });
@@ -200,6 +215,7 @@ export function PresentationAssistance(props: Props) {
       setAuthInvalid(true);
       setOutline("");
       setSourceName("");
+      setOutputLanguage(undefined);
       setState({
         ...session.state(),
         job: null,
@@ -273,12 +289,20 @@ export function PresentationAssistance(props: Props) {
       first.focus();
     }
   }
+  const unavailable =
+    !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
+  const outputLanguages = status?.outputLanguages ?? [];
+  const outputLanguageAvailable = !outputLanguage || outputLanguages.includes(outputLanguage);
+  const unavailableLanguage =
+    outputLanguage && !outputLanguageAvailable
+      ? presentationTextLanguageDisplay(outputLanguage, locale)
+      : null;
   async function generate(event: FormEvent) {
     event.preventDefault();
     setFormError("");
-    if (!status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs) return;
+    if (unavailable || !outputLanguageAvailable) return;
     try {
-      await controller.current?.generate({ sourceName, outline, slideCount });
+      await controller.current?.generate({ sourceName, outline, slideCount, outputLanguage });
       setAvailabilityAttempt((value) => value + 1);
     } catch (error) {
       setFormError(humanError(error));
@@ -289,6 +313,7 @@ export function PresentationAssistance(props: Props) {
       if (controller.current?.reset()) {
         setRecovered(false);
         setFormError("");
+        setOutputLanguage(undefined);
       }
     } catch (error) {
       setFormError(humanError(error));
@@ -313,8 +338,6 @@ export function PresentationAssistance(props: Props) {
   const disabled = Boolean(state.busy) || !canEdit || authInvalid;
   const showCancel =
     canEdit && !authInvalid && !state.pendingInsert && canCancelAuthoringJob(state.job);
-  const unavailable =
-    !status?.enabled || status.remaining === 0 || status.active >= status.maxActiveJobs;
   const availabilityFeedback = localizeAssistanceFeedback(locale, availabilityError);
   const error = formError || state.error;
   const showError =
@@ -476,7 +499,40 @@ export function PresentationAssistance(props: Props) {
                   ))}
                 </select>
               </label>
-              <button type="submit">
+              {outputLanguages.length || unavailableLanguage ? (
+                <label>
+                  {copy("AI output language")}
+                  <select
+                    value={outputLanguage ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      const next = outputLanguages.find((code) => code === value);
+                      if (
+                        (!value || next) &&
+                        next !== outputLanguage &&
+                        controller.current?.reset()
+                      )
+                        setOutputLanguage(next);
+                    }}
+                  >
+                    <option value="">{copy("Default")}</option>
+                    {unavailableLanguage ? (
+                      <option value={outputLanguage} lang={unavailableLanguage.lang} disabled>
+                        {unavailableLanguage.text}
+                      </option>
+                    ) : null}
+                    {outputLanguages.map((code) => {
+                      const display = presentationTextLanguageDisplay(code, locale);
+                      return (
+                        <option key={code} value={code} lang={display.lang}>
+                          {display.text}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              ) : null}
+              <button type="submit" disabled={!outputLanguageAvailable}>
                 {state.busy === "generate"
                   ? copy("Creating proposal…")
                   : copy("Create slide proposal")}

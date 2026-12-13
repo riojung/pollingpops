@@ -15,6 +15,7 @@ import {
   type PresentationAssistanceJob,
   type PresentationAssistanceErrorCode,
   type PresentationOutlineAuthoringJobRequestV1,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import {
   MemoryRepository,
@@ -73,17 +74,19 @@ const active = (row: Row, now: Date) =>
   Date.parse(row.job.expiresAt) > now.getTime();
 function requestContract(
   identity: Pick<PresentationAssistanceJob, "requestId" | "presentationId" | "sourceDigest">,
+  outputLanguage?: PresentationTextLanguage,
 ): PresentationOutlineAuthoringJobRequestV1 {
-  return {
+  const fields = {
     ...identity,
     schemaVersion: 1,
     operation: "presentation_outline",
     destination: "presentation",
-    promptVersion: 1,
     outputSchemaVersion: 1,
     inputLocale: null,
-    outputLocale: null,
-  };
+  } as const;
+  return outputLanguage === undefined
+    ? { ...fields, promptVersion: 1, outputLocale: null }
+    : { ...fields, promptVersion: 2, outputLocale: outputLanguage };
 }
 function checked(input: PresentationAssistanceCreateInput): Row {
   const request = CreatePresentationAssistanceJobSchema.parse(input.request),
@@ -124,11 +127,12 @@ function checked(input: PresentationAssistanceCreateInput): Row {
       id: request.requestId,
       sourceName: request.sourceName,
       slideCount: request.slideCount,
+      ...(request.outputLanguage && { outputLanguage: request.outputLanguage }),
       status: "pending",
       attempts: 0,
       proposal: null,
       proposalHash: null,
-      requestContract: requestContract(identity),
+      requestContract: requestContract(identity, request.outputLanguage),
       error: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -150,8 +154,9 @@ function error(row: Row, code: PresentationAssistanceErrorCode, now: Date, scrub
     row.createdBy = null;
   }
 }
-function cancelRow(row: Row, now: Date): boolean {
-  if (!canCancelPresentationAiJob(row.job.status)) return false;
+function cancelRow(row: Row, now: Date, includeLocalized = true): boolean {
+  if ((!includeLocalized && row.job.outputLanguage) || !canCancelPresentationAiJob(row.job.status))
+    return false;
   error(row, "SOURCE_UNAVAILABLE", now);
   row.job.canceledAt = row.job.updatedAt;
   return true;
@@ -210,6 +215,11 @@ function claimRow(row: Row, now: Date, leaseUntil: Date): PresentationAssistance
 }
 function completeRow(row: Row, input: Parameters<PresentationAssistanceRepository["complete"]>[0]) {
   const proposal = PresentationAssistanceProposalSchema.parse(input.proposal);
+  if (proposal.outputLanguage !== row.job.outputLanguage)
+    throw new PresentationAssistanceError(
+      "CONFLICT",
+      "The proposal must match the requested output language",
+    );
   if (
     proposal.sourceName !== row.job.sourceName ||
     proposal.sourceDigest !== row.job.sourceDigest ||
@@ -409,21 +419,23 @@ export class MemoryPresentationAssistanceRepository
     const row = this.scopedRow(input, input.now ?? new Date());
     return row ? clone(row.job) : null;
   }
-  async cancel(input: PresentationAssistanceContext & { jobId: string }) {
+  async cancel(input: Parameters<PresentationAssistanceRepository["cancel"]>[0]) {
     const now = input.now ?? new Date();
     const row = this.scopedRow(input, now);
     if (!row) return null;
-    cancelRow(row, now);
+    cancelRow(row, now, input.includeLocalized);
     return clone(row.job);
   }
-  async list(input: PresentationAssistanceContext & { limit?: number }) {
+  async list(input: Parameters<PresentationAssistanceRepository["list"]>[0]) {
     input = contextIds(input);
     if (!this.eligible(input)) return [];
     const now = input.now ?? new Date();
     return [...this.rows.values()]
       .filter(
         (row) =>
-          row.workspaceId === input.workspaceId && row.job.presentationId === input.presentationId,
+          row.workspaceId === input.workspaceId &&
+          row.job.presentationId === input.presentationId &&
+          (input.includeLocalized !== false || row.job.outputLanguage === undefined),
       )
       .sort((a, b) => b.job.createdAt.localeCompare(a.job.createdAt))
       .slice(0, Math.max(1, Math.min(input.limit ?? 20, 100)))
@@ -524,12 +536,13 @@ function mapped(row: QueryResultRow): Row {
     presentationId: row.presentation_id,
     sourceDigest: row.source_digest,
   };
+  const outputLanguage = row.output_language ?? undefined;
   return {
     workspaceId: row.workspace_id,
     createdBy: row.created_by,
     requestHash: row.request_hash,
     outline: row.outline,
-    availableAt: new Date(row.available_at),
+    availableAt: new Date(row.localized_available_at ?? row.available_at),
     leaseToken: row.lease_token,
     leaseUntil: row.lease_until ? new Date(row.lease_until) : null,
     job: PresentationAssistanceJobSchema.parse({
@@ -538,6 +551,7 @@ function mapped(row: QueryResultRow): Row {
       id: row.id,
       sourceName: row.source_name,
       slideCount: row.slide_count,
+      ...(outputLanguage && { outputLanguage }),
       status: row.status,
       ...(row.status === "failed" && row.canceled_at ? { canceledAt: stamp(row.canceled_at) } : {}),
       attempts: row.attempts,
@@ -546,7 +560,9 @@ function mapped(row: QueryResultRow): Row {
           ? row.proposal
           : { ...row.proposal, modelVersion: row.proposal_model_version },
       proposalHash: row.proposal_hash,
-      ...(row.request_contract_version === 1 ? { requestContract: requestContract(identity) } : {}),
+      ...(row.request_contract_version !== null && {
+        requestContract: requestContract(identity, outputLanguage),
+      }),
       error: row.error_code
         ? {
             code: row.error_code,
@@ -628,7 +644,13 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
   private async save(client: PoolClient, row: Row) {
     const { proposal } = row.job;
     await client.query(
-      `UPDATE presentation_assistance_jobs SET created_by=$2,source_name=$3,outline=$4,status=$5,attempts=$6,available_at=$7,lease_token=$8,lease_until=$9,proposal=$10,proposal_hash=$11,error_code=$12,updated_at=$13,proposal_model_version=$14,canceled_at=COALESCE(canceled_at,$15) WHERE id=$1`,
+      `UPDATE presentation_assistance_jobs
+          SET created_by=$2,source_name=$3,outline=$4,status=$5,attempts=$6,
+              available_at=CASE WHEN output_language IS NULL THEN $7::timestamptz ELSE expires_at END,
+              localized_available_at=CASE WHEN output_language IS NOT NULL THEN $7::timestamptz END,
+              lease_token=$8,lease_until=$9,proposal=$10,proposal_hash=$11,error_code=$12,updated_at=$13,
+              proposal_model_version=$14,canceled_at=COALESCE(canceled_at,$15)
+          WHERE id=$1`,
       [
         row.job.id,
         row.createdBy,
@@ -700,7 +722,15 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
       if (count >= PRESENTATION_ASSISTANCE_MAX_ACTIVE_JOBS)
         throw new PresentationAssistanceError("ACTIVE_LIMIT_REACHED");
       const result = await client.query(
-        `INSERT INTO presentation_assistance_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,source_name,slide_count,outline,status,attempts,available_at,created_at,updated_at,expires_at,request_contract_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$10,$10,$11,1) RETURNING *`,
+        `INSERT INTO presentation_assistance_jobs
+           (id,workspace_id,presentation_id,created_by,request_hash,source_digest,source_name,slide_count,
+            outline,status,attempts,available_at,localized_available_at,created_at,updated_at,expires_at,
+            request_contract_version,output_language)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,
+                CASE WHEN $12::text IS NULL THEN $10::timestamptz ELSE $11::timestamptz END,
+                CASE WHEN $12 IS NOT NULL THEN $10::timestamptz END,$10,$10,$11,
+                CASE WHEN $12 IS NULL THEN 1 ELSE 2 END,$12)
+         RETURNING *`,
         [
           row.job.id,
           row.workspaceId,
@@ -713,6 +743,7 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
           row.outline,
           now,
           row.job.expiresAt,
+          row.job.outputLanguage ?? null,
         ],
       );
       return { status: "created" as const, job: mapped(result.rows[0]!).job };
@@ -724,6 +755,7 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
     permitted: ReadonlySet<string>,
     now: Date,
     operation: "get" | "cancel" = "get",
+    includeLocalized?: boolean,
   ) {
     const row = mapped(found);
     let changed = expire(row, now);
@@ -732,18 +764,18 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
       error(row, "SOURCE_UNAVAILABLE", now, true);
       changed = true;
     }
-    if (operation === "cancel" && cancelRow(row, now)) changed = true;
+    if (operation === "cancel" && cancelRow(row, now, includeLocalized)) changed = true;
     if (changed) await this.save(client, row);
     return row.job;
   }
   get(input: PresentationAssistanceContext & { jobId: string }) {
     return this.accessJob(input);
   }
-  cancel(input: PresentationAssistanceContext & { jobId: string }) {
+  cancel(input: Parameters<PresentationAssistanceRepository["cancel"]>[0]) {
     return this.accessJob(input, "cancel");
   }
   private async accessJob(
-    input: PresentationAssistanceContext & { jobId: string },
+    input: Parameters<PresentationAssistanceRepository["cancel"]>[0],
     operation: "get" | "cancel" = "get",
   ) {
     input = contextIds(input);
@@ -769,16 +801,30 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
         )
       ).rows[0];
       return found
-        ? this.accessRow(client, found, permitted, input.now ?? new Date(), operation)
+        ? this.accessRow(
+            client,
+            found,
+            permitted,
+            input.now ?? new Date(),
+            operation,
+            input.includeLocalized,
+          )
         : null;
     });
   }
-  async list(input: PresentationAssistanceContext & { limit?: number }) {
+  async list(input: Parameters<PresentationAssistanceRepository["list"]>[0]) {
     input = contextIds(input);
     return this.tx(input.workspaceId, async (client) => {
       const metadata = await client.query<{ id: string; created_by: string | null }>(
-        "SELECT id,created_by FROM presentation_assistance_jobs WHERE workspace_id=$1 AND presentation_id=$2 ORDER BY created_at DESC,id LIMIT $3",
-        [input.workspaceId, input.presentationId, Math.max(1, Math.min(input.limit ?? 20, 100))],
+        `SELECT id,created_by FROM presentation_assistance_jobs
+          WHERE workspace_id=$1 AND presentation_id=$2 AND ($3::boolean OR output_language IS NULL)
+          ORDER BY created_at DESC,id LIMIT $4`,
+        [
+          input.workspaceId,
+          input.presentationId,
+          input.includeLocalized !== false,
+          Math.max(1, Math.min(input.limit ?? 20, 100)),
+        ],
       );
       const permitted = await this.eligible(
         client,
@@ -816,7 +862,10 @@ export class PostgresPresentationAssistanceRepository implements PresentationAss
     await this.purgeExpired(now);
     return this.tx(null, async (client) => {
       const candidates = await client.query(
-        "SELECT id,workspace_id,presentation_id,created_by FROM presentation_assistance_jobs WHERE status IN('pending','processing') AND available_at<=$1 AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1 ORDER BY created_at,id LIMIT 50",
+        `SELECT id,workspace_id,presentation_id,created_by FROM presentation_assistance_jobs
+          WHERE status IN('pending','processing') AND COALESCE(localized_available_at, available_at)<=$1
+            AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1
+          ORDER BY created_at,id LIMIT 50`,
         [now],
       );
       for (const candidate of candidates.rows) {

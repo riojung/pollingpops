@@ -3,6 +3,9 @@ import { z } from "zod";
 import {
   CreatePresentationAssistanceJobSchema,
   InsertPresentationAssistanceProposalsSchema,
+  PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+  PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE,
+  PresentationTextLanguageSchema,
 } from "@openround/contracts";
 import {
   AuthoringJobCanceledError,
@@ -14,9 +17,13 @@ import {
 import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import { workspaceEntitlements } from "./entitlements.js";
-import { presentationAiJobResponse } from "./presentation-ai-job-response.js";
+import {
+  acceptsPresentationAiJobMediaType,
+  presentationAiJobResponse,
+} from "./presentation-ai-job-response.js";
 import {
   PresentationAssistanceServiceError,
+  requirePresentationAssistanceLocaleSupport,
   type PresentationAssistanceService,
 } from "./presentation-assistance-service.js";
 
@@ -34,6 +41,17 @@ function failure(
   requestId: string,
 ) {
   return reply.code(status).send({ error: { code, message, requestId } });
+}
+
+function presentationAssistanceResponseFormat(accept: string | undefined) {
+  const includeLocalized = acceptsPresentationAiJobMediaType(
+    accept,
+    PRESENTATION_ASSISTANCE_LOCALES_MEDIA_TYPE,
+  );
+  return {
+    accept: includeLocalized ? PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE : accept,
+    includeLocalized,
+  };
 }
 
 export async function registerPresentationAssistanceRoutes(
@@ -106,6 +124,7 @@ export async function registerPresentationAssistanceRoutes(
     const actor = await auth.requireCreator(request, reply);
     if (!actor) return;
     const { presentationId } = Query.parse(request.query);
+    const format = presentationAssistanceResponseFormat(request.headers.accept);
     return safe(reply, request.id, async () => {
       const entitlements = await workspaceEntitlements(
         repository,
@@ -114,7 +133,12 @@ export async function registerPresentationAssistanceRoutes(
         actor.plan,
       );
       return {
-        status: await service.status(actor, presentationId, entitlements.authoringJobsPerMonth),
+        status: {
+          ...(await service.status(actor, presentationId, entitlements.authoringJobsPerMonth)),
+          ...(format.includeLocalized
+            ? { outputLanguages: PresentationTextLanguageSchema.options }
+            : {}),
+        },
       };
     });
   });
@@ -125,7 +149,9 @@ export async function registerPresentationAssistanceRoutes(
       const actor = await auth.requireCreator(request, reply);
       if (!actor) return;
       const input = CreatePresentationAssistanceJobSchema.parse(request.body);
+      const format = presentationAssistanceResponseFormat(request.headers.accept);
       return safe(reply, request.id, async () => {
+        requirePresentationAssistanceLocaleSupport(input.outputLanguage, format.includeLocalized);
         const entitlements = await workspaceEntitlements(
           repository,
           config,
@@ -134,7 +160,7 @@ export async function registerPresentationAssistanceRoutes(
         );
         const result = await service.create(actor, input, entitlements.authoringJobsPerMonth);
         return reply.code(result.status === "created" ? 202 : 200).send({
-          job: presentationAiJobResponse(result.job, request.headers.accept),
+          job: presentationAiJobResponse(result.job, format.accept),
         });
       });
     },
@@ -143,9 +169,10 @@ export async function registerPresentationAssistanceRoutes(
     const actor = await auth.requireCreator(request, reply);
     if (!actor) return;
     const { presentationId } = Query.parse(request.query);
+    const format = presentationAssistanceResponseFormat(request.headers.accept);
     return safe(reply, request.id, async () => ({
-      jobs: (await service.list(actor, presentationId)).map((job) =>
-        presentationAiJobResponse(job, request.headers.accept),
+      jobs: (await service.list(actor, presentationId, format.includeLocalized)).map((job) =>
+        presentationAiJobResponse(job, format.accept),
       ),
     }));
   });
@@ -154,22 +181,23 @@ export async function registerPresentationAssistanceRoutes(
     if (!actor) return;
     const { presentationId } = Query.parse(request.query),
       { id } = Params.parse(request.params);
-    return safe(reply, request.id, async () => ({
-      job: presentationAiJobResponse(
-        await service.get(actor, presentationId, id),
-        request.headers.accept,
-      ),
-    }));
+    const format = presentationAssistanceResponseFormat(request.headers.accept);
+    return safe(reply, request.id, async () => {
+      const job = await service.get(actor, presentationId, id);
+      requirePresentationAssistanceLocaleSupport(job.outputLanguage, format.includeLocalized);
+      return { job: presentationAiJobResponse(job, format.accept) };
+    });
   });
   app.post("/v1/presentation-assistance/jobs/:id/cancel", async (request, reply) => {
     const actor = await auth.requireCreator(request, reply);
     if (!actor) return;
     const { presentationId } = Query.parse(request.query),
       { id } = Params.parse(request.params);
+    const format = presentationAssistanceResponseFormat(request.headers.accept);
     return safe(reply, request.id, async () => ({
       job: presentationAiJobResponse(
-        await service.cancel(actor, presentationId, id),
-        request.headers.accept,
+        await service.cancel(actor, presentationId, id, format.includeLocalized),
+        format.accept,
       ),
     }));
   });

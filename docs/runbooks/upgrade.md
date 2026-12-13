@@ -983,6 +983,20 @@ After accepting a localized job, use a rollback image that can read localized ro
 images require English job rows, including expired records. Keep migration 146 and the existing
 admission and mutation receipts when choosing a compatible rollback or forward repair.
 
+### Output languages for AI outline slides
+
+Apply migration 147 before deploying the locale-aware API and jobs images. Deploy both before
+refreshing the web editor. Drain older API replicas before accepting explicit outline languages,
+including explicit English. Default outline jobs preserve their original request and proposal
+hashes. Older workers skip jobs with an explicit language. The upgraded API filters these jobs
+out of history for earlier editors before applying the list limit.
+The direct development Qwen3 8B preset uses JSON Schema for explicit language requests.
+Other routes use the JSON-object format checked by the creator-source qualification probe.
+
+After accepting explicit outline languages, keep migration 147 and use a rollback image that
+can read those jobs and their proposals. Keep the existing admission and mutation receipts
+when planning a compatible rollback or forward repair.
+
 ### Shared Presentation AI job metadata
 
 Apply `131_presentation_authoring_request_contracts.sql` before activating the new API and jobs

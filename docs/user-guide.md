@@ -787,19 +787,22 @@ recovers the same draft. Returning to this starting point offers **Open saved dr
 explicit **Start another**; it does not silently create another deck.
 
 In the Presentation map, choose **Outline to slides**. The editor saves pending changes before
-opening the panel. Enter an **Outline name** and **Outline text**, choose 3–8 slides and review
-the available AI allowance before **Create slide proposal**. This optional action shares the
-existing authoring allowance; normal editing remains available when AI is unavailable.
+opening the panel. Enter an **Outline name** and **Outline text**, then choose 3–8 slides.
+Under **AI output language**, choose the language to request for slide titles and body text.
+**Default** uses the provider's usual outline behavior. Review the AI allowance, then choose
+**Create slide proposal**. Normal editing remains available when AI is unavailable.
 
-Review every proposed slide and its **Exact outline excerpts**. Generated claims are unverified;
-citations identify source wording rather than prove the generated statements. Choose the slides
-to include, confirm that you reviewed their wording and excerpts, then select **Insert N reviewed
-slides**. Edit the inserted native text and layout on the canvas. Publish explicitly when ready.
+Check the wording and language of every proposed slide. **Exact outline excerpts** quote the
+outline in its original language. They show what the proposal draws on. Generated claims still
+need review. Choose the slides to include, confirm that you reviewed their wording and excerpts,
+then select **Insert N reviewed slides**. Edit the inserted native text and layout on the canvas.
+Publish explicitly when ready.
 
 If a response is interrupted, use **Recover proposal** or **Retry exact insertion** to recover
-the same action. Per-tab recovery keeps identities and review choices without storing the pasted
-outline. When another editor changes the saved deck, use **Reload saved deck**, check the
-insertion point and confirm the proposal review again. Private proposals expire after 24 hours.
+the same action. Per-tab recovery keeps the request's language, identities, and review choices.
+The pasted outline stays out of browser storage. When another editor changes the saved deck, use
+**Reload saved deck**, check the insertion point and confirm the proposal review again. Private
+proposals expire after 24 hours.
 
 ### Create a question starter from a slide
 

@@ -156,23 +156,84 @@ describe("local AI evaluation", () => {
     });
   });
 
-  it("withholds the Round draft before model dispatch when approved evidence is unavailable", async () => {
-    const transport = vi.fn<typeof fetch>();
-    const { summary, review } = await evaluateFixture(
-      withheldSummaryFixture,
-      "qwen3:8b",
-      transport,
+  it("uses native Ollama for the Round summary preflight", async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        done: true,
+        done_reason: "stop",
+        prompt_eval_count: 200,
+        eval_count: 48,
+        message: { content: JSON.stringify({ observations: ["question-1"], nextSteps: [] }) },
+      }),
     );
 
-    expect(transport).not.toHaveBeenCalled();
-    expect(summary).toMatchObject({
-      outcome: "expected_rejection",
-      stage: "validation",
-      requests: [],
+    const { summary, review } = await evaluateFixture(roundSummaryFixture, "qwen3:8b", transport, {
+      nativeRoundSummary: true,
     });
-    expect(review.artifact).toBeUndefined();
-    expect(review.raw).toBeUndefined();
+
+    expect(transport).toHaveBeenCalledExactlyOnceWith(
+      "http://127.0.0.1:11434/api/chat",
+      expect.objectContaining({
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const body = JSON.parse(String(transport.mock.calls[0]![1]?.body));
+    expect(body).toMatchObject({
+      options: { num_ctx: 16_384, num_predict: 512 },
+      stream: false,
+      think: false,
+      format: { properties: { observations: { items: { enum: ["question-1", "recovery-1"] } } } },
+    });
+    expect(JSON.parse(body.messages[1].content)).toEqual({
+      evidence: [
+        {
+          id: "question-1",
+          kind: "question_accuracy",
+          numerator: 5,
+          denominator: 12,
+          percent: 41.7,
+        },
+        { id: "recovery-1", kind: "linked_recovery", numerator: 4, denominator: 6, percent: 66.7 },
+      ],
+    });
+    expect(summary).toMatchObject({
+      outcome: "valid",
+      requests: [{ status: 200, usage: { promptTokens: 200, completionTokens: 48 } }],
+    });
+    expect(review.artifact).toMatchObject({
+      observations: [
+        {
+          evidenceId: "question-1",
+          evidencePointer: "/evidence/0",
+          evidenceRevision: expect.stringMatching(/^[a-f\d]{64}$/u),
+        },
+      ],
+    });
   });
+
+  it.each([false, true])(
+    "withholds an ineligible Round before dispatch (native: %s)",
+    async (nativeRoundSummary) => {
+      const transport = vi.fn<typeof fetch>();
+      const { summary, review } = await evaluateFixture(
+        withheldSummaryFixture,
+        "qwen3:8b",
+        transport,
+        { nativeRoundSummary },
+      );
+
+      expect(transport).not.toHaveBeenCalled();
+      expect(summary).toMatchObject({
+        outcome: "expected_rejection",
+        stage: "validation",
+        requests: [],
+      });
+      expect(review.artifact).toBeUndefined();
+      expect(review.raw).toBeUndefined();
+    },
+  );
 
   it.each(["initial-accuracy", "question-2", "question-3", "question-99"])(
     "rejects unsupported Round evidence %s without saving the provider output",

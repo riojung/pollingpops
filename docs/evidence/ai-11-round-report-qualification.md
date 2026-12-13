@@ -1,9 +1,8 @@
 # AI-11 Round report qualification
 
-**Status.** PR #430 merged the local provider pilot. Real Round qualification, processing
-approval, and facilitator validation are pending. PR #425 evaluated synthetic cases. PR #426
-added private evidence review and tested it with fixture reports. PR #427 added binding checks
-for exact selections and private citation lookup.
+**Status.** PR #432 added provider qualification, deployment controls, and shared metering to
+the private Round summary pilot. The merged build passed [synthetic preflight](#synthetic-preflight).
+Real Round qualification, processing approval, and facilitator validation are pending.
 
 ## Review one report
 
@@ -215,7 +214,8 @@ contents out of the record.
 For invalidation, use a separate ready synthetic Round with a saved, open draft. Have a test
 operator use the fixture's `saveReport` path to change a synthetic checkpoint prompt while
 keeping the report and session IDs, ready status, and eligible rows intact. This advances the
-report revision while the facilitator stays on the same report. [Synthetic rewrite test](../../apps/server/test/session-summary-api.test.ts#L1557)
+report revision while the facilitator stays on the same report.
+[Synthetic rewrite test](../../apps/server/test/session-summary-api.test.ts#L1747)
 
 For each task, record pass, fail, or skipped with the reason. Capture where the facilitator needed
 help, whether they would use the draft, and any follow-up changes they requested. Record the
@@ -224,10 +224,38 @@ references, evidence counts, and consent records there. Qualification requires a
 task, including the facilitator's synthetic invalidation check, and resolution of any issue
 affecting privacy or evidence accuracy. Failed or skipped tasks keep qualification pending.
 
-**Synthetic preflight.** On the PR #430 merge commit, a local Qwen3 8B API rehearsal generated a
-draft from approved fixture rows, resolved its citations, saved a correction and hidden row, and
-reopened the approved revision. Replacing the fixture report invalidated the old citation and
-removed the draft from discovery.
+## Synthetic preflight
+
+From the repository root, install workspace dependencies and run Ollama with `qwen3:8b`
+installed on `127.0.0.1:11434`. Run the preflight without an environment proxy.
+
+```sh
+ai11_preflight_dir=$(mktemp -d)
+pnpm ai:evaluate --native-round-summary --output "$ai11_preflight_dir/result"
+```
+
+The command runs both synthetic fixtures through the pilot's native Round summary adapter.
+The eligible fixture requires one successful `POST /api/chat` and a valid cited draft. The
+all-withheld fixture requires zero generation requests. The command writes request metadata
+and fixture outcomes to `report.json` in the output directory. Add `--include-review` to inspect
+the synthetic draft and its evidence pointers locally.
+
+On December 13, 2026, the eligible fixture sent two eligible aggregate rows and received HTTP 200. The generated citations resolved to the approved rows and evidence revision. The
+all-withheld fixture made zero generation requests.
+[Recorded native preflight result](ai-11-native-ollama-preflight.json)
+
+The focused API and provider tests cover approval and
+deployment gates, reconciliation, private review and reopen, and same-ID report replacement.
+
+```sh
+pnpm --filter @openround/server test test/session-summary-api.test.ts test/round-summary-generation.test.ts test/round-summary-assistance-draft.test.ts test/round-summary-assistance-evidence.test.ts test/authoring-ai-reconcile.test.ts
+pnpm --filter @openround/control-plane test test/authoring-ai-probe.test.ts test/authoring-ai-registry.test.ts
+```
+
+The PR #430 rehearsal also used local Qwen3 8B to generate a fixture draft in the API, resolve
+its citations, save a correction and hidden row, and reopen the approved revision. Replacing the
+fixture report invalidated the old citation and removed the draft from discovery. The
+[facilitator walkthrough](#validate-with-a-facilitator) remains pending on the real Round.
 
 [Synthetic evaluation](ai-01-evaluation.md#evaluate-synthetic-round-summaries) ·
 [Session Summary disclosure](../idea-005-session-summaries-plan.md#evidence-and-privacy) ·

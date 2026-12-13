@@ -7,6 +7,9 @@ import {
   AuthoringJobSchema,
   CreateAuthoringJobSchema,
   InsertAuthoringProposalsIntoPresentationSchema,
+  PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE,
   authoringAiOperations,
   WorkspaceAuthoringAiPreferenceUpdateSchema,
   WorkspaceAuthoringAiSettingsSchema,
@@ -17,6 +20,17 @@ describe("shared authoring request and apply contracts", () => {
   const sourceDigest = "a".repeat(64);
   const presentationId = "22222222-2222-4222-8222-bbbbbbbbbbbb";
   const blockId = "33333333-3333-4333-8333-cccccccccccc";
+
+  it("keeps discussion locale negotiation in the browser Accept safelist", () => {
+    expect(PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT.split(", ")).toEqual([
+      PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_MEDIA_TYPE,
+      PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+      "application/json",
+    ]);
+    expect(Buffer.byteLength(PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT)).toBeLessThanOrEqual(
+      128,
+    );
+  });
 
   it("accepts legacy source requests and stamps the canonical keyed descriptor", () => {
     const source = {
@@ -87,6 +101,8 @@ describe("shared authoring request and apply contracts", () => {
       { ...text, textOperation: "rewrite", outputLocale: null },
       { ...text, textOperation: "shorten", outputLocale: null },
       questions,
+      { ...questions, outputLocale: "fr", promptVersion: 2 },
+      { ...questions, outputLocale: "zh-Hant", promptVersion: 2 },
     ])
       expect(AuthoringJobRequestV1Schema.parse(descriptor)).toEqual(descriptor);
     expect(
@@ -110,6 +126,7 @@ describe("shared authoring request and apply contracts", () => {
       { ...text, textOperation: "shorten", inputLocale: "fr", outputLocale: null },
       { ...questions, inputLocale: "en" },
       { ...questions, outputLocale: "fr" },
+      { ...questions, outputLocale: "fr-FR", promptVersion: 2 },
       { ...questions, destination: "source_proposal" },
       { ...questions, promptVersion: 2 },
       { ...questions, outputSchemaVersion: 2 },

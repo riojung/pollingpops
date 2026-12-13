@@ -826,14 +826,17 @@ objects with at most 4,000 total body characters.
 ### Suggest discussion questions with AI
 
 On an eligible native slide, choose **Suggest discussion questions**. The editor saves your
-selected slide first. Review the complete source and shared AI allowance, then choose
-**Generate discussion suggestions**. Opening the panel does not start a job. One generation
-uses one AI job; reviewing and inserting the result use no further allowance.
+selected slide first. Review the complete source and shared AI allowance. A fresh review starts
+in English. To request another language, choose it under **AI output language**. Select
+**Generate discussion suggestions** when ready. Each generation uses one AI job. Opening the
+panel, choosing a language, and reviewing or inserting the result use no allowance.
 
-Review both complete English questions and their exact source excerpts, choose **Discussion
-question** or **Reflection question**, and confirm the review checkbox. **Insert reviewed
-question** adds one independently editable open-text opinion immediately after the source, in
-the same section. It has zero points, confidence off and no correct answer or linked recheck.
+The model is asked to write in the selected language, and citations quote the slide in its
+authored language. Check both questions for language and wording, then review their exact
+source excerpts. Choose **Discussion question** or **Reflection question**, and confirm the
+review checkbox. **Insert reviewed question** adds one independently editable open-text opinion
+immediately after the source, in the same section. It has zero points, confidence off and no
+correct answer or linked recheck.
 One fresh insertion is one Undo step. Your source stays intact, and publishing remains separate.
 
 AI wording and framing are unverified. Only visible title/body text is used, including rich
@@ -842,7 +845,8 @@ interpreted. The current limit is one title, up to eight nonblank body objects a
 body characters. **Question starters** and **Add question** remain available without AI.
 
 If a response is lost, reopen **Resume discussion suggestions** after reload, then use
-**Recover saved request** or **Retry exact insertion**; do not start a replacement job. Recovery is tied to this account, deck and exact source. **Reload exact
+**Recover saved request** or **Retry exact insertion**. Recovery uses the original account, deck,
+source, and requested output language. **Reload exact
 source** can refresh a revision while its text/language/list/order is unchanged. If that source
 changed, discard the old proposal and generate from the current slide. A pending insertion must
 be recovered before other edits. If recovery cannot be verified, review the warning and reload

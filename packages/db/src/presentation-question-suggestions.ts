@@ -19,6 +19,7 @@ import {
   type PresentationQuestionSuggestionSource,
   type PresentationQuestionSuggestionsProposal,
   type PresentationQuestionsAuthoringJobRequestV1,
+  type PresentationTextLanguage,
   buildPresentationQuestionSuggestionBlock,
   PresentationDraftSchema,
   resolvePresentationSpatialFrames,
@@ -200,7 +201,7 @@ function requestContract({
     schemaVersion: 1,
     operation: "presentation_questions",
     destination: "presentation",
-    promptVersion: 1,
+    promptVersion: outputLanguage === "en" ? 1 : 2,
     outputSchemaVersion: 1,
     inputLocale: null,
     outputLocale: outputLanguage,
@@ -579,21 +580,24 @@ export class MemoryPresentationQuestionSuggestionsRepository
     const row = this.scopedRow(input, input.now ?? new Date());
     return row ? clone(row.job) : null;
   }
-  async cancel(input: PresentationQuestionSuggestionsContext & { jobId: string }) {
+  async cancel(input: Parameters<PresentationQuestionSuggestionsRepository["cancel"]>[0]) {
     const now = input.now ?? new Date();
     const row = this.scopedRow(input, now);
     if (!row) return null;
-    cancelRow(row, now);
+    if (!input.outputLanguage || row.job.outputLanguage === input.outputLanguage)
+      cancelRow(row, now);
     return clone(row.job);
   }
-  async list(input: PresentationQuestionSuggestionsContext & { limit?: number }) {
+  async list(input: Parameters<PresentationQuestionSuggestionsRepository["list"]>[0]) {
     input = contextIds(input);
     if (!this.eligible(input)) return [];
     const now = input.now ?? new Date();
     return [...this.rows.values()]
       .filter(
         (row) =>
-          row.workspaceId === input.workspaceId && row.job.presentationId === input.presentationId,
+          row.workspaceId === input.workspaceId &&
+          row.job.presentationId === input.presentationId &&
+          (!input.outputLanguage || row.job.outputLanguage === input.outputLanguage),
       )
       .sort((a, b) => b.job.createdAt.localeCompare(a.job.createdAt))
       .slice(0, Math.max(1, Math.min(input.limit ?? 20, 100)))
@@ -702,7 +706,7 @@ function mapped(row: QueryResultRow): Row {
     createdBy: row.created_by,
     requestHash: row.request_hash,
     source: row.source_snapshot,
-    availableAt: new Date(row.available_at),
+    availableAt: new Date(row.localized_available_at ?? row.available_at),
     leaseToken: row.lease_token,
     leaseUntil: row.lease_until ? new Date(row.lease_until) : null,
     job: PresentationQuestionSuggestionsJobSchema.parse({
@@ -804,7 +808,13 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
   private async save(client: PoolClient, row: Row) {
     const { proposal } = row.job;
     await client.query(
-      `UPDATE presentation_question_suggestions_jobs SET created_by=$2,source_snapshot=$3,status=$4,attempts=$5,available_at=$6,lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,proposal_model_version=$13,canceled_at=COALESCE(canceled_at,$14) WHERE id=$1`,
+      `UPDATE presentation_question_suggestions_jobs
+         SET created_by=$2,source_snapshot=$3,status=$4,attempts=$5,
+             available_at=CASE WHEN output_language='en' THEN $6::timestamptz ELSE expires_at END,
+             localized_available_at=CASE WHEN output_language<>'en' THEN $6::timestamptz END,
+             lease_token=$7,lease_until=$8,proposal=$9,proposal_hash=$10,error_code=$11,updated_at=$12,
+             proposal_model_version=$13,canceled_at=COALESCE(canceled_at,$14)
+         WHERE id=$1`,
       [
         row.job.id,
         row.createdBy,
@@ -908,7 +918,14 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
       if (count >= PRESENTATION_QUESTION_SUGGESTIONS_MAX_ACTIVE_JOBS)
         throw new PresentationQuestionSuggestionsError("ACTIVE_LIMIT_REACHED");
       const result = await client.query(
-        `INSERT INTO presentation_question_suggestions_jobs(id,workspace_id,presentation_id,created_by,request_hash,source_digest,block_id,output_language,source_revision,source_snapshot,status,attempts,available_at,created_at,updated_at,expires_at,request_contract_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',0,$11,$11,$11,$12,1) RETURNING *`,
+        `INSERT INTO presentation_question_suggestions_jobs
+           (id,workspace_id,presentation_id,created_by,request_hash,source_digest,block_id,output_language,
+            source_revision,source_snapshot,status,attempts,available_at,localized_available_at,
+            created_at,updated_at,expires_at,request_contract_version)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',0,
+                 CASE WHEN $8='en' THEN $11::timestamptz ELSE $12::timestamptz END,
+                 CASE WHEN $8<>'en' THEN $11::timestamptz END,$11,$11,$12,1)
+         RETURNING *`,
         [
           row.job.id,
           row.workspaceId,
@@ -933,6 +950,7 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
     permitted: ReadonlySet<string>,
     now: Date,
     operation: "get" | "cancel" = "get",
+    outputLanguage?: PresentationTextLanguage,
   ) {
     const row = mapped(found);
     let changed = expire(row, now);
@@ -941,18 +959,23 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
       error(row, "SOURCE_UNAVAILABLE", now, true);
       changed = true;
     }
-    if (operation === "cancel" && cancelRow(row, now)) changed = true;
+    if (
+      operation === "cancel" &&
+      (!outputLanguage || row.job.outputLanguage === outputLanguage) &&
+      cancelRow(row, now)
+    )
+      changed = true;
     if (changed) await this.save(client, row);
     return row.job;
   }
   get(input: PresentationQuestionSuggestionsContext & { jobId: string }) {
     return this.accessJob(input);
   }
-  cancel(input: PresentationQuestionSuggestionsContext & { jobId: string }) {
+  cancel(input: Parameters<PresentationQuestionSuggestionsRepository["cancel"]>[0]) {
     return this.accessJob(input, "cancel");
   }
   private async accessJob(
-    input: PresentationQuestionSuggestionsContext & { jobId: string },
+    input: Parameters<PresentationQuestionSuggestionsRepository["cancel"]>[0],
     operation: "get" | "cancel" = "get",
   ) {
     input = contextIds(input);
@@ -978,16 +1001,30 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
         )
       ).rows[0];
       return found
-        ? this.accessRow(client, found, permitted, input.now ?? new Date(), operation)
+        ? this.accessRow(
+            client,
+            found,
+            permitted,
+            input.now ?? new Date(),
+            operation,
+            input.outputLanguage,
+          )
         : null;
     });
   }
-  async list(input: PresentationQuestionSuggestionsContext & { limit?: number }) {
+  async list(input: Parameters<PresentationQuestionSuggestionsRepository["list"]>[0]) {
     input = contextIds(input);
     return this.tx(input.workspaceId, async (client) => {
       const metadata = await client.query<{ id: string; created_by: string | null }>(
-        "SELECT id,created_by FROM presentation_question_suggestions_jobs WHERE workspace_id=$1 AND presentation_id=$2 ORDER BY created_at DESC,id LIMIT $3",
-        [input.workspaceId, input.presentationId, Math.max(1, Math.min(input.limit ?? 20, 100))],
+        `SELECT id,created_by FROM presentation_question_suggestions_jobs
+          WHERE workspace_id=$1 AND presentation_id=$2 AND ($3::text IS NULL OR output_language=$3)
+          ORDER BY created_at DESC,id LIMIT $4`,
+        [
+          input.workspaceId,
+          input.presentationId,
+          input.outputLanguage ?? null,
+          Math.max(1, Math.min(input.limit ?? 20, 100)),
+        ],
       );
       const permitted = await this.eligible(
         client,
@@ -998,8 +1035,16 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
       if (!permitted) return [];
       // Keep the selected IDs fixed: a newly admitted creator has not participated in our locks.
       const result = await client.query(
-        "SELECT * FROM presentation_question_suggestions_jobs WHERE workspace_id=$1 AND presentation_id=$2 AND id=ANY($3::uuid[]) ORDER BY created_at DESC,id FOR UPDATE",
-        [input.workspaceId, input.presentationId, metadata.rows.map((row) => row.id)],
+        `SELECT * FROM presentation_question_suggestions_jobs
+          WHERE workspace_id=$1 AND presentation_id=$2 AND id=ANY($3::uuid[])
+            AND ($4::text IS NULL OR output_language=$4)
+          ORDER BY created_at DESC,id FOR UPDATE`,
+        [
+          input.workspaceId,
+          input.presentationId,
+          metadata.rows.map((row) => row.id),
+          input.outputLanguage ?? null,
+        ],
       );
       const jobs: PresentationQuestionSuggestionsJob[] = [],
         now = input.now ?? new Date();
@@ -1026,7 +1071,10 @@ export class PostgresPresentationQuestionSuggestionsRepository implements Presen
     await this.purgeExpired(now);
     return this.tx(null, async (client) => {
       const candidates = await client.query(
-        "SELECT id,workspace_id,presentation_id,created_by FROM presentation_question_suggestions_jobs WHERE status IN('pending','processing') AND available_at<=$1 AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1 ORDER BY created_at,id LIMIT 50",
+        `SELECT id,workspace_id,presentation_id,created_by FROM presentation_question_suggestions_jobs
+          WHERE status IN ('pending','processing') AND COALESCE(localized_available_at, available_at)<=$1
+            AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1
+          ORDER BY created_at,id LIMIT 50`,
         [now],
       );
       for (const candidate of candidates.rows) {

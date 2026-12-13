@@ -4290,7 +4290,7 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
                   </button>
                   <p className={styles.helpText}>
                     {questionSuggestionsUi(
-                      "Review your source and shared AI allowance before generating two English discussion suggestions.",
+                      "Review your source and shared AI allowance before generating questions in your chosen language.",
                     )}
                   </p>
                 </section>

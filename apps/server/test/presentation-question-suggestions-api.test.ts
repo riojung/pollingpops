@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { MemoryRepository, type PresentationRecord } from "@openround/db";
 import {
+  PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+  PresentationTextLanguageSchema,
   PresentationDraftSchema,
   PresentationQuestionSuggestionsJobSchema,
   presentationQuestionSuggestionsSourceDigest,
@@ -23,6 +25,7 @@ import { nativeSceneBlock } from "./support/presentation-native-scene.js";
 import type { PresentationQuestionSuggestionsProvider } from "../src/presentation-question-suggestions-provider.js";
 
 const workspaceId = "10000000-0000-4000-8000-00000000e012";
+const localeMediaType = "application/vnd.pollingpops.question-locales+json";
 const originalText = "  Agree on a shared purpose before starting the project.  ";
 const generated = {
   suggestions: [
@@ -149,24 +152,30 @@ async function fixture(
       })(),
     ),
   };
-  const post = (payload: unknown = request) =>
+  const post = (payload: unknown = request, headers: Record<string, string> = {}) =>
     app!.inject({
       method: "POST",
       url: "/v1/presentation-question-suggestions/jobs",
-      headers: { cookie },
+      headers: { cookie, ...headers },
       payload: payload as object,
     });
-  const get = () =>
+  const get = (accept?: string) =>
     app!.inject({
       method: "GET",
       url: `/v1/presentation-question-suggestions/jobs/${request.requestId}?presentationId=${presentation.id}`,
-      headers: { cookie },
+      headers: { cookie, ...(accept ? { accept } : {}) },
     });
-  const status = () =>
+  const list = (accept?: string) =>
+    app!.inject({
+      method: "GET",
+      url: `/v1/presentation-question-suggestions/jobs?presentationId=${presentation.id}`,
+      headers: { cookie, ...(accept ? { accept } : {}) },
+    });
+  const status = (accept?: string) =>
     app!.inject({
       method: "GET",
       url: `/v1/presentation-question-suggestions/status?presentationId=${presentation.id}`,
-      headers: { cookie },
+      headers: { cookie, ...(accept ? { accept } : {}) },
     });
   const apply = (job: PresentationQuestionSuggestionsJob, overrides: object = {}) =>
     app!.inject({
@@ -209,6 +218,7 @@ async function fixture(
     request,
     post,
     get,
+    list,
     status,
     apply,
     edit,
@@ -224,6 +234,110 @@ async function ready(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("Reviewed native question suggestions API", () => {
+  it("negotiates localized jobs without exposing them to older clients or canceling on an unnegotiated request", async () => {
+    const generate = vi.fn().mockResolvedValue(generated),
+      f = await fixture(generate);
+    const localized = { ...f.request, outputLanguage: "fr" };
+    const headers = { accept: localeMediaType };
+    expect((await f.status()).json().status).not.toHaveProperty("outputLanguages");
+    expect((await f.status(localeMediaType)).json().status.outputLanguages).toEqual(
+      PresentationTextLanguageSchema.options,
+    );
+    for (const accept of [
+      "application/json",
+      PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE,
+      `${localeMediaType};q=0, */*`,
+    ]) {
+      const unavailable = await f.post(localized, { accept });
+      expect(unavailable.statusCode, unavailable.body).toBe(406);
+      expect(unavailable.json().error.code).toBe("NOT_ACCEPTABLE");
+    }
+    const invalid = await f.post({ ...localized, outputLanguage: "zh-hant" }, headers);
+    expect(invalid.statusCode, invalid.body).toBe(400);
+    expect((await f.status()).json().status.used).toBe(0);
+    expect(generate).not.toHaveBeenCalled();
+
+    const admitted = await f.post(localized, headers);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const job = PresentationQuestionSuggestionsJobSchema.parse(admitted.json().job);
+    expect(job).toMatchObject({
+      outputLanguage: "fr",
+      requestContract: { promptVersion: 2, inputLocale: null, outputLocale: "fr" },
+    });
+    const retried = await f.post(localized, headers);
+    expect(retried.statusCode, retried.body).toBe(200);
+    expect(retried.json().job).toEqual(job);
+    expect((await f.post({ ...localized, outputLanguage: "es" }, headers)).statusCode).toBe(409);
+    expect((await f.post(f.request)).statusCode).toBe(409);
+    const english = await f.post({ ...f.request, requestId: randomUUID() });
+    expect(english.statusCode, english.body).toBe(202);
+    expect((await f.list()).json().jobs).toEqual([english.json().job]);
+    expect((await f.list(localeMediaType)).json().jobs).toEqual(
+      expect.arrayContaining([job, expect.objectContaining({ outputLanguage: "en" })]),
+    );
+    expect((await f.get()).statusCode).toBe(406);
+    const cancel = (accept: string) =>
+      cancelPresentationAiJob(
+        f.app,
+        "/v1/presentation-question-suggestions/jobs",
+        f.cookie,
+        f.request,
+        accept,
+      );
+    const unavailableCancel = await cancel(PRESENTATION_AI_JOB_CANCELLATION_MEDIA_TYPE);
+    expect(unavailableCancel.statusCode, unavailableCancel.body).toBe(406);
+    expect((await f.get(localeMediaType)).json().job.status).toBe("pending");
+    const canceled = await cancel(localeMediaType);
+    expect(canceled.statusCode, canceled.body).toBe(200);
+    expect(canceled.json().job).toMatchObject({
+      outputLanguage: "fr",
+      requestContract: job.requestContract,
+      canceledAt: expect.any(String),
+      proposal: null,
+    });
+    expect((await f.list()).json().jobs).toEqual([english.json().job]);
+  });
+
+  it("uses the admitted language and exact source even when the editor uses another language", async () => {
+    const localizedOutput = structuredClone(generated);
+    localizedOutput.suggestions[0]!.prompt =
+      "共通の目的を決めると、プロジェクトにどう影響しますか？";
+    localizedOutput.suggestions[1]!.prompt =
+      "プロジェクトを始める前に共通の目的を決めたことはありますか？";
+    const generate = vi.fn().mockResolvedValue(localizedOutput),
+      f = await fixture(generate);
+    const admitted = await f.post(
+      { ...f.request, outputLanguage: "ja" },
+      { accept: localeMediaType, "accept-language": "es" },
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.presentationQuestionSuggestionsWorker.runOnce()).toBe("completed");
+    expect(generate).toHaveBeenCalledExactlyOnceWith({
+      title: "Shared purpose",
+      sections: [{ locator: "body 1 paragraph 1", text: originalText }],
+      outputLanguage: "ja",
+    });
+    const job = PresentationQuestionSuggestionsJobSchema.parse(
+      (await f.get(localeMediaType)).json().job,
+    );
+    expect(job.proposal).toMatchObject({
+      sourceDigest: f.request.sourceDigest,
+      outputLanguage: "ja",
+      suggestions: localizedOutput.suggestions,
+      modelVersion: testPresentationAiModelVersion,
+    });
+    const accepted = await f.apply(job);
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(accepted.json().presentation.draft.blocks).toMatchObject([
+      f.presentation.draft.blocks[0],
+      {
+        kind: "question",
+        question: { prompt: localizedOutput.suggestions[0]!.prompt },
+        citations: localizedOutput.suggestions[0]!.citations,
+      },
+    ]);
+  });
+
   it("preserves an accepted insertion receipt after canceling the retained question proposal", async () => {
     const f = await fixture(),
       job = await ready(f);
@@ -406,6 +520,26 @@ describe("Reviewed native question suggestions API", () => {
     expect((await f.post()).statusCode).toBe(202);
     expect(await f.presentationQuestionSuggestionsWorker.runOnce()).toBe("failed");
     expect((await f.get()).json().job.error.code).toBe("INVALID_OUTPUT");
+  });
+  it("fails the Japanese job if the provider returns English questions", async () => {
+    const generate = vi.fn().mockResolvedValue(generated),
+      f = await fixture(generate);
+    const admitted = await f.post(
+      { ...f.request, outputLanguage: "ja" },
+      { accept: localeMediaType },
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.presentationQuestionSuggestionsWorker.runOnce()).toBe("failed");
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ outputLanguage: "ja" }),
+    );
+    expect((await f.get(localeMediaType)).json().job).toMatchObject({
+      status: "failed",
+      attempts: 1,
+      proposal: null,
+      proposalHash: null,
+      error: { code: "INVALID_OUTPUT" },
+    });
   });
   it("bounds override providers by a deadline and retries no more than three claimed attempts", async () => {
     const generate = vi.fn().mockRejectedValue(new Error("PRIVATE transient provider failure")),

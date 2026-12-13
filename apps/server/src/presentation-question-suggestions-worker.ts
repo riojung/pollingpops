@@ -136,7 +136,10 @@ export class PresentationQuestionSuggestionsWorker {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
-            provider.generate(questionSuggestionsProviderInput(job.source), ...observer),
+            provider.generate(
+              questionSuggestionsProviderInput(job.source, job.outputLanguage),
+              ...observer,
+            ),
             new Promise<never>((_, reject) => {
               deadline = setTimeout(
                 () => reject(new AuthoringAiProviderError("timed_out")),
@@ -152,6 +155,7 @@ export class PresentationQuestionSuggestionsWorker {
         validatePresentationQuestionSuggestionsOutput({
           raw,
           source: job.source,
+          outputLanguage: job.outputLanguage,
           provider: provider.providerName,
           model: provider.modelName,
           modelVersion: provider.modelVersion,

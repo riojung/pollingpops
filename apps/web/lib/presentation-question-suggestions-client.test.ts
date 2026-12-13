@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  PRESENTATION_AI_JOB_ACCEPT,
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
   PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING,
   buildPresentationQuestionSuggestionBlock,
   presentationQuestionSuggestionSource,
@@ -9,6 +9,7 @@ import {
   type PresentationDraft,
   type PresentationQuestionSuggestionsJob,
   type PresentationQuestionSuggestionsProposal,
+  type PresentationTextLanguage,
 } from "@openround/contracts";
 import { ApiClientError } from "./api";
 import { createNativeContentBlock } from "./presentation-native-scene";
@@ -50,13 +51,15 @@ const target: QuestionSuggestionsTarget = {
   sourceDigest: presentationQuestionSuggestionsSourceDigest(projection.source),
 };
 
-function proposal(): PresentationQuestionSuggestionsProposal {
+function proposal(
+  outputLanguage: PresentationTextLanguage = "en",
+): PresentationQuestionSuggestionsProposal {
   return {
     schemaVersion: 1,
     blockId: target.blockId.toLowerCase(),
     source: structuredClone(target.source),
     sourceDigest: target.sourceDigest,
-    outputLanguage: "en",
+    outputLanguage,
     provider: "fixture",
     model: "fixture-model",
     generatedAt: time,
@@ -115,7 +118,7 @@ function fixture() {
   };
   const calls: { path: string; init: RequestInit }[] = [];
   function job(): PresentationQuestionSuggestionsJob {
-    const value = proposal();
+    const value = proposal(JSON.parse(saved!.createBody).outputLanguage);
     return {
       schemaVersion: 1,
       id: saved!.jobId,
@@ -124,7 +127,7 @@ function fixture() {
       blockId: target.blockId.toLowerCase(),
       sourceRevision: 4,
       sourceDigest: target.sourceDigest,
-      outputLanguage: "en",
+      outputLanguage: value.outputLanguage,
       status: "ready",
       attempts: 1,
       proposal: value,
@@ -262,17 +265,14 @@ describe("reviewed discussion suggestion controller", () => {
     const f = fixture(),
       c = f.make();
     expect(f.calls).toEqual([]);
-    await c.generate(target);
+    await c.generate(target, "en");
     expect(c.state().job?.proposal?.suggestions).toHaveLength(2);
     expect(c.state().reviewed).toBe(false);
     expect(c.state().pending).toBe(false);
     expect(posts(f, "/jobs")).toHaveLength(1);
-    const accept = `application/vnd.pollingpops.presentation-ai-job-v2+json, ${PRESENTATION_AI_JOB_ACCEPT}`;
-    expect(
-      f.calls
-        .filter(({ path }) => path.includes("/jobs"))
-        .map(({ init }) => new Headers(init.headers).get("Accept")),
-    ).toEqual([accept, accept]);
+    expect(f.calls.map(({ init }) => new Headers(init.headers).get("Accept"))).toEqual(
+      Array(3).fill(PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT),
+    );
     const stored = JSON.stringify(f.saved);
     expect(stored).not.toContain(target.source.title.text);
     expect(stored).not.toContain(target.source.body[0]!.text);
@@ -291,7 +291,7 @@ describe("reviewed discussion suggestion controller", () => {
       if (kind === "empty") f.status = { ...f.status, remaining: 0 };
       if (kind === "active") f.status = { ...f.status, active: 2 };
       if (kind === "status-error") f.statusError = new Error("Unavailable");
-      await c.generate(target);
+      await c.generate(target, "en");
       expect(posts(f, "/jobs")).toHaveLength(0);
       expect(c.state().pending).toBe(false);
       expect(f.saved?.createUncertain).toBe(false);
@@ -311,7 +311,7 @@ describe("reviewed discussion suggestion controller", () => {
         status === 503 ? "AUTHORING_DISABLED" : "LIMIT_EXCEEDED",
         status,
       );
-      await c.generate(target);
+      await c.generate(target, "en");
       expect(posts(f, "/jobs")).toHaveLength(1);
       expect(f.saved?.createUncertain).toBe(false);
       expect(c.state().pending).toBe(false);
@@ -322,7 +322,7 @@ describe("reviewed discussion suggestion controller", () => {
     const f = fixture(),
       c = f.make();
     f.createError = new ApiClientError("Dependency", "DEPENDENCY_UNAVAILABLE", 503);
-    await c.generate(target);
+    await c.generate(target, "en");
     expect(c.state().pending).toBe(true);
     expect(c.reset()).toBe(false);
     f.createError = null;
@@ -334,7 +334,7 @@ describe("reviewed discussion suggestion controller", () => {
     const f = fixture(),
       c = f.make();
     f.lostCreate = true;
-    await c.generate(target);
+    await c.generate(target, "en");
     const body = f.saved?.createBody;
     expect(c.reset()).toBe(false);
     c.cancel();
@@ -346,13 +346,55 @@ describe("reviewed discussion suggestion controller", () => {
     expect(f.saved?.createBody).toBe(body);
     expect(posts(f, "/jobs")).toHaveLength(1);
   });
+  it("preserves the chosen language and exact generation bytes when retrying after remount", async () => {
+    const f = fixture(),
+      c = f.make();
+    f.status = { ...f.status, outputLanguages: ["en", "zh-Hant"] };
+    f.lostCreate = true;
+    await c.generate(target, "zh-Hant");
+    const body = f.saved!.createBody;
+    expect(JSON.parse(body).outputLanguage).toBe("zh-Hant");
+    c.cancel();
+    f.hiddenJob = true;
+    f.lostCreate = false;
+    const next = f.make();
+    next.restore(f.saved);
+    await next.retry();
+    expect(posts(f, "/jobs").map(({ init }) => init.body)).toEqual([body, body]);
+    expect(next.state().job?.proposal?.outputLanguage).toBe("zh-Hant");
+    expect(next.state().reviewed).toBe(false);
+  });
+  it("rejects an otherwise valid job in a different language from the saved request", async () => {
+    const f = fixture(),
+      c = f.make();
+    f.status = { ...f.status, outputLanguages: ["en", "ja"] };
+    f.tamperJob = (job) => ({
+      ...job,
+      outputLanguage: "en",
+      proposal: proposal(),
+      proposalHash: presentationQuestionSuggestionsProposalHash(proposal()),
+    });
+    await c.generate(target, "ja");
+    expect(c.state().job).toBeNull();
+    expect(c.state().error).toContain("does not match the saved source request");
+    expect(c.state().pending).toBe(true);
+    expect(JSON.parse(f.saved!.createBody).outputLanguage).toBe("ja");
+  });
+  it("does not post a saved language the latest availability does not support", async () => {
+    const f = fixture(),
+      c = f.make();
+    await c.generate(target, "ja");
+    expect(posts(f, "/jobs")).toHaveLength(0);
+    expect(c.state().pending).toBe(false);
+    expect(c.state().error).toContain("selected output language");
+  });
   it.each(["preflight", "rejection"])(
     "does not unlock prior lost creation after later %s failure",
     async (kind) => {
       const f = fixture(),
         c = f.make();
       f.lostCreate = true;
-      await c.generate(target);
+      await c.generate(target, "en");
       f.hiddenJob = true;
       if (kind === "preflight") f.status = { ...f.status, remaining: 0 };
       else f.createError = new ApiClientError("Rejected", "LIMIT_EXCEEDED", 429);
@@ -365,7 +407,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("requires complete review, clears it on radio selection, and inserts only that one question", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     await c.insert(target);
     expect(posts(f, "/question-suggestions/insert")).toHaveLength(0);
     c.review(true);
@@ -385,7 +427,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("recovers lost insertion byte-for-byte after reload without the proposal or new AI admission", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     c.select(id(32));
     c.review(true);
     f.lostInsert = true;
@@ -413,7 +455,7 @@ describe("reviewed discussion suggestion controller", () => {
     async (kind) => {
       const f = fixture(),
         c = f.make();
-      await c.generate(target);
+      await c.generate(target, "en");
       c.review(true);
       f.tamperReceipt = (receipt) => {
         const block = receipt.presentation.draft.blocks[1]!;
@@ -440,7 +482,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("keeps a lost receipt locked after a later conclusive rejection", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     c.review(true);
     f.lostInsert = true;
     await c.insert(target);
@@ -454,7 +496,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("retains accepted insertion until the parent safely adopts its latest draft", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     c.review(true);
     f.inserted.mockRejectedValueOnce(new Error("Reload failed"));
     await c.insert(target);
@@ -468,7 +510,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("rebases only the same unchanged source after a definitive revision conflict and requires review again", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     c.review(true);
     f.insertError = new ApiClientError("Conflict", "REVISION_CONFLICT", 409);
     await c.insert(target);
@@ -486,7 +528,7 @@ describe("reviewed discussion suggestion controller", () => {
     async (kind) => {
       const f = fixture(),
         c = f.make();
-      await c.generate(target);
+      await c.generate(target, "en");
       const changed = structuredClone(target);
       changed.expectedRevision++;
       if (kind === "text") changed.source.title.text += " changed";
@@ -503,7 +545,7 @@ describe("reviewed discussion suggestion controller", () => {
     const f = fixture(),
       c = f.make();
     f.tamperJob = (job) => ({ ...job, blockId: id(9) });
-    await c.generate(target);
+    await c.generate(target, "en");
     expect(c.state().job).toBeNull();
     expect(c.state().pending).toBe(true);
     expect(c.reset()).toBe(false);
@@ -512,7 +554,7 @@ describe("reviewed discussion suggestion controller", () => {
     const f = fixture(),
       c = f.make();
     f.persistError = true;
-    await expect(c.generate(target)).rejects.toThrow("Storage denied");
+    await expect(c.generate(target, "en")).rejects.toThrow("Storage denied");
     expect(f.calls).toEqual([]);
   });
   it("fences late generated output after permission or actor cancellation", async () => {
@@ -528,7 +570,7 @@ describe("reviewed discussion suggestion controller", () => {
           resolve = done;
         }),
     );
-    const pending = c.generate(target);
+    const pending = c.generate(target, "en");
     await vi.waitFor(() => expect(f.request).toHaveBeenCalledTimes(2));
     c.cancel();
     f.canEdit = false;
@@ -541,7 +583,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("strictly rejects unknown recovery fields and another actor/deck", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     expect(() =>
       parseQuestionSuggestionsRecovery(
         { ...f.saved, prompt: "private" },
@@ -571,7 +613,7 @@ describe("reviewed discussion suggestion controller", () => {
   it("never rebases backwards after the source was explicitly advanced", async () => {
     const f = fixture(),
       c = f.make();
-    await c.generate(target);
+    await c.generate(target, "en");
     expect(c.rebase({ ...target, expectedRevision: 9 })).toBe(true);
     expect(() => c.rebase({ ...target, expectedRevision: 8 })).toThrow();
     expect(f.saved?.expectedRevision).toBe(9);
@@ -589,6 +631,18 @@ describe("reviewed discussion suggestion controller", () => {
     }));
     await expect(
       fetchQuestionSuggestionsStatus(presentationId, undefined, request as never),
+    ).rejects.toThrow("could not be verified");
+  });
+  it.each([
+    { languages: ["en", "fr-CA"] },
+    { languages: ["en", "en"] },
+    { languages: [] },
+    { languages: null },
+  ])("rejects malformed advertised output languages $languages", async ({ languages }) => {
+    const f = fixture();
+    f.status = { ...f.status, outputLanguages: languages as never };
+    await expect(
+      fetchQuestionSuggestionsStatus(presentationId, undefined, f.request as never),
     ).rejects.toThrow("could not be verified");
   });
 });

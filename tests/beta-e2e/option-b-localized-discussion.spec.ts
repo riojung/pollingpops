@@ -1,6 +1,9 @@
 import { createServer, type Server } from "node:http";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING } from "../../packages/contracts/src/index.ts";
+import {
+  PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT,
+  PRESENTATION_QUESTION_SUGGESTIONS_REVIEW_WARNING,
+} from "../../packages/contracts/src/index.ts";
 import type { QuestionSuggestionsRecovery } from "../../apps/web/lib/presentation-question-suggestions-client";
 import { questionSuggestionsCopy } from "../../apps/web/components/presentation/question-suggestions-copy";
 import { sourceWorkflowsCopy } from "../../apps/web/components/presentation/source-workflows-copy";
@@ -19,8 +22,8 @@ const providerPort = Number(
 );
 const title = "Préparer le lancement";
 const points = ["Clarifier le périmètre", "Choisir une équipe", "Fixer une date"];
-const discussion = "How could clarifying scope help your launch team?";
-const reflection = "What would you consider when choosing a launch team?";
+const discussion = "範囲を明確にすると、立ち上げチームにどのような利点がありますか？";
+const reflection = "立ち上げチームを選ぶとき、どのようなことを考慮しますか？";
 const privateMarker = "PRIVATE_LOCALIZED_DISCUSSION_CONTEXT";
 const closedMarker = "CLOSED_LOCALIZED_DISCUSSION_DETAIL";
 let provider: Server | undefined;
@@ -262,6 +265,12 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(createBodies).toHaveLength(0);
       expect(insertBodies).toHaveLength(0);
       expect(providerCalls.slice(callsBefore)).toHaveLength(0);
+      const language = dialog.getByRole("combobox", {
+        name: copy("AI output language"),
+        exact: true,
+      });
+      await expect(language).toHaveValue("en");
+      await language.selectOption("ja");
       await dialog
         .getByRole("button", { name: copy("Generate discussion suggestions"), exact: true })
         .click();
@@ -275,7 +284,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       for (const prompt of [discussion, reflection]) {
         const text = review.getByText(prompt, { exact: true });
         await expect(text).toBeVisible();
-        await specialistLanguage(text, "en");
+        await specialistLanguage(text, "ja");
       }
       await expect(review.locator("blockquote")).toHaveText([points[0]!, points[1]!]);
       for (const quote of await review.locator("blockquote").all())
@@ -301,12 +310,13 @@ for (const suffix of ["desktop", "@mobile"]) {
       const retained = await recovery(page, record.id);
       expect(retained.value.createBody).toBe(createBodies[0]);
       expect(JSON.parse(createBodies[0]!)).toMatchObject({
-        outputLanguage: "en",
+        outputLanguage: "ja",
         sourceDigest: retained.value.sourceDigest,
       });
       expect(createBodies[0]).not.toContain("locale");
       const jobResponse = await page.request.get(
         `${e01ApiUrl}/v1/presentation-question-suggestions/jobs/${retained.value.jobId}?presentationId=${record.id}`,
+        { headers: { Accept: PRESENTATION_QUESTION_SUGGESTIONS_LOCALES_ACCEPT } },
       );
       expect(jobResponse.status()).toBe(200);
       const generatedAt: string = (await jobResponse.json()).job.proposal.generatedAt;
@@ -334,7 +344,7 @@ for (const suffix of ["desktop", "@mobile"]) {
       expect(calls[0]!.input).toEqual({
         title,
         sections: points.map((text, index) => ({ locator: `body 1 paragraph ${index + 1}`, text })),
-        outputLanguage: "en",
+        outputLanguage: "ja",
       });
       expect(calls[0]!.raw).not.toMatch(
         /PRIVATE_LOCALIZED_DISCUSSION_CONTEXT|CLOSED_LOCALIZED_DISCUSSION_DETAIL|Body:LocalizedExactDiscussionSource|sourceDigest|speakerNotes|Earlier private provider|earlier-import/,

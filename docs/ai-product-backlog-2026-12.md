@@ -9,14 +9,14 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 
 ## Delivery order
 
-| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                             |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation and language selection for trusted sources, outlines and discussion questions. Hosted qualification and lifecycle validation remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                          |
-| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                              |
-| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                         |
-| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                                            |
-| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                               |
+| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation, language selection and synthetic lifecycle validation. Hosted provider and multilingual qualification remain open. |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                    |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.        |
+| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                   |
+| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                      |
+| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                         |
 
 Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
 changes, and **L** should ship as the listed checkpoints. Owners below are responsible roles.
@@ -184,9 +184,13 @@ translating citations or saving the outline to browser storage.
 Local Qwen3 8B on Ollama produced three Japanese slides and five exact English citations from
 one synthetic outline using the structured response format.
 
-**Pending.** Measure multilingual output quality on qualified models. Validate the full
-lifecycle across the shared queues, including expiry, account erasure, and workspace access
-changes, before broader rollout.
+The lifecycle regression suite covers trusted-source jobs, the three in-deck Presentation
+queues, and Round Brief jobs. It checks retention, account erasure, workspace and editor access
+changes, discarded late output, and recovery of accepted receipts with current authorization.
+[Lifecycle validation](evidence/ai-04-authoring-lifecycle.md)
+
+**Pending.** Measure multilingual output quality on qualified models. Repeat release
+qualification on the approved hosted deployments before broader rollout.
 
 ### AI-05 Source brief and cited summary
 
@@ -673,8 +677,9 @@ pause. AI-04 covers keyed trusted-source submissions and shared receipts for Rou
 Presentation creation, in-deck outline, text, and question queues, Recovery Pack creation, and
 trusted-source insertion into existing Presentations. It also covers explicit cancellation of
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
-checkpoints, in-deck outlines and discussion questions. Multilingual quality evaluation and
-cross-queue lifecycle qualification remain pending.
+checkpoints, in-deck outlines and discussion questions. Synthetic lifecycle tests cover expiry,
+erasure and access changes across the shared queues. Multilingual quality evaluation and hosted
+release qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.

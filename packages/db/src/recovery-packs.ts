@@ -395,7 +395,13 @@ export class MemoryRecoveryPackRepository
     return structuredClone(this.review(created));
   }
 
-  async replaySourceRecoveryPack(workspaceId: string, mutationId: string, requestHash: string) {
+  async replaySourceRecoveryPack(
+    workspaceId: string,
+    mutationId: string,
+    requestHash: string,
+    actorId: string | null,
+  ) {
+    if (!this.repository.canAuthorRound(workspaceId, actorId)) return null;
     const source = [...this.sources.values()].find(
       (item) => item.workspaceId === workspaceId && item.creationMutationId === mutationId,
     );
@@ -416,13 +422,21 @@ export class MemoryRecoveryPackRepository
         input.workspaceId,
         mutationId,
         requestHash,
+        input.lastEditedBy,
       );
+      this.assertWritable(input.workspaceId);
+      if (!this.repository.canAuthorRound(input.workspaceId, input.lastEditedBy))
+        throw new RecoveryPackSourceReviewConflictError();
       if (previous) return previous;
       assertSourceProvenance(provenance);
       assertSourceCitations(RecoveryPackContentSchema.parse(input.draft), provenance);
       const job = this.repository.authoringJobs.get(provenance.authoringJobId);
       assertRetainedSource(
-        job?.workspaceId === input.workspaceId && job.expiresAt > new Date() ? job : undefined,
+        job?.workspaceId === input.workspaceId &&
+          this.repository.canAuthorRound(input.workspaceId, job.createdBy) &&
+          job.expiresAt > new Date()
+          ? job
+          : undefined,
         provenance,
       );
       // Commit synchronously after checking the live source so cancellation cannot interleave.
@@ -930,10 +944,20 @@ export class PostgresRecoveryPackRepository implements RecoveryPackRepository {
     return mapRecord(inserted.rows[0]!);
   }
 
-  async replaySourceRecoveryPack(workspaceId: string, mutationId: string, requestHash: string) {
-    return this.transaction(workspaceId, (client) =>
-      this.replaySource(client, workspaceId, mutationId, requestHash),
-    );
+  async replaySourceRecoveryPack(
+    workspaceId: string,
+    mutationId: string,
+    requestHash: string,
+    actorId: string | null,
+  ) {
+    if (!actorId) return null;
+    return this.transaction(workspaceId, async (client) => {
+      const actors = await this.repository.lockAuthoringActors(client, [actorId]);
+      if (!(await this.repository.lockAuthoringWorkspace(client, workspaceId, false))) return null;
+      const editors = await this.repository.lockAuthoringEditors(client, workspaceId, actors);
+      if (!editors.has(actorId)) return null;
+      return this.replaySource(client, workspaceId, mutationId, requestHash);
+    });
   }
 
   async createSourceRecoveryPack(
@@ -946,23 +970,40 @@ export class PostgresRecoveryPackRepository implements RecoveryPackRepository {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
         `recovery-pack-source:${input.workspaceId}:${mutationId}`,
       ]);
-      const workspaceWritable = await this.lockWorkspaceForWrite(client, input.workspaceId);
-      const prior = await this.replaySource(client, input.workspaceId, mutationId, requestHash);
+      const { workspaceId, lastEditedBy } = input;
+      const sourceParams = [workspaceId, provenance.authoringJobId];
+      const principal = await client.query<{ created_by: string | null }>(
+        "SELECT created_by FROM authoring_jobs WHERE workspace_id = $1 AND id = $2",
+        sourceParams,
+      );
+      const uploaderId = principal.rows[0]?.created_by;
+      // Lock actor rows before workspace, membership and source rows, as account erasure does.
+      const actorIds = await this.repository.lockAuthoringActors(
+        client,
+        [lastEditedBy, uploaderId].filter((id): id is string => Boolean(id)),
+      );
+      if (!(await this.repository.lockAuthoringWorkspace(client, workspaceId, false)))
+        throw new RecoveryPackSourceReviewConflictError();
+      const editors = await this.repository.lockAuthoringEditors(client, workspaceId, actorIds);
+      if (!lastEditedBy || !editors.has(lastEditedBy))
+        throw new RecoveryPackSourceReviewConflictError();
+      const prior = await this.replaySource(client, workspaceId, mutationId, requestHash);
       if (prior) return prior;
-      if (!workspaceWritable) throw new WorkspaceDeletionInProgressError(input.workspaceId);
+      if (!uploaderId || !editors.has(uploaderId))
+        throw new RecoveryPackSourceReviewConflictError();
       assertSourceProvenance(provenance);
       assertSourceCitations(RecoveryPackContentSchema.parse(input.draft), provenance);
-      // Acquire the Pack's editor foreign-key locks before locking the job, as identity erasure does.
-      const created = await this.createPackContents(client, normalizeRecord(input));
-      const sourceJob = await client.query<RetainedSource>(
+      const sourceJob = await client.query<RetainedSource & { created_by: string | null }>(
         `WITH source AS MATERIALIZED (
-           SELECT status, output, canceled_at, expires_at
+           SELECT created_by, status, output, canceled_at, expires_at
            FROM authoring_jobs WHERE workspace_id = $1 AND id = $2 FOR SHARE
-         ) SELECT status, output, canceled_at AS "canceledAt"
+         ) SELECT created_by, status, output, canceled_at AS "canceledAt"
            FROM source WHERE expires_at > clock_timestamp()`,
-        [input.workspaceId, provenance.authoringJobId],
+        sourceParams,
       );
-      assertRetainedSource(sourceJob.rows[0], provenance);
+      const job = sourceJob.rows[0];
+      assertRetainedSource(job?.created_by === uploaderId ? job : undefined, provenance);
+      const created = await this.createPackContents(client, normalizeRecord(input));
       const source = await client.query(
         `INSERT INTO recovery_pack_sources (workspace_id, pack_id, authoring_job_id, source_name, source_digest, source_output_hash,
           citation_catalog, creation_mutation_id, creation_request_hash, created_at)

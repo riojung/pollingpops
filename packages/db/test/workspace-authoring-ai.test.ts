@@ -14,6 +14,7 @@ import {
   AuthoringJobUnavailableError,
   MemoryRepository,
   PostgresRepository,
+  RecoveryPackSourceReviewConflictError,
   assertRestrictedRuntimeDatabasePrincipal,
   createPlatformRepository,
   createRecoveryPackRepository,
@@ -450,6 +451,62 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(await packs.listRecoveryPacks(workspaceId)).toHaveLength(1);
       });
 
+      it.each(["uploader removal", "applying editor demotion", "uploader erasure"] as const)(
+        "blocks new reviewed Pack creation after %s and preserves eligible replay",
+        async (event) => {
+          const owner = await createCreator(repository);
+          const editor = await inviteSourceEditor(repository, owner);
+          const sourceEditor = event !== "applying editor demotion";
+          const uploader = sourceEditor ? editor : owner;
+          const applier = sourceEditor ? owner : editor;
+          const { workspaceId } = owner;
+          const { record, provenance, output } = sourcePackFixture(workspaceId, applier.userId);
+          const now = new Date();
+          await repository.createAuthoringJob({
+            ...sourceJob(uploader, now),
+            id: provenance.authoringJobId,
+            status: "ready",
+            sourceName: provenance.sourceName,
+            sourceDigest: provenance.sourceDigest,
+            sourceText: null,
+            output,
+          });
+          const packs = createRecoveryPackRepository(repository);
+          const mutationId = randomUUID();
+          const requestHash = "b".repeat(64);
+          const accepted = await packs.createSourceRecoveryPack(
+            record,
+            provenance,
+            mutationId,
+            requestHash,
+          );
+          if (event === "uploader erasure") await repository.deleteAccount(editor.userId);
+          else if (event === "uploader removal")
+            await repository.removeWorkspaceMember(workspaceId, editor.userId);
+          else await repository.updateWorkspaceMemberRole(workspaceId, editor.userId, "viewer");
+          await expect(
+            packs.replaySourceRecoveryPack(workspaceId, mutationId, requestHash, editor.userId),
+          ).resolves.toBeNull();
+          await expect(
+            packs.replaySourceRecoveryPack(workspaceId, mutationId, requestHash, owner.userId),
+          ).resolves.toEqual(accepted);
+
+          const retry = { ...record, id: randomUUID() };
+          await expect(
+            packs.createSourceRecoveryPack(retry, provenance, randomUUID(), requestHash),
+          ).rejects.toBeInstanceOf(RecoveryPackSourceReviewConflictError);
+          await expect(
+            packs.createSourceRecoveryPack(
+              { ...retry, lastEditedBy: owner.userId },
+              provenance,
+              mutationId,
+              requestHash,
+            ),
+          ).resolves.toEqual(accepted);
+          expect(await packs.listRecoveryPacks(workspaceId)).toHaveLength(1);
+        },
+      );
+
       it("rejects an in-deck request contract in the source queue", async () => {
         const owner = await createCreator(repository);
         const now = new Date();
@@ -746,14 +803,14 @@ for (const backend of ["memory", "postgres"] as const) {
         },
       );
 
-      it.skipIf(backend !== "memory")(
-        "preserves a downgrade while a source admission audit is staged",
-        async () => {
+      it.skipIf(backend !== "memory").each(["keyed", "legacy"] as const)(
+        "preserves a downgrade while a %s source admission audit is staged",
+        async (kind) => {
           const memory = repository as MemoryRepository;
           const owner = await createCreator(memory);
           const editor = await inviteSourceEditor(memory, owner);
           const now = new Date();
-          const job = keyedSourceJob(editor, now);
+          const job = kind === "keyed" ? keyedSourceJob(editor, now) : sourceJob(editor, now);
           const write = memory.recordAudit.bind(memory);
           vi.spyOn(memory, "recordAudit").mockImplementationOnce(async (...args) => {
             await write(...args);
@@ -770,6 +827,85 @@ for (const backend of ["memory", "postgres"] as const) {
           expect(await memory.listAuditEvents(editor.workspaceId, null, 10)).toEqual([]);
         },
       );
+
+      it("fences trusted-source admission, apply and replay during workspace or organization suspension", async () => {
+        const owner = await createCreator(repository);
+        const { workspaceId, userId: actorId } = owner;
+        const now = new Date(Date.now() + 120_000);
+        const job = keyedSourceJob(owner, now);
+        const proposal = sourceProposal(job);
+        const leaseUntil = new Date(now.getTime() + 30_000);
+        await repository.admitAuthoringJobWithinLimit(job, now, 20);
+        expect(await repository.claimAuthoringJob(now, leaseUntil)).toMatchObject({ id: job.id });
+        expect(
+          await repository.completeAuthoringJob(
+            { jobId: job.id, attempts: 1, claimedAt: now },
+            proposal,
+            now,
+          ),
+        ).toBe(true);
+
+        const quiz: QuizRecord = {
+          id: randomUUID(),
+          workspaceId,
+          title: proposal.checkpointSet.title,
+          description: "",
+          status: "draft",
+          draft: proposal.checkpointSet,
+          lastEditedBy: actorId,
+          currentVersionId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const intent = {
+          workspaceId,
+          actorId,
+          jobId: job.id,
+          mutationId: randomUUID(),
+          applyHash: "a".repeat(64),
+          proposalHash: authoringDraftContentHash(proposal),
+          buildQuiz: () => quiz,
+          now,
+        };
+        const platform = createPlatformRepository(repository);
+        const organization = (await platform.getOrganizationForWorkspace(workspaceId))!;
+        const setStatus = [
+          (status: "active" | "suspended") => platform.updateWorkspaceStatus(workspaceId, status),
+          (status: "active" | "suspended") =>
+            platform.updateOrganizationStatus(organization.id, status),
+        ];
+        for (const update of setStatus) {
+          await update("suspended");
+          try {
+            await expect(repository.applyAuthoringRoundDraft(intent)).rejects.toBeInstanceOf(
+              AuthoringJobUnavailableError,
+            );
+            await expect(repository.applyAuthoringJobDraft(intent)).resolves.toBeNull();
+            await expect(
+              repository.admitAuthoringJobWithinLimit(sourceJob(owner, now), now, 20),
+            ).rejects.toBeInstanceOf(AuthoringJobUnavailableError);
+            expect(await repository.getQuiz(workspaceId, quiz.id)).toBeNull();
+            expect(await repository.countAuthoringJobsSince(workspaceId, now)).toBe(1);
+          } finally {
+            await update("active");
+          }
+        }
+        const accepted = (await repository.applyAuthoringRoundDraft(intent))!;
+        expect(accepted.created).toBe(true);
+        for (const update of setStatus) {
+          await update("suspended");
+          try {
+            await expect(repository.recoverAuthoringRoundApply(intent)).rejects.toBeInstanceOf(
+              AuthoringJobUnavailableError,
+            );
+          } finally {
+            await update("active");
+          }
+        }
+        await expect(repository.recoverAuthoringRoundApply(intent)).resolves.toMatchObject({
+          receipt: accepted.receipt,
+        });
+      });
 
       it("fences Round creation by the ready proposal and retains the accepted receipt", async () => {
         const owner = await createCreator(repository);
@@ -947,6 +1083,51 @@ for (const backend of ["memory", "postgres"] as const) {
         );
       });
 
+      it("suspends existing source claims and resumes pending work after workspace restoration", async () => {
+        const owner = await createCreator(repository);
+        const platform = createPlatformRepository(repository);
+        const now = new Date(Date.now() + 180_000);
+        const leaseUntil = new Date(now.getTime() + 10_000);
+        const nextLease = new Date(now.getTime() + 20_000);
+        const claimedJob = sourceJob(owner, now);
+        const nextJob = keyedSourceJob(owner, new Date(now.getTime() + 1));
+        await repository.createAuthoringJob(claimedJob);
+        await repository.createAuthoringJob(nextJob);
+        await expect(repository.claimAuthoringJob(now, leaseUntil)).resolves.toMatchObject({
+          id: claimedJob.id,
+        });
+        const claim = { jobId: claimedJob.id, attempts: 1, claimedAt: now };
+
+        await platform.updateWorkspaceStatus(owner.workspaceId, "suspended");
+        expect(await repository.isAuthoringJobClaimCurrent(claim, now)).toBe(false);
+        expect(await repository.completeAuthoringJob(claim, sourceProposal(claimedJob), now)).toBe(
+          false,
+        );
+        await expect(
+          repository.claimAuthoringJob(nextJob.createdAt, nextLease),
+        ).resolves.toBeNull();
+        await expect(
+          repository.getAuthoringJob(owner.workspaceId, claimedJob.id),
+        ).resolves.toMatchObject({
+          status: "processing",
+          output: null,
+        });
+        await expect(
+          repository.getAuthoringJob(owner.workspaceId, nextJob.id),
+        ).resolves.toMatchObject({
+          status: "pending",
+          sourceText: nextJob.sourceText,
+        });
+
+        await platform.updateWorkspaceStatus(owner.workspaceId, "active");
+        await expect(repository.claimAuthoringJob(leaseUntil, nextLease)).resolves.toMatchObject({
+          id: nextJob.id,
+        });
+        expect(
+          await repository.completeAuthoringJob(claim, sourceProposal(claimedJob), leaseUntil),
+        ).toBe(false);
+      });
+
       it("clears only the revoked uploader's pending and leased sources and claims the next live job", async () => {
         const owner = await createCreator(repository);
         const editor = await inviteSourceEditor(repository, owner);
@@ -965,8 +1146,7 @@ for (const backend of ["memory", "postgres"] as const) {
         };
         const healthyLease = keyedSourceJob(owner, new Date(now.getTime() + 1));
         const pending = {
-          ...keyedSourceJob(editor, new Date(now.getTime() + 2)),
-          outputLocale: "ja" as const,
+          ...sourceJob(editor, new Date(now.getTime() + 2)),
         };
         const next = keyedSourceJob(unrelated, new Date(now.getTime() + 3));
         const expired = keyedSourceJob(editor, new Date(now.getTime() - 120_000));
@@ -992,6 +1172,9 @@ for (const backend of ["memory", "postgres"] as const) {
 
         await repository.updateWorkspaceMemberRole(workspaceId, editor.userId, "viewer");
         expect(await repository.isAuthoringJobClaimCurrent(claim, later)).toBe(false);
+        expect(await repository.completeAuthoringJob(claim, sourceProposal(leased), later)).toBe(
+          false,
+        );
         await expect(repository.claimAuthoringJob(later, leaseUntil)).resolves.toMatchObject({
           id: next.id,
           attempts: 1,
@@ -1022,6 +1205,69 @@ for (const backend of ["memory", "postgres"] as const) {
         ).toBe(true);
         await expect(repository.claimAuthoringJob(later, leaseUntil)).resolves.toBeNull();
       });
+
+      it.skipIf(backend !== "postgres")(
+        "rejects trusted-source completion when a receipt lock outlasts the lease",
+        async () => {
+          const postgres = repository as PostgresRepository;
+          const owner = await createCreator(postgres);
+          const now = new Date();
+          const leaseUntil = new Date(now.getTime() + 4_000);
+          const job = await postgres.createAuthoringJob({
+            ...keyedSourceJob(owner, now),
+            outputLocale: "fr",
+            status: "processing",
+            attempts: 1,
+            availableAt: leaseUntil,
+          });
+          const blocker = await postgres.pool.connect();
+          let completion: Promise<unknown> | undefined;
+          try {
+            await blocker.query("BEGIN");
+            await blocker.query("SELECT set_config('app.workspace_id', $1, true)", [
+              owner.workspaceId,
+            ]);
+            // Match the request-recovery row lock and release it without changing the job.
+            await blocker.query("SELECT id FROM authoring_jobs WHERE id=$1 FOR SHARE", [job.id]);
+            completion = postgres
+              .completeAuthoringJob(
+                { jobId: job.id, attempts: 1, claimedAt: now },
+                sourceProposal(job),
+                now,
+              )
+              .catch((error: unknown) => error);
+            await expect
+              .poll(
+                async () => {
+                  await blocker.query("SELECT pg_stat_clear_snapshot()");
+                  const result = await blocker.query<{ waiting: boolean }>(
+                    `SELECT EXISTS (
+                       SELECT 1 FROM pg_stat_activity
+                       WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                         AND query LIKE '%authoring_jobs%'
+                     ) AS waiting`,
+                  );
+                  return result.rows[0]?.waiting;
+                },
+                { timeout: 2_500 },
+              )
+              .toBe(true);
+            expect(Date.now()).toBeLessThan(leaseUntil.getTime());
+            await blocker.query("SELECT pg_sleep_until($1::timestamptz)", [leaseUntil]);
+            await blocker.query("COMMIT");
+            expect(await completion).toBe(false);
+            expect(await postgres.getAuthoringJob(owner.workspaceId, job.id)).toMatchObject({
+              status: "processing",
+              output: null,
+              sourceText: job.sourceText,
+            });
+          } finally {
+            await blocker.query("ROLLBACK");
+            blocker.release();
+            await completion;
+          }
+        },
+      );
 
       it.skipIf(backend !== "postgres")(
         "rejects a fresh Round apply when the source expires while waiting for its lock",

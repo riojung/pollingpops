@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
-import type {
-  PresentationAssistanceClaim,
-  PresentationQuestionSuggestionsClaim,
-  PresentationTextAssistanceClaim,
-  Repository,
+import {
+  createPlatformRepository,
+  type PresentationAssistanceClaim,
+  type PresentationDraftUpdate,
+  type PresentationQuestionSuggestionsClaim,
+  type PresentationTextAssistanceClaim,
+  type Repository,
 } from "../../src/index.js";
 import {
   assistanceFence,
@@ -18,7 +20,11 @@ import {
   questionSuggestionsFixture,
   readyQuestionSuggestions,
 } from "./presentation-question-suggestions-conformance.js";
-import { textFence, textProposal } from "./presentation-text-assistance-conformance.js";
+import {
+  textApplication,
+  textFence,
+  textProposal,
+} from "./presentation-text-assistance-conformance.js";
 import { summaryMember } from "./session-summary-conformance.js";
 
 export const presentationAiQueues = [
@@ -28,7 +34,7 @@ export const presentationAiQueues = [
 ] as const;
 type Queue = (typeof presentationAiQueues)[number];
 
-function cancellationQueue(
+function presentationAiQueue(
   f: Awaited<ReturnType<typeof questionSuggestionsFixture>>,
   queue: Queue,
 ) {
@@ -89,7 +95,7 @@ export async function expectPresentationAiCancellation(
   checkStorage?: (queue: Queue, ids: string[]) => Promise<void>,
 ) {
   const f = await questionSuggestionsFixture(repository);
-  const { jobs, prepareCreate, create, complete } = cancellationQueue(f, queue);
+  const { jobs, prepareCreate, create, complete } = presentationAiQueue(f, queue);
   const editor = await assistanceIdentity(repository);
   try {
     await summaryMember(repository, f.actor, editor, "viewer");
@@ -226,6 +232,135 @@ export async function expectCanceledQuestionsPreserveApplyReceipts(repository: R
         expectedRevision: accepted!.draftRevision,
       }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+  } finally {
+    await repository.deleteAccount(f.actor.userId);
+  }
+}
+
+export async function expectPresentationAiWorkspaceChange(
+  repository: Repository,
+  queue: Queue,
+  checkStorage: (jobId: string) => Promise<void>,
+) {
+  const f = await questionSuggestionsFixture(repository);
+  const { jobs, create, complete } = presentationAiQueue(f, queue);
+  const platform = createPlatformRepository(repository);
+  const { workspaceId } = f.actor;
+  const author = await assistanceIdentity(repository);
+  try {
+    await summaryMember(repository, f.actor, author, "editor");
+    const leaseUntil = new Date(f.now.getTime() + 60_000);
+    const ready = (await create()).job;
+    const readyClaim = (await jobs.claim(f.now, leaseUntil))!;
+    expect(readyClaim.id).toBe(ready.id);
+    await expect(complete(readyClaim, f.now)).resolves.toBe(true);
+    const readyContext = { ...f.context, jobId: ready.id };
+    const application: PresentationDraftUpdate =
+      "outline" in readyClaim
+        ? {
+            workspaceId,
+            presentationId: f.presentation.id,
+            editorId: f.actor.userId,
+            draft: { ...f.presentation.draft, title: "Accepted outline text" },
+            expectedRevision: f.presentation.draftRevision,
+            mutationId: randomUUID(),
+            draftHash: "accepted-outline-edit",
+            assistanceJobId: ready.id,
+            assistanceProposalHash: (await f.outlineJobs.get(readyContext))!.proposalHash!,
+          }
+        : "originalText" in readyClaim
+          ? textApplication(f, ready.id, (await f.textJobs.get(readyContext))!.proposal!)
+          : questionInsertion(f, {
+              jobId: ready.id,
+              claim: readyClaim,
+              proposal: (await f.jobs.get(readyContext))!.proposal!,
+            });
+    const running = (await create(author.userId)).job;
+    const claim = (await jobs.claim(f.now, leaseUntil))!;
+    expect(claim.id).toBe(running.id);
+    const fence = {
+      jobId: claim.id,
+      attempt: claim.attempt,
+      leaseToken: claim.leaseToken,
+      now: f.now,
+    };
+    await expect(jobs.hasActiveClaim(fence)).resolves.toBe(true);
+    await expect(
+      repository.updateWorkspaceMemberRole(workspaceId, author.userId, "viewer"),
+    ).resolves.toMatchObject({ role: "viewer" });
+    await expect(jobs.hasActiveClaim(fence)).resolves.toBe(false);
+    await expect(
+      repository.updateWorkspaceMemberRole(workspaceId, author.userId, "editor"),
+    ).resolves.toMatchObject({ role: "editor" });
+    await expect(jobs.hasActiveClaim(fence)).resolves.toBe(true);
+
+    await expect(platform.updateWorkspaceStatus(workspaceId, "suspended")).resolves.toMatchObject({
+      status: "suspended",
+    });
+    await expect(jobs.hasActiveClaim(fence)).resolves.toBe(false);
+    await expect(complete(claim, f.now)).resolves.toBe(false);
+    await checkStorage(running.id);
+    await expect(f.presentations.updatePresentationDraft(application)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+
+    await platform.updateWorkspaceStatus(workspaceId, "active");
+    const accepted = await f.presentations.updatePresentationDraft(application);
+    expect(accepted?.draftRevision).toBe(f.presentation.draftRevision + 1);
+    const recover = () =>
+      f.presentations.recoverPresentationDraftMutation({
+        workspaceId,
+        presentationId: f.presentation.id,
+        authoringEditorId: f.actor.userId,
+        expectedRevision: application.expectedRevision,
+        mutationId: application.mutationId,
+        draftHash: application.draftHash,
+      });
+    await platform.updateWorkspaceStatus(workspaceId, "suspended");
+    await expect(f.presentations.updatePresentationDraft(application)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(recover()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await platform.updateWorkspaceStatus(workspaceId, "active");
+    await expect(f.presentations.updatePresentationDraft(application)).resolves.toEqual(accepted);
+    await expect(recover()).resolves.toEqual(accepted);
+  } finally {
+    await repository.deleteAccount(author.userId);
+    await repository.deleteAccount(f.actor.userId);
+  }
+}
+
+export async function expectPresentationAiSuspensionPreservesAdmission(
+  repository: Repository,
+  queue: Queue,
+  scope: "workspace" | "organization",
+) {
+  const f = await questionSuggestionsFixture(repository);
+  try {
+    const { jobs, prepareCreate, complete } = presentationAiQueue(f, queue);
+    const submit = prepareCreate();
+    const admitted = (await submit()).job;
+    const platform = createPlatformRepository(repository);
+    const { workspaceId } = f.actor;
+    const organization = (await platform.getOrganizationForWorkspace(workspaceId))!;
+    const changeStatus = (status: "active" | "suspended") =>
+      scope === "workspace"
+        ? platform.updateWorkspaceStatus(workspaceId, status)
+        : platform.updateOrganizationStatus(organization.id, status);
+    await expect(changeStatus("suspended")).resolves.toMatchObject({ status: "suspended" });
+    const now = new Date();
+    const leaseUntil = new Date(now.getTime() + 60_000);
+    await expect(jobs.claim(now, leaseUntil)).resolves.toBeNull();
+    await expect(jobs.get({ ...f.context, jobId: admitted.id, now })).resolves.toBeNull();
+    await expect(repository.countAuthoringJobsSince(workspaceId, f.since)).resolves.toBe(1);
+
+    await expect(changeStatus("active")).resolves.toMatchObject({ status: "active" });
+    await expect(jobs.get({ ...f.context, jobId: admitted.id, now })).resolves.toEqual(admitted);
+    await expect(submit()).resolves.toEqual({ status: "duplicate", job: admitted });
+    const claim = (await jobs.claim(now, leaseUntil))!;
+    expect(claim).toMatchObject({ id: admitted.id, attempt: 1, status: "processing" });
+    await expect(complete(claim, now)).resolves.toBe(true);
+    await expect(repository.countAuthoringJobsSince(workspaceId, f.since)).resolves.toBe(1);
   } finally {
     await repository.deleteAccount(f.actor.userId);
   }

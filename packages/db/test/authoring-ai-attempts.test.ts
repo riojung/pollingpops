@@ -29,8 +29,16 @@ import {
 } from "../src/index.js";
 import { getMemoryPlatformRepository } from "../src/platform-memory.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
-import { presentationAssistanceFixture } from "./support/presentation-assistance-conformance.js";
-import { questionSuggestionsFixture } from "./support/presentation-question-suggestions-conformance.js";
+import {
+  assistanceFence,
+  assistanceProposal,
+  presentationAssistanceFixture,
+} from "./support/presentation-assistance-conformance.js";
+import {
+  questionSuggestionsFixture,
+  readyQuestionSuggestions,
+} from "./support/presentation-question-suggestions-conformance.js";
+import { textFence, textProposal } from "./support/presentation-text-assistance-conformance.js";
 import { createRoundReportFixture } from "./support/report-history-evidence-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
 
@@ -949,12 +957,15 @@ for (const backend of ["memory", "postgres"] as const) {
           expiresAt: claim.leaseUntil,
         });
         expect(await f.peerJobs.complete(claim, f.output, f.at(3))).toBe(true);
-        expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
+        const ready = await f.jobs.get(f.input, f.at(4));
+        expect(ready).toMatchObject({
           status: "ready",
           payload: null,
           output: f.output,
-          updatedAt: f.at(3),
         });
+        expect(ready && "updatedAt" in ready && ready.updatedAt.getTime()).toBeGreaterThanOrEqual(
+          f.at(3).getTime(),
+        );
         expect(await f.jobs.cancel(f.input, f.at(5))).toMatchObject({
           status: "canceled",
           payload: null,
@@ -1004,6 +1015,26 @@ for (const backend of ["memory", "postgres"] as const) {
           historyExpiresAt: null,
           output: null,
         });
+      });
+
+      it("discards a Round brief revision once its approved history expires", async () => {
+        const f = await briefFixture();
+        const historyExpiresAt = f.at(60_000);
+        const input = {
+          ...f.input,
+          payload: {
+            ...f.input.payload,
+            history: { prompt: "Plan an earlier example", brief: f.output.brief },
+          },
+          historyExpiresAt,
+        };
+        await f.jobs.admit(input, f.since, 2);
+        const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toMatchObject({
+          expiresAt: historyExpiresAt,
+        });
+        expect(await f.peerJobs.complete(claim, f.output, historyExpiresAt)).toBe(false);
+        expect(await f.jobs.get(input, historyExpiresAt)).toMatchObject({ output: null });
       });
 
       it("requires only the approved catalog references and current Round projection at dispatch", async () => {
@@ -1292,6 +1323,53 @@ for (const backend of ["memory", "postgres"] as const) {
         },
       );
 
+      it.skipIf(backend !== "postgres").each(["lease expiry", "workspace switch"] as const)(
+        "discards Round brief output after %s during a job row lock wait",
+        async (change) => {
+          const f = await briefFixture();
+          const other = (await fixture()).actor;
+          await summaryMember(repository, other, f.actor, "editor");
+          await f.jobs.admit(f.input, f.since, 2);
+          const leaseEnd = new Date(Date.now() + (change === "lease expiry" ? 1_500 : 30_000));
+          const claim = (await f.peerJobs.claim(f.at(1), leaseEnd))!;
+          expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
+          const postgres = repository as PostgresRepository;
+          let completion: ReturnType<typeof f.peerJobs.complete> | undefined;
+          try {
+            await postgres.systemTransaction(async (client) => {
+              await client.query("SELECT id FROM round_brief_jobs WHERE id = $1 FOR UPDATE", [
+                claim.id,
+              ]);
+              const requestedAt = new Date();
+              expect(requestedAt < leaseEnd).toBe(true);
+              completion = f.peerJobs.complete(claim, f.output, requestedAt);
+              await vi.waitFor(async () => {
+                const { rowCount } = await client.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))",
+                );
+                expect(rowCount).toBe(1);
+              });
+              if (change === "workspace switch") {
+                expect(
+                  await repository.setCreatorSessionWorkspace(
+                    f.tokenHash,
+                    f.actor.userId,
+                    other.workspaceId,
+                  ),
+                ).toBe(true);
+              } else {
+                expect(new Date() < leaseEnd).toBe(true);
+                await client.query("SELECT pg_sleep_until($1::timestamptz)", [leaseEnd]);
+              }
+            });
+            expect(await completion).toBe(false);
+            expect(await f.jobs.get(f.input, new Date())).toMatchObject({ output: null });
+          } finally {
+            await completion?.catch(() => undefined);
+          }
+        },
+      );
+
       it("erases an editor's Round brief job and preserves the workspace's payload-free metering", async () => {
         const f = await briefFixture();
         const owner = (await fixture()).actor;
@@ -1321,9 +1399,12 @@ for (const backend of ["memory", "postgres"] as const) {
         }
         const attempt = reservation(input.workspaceId, input.id, f.at(1), "round_brief");
         expect(await attempts.reserve(attempt)).toBe("reserved");
+        const sent = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        expect(await f.peerJobs.beginDispatch(sent, () => f.at(2), f.approval)).toBeTruthy();
         await repository.deleteUserIdentity(f.actor.userId);
-        expect(await f.peerJobs.get(input, f.at(2))).toBeNull();
-        expect(await f.peerJobs.claim(f.at(2), f.at(100))).toBeNull();
+        expect(await f.peerJobs.complete(sent, f.output, f.at(3))).toBe(false);
+        expect(await f.peerJobs.get(input, f.at(3))).toBeNull();
+        expect(await f.peerJobs.claim(f.at(3), f.at(100))).toBeNull();
         expect(await repository.countAuthoringJobsSince(input.workspaceId, f.since)).toBe(1);
         expect(await attempts.getMonthlyAttemptUsage(input.workspaceId, f.now)).toBe(1);
       });
@@ -1383,6 +1464,66 @@ for (const backend of ["memory", "postgres"] as const) {
           expect(rows).toHaveLength(0);
         }
         expect(await repository.countAuthoringJobsSince(active.workspaceId, f.since)).toBe(2);
+      });
+
+      it("runs scheduled retention across the authoring queues without a job read", async () => {
+        const brief = await briefFixture(26 * 60 * 60_000);
+        const briefJob = (await brief.jobs.admit(brief.input, brief.since, 2))!.job;
+        const briefClaim = (await brief.jobs.claim(brief.at(1), brief.at(5_000)))!;
+        expect(
+          await brief.jobs.beginDispatch(briefClaim, () => brief.at(2), brief.approval),
+        ).toBeTruthy();
+        expect(await brief.jobs.complete(briefClaim, brief.output, brief.at(3))).toBe(true);
+
+        const deck = await questionSuggestionsFixture(repository);
+        owners.add(deck.actor.userId);
+        const source = await repository.createAuthoringJob(deck.legacy());
+        const leaseUntil = new Date(deck.now.getTime() + 60_000);
+        const outline = (await deck.outlineJobs.create(deck.outlineCreate())).job;
+        const outlineClaim = (await deck.outlineJobs.claim(deck.now, leaseUntil))!;
+        expect(outlineClaim.id).toBe(outline.id);
+        expect(
+          await deck.outlineJobs.complete({
+            ...assistanceFence(outlineClaim, deck.now),
+            proposal: assistanceProposal(outlineClaim),
+          }),
+        ).toBe(true);
+        const text = (await deck.textJobs.create(deck.textCreate())).job;
+        const textClaim = (await deck.textJobs.claim(deck.now, leaseUntil))!;
+        expect(textClaim.id).toBe(text.id);
+        expect(
+          await deck.textJobs.complete({
+            ...textFence(textClaim, deck.now),
+            proposal: textProposal(textClaim),
+          }),
+        ).toBe(true);
+        const question = await readyQuestionSuggestions(deck);
+        const deckJobs = [
+          { jobs: deck.outlineJobs, jobId: outline.id },
+          { jobs: deck.textJobs, jobId: text.id },
+          { jobs: deck.jobs, jobId: question.jobId },
+        ];
+
+        await repository.purgeExpired(briefJob.expiresAt);
+        // An earlier read time distinguishes scheduled removal from expiry on read.
+        expect(await brief.jobs.get(brief.input, brief.at(3))).toBeNull();
+        expect(await repository.getAuthoringJob(source.workspaceId, source.id)).not.toBeNull();
+        for (const { jobs, jobId } of deckJobs)
+          await expect(
+            jobs.get({ ...deck.context, jobId, now: briefJob.expiresAt }),
+          ).resolves.toMatchObject({ status: "ready", proposal: expect.any(Object) });
+
+        const cutoff = new Date(outline.expiresAt);
+        await repository.purgeExpired(cutoff);
+        expect(await repository.getAuthoringJob(source.workspaceId, source.id)).toBeNull();
+        for (const { jobs, jobId } of deckJobs) {
+          expect(await jobs.purgeExpired(cutoff)).toEqual([]);
+          await expect(jobs.get({ ...deck.context, jobId, now: cutoff })).resolves.toMatchObject({
+            status: "expired",
+            proposal: null,
+            proposalHash: null,
+          });
+        }
       });
 
       it("serializes workspace and operation caps across workers and permits independent workspaces", async () => {

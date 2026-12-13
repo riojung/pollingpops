@@ -140,7 +140,7 @@ export const textFence = (claim: PresentationTextAssistanceClaim, now: Date) => 
   now,
 });
 export function textApplication(
-  f: Awaited<ReturnType<typeof presentationTextAssistanceFixture>>,
+  f: Pick<Awaited<ReturnType<typeof presentationTextAssistanceFixture>>, "actor" | "presentation">,
   jobId: string,
   proposal: PresentationTextAssistanceProposal,
 ): PresentationDraftUpdate {

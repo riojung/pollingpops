@@ -92,7 +92,10 @@ export interface PresentationDraftUpdate {
 export type PresentationDraftMutationIdentity = Pick<
   PresentationDraftUpdate,
   "workspaceId" | "presentationId" | "expectedRevision" | "mutationId" | "draftHash"
->;
+> & {
+  /** Recheck current edit access in the receipt lookup for in-deck authoring. */
+  authoringEditorId?: string;
+};
 
 export interface PresentationSourceProposalDraftUpdate extends PresentationDraftUpdate {
   sourceProposal: { jobId: string; proposalHash: string; requestId: string };

@@ -44,7 +44,7 @@ export class PresentationAssistanceWorker {
     if (!job) return "idle";
     const primaryRoute = this.executionBudget?.primaryRoute ?? "legacy";
     let standby = false;
-    const fence = { jobId: job.id, attempt: job.attempt, leaseToken: job.leaseToken, now };
+    const fence = { jobId: job.id, attempt: job.attempt, leaseToken: job.leaseToken };
     const failProvider = async (
       terminal = job.attempt >= PRESENTATION_ASSISTANCE_MAX_ATTEMPTS,
     ): Promise<PresentationAssistanceWorkerResult> => {
@@ -96,6 +96,15 @@ export class PresentationAssistanceWorker {
       slideCount: job.slideCount,
       ...(job.outputLanguage ? { outputLanguage: job.outputLanguage } : {}),
     };
+    const unavailable = async () =>
+      (await this.jobs.fail({
+        ...fence,
+        now: currentTime(),
+        errorCode: "SOURCE_UNAVAILABLE",
+        terminal: true,
+      }))
+        ? ("failed" as const)
+        : ("superseded" as const);
     const execution = await executeAuthoringAiAttempt({
       budget: this.executionBudget,
       claim: {
@@ -112,20 +121,14 @@ export class PresentationAssistanceWorker {
             job.presentationId,
           );
         } catch {
-          return (await this.jobs.fail({
-            ...fence,
-            errorCode: "SOURCE_UNAVAILABLE",
-            terminal: true,
-          }))
-            ? "failed"
-            : "superseded";
+          return unavailable();
         }
         const policy = await checkPolicy();
         if (policy) return policy;
-        // A creator may cancel while source access or provider policy is being checked.
+        // Source access can change while the final provider policy read is in progress.
         return (await this.jobs.hasActiveClaim({ ...fence, now: currentTime() }))
           ? null
-          : ("superseded" as const);
+          : unavailable();
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),
@@ -158,14 +161,7 @@ export class PresentationAssistanceWorker {
         job.presentationId,
       );
     } catch {
-      return (await this.jobs.fail({
-        ...fence,
-        now: currentTime(),
-        errorCode: "SOURCE_UNAVAILABLE",
-        terminal: true,
-      }))
-        ? "failed"
-        : "superseded";
+      return unavailable();
     }
     return (await this.jobs.complete({
       ...fence,

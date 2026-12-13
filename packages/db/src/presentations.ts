@@ -22,7 +22,6 @@ import {
 } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { getMemoryPlatformRepository } from "./platform-memory.js";
-import type { OrganizationRecord, OrganizationWorkspaceRecord } from "./platform-types.js";
 import {
   assertPresentationBriefCreationUnexpired,
   readMemoryPresentationBriefForCreation,
@@ -31,6 +30,10 @@ import {
 import { assertMemoryPresentationVisualImportReady } from "./presentation-visual-imports.js";
 import { PresentationVisualImportError } from "./presentation-visual-import-types.js";
 import { assertMemoryPresentationAssistanceReady } from "./presentation-assistance.js";
+import {
+  isMemoryAuthoringWorkspaceActive,
+  lockActivePostgresAuthoringWorkspace,
+} from "./authoring-workspace-state.js";
 import { PresentationAssistanceError } from "./presentation-assistance-types.js";
 import {
   assertMemoryPresentationTextAssistanceReady,
@@ -963,7 +966,7 @@ export class MemoryPresentationRepository
   ) {
     const identity = sourceCreationIdentity(input);
     const apply = () => {
-      this.assertPresentationCreationActor(input.workspaceId, input.actorId);
+      this.assertActiveAuthoringEditor(input.workspaceId, input.actorId);
       const prior = identity && this.recoverCreatedPresentation(input.workspaceId, identity);
       if (prior) return prior;
       const job = this.repository?.authoringJobs.get(input.jobId);
@@ -993,7 +996,7 @@ export class MemoryPresentationRepository
       const repository = this.repository;
       const { memoryStore } = getMemoryPlatformRepository(repository);
       return memoryStore.read(() => {
-        this.assertActiveBriefEditor(memoryStore, input.workspaceId, input.actorId);
+        this.assertActiveAuthoringEditor(input.workspaceId, input.actorId);
         const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
         if (prior) return prior;
         if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
@@ -1008,17 +1011,12 @@ export class MemoryPresentationRepository
     });
   }
 
-  private assertActiveBriefEditor(
-    memoryStore: ReturnType<typeof getMemoryPlatformRepository>["memoryStore"],
-    workspaceId: string,
-    actorId: string,
-  ) {
+  private assertActiveAuthoringEditor(workspaceId: string, actorId: string) {
     this.assertPresentationCreationActor(workspaceId, actorId);
-    const workspace = memoryStore.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
-    const organization =
-      workspace &&
-      memoryStore.getSync<OrganizationRecord>("organization", workspace.organizationId);
-    if (workspace?.status !== "active" || organization?.status !== "active")
+    if (
+      !(this.repository instanceof MemoryRepository) ||
+      !isMemoryAuthoringWorkspaceActive(this.repository, workspaceId)
+    )
       throw new PresentationCreationError("UNAUTHORIZED");
   }
 
@@ -1029,7 +1027,7 @@ export class MemoryPresentationRepository
     const repository = this.repository;
     const { memoryStore } = getMemoryPlatformRepository(repository);
     return memoryStore.read(() => {
-      this.assertActiveBriefEditor(memoryStore, update.workspaceId, update.editorId);
+      this.assertActiveAuthoringEditor(update.workspaceId, update.editorId);
       return this.writePresentationDraft(update);
     });
   }
@@ -1067,7 +1065,7 @@ export class MemoryPresentationRepository
     assertRecoveryPackUpdateSource(input);
     const sourceProposal = input.sourceProposal;
     if (sourceProposal) {
-      this.assertPresentationCreationActor(input.workspaceId, input.editorId);
+      this.assertActiveAuthoringEditor(input.workspaceId, input.editorId);
       if (presentation.status === "archived") throw new PresentationArchivedError();
     }
     if (
@@ -1081,7 +1079,7 @@ export class MemoryPresentationRepository
         editor.deletedAt ||
         !member ||
         !["owner", "editor"].includes(member.role) ||
-        this.repository.workspaceMediaDeletionClaims.has(input.workspaceId)
+        !isMemoryAuthoringWorkspaceActive(this.repository, input.workspaceId)
       )
         throw input.questionSuggestionsJobId
           ? new PresentationQuestionSuggestionsError("CONFLICT")
@@ -1282,8 +1280,9 @@ export class MemoryPresentationRepository
   async recoverPresentationDraftMutation(input: DraftRecovery) {
     const presentation = this.presentations.get(input.presentationId);
     if (!presentation || presentation.workspaceId !== input.workspaceId) return null;
-    if (input.sourceProposalEditorId) {
-      this.assertPresentationCreationActor(input.workspaceId, input.sourceProposalEditorId);
+    const authoringEditor = input.sourceProposalEditorId ?? input.authoringEditorId;
+    if (authoringEditor) {
+      this.assertActiveAuthoringEditor(input.workspaceId, authoringEditor);
       if (presentation.status === "archived") throw new PresentationArchivedError();
     }
     const receipt = this.mutations.get(mutationKey(input.workspaceId, input.mutationId));
@@ -1596,14 +1595,17 @@ export class PostgresPresentationRepository implements PresentationRepository {
   ): Promise<PresentationRecord | null>;
   async recoverPresentationDraftMutation(input: DraftRecovery) {
     return this.transaction(input.workspaceId, async (client) => {
-      if (input.sourceProposalEditorId)
-        await this.lockAuthoringEditors(client, input.workspaceId, input.sourceProposalEditorId);
+      const authoringEditor = input.sourceProposalEditorId ?? input.authoringEditorId;
+      if (authoringEditor)
+        await this.lockAuthoringEditors(client, input.workspaceId, authoringEditor, {
+          requireActiveWorkspace: true,
+        });
       const current = await client.query(
         "SELECT * FROM presentations WHERE workspace_id=$1 AND id=$2 FOR SHARE",
         [input.workspaceId, input.presentationId],
       );
       if (!current.rows[0]) return null;
-      if (input.sourceProposalEditorId && current.rows[0].status === "archived")
+      if (authoringEditor && current.rows[0].status === "archived")
         throw new PresentationArchivedError();
       const stored = await client.query(
         "SELECT * FROM presentation_draft_mutations WHERE workspace_id=$1 AND mutation_id=$2",
@@ -1719,16 +1721,21 @@ export class PostgresPresentationRepository implements PresentationRepository {
     client: PoolClient,
     workspaceId: string,
     actorId: string,
-    sourceOwnerId?: string | null,
+    options: { sourceOwnerId?: string | null; requireActiveWorkspace?: boolean } = {},
   ) {
+    const { sourceOwnerId, requireActiveWorkspace } = options;
     const actorIds = [...new Set([actorId, ...(sourceOwnerId ? [sourceOwnerId] : [])])].sort();
     const active = await lockPresentationAssistanceActors(client, actorIds);
-    const workspace = await client.query(
-      `SELECT id FROM workspaces WHERE id=$1 AND deletion_started_at IS NULL
-       AND NOT EXISTS(SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id=workspaces.id)
-       FOR SHARE`,
-      [workspaceId],
-    );
+    const workspaceAccessible = requireActiveWorkspace
+      ? await lockActivePostgresAuthoringWorkspace(client, workspaceId)
+      : (
+          await client.query(
+            `SELECT id FROM workspaces WHERE id=$1 AND deletion_started_at IS NULL
+           AND NOT EXISTS(SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id=workspaces.id)
+           FOR SHARE`,
+            [workspaceId],
+          )
+        ).rowCount === 1;
     const members = await client.query<{ user_id: string }>(
       `SELECT user_id FROM workspace_members
        WHERE workspace_id=$1 AND user_id=ANY($2::uuid[]) AND role IN('owner','editor')
@@ -1737,23 +1744,9 @@ export class PostgresPresentationRepository implements PresentationRepository {
     );
     const canCreate = (id: string) =>
       active.rows.some((row) => row.id === id) && members.rows.some((row) => row.user_id === id);
-    if (workspace.rowCount !== 1 || !canCreate(actorId))
+    if (!workspaceAccessible || !canCreate(actorId))
       throw new PresentationCreationError("UNAUTHORIZED");
     return sourceOwnerId != null && canCreate(sourceOwnerId);
-  }
-
-  private async lockActiveBriefEditor(client: PoolClient, workspaceId: string, actorId: string) {
-    await this.lockAuthoringEditors(client, workspaceId, actorId);
-    await client.query("SELECT set_config('app.system_access','on',true)");
-    const authority = await client.query(
-      `SELECT workspace.id FROM workspaces workspace
-       JOIN organizations organization ON organization.id = workspace.organization_id
-       WHERE workspace.id = $1 AND workspace.platform_status = 'active'
-         AND organization.status = 'active' FOR SHARE OF organization`,
-      [workspaceId],
-    );
-    await client.query("SELECT set_config('app.system_access','',true)");
-    if (authority.rowCount !== 1) throw new PresentationCreationError("UNAUTHORIZED");
   }
 
   private async lockAuthoringSource(client: PoolClient, workspaceId: string, jobId: string) {
@@ -1879,7 +1872,9 @@ export class PostgresPresentationRepository implements PresentationRepository {
           identity.requestId,
         );
         if (prior) {
-          await this.lockAuthoringEditors(client, input.workspaceId, input.actorId);
+          await this.lockAuthoringEditors(client, input.workspaceId, input.actorId, {
+            requireActiveWorkspace: true,
+          });
           return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
         }
       }
@@ -1894,7 +1889,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
         client,
         input.workspaceId,
         input.actorId,
-        owner,
+        { sourceOwnerId: owner, requireActiveWorkspace: true },
       );
       const job = await this.lockAuthoringSource(client, input.workspaceId, input.jobId);
       if (!job?.unexpired) throw new PresentationCreationError("SOURCE_NOT_FOUND");
@@ -1923,7 +1918,9 @@ export class PostgresPresentationRepository implements PresentationRepository {
     const { identity, input } = briefProposalCreationWrite(confirmation);
     return this.transaction(input.workspaceId, async (client) => {
       await this.lockCreationKey(client, identity.requestId);
-      await this.lockActiveBriefEditor(client, input.workspaceId, input.actorId);
+      await this.lockAuthoringEditors(client, input.workspaceId, input.actorId, {
+        requireActiveWorkspace: true,
+      });
       const prior = await this.findCreatedPresentationReceipt(
         client,
         input.workspaceId,
@@ -1982,7 +1979,10 @@ export class PostgresPresentationRepository implements PresentationRepository {
         mutationKey(input.workspaceId, input.mutationId),
       ]);
       const sourceProposal = input.sourceProposal;
-      if (sourceBrief) await this.lockActiveBriefEditor(client, input.workspaceId, input.editorId);
+      if (sourceBrief)
+        await this.lockAuthoringEditors(client, input.workspaceId, input.editorId, {
+          requireActiveWorkspace: true,
+        });
       let sourceOwner: string | null | undefined;
       let sourceOwnerReady = false;
       if (sourceProposal) {
@@ -1995,7 +1995,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
           client,
           input.workspaceId,
           input.editorId,
-          sourceOwner,
+          { sourceOwnerId: sourceOwner, requireActiveWorkspace: true },
         );
       }
       let assistanceActorsReady = false;
@@ -2012,9 +2012,9 @@ export class PostgresPresentationRepository implements PresentationRepository {
         const creator = source.rows[0]?.created_by;
         const actors = [...new Set([input.editorId, ...(creator ? [creator] : [])])].sort();
         const activeActors = await lockPresentationAssistanceActors(client, actors);
-        const workspace = await client.query(
-          "SELECT id FROM workspaces WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id=workspaces.id) FOR SHARE",
-          [input.workspaceId],
+        const workspaceActive = await lockActivePostgresAuthoringWorkspace(
+          client,
+          input.workspaceId,
         );
         const members = await client.query(
           "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=ANY($2::uuid[]) AND role IN('owner','editor') ORDER BY user_id FOR SHARE",
@@ -2023,10 +2023,10 @@ export class PostgresPresentationRepository implements PresentationRepository {
         assistanceActorsReady =
           !!creator &&
           activeActors.rowCount === actors.length &&
-          workspace.rowCount === 1 &&
+          workspaceActive &&
           members.rowCount === actors.length;
         assistanceEditorReady =
-          workspace.rowCount === 1 &&
+          workspaceActive &&
           activeActors.rows.some((actor) => actor.id === input.editorId) &&
           members.rows.some((member) => member.user_id === input.editorId);
       }

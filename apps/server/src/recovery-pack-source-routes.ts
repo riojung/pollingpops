@@ -165,7 +165,12 @@ export async function registerRecoveryPackSourceRoutes(
         return reply.code(201).send({ pack, receipt });
       };
       const recover = () =>
-        packs.replaySourceRecoveryPack(creator.workspaceId, input.mutationId, requestHash);
+        packs.replaySourceRecoveryPack(
+          creator.workspaceId,
+          input.mutationId,
+          requestHash,
+          creator.userId,
+        );
       try {
         // Recover an accepted creation before source retention or rollout checks.
         const existing = await recover();

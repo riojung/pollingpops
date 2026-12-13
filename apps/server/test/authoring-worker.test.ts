@@ -32,17 +32,6 @@ import { ConfigSchema } from "../src/config.js";
 import { sourceRecoveryPackProposal } from "../src/recovery-pack-source-authoring.js";
 import { extractSource } from "../src/source-extraction.js";
 
-const creator: CreatorContext = {
-  userId: randomUUID(),
-  workspaceId: randomUUID(),
-  email: "facilitator@example.com",
-  locale: "en-CA",
-  localePreferenceSet: false,
-  segment: "education",
-  role: "owner",
-  plan: "pro",
-};
-
 const rawOutput = {
   title: "Isolation review",
   description: "A source-grounded draft.",
@@ -110,8 +99,7 @@ const sourceText =
   "A reminder alone does not provide physical separation.";
 
 async function createConfiguredAuthoringFixture({ withPrimaryCredential = true } = {}) {
-  const repository = new MemoryRepository();
-  vi.spyOn(repository, "getCreatorByUserId").mockResolvedValue(creator);
+  const { repository, creator } = await budgetFixture();
   const primary = AuthoringAiProviderProfileSchema.parse({
     schemaVersion: 1,
     id: "primary-fixture",
@@ -177,23 +165,46 @@ async function createConfiguredAuthoringFixture({ withPrimaryCredential = true }
     });
     await registry.approve({ ...reviewer, id, revision, expectedVersion: 2 });
   }
-  return { repository, registry, reviewer, primary, standby, config };
+  return { repository, creator, registry, reviewer, primary, standby, config };
 }
 
-async function budgetFixture(env: Record<string, string> = {}) {
-  const repository = new MemoryRepository();
-  const now = new Date("2026-12-03T12:00:00.000Z");
+async function createFixtureCreator(repository: MemoryRepository, now: Date) {
   const tokenHash = randomUUID();
   await repository.createMagicToken({
     id: randomUUID(),
-    email: "budget-fixture@example.test",
+    email: `${randomUUID()}@example.test`,
     segment: "workplace",
     tokenHash,
     policyVersion: "test",
     expiresAt: new Date(now.getTime() + 60_000),
     consumedAt: null,
   });
-  const creator = (await repository.consumeMagicToken(tokenHash, now))!;
+  return (await repository.consumeMagicToken(tokenHash, now))!;
+}
+
+async function inviteFixtureEditor(repository: MemoryRepository, owner: CreatorContext, now: Date) {
+  const editor = await createFixtureCreator(repository, now);
+  const tokenHash = randomUUID();
+  await repository.createWorkspaceInvitation({
+    id: randomUUID(),
+    workspaceId: owner.workspaceId,
+    email: editor.email,
+    role: "editor",
+    tokenHash,
+    invitedBy: owner.userId,
+    expiresAt: new Date(now.getTime() + 60_000),
+    acceptedAt: null,
+    revokedAt: null,
+    createdAt: now,
+  });
+  await repository.acceptWorkspaceInvitation(tokenHash, now, "test");
+  return { ...editor, workspaceId: owner.workspaceId, role: "editor" as const };
+}
+
+async function budgetFixture(env: Record<string, string> = {}) {
+  const repository = new MemoryRepository();
+  const now = new Date("2026-12-03T12:00:00.000Z");
+  const creator = await createFixtureCreator(repository, now);
   const config = ConfigSchema.parse({
     NODE_ENV: "test",
     AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: "1",
@@ -228,6 +239,71 @@ const meteredEnv = {
 };
 
 describe("authoring jobs", () => {
+  it.each([
+    ["source expiry", "extraction"],
+    ["source expiry", "provider request"],
+    ["workspace access loss", "extraction"],
+    ["workspace access loss", "provider request"],
+    ["workspace suspension", "provider request"],
+    ["account erasure", "extraction"],
+    ["account erasure", "provider request"],
+  ] as const)("supersedes a legacy source on %s during %s", async (event, stage) => {
+    const { repository, creator, now, budget } = await budgetFixture();
+    const editor = await inviteFixtureEditor(repository, creator, now);
+    const { id } = await new AuthoringService(repository, true).create(
+      editor,
+      { sourceType: "pasted_text", sourceName: "Private source", text: sourceText },
+      null,
+      30,
+      now,
+    );
+    const invalidate = async () => {
+      if (event === "source expiry") {
+        repository.authoringJobs.get(id)!.expiresAt = now;
+      } else if (event === "account erasure") {
+        await repository.deleteAccount(editor.userId);
+      } else if (event === "workspace suspension") {
+        await createPlatformRepository(repository).updateWorkspaceStatus(
+          creator.workspaceId,
+          "suspended",
+        );
+      } else {
+        await repository.updateWorkspaceMemberRole(creator.workspaceId, editor.userId, "viewer");
+      }
+    };
+    const sent = stage === "provider request";
+    const generate = vi.fn(async () => {
+      if (sent) await invalidate();
+      return rawOutput;
+    });
+    const worker = new AuthoringWorker(
+      repository,
+      assistant(generate),
+      120_000,
+      20_000,
+      undefined,
+      async (input) => {
+        if (!sent) await invalidate();
+        return extractSource(input);
+      },
+      undefined,
+      budget,
+    );
+
+    await expect(worker.runOnce(now)).resolves.toBe("superseded");
+    expect(generate).toHaveBeenCalledTimes(sent ? 1 : 0);
+    const job = await repository.getAuthoringJob(creator.workspaceId, id);
+    if (event === "account erasure") {
+      expect(job).toBeNull();
+    } else {
+      expect(job?.output).toBeNull();
+    }
+    expect(await budget.attempts.getMonthlyAttemptUsage(creator.workspaceId, now)).toBe(
+      sent ? 1 : 0,
+    );
+    expect(await repository.countAuthoringJobsSince(creator.workspaceId, now)).toBe(1);
+  });
+
   it.each(["extraction", "provider request"] as const)(
     "supersedes a legacy claim canceled during %s",
     async (stage) => {
@@ -581,7 +657,7 @@ describe("authoring jobs", () => {
   it.each(["primary authorization revoked", "primary HTTP failure"] as const)(
     "routes one provider request per attempt after %s",
     async (scenario) => {
-      const { repository, registry, reviewer, primary, standby, config } =
+      const { repository, creator, registry, reviewer, primary, standby, config } =
         await createConfiguredAuthoringFixture();
       const { round, policy } = configureAuthoringAiProviders(repository, config);
       const service = new AuthoringService(
@@ -661,7 +737,7 @@ describe("authoring jobs", () => {
   );
 
   it("preserves a queued Round while its only credentialed provider is paused", async () => {
-    const { repository, standby, config } = await createConfiguredAuthoringFixture({
+    const { repository, creator, standby, config } = await createConfiguredAuthoringFixture({
       withPrimaryCredential: false,
     });
     const active = configureAuthoringAiProviders(repository, config);
@@ -954,9 +1030,8 @@ describe("authoring jobs", () => {
   });
 
   it("enforces the monthly allowance before storing another source", async () => {
-    const repository = new MemoryRepository();
+    const { repository, creator, now } = await budgetFixture();
     const service = new AuthoringService(repository, true);
-    const now = new Date("2026-09-17T12:00:00.000Z");
     await service.create(
       creator,
       { sourceType: "pasted_text", sourceName: "First", text: sourceText },
@@ -978,9 +1053,8 @@ describe("authoring jobs", () => {
   });
 
   it("enforces the monthly allowance atomically across concurrent requests", async () => {
-    const repository = new MemoryRepository();
+    const { repository, creator, now } = await budgetFixture();
     const service = new AuthoringService(repository, true);
-    const now = new Date("2026-09-17T12:00:00.000Z");
     const results = await Promise.allSettled(
       Array.from({ length: 8 }, (_, index) =>
         service.create(
@@ -1046,9 +1120,8 @@ describe("authoring jobs", () => {
   );
 
   it("prevents an expired worker lease from overwriting a newer claim", async () => {
-    const repository = new MemoryRepository();
+    const { repository, creator, now: initial } = await budgetFixture();
     const service = new AuthoringService(repository, true);
-    const initial = new Date("2026-09-17T12:00:00.000Z");
     const created = await service.create(
       creator,
       { sourceType: "pasted_text", sourceName: "Lease source", text: sourceText },
@@ -1105,11 +1178,9 @@ describe("authoring jobs", () => {
     ["claim denial", "AI generation is unavailable for this workspace"],
     ["revocation during extraction", "AI generation is unavailable for this workspace"],
     ["policy read failure", "AI generation is temporarily unavailable"],
-    ["creator role revocation during extraction", "The source author is no longer available"],
   ] as const)("blocks Round generation on %s", async (scenario, lastError) => {
-    const repository = new MemoryRepository();
+    const { repository, creator, now } = await budgetFixture();
     const service = new AuthoringService(repository, true);
-    const now = new Date("2026-09-17T12:00:00.000Z");
     const created = await service.create(
       creator,
       { sourceType: "pasted_text", sourceName: "Queued source", text: sourceText },
@@ -1118,8 +1189,6 @@ describe("authoring jobs", () => {
       now,
     );
     let allowed = scenario !== "claim denial";
-    const creatorRevoked = scenario === "creator role revocation during extraction";
-    const getCreator = vi.spyOn(repository, "getCreatorByUserId").mockResolvedValue(creator);
     const generationDecision = vi.fn<
       (workspaceId: string) => Promise<AuthoringAiGenerationDecision>
     >(async () => {
@@ -1128,7 +1197,6 @@ describe("authoring jobs", () => {
     });
     const extractor = vi.fn<typeof extractSource>(async (input) => {
       allowed = false;
-      if (creatorRevoked) getCreator.mockResolvedValue({ ...creator, role: "viewer" });
       return extractSource(input);
     });
     const generate = vi.fn().mockResolvedValue(rawOutput);
@@ -1144,13 +1212,11 @@ describe("authoring jobs", () => {
 
     const retry = scenario === "policy read failure";
     const rechecked = scenario === "revocation during extraction";
-    const extracted = rechecked || creatorRevoked;
     await expect(worker.runOnce(now)).resolves.toBe(retry ? "retry_scheduled" : "failed");
     expect(generationDecision.mock.calls).toEqual(
       rechecked ? [[creator.workspaceId], [creator.workspaceId]] : [[creator.workspaceId]],
     );
-    expect(extractor).toHaveBeenCalledTimes(extracted ? 1 : 0);
-    expect(getCreator.mock.calls).toEqual(extracted ? [[creator.userId, creator.workspaceId]] : []);
+    expect(extractor).toHaveBeenCalledTimes(rechecked ? 1 : 0);
     expect(generate).not.toHaveBeenCalled();
     await expect(
       repository.getAuthoringJob(creator.workspaceId, created.id),
@@ -1165,10 +1231,8 @@ describe("authoring jobs", () => {
   it.each([true, false])(
     "preserves an accepted job on an operator pause (before extraction: %s)",
     async (pausedBeforeExtraction) => {
-      const repository = new MemoryRepository();
-      vi.spyOn(repository, "getCreatorByUserId").mockResolvedValue(creator);
+      const { repository, creator, now } = await budgetFixture();
       const service = new AuthoringService(repository, true);
-      const now = new Date("2026-09-17T12:00:00.000Z");
       const created = await service.create(
         creator,
         { sourceType: "pasted_text", sourceName: "Queued source", text: sourceText },
@@ -1214,9 +1278,8 @@ describe("authoring jobs", () => {
   );
 
   it("retries provider failures three times but fails extraction immediately", async () => {
-    const repository = new MemoryRepository();
+    const { repository, creator, now: initial } = await budgetFixture();
     const service = new AuthoringService(repository, true);
-    const initial = new Date("2026-09-17T12:00:00.000Z");
     const generated = await service.create(
       creator,
       { sourceType: "pasted_text", sourceName: "Retry source", text: sourceText },

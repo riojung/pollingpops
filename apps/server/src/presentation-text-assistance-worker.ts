@@ -120,10 +120,10 @@ export class PresentationTextAssistanceWorker {
         }
         const policy = await checkPolicy();
         if (policy) return policy;
-        // A creator may cancel while source access or provider policy is being checked.
+        // Source access can change while the final provider policy read is in progress.
         return (await this.jobs.hasActiveClaim({ ...fence, now: currentTime() }))
           ? null
-          : ("superseded" as const);
+          : unavailable();
       },
       defer,
       route: () => (standby ? "fallback" : primaryRoute),

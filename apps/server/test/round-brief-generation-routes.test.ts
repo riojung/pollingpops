@@ -1741,6 +1741,43 @@ describe("Round question proposals", () => {
     expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
   });
 
+  it("blocks new Apply at proposal expiry and recovers an accepted draft after purge", async () => {
+    const f = await fixture();
+    await f.repository.updateWorkspaceSessionPolicy(f.owner.workspaceId, {
+      idleTimeoutMinutes: 60,
+      warningDurationSeconds: 60,
+    });
+    const [tokenHash] = f.repository.creatorSessions.keys();
+    await f.repository.renewCreatorSession(tokenHash!, new Date(), "activity");
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision: job.result!.proposalRevision,
+      questionIds: job.result!.proposal!.draft.questions.map(({ id }) => id),
+    };
+    const accepted = await f.apply(job.id, request);
+    expect(accepted.statusCode, accepted.body).toBe(201);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(job.expiresAt));
+    expect((await f.apply(job.id, { ...request, requestId: randomUUID() })).statusCode).toBe(404);
+    expect((await f.job(job.id)).json()).toEqual({
+      id: job.id,
+      expiresAt: job.expiresAt,
+      status: "expired",
+    });
+    const jobs = createRoundBriefJobRepository(f.repository);
+    await jobs.expire(new Date());
+    expect((await f.job(job.id)).statusCode).toBe(404);
+    const replay = await f.apply(job.id, request);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(accepted.json());
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+  });
+
   it("applies selected question edits without changing the stored proposal and hashes the exact edits", async () => {
     const f = await fixture();
     f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
@@ -2481,6 +2518,42 @@ describe("Round brief local generation", () => {
       errorCode: "ROUND_BRIEF_HISTORY_STALE",
     });
     expect(f.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a sent revision when its approved history expires while the provider responds", async () => {
+    const f = await fixture();
+    await f.repository.updateWorkspaceSessionPolicy(f.owner.workspaceId, {
+      idleTimeoutMinutes: 60,
+      warningDurationSeconds: 60,
+    });
+    const [tokenHash] = f.repository.creatorSessions.keys();
+    await f.repository.renewCreatorSession(tokenHash!, new Date(), "activity");
+    const history = historyFrom(await f.generate());
+    const expiry = Number(history.receipt.split(".")[0]);
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    vi.setSystemTime(expiry - 1_000);
+    const admitted = await f.submit({ prompt: revisionPrompt, language, excerpts, history });
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    f.provider.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(1_000);
+      return providerResponse(output);
+    });
+
+    expect(await f.runOnce()).toBe("failed");
+    const { id } = admitted.json<RoundBriefJob>();
+    expect((await f.job(id)).json()).toEqual({
+      ...admitted.json(),
+      status: "failed",
+      errorCode: "ROUND_BRIEF_HISTORY_STALE",
+    });
+    expect(await f.runOnce()).toBe("idle");
+    expect(f.provider).toHaveBeenCalledTimes(2);
+    expect(
+      await createAuthoringAiAttemptRepository(f.repository).getMonthlyAttemptUsage(
+        f.owner.workspaceId,
+        new Date(),
+      ),
+    ).toBe(2);
   });
 
   it("refunds an attempt when the captured session expires before the provider send", async () => {

@@ -48,11 +48,14 @@ describe("Recovery Pack repositories", () => {
     });
   });
   it("preserves source provenance, exact approval retries, citation validation and publish fencing", async () => {
+    const repository = new MemoryRepository();
+    const owner = await creator(repository);
+    const other = await creator(repository);
     await expectRecoveryPackSourceConformance({
-      repository: new MemoryRepository(),
-      workspaceId: randomUUID(),
-      otherWorkspaceId: randomUUID(),
-      editorId: randomUUID(),
+      repository,
+      workspaceId: owner.workspaceId,
+      otherWorkspaceId: other.workspaceId,
+      editorId: owner.userId,
     });
   });
 
@@ -92,7 +95,12 @@ describe("Recovery Pack repositories", () => {
       true,
     );
     expect(
-      await packs.replaySourceRecoveryPack(owner.workspaceId, mutationId, requestHash),
+      await packs.replaySourceRecoveryPack(
+        owner.workspaceId,
+        mutationId,
+        requestHash,
+        owner.userId,
+      ),
     ).toMatchObject({ id: pack.id });
     const exported = await repository.exportAccount(owner.userId);
     expect(exported.recoveryPackSources).toEqual(
@@ -107,7 +115,12 @@ describe("Recovery Pack repositories", () => {
     await repository.deleteAccount(owner.userId);
     expect(await packs.getRecoveryPack(owner.workspaceId, pack.id)).toBeNull();
     expect(
-      await packs.replaySourceRecoveryPack(owner.workspaceId, mutationId, requestHash),
+      await packs.replaySourceRecoveryPack(
+        owner.workspaceId,
+        mutationId,
+        requestHash,
+        owner.userId,
+      ),
     ).toBeNull();
   });
 

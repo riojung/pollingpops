@@ -1,9 +1,17 @@
-import { createAuthoringAiAttemptRepository, MemoryRepository } from "@openround/db";
+import { randomUUID } from "node:crypto";
+import {
+  createAuthoringAiAttemptRepository,
+  createPlatformRepository,
+  MemoryRepository,
+  type CreatorContext,
+} from "@openround/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assistanceIdentity,
   assistanceProposal,
   presentationAssistanceFixture,
 } from "../../../packages/db/test/support/presentation-assistance-conformance.js";
+import { summaryMember } from "../../../packages/db/test/support/session-summary-conformance.js";
 import { questionSuggestionsFixture } from "../../../packages/db/test/support/presentation-question-suggestions-conformance.js";
 import { createAuthoringAiExecutionBudget } from "../src/authoring-ai-execution.js";
 import {
@@ -180,12 +188,49 @@ async function queuedWorker(
   operation: (typeof operations)[number],
   canGenerate: (workspaceId: string) => Promise<AuthoringAiWorkerDecision<WorkerProvider>>,
   generate: () => Promise<unknown>,
+  lifecycle?: { expiresInMs?: number },
 ) {
   const repository = new MemoryRepository();
   const f = await questionSuggestionsFixture(repository);
   const featureEnabled = async () => true;
   const provider = { providerName: "test-provider", modelName: "test-model", generate };
-  const base = { workspaceId: f.actor.workspaceId, now: f.now };
+  const owner = f.actor;
+  let author = owner;
+  if (lifecycle) {
+    const identity = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, identity, "editor");
+    author = (await repository.getCreatorByUserId(identity.userId, owner.workspaceId))!;
+  }
+  const { workspaceId } = owner;
+  const expiresAt =
+    lifecycle?.expiresInMs === undefined
+      ? undefined
+      : new Date(f.now.getTime() + lifecycle.expiresInMs);
+  const admission = { actorId: author.userId, expiresAt };
+  const attempts = createAuthoringAiAttemptRepository(repository);
+  const budget = lifecycle
+    ? { attempts, monthlyLimit: 10, concurrentLimit: 1, primaryRoute: "legacy" as const }
+    : undefined;
+  const applyInput = (job: { id: string; proposalHash: string | null }) => ({
+    schemaVersion: 1 as const,
+    jobId: job.id,
+    proposalHash: job.proposalHash ?? "a".repeat(64),
+    reviewed: true as const,
+    expectedRevision: f.presentation.draftRevision,
+  });
+  const jobContext = (jobId: string) => ({ ...f.context, jobId, now: new Date() });
+  const base = {
+    workspaceId,
+    now: f.now,
+    owner,
+    author,
+    repository,
+    attempts,
+    presentations: f.presentations,
+    getDraft: () => f.presentations.getPresentation(workspaceId, f.presentation.id),
+    suspend: (status: "active" | "suspended" = "suspended") =>
+      createPlatformRepository(repository).updateWorkspaceStatus(workspaceId, status),
+  };
 
   if (operation === "outline") {
     const service = new PresentationAssistanceService(
@@ -195,24 +240,41 @@ async function queuedWorker(
       featureEnabled,
     );
     const authorize = vi.spyOn(service, "authorize");
-    const { job } = await f.outlineJobs.create(f.outlineCreate());
+    const input = f.outlineCreate();
+    const { job } = await f.outlineJobs.create({
+      ...input,
+      ...admission,
+      request: { ...input.request, ...(lifecycle && { outputLanguage: "fr" }) },
+    });
+    const getJob = () => f.outlineJobs.get(jobContext(job.id));
     const worker = new PresentationAssistanceWorker(
       repository,
       provider,
       service,
       60_000,
       canGenerate,
+      budget,
     );
     return {
       ...base,
       authorize,
       worker,
       jobs: f.outlineJobs,
-      getJob: () => f.outlineJobs.get({ ...f.context, jobId: job.id }),
+      getJob,
+      prepareApply: async () => {
+        const reviewed = (await getJob()) ?? job;
+        return (actor: CreatorContext, mutationId: string) =>
+          service.insert(actor, f.presentation.id, {
+            ...applyInput(reviewed),
+            mutationId,
+            afterBlockId: null,
+            selectedSlideIds: [reviewed.proposal?.slides[0]?.id ?? randomUUID()],
+          });
+      },
       validOutput: {
         slides: assistanceProposal(job).slides.map(({ title, body, citations }) => ({
-          title,
-          body,
+          title: lifecycle ? `${title} revue` : title,
+          body: lifecycle ? "Examinez les idées principales avant la discussion." : body,
           citations,
         })),
       },
@@ -227,7 +289,13 @@ async function queuedWorker(
       featureEnabled,
     );
     const authorize = vi.spyOn(service, "authorizeSource");
-    const { job } = await f.jobs.create(f.create());
+    const input = f.create();
+    const { job } = await f.jobs.create({
+      ...input,
+      ...admission,
+      request: { ...input.request, ...(lifecycle && { outputLanguage: "fr" }) },
+    });
+    const getJob = () => f.jobs.get(jobContext(job.id));
     const sections = questionSuggestionsProviderInput(f.source).sections.filter(({ locator }) =>
       locator.startsWith("body "),
     );
@@ -237,23 +305,39 @@ async function queuedWorker(
       service,
       60_000,
       canGenerate,
+      budget,
     );
     return {
       ...base,
       authorize,
       worker,
       jobs: f.jobs,
-      getJob: () => f.jobs.get({ ...f.context, jobId: job.id }),
+      getJob,
+      prepareApply: async () => {
+        const reviewed = (await getJob()) ?? job;
+        return (actor: CreatorContext, mutationId: string) =>
+          service.insert(actor, f.presentation.id, {
+            ...applyInput(reviewed),
+            mutationId,
+            blockId: job.blockId,
+            sourceDigest: job.sourceDigest,
+            suggestionId: reviewed.proposal?.suggestions[0]?.id ?? randomUUID(),
+          });
+      },
       validOutput: {
         suggestions: [
           {
             kind: "discussion",
-            prompt: "What would you discuss about this wording?",
+            prompt: lifecycle
+              ? "Que pourriez-vous discuter à propos de cette formulation ?"
+              : "What would you discuss about this wording?",
             citations: [{ locator: sections[0]!.locator, excerpt: sections[0]!.text }],
           },
           {
             kind: "reflection",
-            prompt: "How would you review this wording before using it?",
+            prompt: lifecycle
+              ? "Comment réviseriez-vous cette formulation avant de l’utiliser ?"
+              : "How would you review this wording before using it?",
             citations: [{ locator: sections[1]!.locator, excerpt: sections[1]!.text }],
           },
         ],
@@ -268,7 +352,7 @@ async function queuedWorker(
     featureEnabled,
   );
   const authorize = vi.spyOn(service, "authorize");
-  const input = f.textCreate();
+  const input = { ...f.textCreate(), ...admission };
   const { job } = await f.textJobs.create(
     operation === "translate"
       ? {
@@ -277,19 +361,35 @@ async function queuedWorker(
         }
       : input,
   );
+  const getJob = () => f.textJobs.get(jobContext(job.id));
   const worker = new PresentationTextAssistanceWorker(
     repository,
     provider,
     service,
     60_000,
     canGenerate,
+    budget,
   );
   return {
     ...base,
     authorize,
     worker,
     jobs: f.textJobs,
-    getJob: () => f.textJobs.get({ ...f.context, jobId: job.id }),
+    getJob,
+    prepareApply: async () => {
+      const reviewed = (await getJob()) ?? job;
+      return (actor: CreatorContext, mutationId: string) =>
+        service.apply(actor, f.presentation.id, {
+          ...applyInput(reviewed),
+          mutationId,
+          blockId: job.blockId,
+          nodeId: job.nodeId,
+          sourceDigest: job.sourceDigest,
+          ...(operation === "translate"
+            ? { targetLanguage: job.targetLanguage, sourceLanguage: job.sourceLanguage }
+            : {}),
+        });
+    },
     validOutput: {
       text:
         operation === "translate"
@@ -441,5 +541,131 @@ describe.each(operations)("Presentation %s worker policy", (operation) => {
       attempts: 0,
       error: null,
     });
+  });
+});
+
+describe.each(operations)("Presentation %s lifecycle", (operation) => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["editor downgrade", "workspace suspension"] as const)(
+    "checks %s during the final provider policy read before dispatch",
+    async (transition) => {
+      const generate = vi.fn<WorkerProvider["generate"]>();
+      const canGenerate = vi
+        .fn<() => Promise<AuthoringAiGenerationDecision>>()
+        .mockResolvedValueOnce("allowed")
+        .mockImplementationOnce(async () => {
+          if (transition === "editor downgrade") {
+            await expect(
+              f.repository.updateWorkspaceMemberRole(f.workspaceId, f.author.userId, "viewer"),
+            ).resolves.toMatchObject({ role: "viewer" });
+          } else {
+            await expect(f.suspend()).resolves.toMatchObject({ status: "suspended" });
+          }
+          return "allowed";
+        });
+      const f = await queuedWorker(operation, canGenerate, generate, {});
+      generate.mockResolvedValue(f.validOutput);
+
+      await f.worker.runOnce(f.now);
+      expect(canGenerate).toHaveBeenCalledTimes(2);
+      expect(generate).not.toHaveBeenCalled();
+      expect(await f.attempts.getMonthlyAttemptUsage(f.workspaceId, f.now)).toBe(0);
+      if (transition === "workspace suspension") await f.suspend("active");
+      await expect(f.getJob()).resolves.toMatchObject({
+        status: "failed",
+        proposal: null,
+        proposalHash: null,
+        error: { code: "SOURCE_UNAVAILABLE" },
+      });
+    },
+  );
+
+  it.each([
+    "source expiry",
+    "account erasure",
+    "editor downgrade",
+    "workspace suspension",
+  ] as const)("discards output after %s and prevents a new apply", async (transition) => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    const expiry = transition === "source expiry";
+    const f = await queuedWorker(
+      operation,
+      async () => "allowed",
+      async () => {
+        if (expiry) {
+          await vi.advanceTimersByTimeAsync(1_000);
+        } else if (transition === "account erasure") {
+          await f.repository.deleteAccount(f.author.userId);
+        } else if (transition === "editor downgrade") {
+          await expect(
+            f.repository.updateWorkspaceMemberRole(f.workspaceId, f.author.userId, "viewer"),
+          ).resolves.toMatchObject({ role: "viewer" });
+        } else {
+          await expect(f.suspend()).resolves.toMatchObject({ status: "suspended" });
+        }
+        return f.validOutput;
+      },
+      { expiresInMs: expiry ? 1_000 : undefined },
+    );
+    const initial = await f.getDraft();
+    const apply = await f.prepareApply();
+
+    await expect(f.worker.runOnce(f.now)).resolves.toBe("superseded");
+    if (transition === "workspace suspension") {
+      await expect(apply(f.owner, randomUUID())).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await f.suspend("active");
+    }
+    await expect(f.getJob()).resolves.toMatchObject({
+      status: expiry ? "expired" : "failed",
+      proposal: null,
+      proposalHash: null,
+      error: { code: expiry ? "EXPIRED" : "SOURCE_UNAVAILABLE" },
+    });
+    await expect(apply(f.owner, randomUUID())).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await f.getDraft()).toEqual(initial);
+    expect(await f.attempts.getMonthlyAttemptUsage(f.workspaceId, f.now)).toBe(1);
+  });
+
+  it("recovers an authorized collaborator’s exact accepted receipt after the source editor is downgraded", async () => {
+    const generate = vi.fn<WorkerProvider["generate"]>();
+    const f = await queuedWorker(operation, async () => "allowed", generate, {});
+    generate.mockResolvedValue(f.validOutput);
+    await expect(f.worker.runOnce(f.now)).resolves.toBe("completed");
+    const mutationId = randomUUID();
+    const submit = await f.prepareApply();
+    const accepted = await submit(f.owner, mutationId);
+    await expect(
+      f.repository.updateWorkspaceMemberRole(f.workspaceId, f.author.userId, "viewer"),
+    ).resolves.toMatchObject({ role: "viewer" });
+    await expect(f.getJob()).resolves.toMatchObject({ status: "failed", proposal: null });
+    await expect(submit(f.author, mutationId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(submit(f.owner, mutationId)).resolves.toEqual(accepted);
+    await expect(submit(f.owner, randomUUID())).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("checks current edit access inside accepted receipt recovery", async () => {
+    const generate = vi.fn<WorkerProvider["generate"]>();
+    const f = await queuedWorker(operation, async () => "allowed", generate, {});
+    generate.mockResolvedValue(f.validOutput);
+    await expect(f.worker.runOnce(f.now)).resolves.toBe("completed");
+    const submit = await f.prepareApply();
+    const mutationId = randomUUID();
+    const accepted = await submit(f.author, mutationId);
+
+    const recover = f.presentations.recoverPresentationDraftMutation.bind(f.presentations);
+    vi.spyOn(f.presentations, "recoverPresentationDraftMutation").mockImplementationOnce(
+      async (input) => {
+        await expect(
+          f.repository.updateWorkspaceMemberRole(f.workspaceId, f.author.userId, "viewer"),
+        ).resolves.toMatchObject({ role: "viewer" });
+        return recover(input);
+      },
+    );
+    await expect(submit(f.author, mutationId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      f.repository.updateWorkspaceMemberRole(f.workspaceId, f.author.userId, "editor"),
+    ).resolves.toMatchObject({ role: "editor" });
+    await expect(submit(f.author, mutationId)).resolves.toEqual(accepted);
   });
 });

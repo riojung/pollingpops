@@ -99,6 +99,7 @@ export interface RecoveryPackRepository {
     workspaceId: string,
     mutationId: string,
     requestHash: string,
+    actorId: string | null,
   ): Promise<RecoveryPackRecord | null>;
   createSourceRecoveryPack(
     input: RecoveryPackRecord,

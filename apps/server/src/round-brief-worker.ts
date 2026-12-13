@@ -215,6 +215,7 @@ export function createRoundBriefWorker({
       }
       return fail(unsentFailure ?? failed);
     }
+    if (approvalExpired()) return fail(stale);
     if ((sourceSurvey || sourceBoard) && job.payload.catalog) {
       const blocked = await recheckCatalog();
       if (blocked) return blocked;
@@ -242,8 +243,9 @@ export function createRoundBriefWorker({
     )
       return "completed";
     if (
-      rewrite &&
-      !(await readRoundQuestionRewriteParent(jobs, dispatchIdentity, rewrite, currentTime()))
+      approvalExpired() ||
+      (rewrite &&
+        !(await readRoundQuestionRewriteParent(jobs, dispatchIdentity, rewrite, currentTime())))
     )
       return fail(stale);
     return fail(unavailable);

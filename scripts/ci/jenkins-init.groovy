@@ -17,11 +17,17 @@ import jenkins.model.JenkinsLocationConfiguration
 import jenkins.security.ApiTokenProperty
 
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 
 def jenkins = Jenkins.get()
 def ciHome = jenkins.rootDir.toPath()
+// Apply the private markers at boot. The Pipeline reads the scanner's applied label.
+def agentJobsEnabled = Files.isRegularFile(ciHome.resolve('agent-jobs-enabled'), LinkOption.NOFOLLOW_LINKS)
+def controllerExecutorsDisabled = agentJobsEnabled &&
+    Files.isRegularFile(ciHome.resolve('controller-executors-disabled'), LinkOption.NOFOLLOW_LINKS)
+def jobLabel = agentJobsEnabled ? jenkins.getLabel('pollingpops-colima') : jenkins.getSelfLabel()
 def adminName = System.getenv('POLLINGPOPS_JENKINS_USER')
 def password = Files.readString(ciHome.resolve('admin.password')).trim()
 def realm = new HudsonPrivateSecurityRealm(false)
@@ -31,7 +37,7 @@ jenkins.setSecurityRealm(realm)
 jenkins.setAuthorizationStrategy(roles)
 jenkins.setCrumbIssuer(new DefaultCrumbIssuer(true))
 jenkins.setSlaveAgentPort(-1)
-jenkins.setNumExecutors(2)
+jenkins.setNumExecutors(controllerExecutorsDisabled ? 0 : 2)
 jenkins.save()
 
 def admin = User.getById(adminName, false)
@@ -76,6 +82,13 @@ exec node "$POLLINGPOPS_CI_HOME/runtime/jenkins-pr.mjs" build
 '''
 def scanCommand = '''exec node "$POLLINGPOPS_CI_HOME/runtime/jenkins-pr.mjs" scan
 '''
+if (agentJobsEnabled) {
+    buildCommand = '''rm -f -- "$WORKSPACE/ci-artifacts/worker-reports.tar"
+exec node /opt/pollingpops-jenkins/runtime/jenkins-agent-client.mjs build
+'''
+    scanCommand = '''exec node /opt/pollingpops-jenkins/runtime/jenkins-agent-client.mjs scan
+'''
+}
 def buildJobName = 'polling-pops-ci'
 def legacyJobName = 'polling-pops-ci-legacy'
 def buildDescription = 'Run Polling Pops checks in the dedicated Colima worker.'
@@ -95,6 +108,7 @@ def configureJob = { String name, String command, String description, LogRotator
         job.setDescription(description)
         job.setConcurrentBuild(false)
         job.setBuildDiscarder(retention)
+        job.setAssignedLabel(jobLabel)
         job.getBuildersList().replaceBy([new Shell('#!/bin/sh\nset -eu\n' + command)])
         customize(job)
         change.commit()

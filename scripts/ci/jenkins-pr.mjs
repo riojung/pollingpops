@@ -13,6 +13,58 @@ const origin = `https://github.com/${repository}.git`;
 const ciJob = "polling-pops-ci";
 const maxAttempts = 3;
 const shaPattern = /^[0-9a-f]{40}$/;
+export const scanEventLimit = 24;
+
+function isPositiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function isDiagnosticSha(value) {
+  return typeof value === "string" && value.length === 40 && shaPattern.test(value);
+}
+
+export function formatScanEvent(event) {
+  if (!event || typeof event !== "object") return;
+  const { type, number, id, head, merge, attempt, state, open, failures } = event;
+  if (type === "summary") {
+    if ([open, failures].every((count) => Number.isSafeInteger(count) && count >= 0)) {
+      const pulls = open === 1 ? "pull request" : "pull requests";
+      const errors = failures === 1 ? "error" : "errors";
+      return `Scanned ${open} open ${pulls} with ${failures} reconciliation ${errors}.`;
+    }
+    return;
+  }
+  if (type === "dropped" || type === "drop-failed") {
+    if (!isPositiveInteger(id)) return;
+    return type === "dropped"
+      ? `Dropped stale Jenkins queue item #${id}.`
+      : `Could not drop stale Jenkins queue item #${id}.`;
+  }
+  if (!isPositiveInteger(number)) return;
+  switch (type) {
+    case "waiting":
+      return `PR #${number} is waiting for a current merge ref.`;
+    case "queued":
+      if (
+        isDiagnosticSha(head) &&
+        isDiagnosticSha(merge) &&
+        isPositiveInteger(attempt) &&
+        attempt <= maxAttempts
+      ) {
+        return `Queued PR #${number} at ${head} (${merge}), attempt ${attempt}.`;
+      }
+      return;
+    case "reported":
+      if (["success", "failure", "error"].includes(state)) {
+        return `Published ${state} status for PR #${number}.`;
+      }
+      return;
+    case "pending-failed":
+      return `Could not publish the pending status for PR #${number}.`;
+    case "reconcile-failed":
+      return `Could not reconcile PR #${number}.`;
+  }
+}
 
 export function revisionForPullRequest(pr, refs, readParents) {
   const ref = `refs/pull/${pr.number}/merge`;
@@ -83,8 +135,10 @@ function publishStatus(number, head, state, description) {
 function publishPending(number, head, description) {
   try {
     publishStatus(number, head, "pending", description);
+    return true;
   } catch (error) {
     console.error(`Could not publish the pending status for PR #${number}: ${error.message}`);
+    return false;
   }
 }
 
@@ -100,7 +154,7 @@ function jenkinsRequest(home, path, body) {
   });
 }
 
-async function jenkinsJson(home, path) {
+export async function jenkinsJson(home, path) {
   const response = await jenkinsRequest(home, path);
   if (!response.ok) throw new Error(`Jenkins API returned HTTP ${response.status} for ${path}`);
   return response.json();
@@ -118,7 +172,7 @@ async function enqueue(number, revision, home) {
   return Number(item[1]);
 }
 
-function readJsonFile(path) {
+export function readJsonFile(path) {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
@@ -127,7 +181,7 @@ function readJsonFile(path) {
   }
 }
 
-function writeJsonFile(path, value) {
+export function writeJsonFile(path, value) {
   const temporary = `${path}.tmp-${process.pid}`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   renameSync(temporary, path);
@@ -137,7 +191,7 @@ function outcomePath(home, buildNumber) {
   return join(home, "jobs", ciJob, "builds", String(buildNumber), "pollingpops-outcome.json");
 }
 
-function attemptParameters(entry) {
+export function attemptParameters(entry) {
   return Object.fromEntries(
     (entry.actions ?? []).flatMap((action) =>
       (action.parameters ?? []).map(({ name, value }) => [name, value]),
@@ -191,7 +245,7 @@ export function planRevision(revision, saved, active, outcome) {
   return { action: "queue", attempts: attempts + 1 };
 }
 
-async function scan(home) {
+export async function scan(home, report = () => {}) {
   const statePath = join(home, "scheduled-prs.json");
   const scheduled = readJsonFile(statePath) ?? {};
   const pulls = github("pulls?state=open&per_page=100", "--paginate", "--slurp").flat();
@@ -217,8 +271,10 @@ async function scan(home) {
         throw new Error(`Jenkins returned HTTP ${response.status}`);
       }
       console.log(`Dropped stale Jenkins queue item #${item.id}.`);
+      report({ type: "dropped", id: item.id });
     } catch (error) {
       console.error(`Could not drop stale queue item #${item.id}: ${error.message}`);
+      report({ type: "drop-failed", id: item.id });
       failures++;
     }
   }
@@ -235,6 +291,7 @@ async function scan(home) {
         // Reading the individual PR asks GitHub to refresh its mergeability.
         github(`pulls/${number}`);
         console.log(`PR #${number} is waiting for a current merge ref.`);
+        report({ type: "waiting", number });
         continue;
       }
       const matching = (entry) => matchesAttempt(entry, number, revision.key);
@@ -254,26 +311,38 @@ async function scan(home) {
           : null;
       const plan = planRevision(revision, saved, active, outcome);
       if (plan.action === "queue") {
-        publishPending(number, revision.head, "Waiting for a local Jenkins worker");
+        if (!publishPending(number, revision.head, "Waiting for a local Jenkins worker")) {
+          report({ type: "pending-failed", number });
+        }
         const queueId = await enqueue(number, revision, home);
         open[number] = { key: revision.key, queueId, attempts: plan.attempts };
         console.log(
           `Queued PR #${number} at ${revision.head} (${revision.merge}), attempt ${plan.attempts}.`,
         );
+        report({
+          type: "queued",
+          number,
+          head: revision.head,
+          merge: revision.merge,
+          attempt: plan.attempts,
+        });
       } else if (plan.action === "report") {
         if (currentRevision(number)?.key !== revision.key) continue;
         publishStatus(number, revision.head, plan.outcome.state, plan.outcome.description);
         open[number] = plan.record;
+        report({ type: "reported", number, state: plan.outcome.state });
       } else {
         open[number] = plan.record;
       }
     } catch (error) {
       console.error(`Could not reconcile PR #${pr.number}: ${error.message}`);
+      report({ type: "reconcile-failed", number: pr.number });
       failures++;
     }
   }
   writeJsonFile(statePath, open);
   console.log(`Scanned ${pulls.length} open pull requests.`);
+  report({ type: "summary", open: pulls.length, failures });
   return failures ? 1 : 0;
 }
 
@@ -288,7 +357,7 @@ function currentRevision(number) {
   return revisionForPullRequest(pr, readRefs([pr]), readParents);
 }
 
-async function runWorker(revision, mode, lanes) {
+export async function runWorker(revision, mode, lanes) {
   const reportDir = join(process.env.WORKSPACE ?? process.cwd(), "ci-artifacts");
   mkdirSync(reportDir, { recursive: true, mode: 0o700 });
   rmSync(join(reportDir, "worker-reports.tar"), { force: true });
@@ -336,21 +405,20 @@ async function runWorker(revision, mode, lanes) {
   });
 }
 
-async function build() {
-  const number = process.env.PR_NUMBER?.trim();
-  const expected = process.env.PR_REVISION?.trim();
-  const mode = process.env.CI_MODE ?? "preflight";
+export function prepareBuild(parameters, buildNumber) {
+  const number = parameters.PR_NUMBER?.trim();
+  const expected = parameters.PR_REVISION?.trim();
+  const mode = parameters.CI_MODE ?? "preflight";
   if (number && !/^[1-9][0-9]*$/.test(number)) throw new Error("Invalid PR number.");
   if (!["preflight", "pr", "full"].includes(mode)) throw new Error("Invalid CI mode.");
   if (mode === "pr" && !number) throw new Error("Selected checks require a PR number.");
   const revision = currentRevision(number);
   if (!revision || (expected && revision.key !== expected)) {
     console.log("The queued PR revision is no longer current.");
-    return 0;
+    return null;
   }
 
   const publish = number && mode !== "preflight";
-  const buildNumber = process.env.BUILD_NUMBER;
   const checks = mode === "pr" ? "selected checks" : "full checks";
   const buildLabel = `Local Jenkins #${buildNumber ?? "manual"} ${checks}`;
   console.log(`Testing ${revision.ref} at ${revision.merge} (${mode}).`);
@@ -366,9 +434,13 @@ async function build() {
       lanes = null;
     }
   }
-  const exitCode = lanes ? await runWorker(revision, mode, lanes) : 1;
+  return { number, revision, mode, lanes, buildLabel };
+}
+
+export function finishBuild(home, buildNumber, plan, exitCode) {
+  const { number, revision, mode, lanes, buildLabel } = plan;
+  const publish = number && mode !== "preflight";
   if (publish) {
-    const home = process.env.POLLINGPOPS_CI_HOME;
     const path = home && /^[1-9][0-9]*$/.test(buildNumber) ? outcomePath(home, buildNumber) : null;
     const outcome = lanes
       ? {
@@ -377,6 +449,14 @@ async function build() {
           description: `${buildLabel} ${exitCode === 0 ? "passed" : "failed"}`,
         }
       : { key: revision.key, state: "error", description: `${buildLabel} could not be planned` };
+    const saved = path ? readJsonFile(path) : null;
+    if (
+      saved?.reported &&
+      saved.key === outcome.key &&
+      saved.state === outcome.state &&
+      saved.description === outcome.description
+    )
+      return exitCode;
     // Keep the result available even if GitHub is unavailable at completion.
     if (path) writeJsonFile(path, outcome);
     try {
@@ -389,6 +469,14 @@ async function build() {
     }
   }
   return exitCode;
+}
+
+async function build() {
+  const buildNumber = process.env.BUILD_NUMBER;
+  const plan = prepareBuild(process.env, buildNumber);
+  if (!plan) return 0;
+  const exitCode = plan.lanes ? await runWorker(plan.revision, plan.mode, plan.lanes) : 1;
+  return finishBuild(process.env.POLLINGPOPS_CI_HOME, buildNumber, plan, exitCode);
 }
 
 async function main() {

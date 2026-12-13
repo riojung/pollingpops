@@ -8,9 +8,12 @@ PRs share a head commit. If either revision changes during a build, the next sca
 merge commit once GitHub publishes it. The scanner drops queued builds for closed PRs and
 superseded head or base commits.
 
-A successful scan confirms discovery ran. Check the build parameters for the PR number and
-`PR_REVISION` before using a build result. If the scanner logs that a PR is waiting for a current
-merge ref, it will check again on the next scan. Once a PR merges, the scanner stops scheduling it.
+A successful scan confirms discovery ran. Its Jenkins console shows discovery totals and up to
+24 details, including queued PRs and PRs waiting for a current merge ref. For detailed
+coordinator errors, read `~/Library/Application Support/PollingPops/Jenkins/logs/agent-coordinator.log`
+on the Mac.
+Check the build parameters for the PR number and `PR_REVISION` before using a build result. The
+scanner checks waiting PRs on the next scan and stops scheduling a PR once it merges.
 
 Automatic builds use `pr` mode. Trusted Jenkins code compares the exact base and merge
 trees, then passes the selected check names to the isolated worker. A complete diff with an
@@ -29,16 +32,13 @@ or incomplete tree once and reports a planning error if the retry fails.
 
 ## Read a build
 
-Open the build in [Blue Ocean](http://127.0.0.1:8181/blue/organizations/jenkins/polling-pops-ci/activity)
-to see the preparation, isolated worker, and test publishing stages. Expand **Checks** to see the
+Open a build from the [Polling Pops CI job](http://127.0.0.1:8181/job/polling-pops-ci/) and choose
+**Pipeline Overview** to see the preparation, isolated worker, and test publishing stages. Expand **Checks** to see the
 individual checks selected for that run, including builds, workspace tests, database and server
 tests, and browser suites by profile. Open a stage to see its duration and exit code. For full
-output, open the worker log or the archived per-step log. Blue Ocean is
-deprecated and no longer receives security fixes. The controller binds to loopback, and the
-same Pipeline and test results are available in the classic Jenkins build view. See the
-[Jenkins Blue Ocean documentation](https://www.jenkins.io/doc/book/blueocean/).
+output, open the worker log or the archived per-step log.
 
-Open **Tests** in Blue Ocean or **Test Result** in the classic build view to see individual
+Open **Test Result** in the build view to see individual
 passing, failing, and skipped tests, including failure details for suites that produced reports.
 The publishing stage flags an unreadable report and still publishes valid reports from the run.
 An incomplete report marks an otherwise passing Jenkins build unstable. The GitHub PR status
@@ -70,7 +70,7 @@ Docker context and disables macOS directory mounts, SSH agent forwarding, and fo
 Set the CPU and memory allocation for your Mac.
 
 ```sh
-brew install jenkins-lts
+brew install jenkins-lts openjdk@25 node
 colima start pollingpops-ci --runtime docker --vm-type vz --mount none --activate=false \
   --port-forwarder=none --ssh-config=false --cpus 4 --memory 7 --disk 30
 docker --context colima-pollingpops-ci info
@@ -84,9 +84,8 @@ build resumes the dedicated Colima profile if it has stopped. The worker prevent
 while it runs. Keep the laptop lid open during checks. Closing it can suspend the Mac and
 Colima long enough for time-sensitive test sessions to expire.
 
-From **Manage Jenkins → Plugins**, install Pipeline, JUnit, and Blue Ocean from the Jenkins
-Update Center. The local setup was verified with Pipeline `608.v67378e9d3db_1`, JUnit
-`1458.1460.vd53b_087eeb_2c`, and Blue Ocean `1.27.26` on Jenkins LTS `2.580.3`. Confirm the
+From **Manage Jenkins → Plugins**, install Pipeline, JUnit, Pipeline Graph View, and Command
+Agent Launcher from the Jenkins Update Center. Confirm the
 plugins are active, then run `bash scripts/ci/setup-jenkins-local.sh` between builds. An existing
 Freestyle job is archived as
 [polling-pops-ci-legacy](http://127.0.0.1:8181/job/polling-pops-ci-legacy/), including its build
@@ -110,8 +109,38 @@ bash scripts/ci/setup-jenkins-local.sh --enable-polling
 Use **polling-pops-pr-scan → Build Now** to scan immediately. A canceled or failed build for the
 same revision can be rerun from **polling-pops-ci → Build with Parameters**. The optional
 `PR_REVISION` parameter pins a scheduled revision. Leave it blank to evaluate the latest revision.
-Between builds, run `bash scripts/ci/setup-jenkins-local.sh` from the trusted checkout to
-install the updated controller and worker together.
+Use the isolated agent update steps below if both jobs run on `pollingpops-colima`. If both jobs
+run on the built-in node, update their runtime with `scripts/ci/setup-jenkins-local.sh`.
+
+### Isolated Jenkins agent
+
+During initial setup and for each runtime update, wait for running and queued work to clear.
+Put the controller in quiet-down and run both commands from the same trusted checkout.
+If Jenkins stays in quiet-down after setup completes, cancel quiet-down to resume scheduling.
+
+```sh
+bash scripts/ci/setup-jenkins-agent.sh
+bash scripts/ci/setup-jenkins-local.sh --agent-coordinator
+```
+
+The first command refreshes the guest runtime in the existing CI VM. The second refreshes the
+Mac coordinator and the controller job definitions.
+
+Configure a permanent node named `pollingpops-colima` with label `pollingpops-colima`, two
+executors, exclusive label usage, and remote root `/var/lib/pollingpops-jenkins/agent`. Select
+**Launch agent via execution of command on the controller** and use the quoted launcher path
+printed by the guest setup. Approve that exact command in Jenkins In-process Script Approval.
+The private SSH connection carries Jenkins Remoting and forwards
+one Unix socket for scan, build-plan, and completion requests. The Mac coordinator uses the
+existing Jenkins API token and GitHub CLI login. The guest receives no copy of either credential.
+
+The private Jenkins home marker `agent-jobs-enabled` selects this node for both existing jobs
+when Jenkins applies its startup configuration. Keep the built-in executors available until
+the scanner and a preflight have passed on the agent. The separate
+`controller-executors-disabled` marker requests zero built-in executors. After changing either
+marker, run `bash scripts/ci/setup-jenkins-local.sh --agent-coordinator` during an idle window to
+apply both job placements and the executor count together. To return both jobs to the controller,
+remove both markers during the maintenance window and rerun that same command.
 
 For a local timing replay after a PR merges, run the trusted worker with `refs/heads/main`,
 the exact merge SHA at the tip of `main`, mode `pr`, a temporary report directory, and the

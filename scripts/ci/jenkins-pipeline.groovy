@@ -2,8 +2,21 @@ import com.cloudbees.groovy.cps.NonCPS
 import groovy.json.JsonException
 import groovy.json.JsonSlurperClassic
 import hudson.FilePath
+import hudson.model.FreeStyleProject
+import jenkins.model.Jenkins
 
 import java.nio.file.NoSuchFileException
+
+@NonCPS
+boolean agentJobsEnabled() {
+    def jenkins = Jenkins.get()
+    def scanner = jenkins.getItemByFullName('polling-pops-pr-scan', FreeStyleProject)
+    boolean useAgent = scanner?.getAssignedLabelString() == 'pollingpops-colima'
+    if (!useAgent && jenkins.getNumExecutors() == 0) {
+        throw new IllegalStateException('Polling Pops CI requires the pollingpops-colima scanner assignment or a built-in executor.')
+    }
+    return useAgent
+}
 
 @NonCPS
 List<Map> reportedChecks(FilePath workspace) {
@@ -31,8 +44,14 @@ List<Map> reportedChecks(FilePath workspace) {
             checks.add([name: entry.name, seconds: entry.seconds, status: entry.status])
         }
         return checks
-    } catch (FileNotFoundException | NoSuchFileException | JsonException ignored) {
+    } catch (JsonException ignored) {
         return []
+    } catch (IOException failure) {
+        // A remote FilePath reports the read error through a Remoting pipe.
+        for (Throwable cause = failure; cause != null; cause = cause.cause) {
+            if (cause instanceof NoSuchFileException) return []
+        }
+        throw failure
     }
 }
 
@@ -45,12 +64,14 @@ String checkLabel(String name) {
     return name.tokenize('-').collect { it.capitalize() }.join(' ')
 }
 
-node('built-in') {
+boolean useAgent = agentJobsEnabled()
+node(useAgent ? 'pollingpops-colima' : 'built-in') {
     boolean workerFinished = false
     try {
-        stage('Prepare Colima') {
+        stage(useAgent ? 'Prepare worker workspace' : 'Prepare Colima') {
             dir('ci-artifacts') { deleteDir() }
-            sh(label: 'Start dedicated Colima profile', script: '''#!/bin/sh
+            if (!useAgent) {
+                sh(label: 'Start dedicated Colima profile', script: '''#!/bin/sh
 set -eu
 if ! docker --context "$POLLINGPOPS_DOCKER_CONTEXT" info >/dev/null 2>&1; then
     if [ ! -f "$HOME/.colima/pollingpops-ci/colima.yaml" ]; then
@@ -61,12 +82,16 @@ if ! docker --context "$POLLINGPOPS_DOCKER_CONTEXT" info >/dev/null 2>&1; then
     docker --context "$POLLINGPOPS_DOCKER_CONTEXT" info >/dev/null
 fi
 ''')
+            }
         }
         parallel(
             'Worker': {
                 try {
                     stage('Run isolated worker') {
-                        sh(label: 'Run Polling Pops checks', script: '''#!/bin/sh
+                        sh(label: 'Run Polling Pops checks', script: useAgent ? '''#!/bin/sh
+set -eu
+POLLINGPOPS_CI_PIPELINE=1 exec node /opt/pollingpops-jenkins/runtime/jenkins-agent-client.mjs build
+''' : '''#!/bin/sh
 set -eu
 POLLINGPOPS_CI_PIPELINE=1 exec node "$POLLINGPOPS_CI_HOME/runtime/jenkins-pr.mjs" build
 ''')
@@ -130,7 +155,10 @@ POLLINGPOPS_CI_PIPELINE=1 exec node "$POLLINGPOPS_CI_HOME/runtime/jenkins-pr.mjs
                                  followSymlinks: false)
                 catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE', catchInterruptions: false,
                            message: 'Could not publish worker test results.') {
-                    int importStatus = sh(label: 'Sanitize worker reports', returnStatus: true, script: '''#!/bin/sh
+                    int importStatus = sh(label: 'Sanitize worker reports', returnStatus: true, script: useAgent ? '''#!/bin/sh
+set -eu
+exec /usr/bin/python3 /opt/pollingpops-jenkins/runtime/jenkins-junit-import.py ci-artifacts/worker-reports.tar ci-artifacts/junit
+''' : '''#!/bin/sh
 set -eu
 exec /usr/bin/python3 "$POLLINGPOPS_CI_HOME/runtime/jenkins-junit-import.py" ci-artifacts/worker-reports.tar ci-artifacts/junit
 ''')

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import process from "node:process";
@@ -17,6 +19,7 @@ import {
 
 const run = promisify(execFile);
 const scanner = fileURLToPath(new URL("./jenkins-pr.mjs", import.meta.url));
+const coordinator = fileURLToPath(new URL("./jenkins-agent-coordinator.mjs", import.meta.url));
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const merge = "c".repeat(40);
@@ -155,7 +158,8 @@ async function localGitHub(t) {
       `#!/bin/sh
 case "$2" in
   */pulls\\?*) printf '%s\\n' "$FIXTURE_PRS" ;;
-  */pulls/42) printf '%s\\n' "$FIXTURE_PR" ;;
+  */pulls/45) printf 'private fixture error\\n' >&2; exit 1 ;;
+  */pulls/[0-9]*) printf '%s\\n' "$FIXTURE_PR" ;;
   */git/commits/*) printf '%s\\n' "$FIXTURE_PARENTS" ;;
   */git/trees/*)
     printf '%s\\n' "$2" >> "$FIXTURE_CALLS"
@@ -254,6 +258,176 @@ test("the scanner publishes a saved worker result after GitHub recovers even whe
   for (const post of posts) {
     assert.match(post, /state=success/);
     assert.match(post, /context=jenkins\/polling-pops\/pr-42/);
+  }
+});
+
+test("the coordinator authorizes the active agent run and binds completion to its plan", async (t) => {
+  const { home, buildDir, callsPath, env } = await localGitHub(t);
+  await writeFile(join(home, "api.token"), "fixture-token");
+  const socket = join(home, "agent.sock");
+  const build = {
+    number: 9,
+    queueId: 17,
+    timestamp: 1_700_000_000_000,
+    building: true,
+    actions: [
+      {
+        parameters: [
+          { name: "PR_NUMBER", value: "42" },
+          { name: "PR_REVISION", value: revision.key },
+          { name: "CI_MODE", value: "full" },
+        ],
+      },
+    ],
+  };
+  const scan = {
+    number: 2,
+    queueId: 18,
+    timestamp: build.timestamp,
+    building: true,
+    builtOn: "built-in",
+  };
+  const executable = { url: "/job/polling-pops-ci/8/" };
+  const routes = {
+    "/job/polling-pops-ci/9/api/json": build,
+    "/job/polling-pops-ci/api/json": { builds: [] },
+    "/job/polling-pops-pr-scan/2/api/json": scan,
+    "/job/polling-pops-pr-scan/3/api/json": { ...scan, number: 3, builtOn: "pollingpops-colima" },
+    "/job/polling-pops-pr-scan/4/api/json": { ...scan, number: 4, builtOn: "pollingpops-colima" },
+    "/computer/pollingpops-colima/api/json": {
+      offline: false,
+      executors: [{ currentExecutable: executable }],
+    },
+    "/queue/api/json": { items: [] },
+  };
+  let enqueued = 0;
+  let queueAvailable = true;
+  const jenkins = createServer((request, response) => {
+    const path = new URL(request.url, "http://127.0.0.1").pathname;
+    if (request.method === "POST" && path === "/job/polling-pops-ci/buildWithParameters") {
+      enqueued++;
+      response.writeHead(201, { Location: "/queue/item/18/" }).end();
+      return;
+    }
+    const available = path in routes && (path !== "/queue/api/json" || queueAvailable);
+    response.writeHead(available && request.method === "GET" ? 200 : 404);
+    response.end(JSON.stringify(routes[path] ?? {}));
+  });
+  await new Promise((resolve) => jenkins.listen(0, "127.0.0.1", resolve));
+  t.after(() => jenkins.close());
+
+  const host = spawn(process.execPath, [coordinator], {
+    env: {
+      ...env,
+      POLLINGPOPS_AGENT_SOCKET: socket,
+      POLLINGPOPS_AGENT_KEEP_AWAKE: "0",
+      POLLINGPOPS_JENKINS_URL: `http://127.0.0.1:${jenkins.address().port}`,
+      POLLINGPOPS_JENKINS_USER: "fixture",
+      FIXTURE_PRS: JSON.stringify([
+        Array.from({ length: 26 }, (_, offset) => ({ ...pr, number: 42 + offset })),
+      ]),
+      FIXTURE_FAIL: "no",
+    },
+  });
+  const closed = once(host, "close");
+  const send = (body) =>
+    new Promise((resolve, reject) => {
+      let output = "";
+      const client = createConnection(socket, () => client.end(`${JSON.stringify(body)}\n`));
+      client.setTimeout(5000, () => client.destroy(new Error("Coordinator reply timed out.")));
+      client.on("data", (chunk) => {
+        output += chunk;
+      });
+      client.once("end", () => {
+        try {
+          resolve(JSON.parse(output));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      client.once("error", reject);
+    });
+  try {
+    await Promise.race([
+      once(host.stdout, "data"),
+      closed.then(() => {
+        throw new Error("Coordinator exited before listening.");
+      }),
+    ]);
+    assert.equal((await stat(socket)).mode & 0o777, 0o600);
+    assert.equal((await send({ operation: "scan", buildNumber: "2" })).ok, false);
+    scan.builtOn = "pollingpops-colima";
+    const scanRequest = { operation: "scan", buildNumber: "2" };
+    const scanReply = {
+      ok: true,
+      result: {
+        exitCode: 1,
+        diagnostics: {
+          events: [
+            { type: "queued", number: 42, head, merge, attempt: 1 },
+            ...Array.from({ length: 23 }, (_, offset) => {
+              const number = 43 + offset;
+              return { type: number === 45 ? "reconcile-failed" : "waiting", number };
+            }),
+          ],
+          omitted: 2,
+          summary: { type: "summary", open: 26, failures: 1 },
+        },
+      },
+    };
+    assert.deepEqual(await send(scanRequest), scanReply);
+    assert.deepEqual(await send(scanRequest), scanReply);
+    assert.equal(enqueued, 1);
+
+    const oldState = join(home, "jobs/polling-pops-pr-scan/builds/3");
+    await mkdir(oldState, { recursive: true });
+    const oldReply = { exitCode: 0 };
+    await writeFile(
+      join(oldState, "pollingpops-agent.json"),
+      JSON.stringify({ runIdentity: `${scan.queueId}:${scan.timestamp}`, result: oldReply }),
+    );
+    assert.deepEqual(await send({ operation: "scan", buildNumber: "3" }), {
+      ok: true,
+      result: oldReply,
+    });
+    queueAvailable = false;
+    const interruptedScan = { operation: "scan", buildNumber: "4" };
+    assert.deepEqual(await send(interruptedScan), {
+      ok: true,
+      result: { exitCode: 1, diagnostics: { events: [], omitted: 0, summary: null } },
+    });
+    assert.equal((await send(interruptedScan)).ok, false);
+    const prepare = { operation: "prepare", buildNumber: "9" };
+    const finish = { operation: "finish", buildNumber: "9", exitCode: 0 };
+    assert.equal((await send(prepare)).ok, false);
+    executable.url = "/job/polling-pops-ci/9/";
+    assert.equal((await send(finish)).ok, false);
+    assert.equal((await send({ ...prepare, PR_NUMBER: "43" })).ok, false);
+    assert.deepEqual(await send(prepare), {
+      ok: true,
+      result: {
+        ref: "refs/pull/42/merge",
+        merge,
+        mode: "full",
+        lanes: [],
+      },
+    });
+    assert.equal((await send(prepare)).ok, true);
+    assert.deepEqual(await send(finish), { ok: true, result: { exitCode: 0 } });
+    assert.equal((await send(finish)).ok, true);
+    assert.equal((await send({ ...finish, exitCode: 1 })).ok, false);
+    const outcome = JSON.parse(await readFile(join(buildDir, "pollingpops-outcome.json"), "utf8"));
+    assert.equal(outcome.key, revision.key);
+    assert.equal(outcome.state, "success");
+    assert.equal(outcome.reported, true);
+    const calls = (await readFile(callsPath, "utf8")).trim().split("\n");
+    assert.equal(calls.length, 3);
+    assert.match(calls[0], /state=pending/);
+    assert.match(calls[1], /state=pending/);
+    assert.match(calls[2], /state=success/);
+  } finally {
+    host.kill("SIGTERM");
+    await closed;
   }
 });
 

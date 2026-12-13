@@ -135,10 +135,10 @@ export async function expectRecoveryPackSourceConformance(input: {
   expect(created.sourceReview).not.toHaveProperty("citationCatalog");
   expect(created.draft).not.toHaveProperty("sourceReview");
   expect(
-    await repository.replaySourceRecoveryPack(workspaceId, mutationId, requestHash),
+    await repository.replaySourceRecoveryPack(workspaceId, mutationId, requestHash, editorId),
   ).toMatchObject({ id: created.id, sourceReview: { contentHash } });
   expect(
-    await repository.replaySourceRecoveryPack(otherWorkspaceId, mutationId, requestHash),
+    await repository.replaySourceRecoveryPack(otherWorkspaceId, mutationId, requestHash, editorId),
   ).toBeNull();
   expect(await repository.getRecoveryPack(otherWorkspaceId, created.id)).toBeNull();
   expect(
@@ -146,7 +146,7 @@ export async function expectRecoveryPackSourceConformance(input: {
       ?.sourceReview?.approved,
   ).toBe(false);
   await expect(
-    repository.replaySourceRecoveryPack(workspaceId, mutationId, "d".repeat(64)),
+    repository.replaySourceRecoveryPack(workspaceId, mutationId, "d".repeat(64), editorId),
   ).rejects.toBeInstanceOf(RecoveryPackMutationConflictError);
   await expect(
     repository.createSourceRecoveryPack(
@@ -260,7 +260,7 @@ export async function expectRecoveryPackSourceConformance(input: {
     sourceReview: { approved: false },
   });
   expect(
-    await repository.replaySourceRecoveryPack(workspaceId, mutationId, requestHash),
+    await repository.replaySourceRecoveryPack(workspaceId, mutationId, requestHash, editorId),
   ).toMatchObject({ draftRevision: 1, sourceReview: { approved: false } });
   const historical = await repository.replayRecoveryPackMutation(unchanged);
   expect(historical).toMatchObject({
@@ -398,7 +398,7 @@ export async function expectRecoveryPackSourceConformance(input: {
   expect(await repository.deleteRecoveryPack(otherWorkspaceId, created.id)).toBe(false);
   expect(await repository.deleteRecoveryPack(workspaceId, created.id)).toBe(true);
   expect(
-    await repository.replaySourceRecoveryPack(workspaceId, mutationId, requestHash),
+    await repository.replaySourceRecoveryPack(workspaceId, mutationId, requestHash, editorId),
   ).toBeNull();
   await expect(repository.approveRecoveryPackSource(approval)).rejects.toBeInstanceOf(
     RecoveryPackNotFoundError,

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   presentationQuestionSuggestionsSourceFingerprint,
@@ -6,11 +7,17 @@ import {
   presentationQuestionSuggestionsRequestHash,
   presentationQuestionSuggestionsProposalHash,
 } from "@openround/contracts";
-import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
+import {
+  PostgresRepository,
+  assertRestrictedRuntimeDatabasePrincipal,
+  createPlatformRepository,
+} from "../src/index.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import {
   expectCanceledQuestionsPreserveApplyReceipts,
   expectPresentationAiCancellation,
+  expectPresentationAiSuspensionPreservesAdmission,
+  expectPresentationAiWorkspaceChange,
   presentationAiQueues,
 } from "./support/presentation-ai-cancellation-conformance.js";
 import {
@@ -113,6 +120,170 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
       });
     },
   );
+  it.each(presentationAiQueues)(
+    "checks current membership and suspension at the live claim and apply fences for %s",
+    async (queue) => {
+      await expectPresentationAiWorkspaceChange(repository, queue, async (jobId) => {
+        const sourceColumn = {
+          assistance: "outline",
+          text_assistance: "original_text",
+          question_suggestions: "source_snapshot",
+        }[queue];
+        await expect(
+          administrator.pool.query(
+            `SELECT status, created_by, ${sourceColumn} AS source, proposal,
+                    proposal_hash, lease_token, lease_until
+               FROM presentation_${queue}_jobs WHERE id=$1`,
+            [jobId],
+          ),
+        ).resolves.toMatchObject({
+          rows: [
+            {
+              status: "failed",
+              created_by: null,
+              source: null,
+              proposal: null,
+              proposal_hash: null,
+              lease_token: null,
+              lease_until: null,
+            },
+          ],
+        });
+      });
+    },
+  );
+  it("discards completion when the lease expires while PostgreSQL is waiting for the job row", async () => {
+    const f = await questionSuggestionsFixture(repository);
+    const { job } = await f.jobs.create(f.create());
+    const now = new Date();
+    const leaseUntil = new Date(now.getTime() + 1_500);
+    const claim = (await f.jobs.claim(now, leaseUntil))!;
+    expect(claim.id).toBe(job.id);
+    const blocker = await administrator.pool.connect();
+    let completing: Promise<boolean> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query(
+        "SELECT id FROM presentation_question_suggestions_jobs WHERE id=$1 FOR UPDATE",
+        [job.id],
+      );
+      const {
+        rows: [backend],
+      } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      completing = f.jobs.complete({
+        ...questionFence(claim, now),
+        proposal: questionProposal(claim),
+      });
+      await expect
+        .poll(
+          async () =>
+            (
+              await administrator.pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND $2 = ANY(pg_blocking_pids(pid))",
+                [database, backend!.pid],
+              )
+            ).rowCount,
+        )
+        .toBe(1);
+      expect(Date.now()).toBeLessThan(leaseUntil.getTime());
+      await delay(Math.max(0, leaseUntil.getTime() - Date.now()) + 10);
+      await blocker.query("COMMIT");
+      await expect(completing).resolves.toBe(false);
+      await expect(f.jobs.get({ ...f.context, jobId: job.id })).resolves.toMatchObject({
+        status: "processing",
+        proposal: null,
+      });
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await completing?.catch(() => undefined);
+      await repository.deleteAccount(f.actor.userId);
+    }
+  });
+  it.each(
+    presentationAiQueues.flatMap((queue) =>
+      (["workspace", "organization"] as const).map((scope) => [queue, scope] as const),
+    ),
+  )("keeps pending %s jobs and admission through %s suspension", async (queue, scope) => {
+    await expectPresentationAiSuspensionPreservesAdmission(repository, queue, scope);
+  });
+  it("filters suspended jobs before the claim candidate limit", async () => {
+    const platform = createPlatformRepository(repository);
+    const actors: string[] = [];
+    try {
+      // Each workspace admits at most two jobs. Fill all 50 candidate positions.
+      for (let i = 0; i < 25; i++) {
+        const pending = await questionSuggestionsFixture(repository);
+        actors.push(pending.actor.userId);
+        await pending.jobs.create(pending.create());
+        await pending.jobs.create(pending.create());
+        if (i % 2 === 0)
+          await platform.updateWorkspaceStatus(pending.actor.workspaceId, "suspended");
+        else {
+          const organization = await platform.getOrganizationForWorkspace(
+            pending.actor.workspaceId,
+          );
+          await platform.updateOrganizationStatus(organization!.id, "suspended");
+        }
+      }
+      const f = await questionSuggestionsFixture(repository);
+      actors.push(f.actor.userId);
+      const { job } = await f.jobs.create(f.create());
+      const now = new Date();
+      await expect(f.jobs.claim(now, new Date(now.getTime() + 60_000))).resolves.toMatchObject({
+        id: job.id,
+        attempt: 1,
+      });
+    } finally {
+      for (const userId of actors) await repository.deleteAccount(userId);
+    }
+  }, 30_000);
+
+  it("preserves a candidate suspended while waiting for the workspace lock", async () => {
+    const f = await questionSuggestionsFixture(repository);
+    const { job } = await f.jobs.create(f.create());
+    const { workspaceId } = f.actor;
+    const blocker = await administrator.pool.connect();
+    let claiming: ReturnType<typeof f.jobs.claim> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+      const {
+        rows: [backend],
+      } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const now = new Date();
+      const leaseUntil = new Date(now.getTime() + 60_000);
+      claiming = f.jobs.claim(now, leaseUntil);
+      await expect
+        .poll(
+          async () =>
+            (
+              await administrator.pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND $2 = ANY(pg_blocking_pids(pid))",
+                [database, backend!.pid],
+              )
+            ).rowCount,
+        )
+        .toBe(1);
+      await blocker.query("UPDATE workspaces SET platform_status='suspended' WHERE id=$1", [
+        workspaceId,
+      ]);
+      await blocker.query("COMMIT");
+
+      await expect(claiming).resolves.toBeNull();
+      await createPlatformRepository(repository).updateWorkspaceStatus(workspaceId, "active");
+      await expect(f.jobs.get({ ...f.context, jobId: job.id })).resolves.toEqual(job);
+      await expect(f.jobs.claim(now, leaseUntil)).resolves.toMatchObject({
+        id: job.id,
+        attempt: 1,
+      });
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await claiming?.catch(() => undefined);
+      await repository.deleteAccount(f.actor.userId);
+    }
+  });
   it("filters list before the limit and fences cancellation by output language", async () => {
     await expectQuestionSuggestionsLanguageFilter(repository);
   });

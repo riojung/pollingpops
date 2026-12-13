@@ -591,6 +591,33 @@ function mixedVersionInsertion(f: Awaited<ReturnType<typeof insertionFixture>>, 
 }
 
 describe("reviewed source insertion into an existing Presentation", () => {
+  it("blocks trusted-source applies while the workspace is suspended and recovers both accepted receipts when active", async () => {
+    const f = await insertionFixture();
+    const createRequest = {
+      mutationId: randomUUID(),
+      proposalHash: f.request.proposalHash,
+      selectedContentSlideIds: f.request.selectedContentSlideIds,
+    };
+    const create = (payload = createRequest) =>
+      f.post(payload, `/v1/authoring/jobs/${f.job.id}/apply-presentation`);
+    const created = await create();
+    expect(created.statusCode).toBe(201);
+    const inserted = await f.insert();
+    expect(inserted.statusCode).toBe(200);
+
+    const platform = createPlatformRepository(f.repository);
+    await platform.updateWorkspaceStatus(f.workspaceId, "suspended");
+    expect((await create({ ...createRequest, mutationId: randomUUID() })).statusCode).toBe(403);
+    expect((await create()).statusCode).toBe(403);
+    expect(
+      (await f.insert({ ...f.request, expectedRevision: 1, mutationId: randomUUID() })).statusCode,
+    ).toBe(403);
+    expect((await f.insert()).statusCode).toBe(403);
+
+    await platform.updateWorkspaceStatus(f.workspaceId, "active");
+    expect((await create()).json().receipt).toEqual(created.json().receipt);
+    expect((await f.insert()).json()).toEqual(inserted.json());
+  });
   it("recovers a reviewed request accepted by the previous writer after source erasure", async () => {
     const f = await insertionFixture();
     const { request, blockIds } = mixedVersionInsertion(f);

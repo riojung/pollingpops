@@ -14,6 +14,7 @@ import {
 import { PlatformService } from "./platform-service.js";
 import { PlatformError } from "./platform-types.js";
 import { readPostgresRoundBriefDispatchState } from "./authoring-ai-registry.js";
+import { lockActiveAuthoringOrganization } from "./authoring-workspace-state.js";
 import {
   assertReviewedRoundBriefProposal,
   assertRoundBriefProposalDispatchAllowed,
@@ -996,9 +997,15 @@ const authoringSourceEditorExists = `EXISTS (
   WHERE users.id = job.created_by AND users.deleted_at IS NULL
     AND member.workspace_id = job.workspace_id AND member.role IN ('owner', 'editor')
 )`;
-const authoringWorkspaceAccepting = `workspaces.deletion_started_at IS NULL AND NOT EXISTS (
-  SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = job.workspace_id
-)`;
+const authoringWorkspaceAccepting = `workspaces.deletion_started_at IS NULL
+  AND workspaces.platform_status = 'active'
+  AND EXISTS (
+    SELECT 1 FROM organizations organization
+    WHERE organization.id = workspaces.organization_id AND organization.status = 'active'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = job.workspace_id
+  )`;
 const authoringJobAvailableAt = "COALESCE(job.localized_available_at, job.available_at)";
 
 function mapAuthoringJob(row: QueryResultRow): AuthoringJobRecord {
@@ -8041,7 +8048,7 @@ export class PostgresRepository implements Repository {
     return result?.job ?? null;
   }
 
-  private async lockAuthoringActors(client: PoolClient, actorIds: string[], system = false) {
+  async lockAuthoringActors(client: PoolClient, actorIds: string[], system = false) {
     if (!system) await client.query("SELECT set_config('app.system_access','on',true)");
     const actors = await client.query<{ id: string }>(
       "SELECT id FROM users WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL ORDER BY id FOR SHARE",
@@ -8051,20 +8058,26 @@ export class PostgresRepository implements Repository {
     return actors.rows.map(({ id }) => id);
   }
 
-  private async lockAuthoringWorkspace(client: PoolClient, workspaceId: string, write: boolean) {
-    const workspace = await client.query<{ disabled: boolean }>(
-      `SELECT 'round_source' = ANY(authoring_ai_disabled_operations) AS disabled
-       FROM workspaces WHERE id = $1 AND deletion_started_at IS NULL
+  async lockAuthoringWorkspace(client: PoolClient, workspaceId: string, write: boolean) {
+    const workspace = await client.query<{ disabled: boolean; organization_id: string | null }>(
+      `SELECT organization_id, 'round_source' = ANY(authoring_ai_disabled_operations) AS disabled
+       FROM workspaces WHERE id = $1 AND platform_status = 'active' AND deletion_started_at IS NULL
          AND NOT EXISTS (
            SELECT 1 FROM workspace_media_deletion_jobs WHERE workspace_id = workspaces.id
          )
        FOR ${write ? "NO KEY UPDATE" : "SHARE"}`,
       [workspaceId],
     );
-    return workspace.rows[0];
+    const active = workspace.rows[0];
+    if (
+      !active?.organization_id ||
+      !(await lockActiveAuthoringOrganization(client, active.organization_id))
+    )
+      return undefined;
+    return active;
   }
 
-  private async lockAuthoringEditors(client: PoolClient, workspaceId: string, actorIds: string[]) {
+  async lockAuthoringEditors(client: PoolClient, workspaceId: string, actorIds: string[]) {
     const members = await client.query<{ user_id: string }>(
       `SELECT user_id FROM workspace_members
        WHERE workspace_id = $1 AND user_id = ANY($2::uuid[]) AND role IN ('owner', 'editor')
@@ -8124,15 +8137,15 @@ export class PostgresRepository implements Repository {
   ) {
     return this.transaction(
       async (client) => {
-        const actorIds =
-          input.createdBy && (input.requestContract || auditRequestId !== undefined)
-            ? await this.lockAuthoringActors(client, [input.createdBy])
-            : [];
+        const actorIds = await this.lockAuthoringActors(
+          client,
+          input.createdBy ? [input.createdBy] : [],
+        );
         const workspace = await this.lockAuthoringWorkspace(client, input.workspaceId, true);
+        const editors = await this.lockAuthoringEditors(client, input.workspaceId, actorIds);
+        if (!workspace || !input.createdBy || !editors.has(input.createdBy))
+          throw new AuthoringJobUnavailableError();
         if (input.requestContract) {
-          const editors = await this.lockAuthoringEditors(client, input.workspaceId, actorIds);
-          if (!workspace || !input.createdBy || !editors.has(input.createdBy))
-            throw new AuthoringJobUnavailableError();
           const prior = await this.authoringJobRequestForTransaction(
             client,
             input,
@@ -8140,7 +8153,6 @@ export class PostgresRepository implements Repository {
           );
           if (prior) return { job: prior, created: false };
         }
-        if (!workspace) throw new AuthoringJobUnavailableError();
         if (workspace.disabled) throw new AuthoringJobAdmissionDisabledError();
         if (monthlyLimit !== null) {
           const usage = await client.query(
@@ -8231,13 +8243,13 @@ export class PostgresRepository implements Repository {
                 ORDER BY ${authoringJobAvailableAt}, job.created_at LIMIT 32)
              UNION
              (SELECT job.id FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
-                WHERE job.status = 'processing' AND job.request_contract IS NOT NULL
+                WHERE job.status = 'processing'
                   AND ${authoringJobAvailableAt} > $1 AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
                 ORDER BY ${authoringJobAvailableAt}, job.created_at LIMIT 32)
            ), revoked AS (
              SELECT job.id FROM queue_window JOIN authoring_jobs job USING (id)
              WHERE job.status IN ('pending', 'processing') AND job.expires_at > $1
-               AND job.request_contract IS NOT NULL AND NOT ${authoringSourceEditorExists}
+               AND NOT ${authoringSourceEditorExists}
              FOR UPDATE OF job SKIP LOCKED
            )
            UPDATE authoring_jobs job
@@ -8252,7 +8264,7 @@ export class PostgresRepository implements Repository {
              JOIN workspaces ON workspaces.id = job.workspace_id
              WHERE job.status IN ('pending', 'processing') AND ${authoringJobAvailableAt} <= $1
                AND job.expires_at > $1 AND ${authoringWorkspaceAccepting}
-               AND (job.request_contract IS NULL OR ${authoringSourceEditorExists})
+               AND ${authoringSourceEditorExists}
              ORDER BY ${authoringJobAvailableAt}, job.created_at
              FOR UPDATE OF job SKIP LOCKED
              LIMIT 1
@@ -8280,8 +8292,8 @@ export class PostgresRepository implements Repository {
     const result = await this.systemQuery(
       `SELECT 1 FROM authoring_jobs job JOIN workspaces ON workspaces.id = job.workspace_id
        WHERE job.id = $1 AND job.status = 'processing' AND job.attempts = $2 AND job.updated_at = $3
-         AND ${authoringJobAvailableAt} > $4 AND job.expires_at > $4 AND ${authoringWorkspaceAccepting}
-         AND (job.request_contract IS NULL OR ${authoringSourceEditorExists})`,
+         AND LEAST(${authoringJobAvailableAt}, job.expires_at) > GREATEST($4::timestamptz, clock_timestamp())
+         AND ${authoringWorkspaceAccepting} AND ${authoringSourceEditorExists}`,
       [jobId, attempts, claimedAt, now],
     );
     return result.rowCount === 1;
@@ -8297,32 +8309,42 @@ export class PostgresRepository implements Repository {
         const candidate = await client.query<{
           workspace_id: string;
           created_by: string | null;
-          keyed: boolean;
         }>(
-          `SELECT workspace_id, created_by, request_contract IS NOT NULL AS keyed
-           FROM authoring_jobs
+          `SELECT workspace_id, created_by FROM authoring_jobs job
            WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3
-             AND expires_at > $4 AND source_digest = $5`,
+             AND LEAST(${authoringJobAvailableAt}, expires_at) > $4 AND source_digest = $5`,
           [jobId, attempts, claimedAt, completedAt, output.sourceDigest],
         );
         const job = candidate.rows[0];
-        if (!job) return false;
-        const actorIds =
-          job.keyed && job.created_by
-            ? await this.lockAuthoringActors(client, [job.created_by], true)
-            : [];
+        if (!job?.created_by) return false;
+        const actorIds = await this.lockAuthoringActors(client, [job.created_by], true);
         if (!(await this.lockAuthoringWorkspace(client, job.workspace_id, false))) return false;
-        if (job.keyed) {
-          const editors = await this.lockAuthoringEditors(client, job.workspace_id, actorIds);
-          if (!job.created_by || !editors.has(job.created_by)) return false;
-        }
+        const editors = await this.lockAuthoringEditors(client, job.workspace_id, actorIds);
+        if (!editors.has(job.created_by)) return false;
+        // A receipt lookup can hold the row lock past this claim's deadline.
         const result = await client.query(
-          `UPDATE authoring_jobs SET status = 'ready', output = $4, source_text = NULL,
+          `WITH locked_job AS MATERIALIZED (
+             SELECT id, LEAST(${authoringJobAvailableAt}, expires_at) AS deadline
+             FROM authoring_jobs job
+             WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3
+               AND source_digest = $6 AND created_by = $7
+             FOR NO KEY UPDATE
+           )
+           UPDATE authoring_jobs job SET status = 'ready', output = $4, source_text = NULL,
              source_blob = NULL, last_error = NULL, updated_at = $5
-           WHERE id = $1 AND status = 'processing' AND attempts = $2 AND updated_at = $3
-             AND expires_at > $5 AND source_digest = $6
-             AND (request_contract IS NULL OR expires_at > clock_timestamp()) RETURNING id`,
-          [jobId, attempts, claimedAt, JSON.stringify(output), completedAt, output.sourceDigest],
+           FROM locked_job
+           WHERE job.id = locked_job.id
+             AND locked_job.deadline > GREATEST($5::timestamptz, clock_timestamp())
+           RETURNING job.id`,
+          [
+            jobId,
+            attempts,
+            claimedAt,
+            JSON.stringify(output),
+            completedAt,
+            output.sourceDigest,
+            job.created_by,
+          ],
         );
         return result.rowCount === 1;
       },

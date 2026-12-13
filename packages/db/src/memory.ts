@@ -14,6 +14,7 @@ import {
 } from "@openround/contracts";
 import { createFolderState, updateFolderState, deleteFolderState, folderOrder } from "./folders.js";
 import { summarizeAuthoringAiQueue, type AuthoringAiQueueSummary } from "./authoring-ai-queue.js";
+import { isMemoryAuthoringWorkspaceActive } from "./authoring-workspace-state.js";
 import {
   authoringJobAdmissionAudit,
   authoringJobSourceAccessLost,
@@ -5848,11 +5849,11 @@ export class MemoryRepository implements Repository {
     return result?.job ?? null;
   }
 
-  private canAuthorRound(workspaceId: string, actorId: string | null) {
+  canAuthorRound(workspaceId: string, actorId: string | null) {
     if (
       !actorId ||
-      !this.workspaces.has(workspaceId) ||
-      this.workspaceMediaDeletionClaims.has(workspaceId)
+      !isMemoryAuthoringWorkspaceActive(this, workspaceId) ||
+      this.workspaceMediaDeletionJobs.has(workspaceId)
     )
       return false;
     const actor = this.users.get(actorId);
@@ -5864,8 +5865,6 @@ export class MemoryRepository implements Repository {
 
   private authoringJobRequest(input: AuthoringJobRequestIdentity, now: Date) {
     if (!input.requestContract) return null;
-    if (!this.canAuthorRound(input.workspaceId, input.createdBy))
-      throw new AuthoringJobUnavailableError();
     const job = this.authoringJobs.get(input.id);
     const prior = job?.workspaceId === input.workspaceId ? job : null;
     return prior || this.authoringAdmissions.has(`${input.workspaceId}:legacy:${input.id}`)
@@ -5874,6 +5873,8 @@ export class MemoryRepository implements Repository {
   }
 
   async recoverAuthoringJobRequest(input: AuthoringJobRequestIdentity, now: Date) {
+    if (input.requestContract && !this.canAuthorRound(input.workspaceId, input.createdBy))
+      throw new AuthoringJobUnavailableError();
     return this.authoringJobRequest(input, now);
   }
 
@@ -5886,11 +5887,11 @@ export class MemoryRepository implements Repository {
     const result = await getMemoryPlatformRepository(this).memoryStore.transaction(
       `workspace:${input.workspaceId}`,
       async () => {
+        if (!this.canAuthorRound(input.workspaceId, input.createdBy))
+          throw new AuthoringJobUnavailableError();
         const workspace = this.workspaces.get(input.workspaceId);
         const prior = this.authoringJobRequest(input, input.createdAt);
         if (prior) return { job: prior, created: false };
-        if (this.workspaceMediaDeletionClaims.has(input.workspaceId))
-          throw new AuthoringJobUnavailableError();
         if (workspace?.authoringAiDisabledOperations?.has("round_source"))
           throw new AuthoringJobAdmissionDisabledError();
         if (
@@ -5902,11 +5903,7 @@ export class MemoryRepository implements Repository {
         try {
           if (auditRequestId !== undefined) {
             await this.recordAudit(authoringJobAdmissionAudit(input, auditRequestId), stagedAudit);
-            if (
-              !this.workspaces.has(input.workspaceId) ||
-              this.workspaceMediaDeletionClaims.has(input.workspaceId) ||
-              (input.requestContract && !this.canAuthorRound(input.workspaceId, input.createdBy))
-            )
+            if (!this.canAuthorRound(input.workspaceId, input.createdBy))
               throw new AuthoringJobUnavailableError();
           }
           const job = this.insertAuthoringJob(input);
@@ -5968,13 +5965,11 @@ export class MemoryRepository implements Repository {
       if (
         (candidate.status !== "pending" && candidate.status !== "processing") ||
         candidate.expiresAt <= now ||
-        this.workspaceMediaDeletionClaims.has(candidate.workspaceId)
+        this.workspaceMediaDeletionJobs.has(candidate.workspaceId) ||
+        !isMemoryAuthoringWorkspaceActive(this, candidate.workspaceId)
       )
         continue;
-      if (
-        candidate.requestContract &&
-        !this.canAuthorRound(candidate.workspaceId, candidate.createdBy)
-      ) {
+      if (!this.canAuthorRound(candidate.workspaceId, candidate.createdBy)) {
         candidate.status = "failed";
         candidate.lastError = authoringJobSourceAccessLost;
         candidate.sourceText = null;
@@ -6004,8 +5999,7 @@ export class MemoryRepository implements Repository {
       job.updatedAt.getTime() === claimedAt.getTime() &&
       job.availableAt > now &&
       job.expiresAt > now &&
-      !this.workspaceMediaDeletionClaims.has(job.workspaceId) &&
-      (!job.requestContract || this.canAuthorRound(job.workspaceId, job.createdBy))
+      this.canAuthorRound(job.workspaceId, job.createdBy)
     );
   }
 
@@ -6023,9 +6017,9 @@ export class MemoryRepository implements Repository {
       job.status !== "processing" ||
       job.attempts !== attempts ||
       job.updatedAt.getTime() !== claimedAt.getTime() ||
+      job.availableAt <= completedAt ||
       job.expiresAt <= completedAt ||
-      this.workspaceMediaDeletionClaims.has(job.workspaceId) ||
-      (job.requestContract && !this.canAuthorRound(job.workspaceId, job.createdBy))
+      !this.canAuthorRound(job.workspaceId, job.createdBy)
     ) {
       return false;
     }

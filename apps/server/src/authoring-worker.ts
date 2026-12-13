@@ -69,10 +69,15 @@ export class AuthoringWorker {
       );
       return failed ? "failed" : "retry_scheduled";
     };
-    const defer = async (availableAt: Date): Promise<AuthoringWorkerResult> =>
-      (await this.repository.deferAuthoringJob(claim, availableAt))
+    const defer = async (availableAt: Date): Promise<AuthoringWorkerResult> => {
+      const current = await this.repository
+        .isAuthoringJobClaimCurrent(claim, currentTime())
+        .catch(() => false);
+      if (!current) return "superseded";
+      return (await this.repository.deferAuthoringJob(claim, availableAt))
         ? "retry_scheduled"
         : "superseded";
+    };
     const checkGenerationPolicy = async () => {
       let decision: AuthoringAiWorkerDecision<AuthoringAssistant> | undefined;
       try {
@@ -165,22 +170,9 @@ export class AuthoringWorker {
       },
       currentTime,
       beforeSend: async () => {
-        if (job.expiresAt <= currentTime()) return "superseded" as const;
-        if (!job.requestContract && this.generationDecision) {
-          let creator;
-          try {
-            creator = job.createdBy
-              ? await this.repository.getCreatorByUserId(job.createdBy, job.workspaceId)
-              : null;
-          } catch {
-            return failGeneration("AI generation is temporarily unavailable");
-          }
-          if (creator?.role !== "owner" && creator?.role !== "editor")
-            return failGeneration("The source author is no longer available", true);
-        }
         const blocked = this.generationDecision ? await checkGenerationPolicy() : undefined;
         if (blocked) return blocked;
-        // Cancellation during extraction or policy checks must fence dispatch on both job formats.
+        // Invalidation can happen during extraction, policy checks or attempt reservation.
         try {
           if (!(await this.repository.isAuthoringJobClaimCurrent(claim, currentTime())))
             return "superseded" as const;

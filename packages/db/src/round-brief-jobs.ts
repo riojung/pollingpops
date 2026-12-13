@@ -948,14 +948,12 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     featurePolicyRevision?: number,
   ) {
     return this.memoryStore.read(() => {
-      const completedAt =
-        claim.payload.questionRewrite || claim.payload.surveyBrief || claim.payload.boardBrief
-          ? new Date(Math.max(now.getTime(), Date.now()))
-          : now;
+      const completedAt = new Date(Math.max(now.getTime(), Date.now()));
       const job = this.current(claim, completedAt);
       if (
         !job?.dispatchStarted ||
         !job.payload ||
+        (job.historyExpiresAt && job.historyExpiresAt <= completedAt) ||
         this.dispatchState(job, completedAt) !== "allowed" ||
         !this.hasLiveRewriteParent(job, completedAt)
       )
@@ -1074,10 +1072,10 @@ const leaseFenceAt = (now: string) => `${leaseClaim}
   AND job.expires_at > ${now} AND job.lease_until > ${now} AND job.updated_at <= ${now}
   AND EXISTS (SELECT 1 FROM workspaces workspace WHERE workspace.id = $1 AND ${availableWorkspace})`;
 const leaseFence = leaseFenceAt("$5");
-const dispatchAllowed = (presentation: boolean) => `EXISTS (
+const dispatchAllowed = (presentation: boolean, now: string) => `EXISTS (
   SELECT 1 ${roundBriefDispatchSessionSql}
   WHERE session.id = job.session_id AND actor.id = job.actor_id AND workspace.id = job.workspace_id
-    AND session.revoked_at IS NULL AND session.expires_at > $5 AND session.idle_expires_at > $5
+    AND session.revoked_at IS NULL AND session.expires_at > ${now} AND session.idle_expires_at > ${now}
     AND membership.role IN ('owner', 'editor') AND ${roundBriefDispatchAvailableSql}
     ${presentation ? `AND ${roundBriefPresentationAvailableSql}` : ""}
 )`;
@@ -1567,67 +1565,58 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
     const board = Boolean(claim.payload.boardBrief);
     const cited = survey || board;
     const rewrite = Boolean(claim.payload.questionRewrite);
-    const validatedOutput =
-      presentation || cited ? undefined : validateResult(claim.payload, output);
     return this.repository.systemTransaction(
       async (client) => {
-        let payload = claim.payload;
-        let completedAt = now;
-        if (rewrite || presentation || cited) {
-          if ((rewrite || cited) && !(await this.lockJobScope(client, claim, "FOR SHARE")))
-            return false;
-          // Hold the approved payload through validation and keep dispatch's lock order.
-          const {
-            rows: [job],
-          } = await client.query<Pick<RoundBriefJobClaim, "payload" | "historyExpiresAt">>(
-            `SELECT job.payload, job.history_expires_at AS "historyExpiresAt"
-             FROM round_brief_jobs job WHERE ${leaseFence} AND job.dispatch_started
-             FOR NO KEY UPDATE`,
-            this.fenceValues(claim, now),
-          );
-          if (
-            !job ||
-            presentation !== Boolean(job.payload.presentationBrief) ||
-            survey !== Boolean(job.payload.surveyBrief) ||
-            board !== Boolean(job.payload.boardBrief) ||
-            rewrite !== Boolean(job.payload.questionRewrite)
-          )
-            return false;
-          const { historyExpiresAt } = job;
-          if (rewrite && (!historyExpiresAt || !(await this.lockRewriteParent(client, claim, job))))
-            return false;
-          if (
-            cited &&
-            !(await citedCatalogRoundCurrent(client, claim.workspaceId, job.payload.catalog?.round))
-          )
-            return false;
+        if (!(await this.lockJobScope(client, claim, "FOR SHARE"))) return false;
+        const {
+          rows: [job],
+        } = await client.query<Pick<RoundBriefJobClaim, "payload" | "historyExpiresAt">>(
+          `SELECT job.payload, job.history_expires_at AS "historyExpiresAt"
+           FROM round_brief_jobs job WHERE ${leaseFence} AND job.dispatch_started
+           FOR NO KEY UPDATE`,
+          this.fenceValues(claim, now),
+        );
+        if (
+          !job ||
+          presentation !== Boolean(job.payload.presentationBrief) ||
+          survey !== Boolean(job.payload.surveyBrief) ||
+          board !== Boolean(job.payload.boardBrief) ||
+          rewrite !== Boolean(job.payload.questionRewrite)
+        )
+          return false;
+        if (
+          rewrite &&
+          (!job.historyExpiresAt || !(await this.lockRewriteParent(client, claim, job)))
+        )
+          return false;
+        if (
+          cited &&
+          !(await citedCatalogRoundCurrent(client, claim.workspaceId, job.payload.catalog?.round))
+        )
+          return false;
 
-          const {
-            rows: [clock],
-          } = await client.query<{ sampledAt: Date }>(
-            'SELECT greatest($1::timestamptz, clock_timestamp()) AS "sampledAt"',
-            [now],
-          );
-          completedAt = clock!.sampledAt;
-          if (historyExpiresAt && historyExpiresAt <= completedAt) return false;
-          if (presentation || cited) payload = job.payload;
-        }
-        const parsed = validatedOutput ?? validateResult(payload, output, catalog);
-        const review = proposalReview(parsed, payload);
+        const parsed = validateResult(job.payload, output, catalog);
+        const review = proposalReview(parsed, job.payload);
         // Keep cited suggestions and quotes private during mixed-version polling.
         const { surveyProposal, boardProposal, ...legacyOutput } = parsed;
+        // Sample time and session access after the lock waits.
         const { rowCount } = await client.query(
-          `UPDATE round_brief_jobs job SET status = 'ready', output = $6, proposal_review = $7,
-           ${clearPrivateFields}, updated_at = $5
-           WHERE ${leaseFence} AND job.dispatch_started
+          `WITH completion_clock AS MATERIALIZED (
+             SELECT greatest($5::timestamptz, clock_timestamp()) AS sampled_at
+           )
+           UPDATE round_brief_jobs job SET status = 'ready', output = $6, proposal_review = $7,
+           ${clearPrivateFields}, updated_at = completion_clock.sampled_at
+           FROM completion_clock
+           WHERE ${leaseFenceAt("completion_clock.sampled_at")} AND job.dispatch_started
+             AND (job.history_expires_at IS NULL OR job.history_expires_at > completion_clock.sampled_at)
              AND (job.presentation_available_at IS NOT NULL) = $8
              AND (job.survey_available_at IS NOT NULL) = $9
              AND (job.board_available_at IS NOT NULL) = $10
              AND (NOT ($9 OR $10) OR coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
                WHERE kind = 'feature_policy' AND id = 'global'), 0) = $11::bigint)
-             AND ${dispatchAllowed(presentation)}`,
+             AND ${dispatchAllowed(presentation, "completion_clock.sampled_at")}`,
           [
-            ...this.fenceValues(claim, completedAt),
+            ...this.fenceValues(claim, now),
             legacyOutput,
             cited ? { ...review, surveyProposal, boardProposal } : (review ?? null),
             presentation,

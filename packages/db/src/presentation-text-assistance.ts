@@ -25,12 +25,18 @@ import {
 } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { summarizeAuthoringAiQueue } from "./authoring-ai-queue.js";
-import { lockPresentationAssistanceActors } from "./presentation-assistance-identity.js";
 import {
   canCancelPresentationAiJob,
+  getPostgresPresentationAiClaimCandidates,
   hasActivePostgresPresentationAiClaim,
+  lockActivePostgresPresentationAiClaim,
+  lockPostgresPresentationAiEditors,
   type PresentationAiActiveClaim,
 } from "./presentation-ai-job-state.js";
+import {
+  getMemoryAuthoringWorkspaceState,
+  isMemoryAuthoringWorkspaceActive,
+} from "./authoring-workspace-state.js";
 import {
   createPresentationRepository,
   type MemoryPresentationRepository,
@@ -411,8 +417,7 @@ export class MemoryPresentationTextAssistanceRepository
       !this.erasedWorkspaces.has(input.workspaceId) &&
       !!member &&
       ["owner", "editor"].includes(member.role) &&
-      this.parent.workspaces.has(input.workspaceId) &&
-      !this.parent.workspaceMediaDeletionClaims.has(input.workspaceId) &&
+      isMemoryAuthoringWorkspaceActive(this.parent, input.workspaceId) &&
       !!presentation &&
       presentation.workspaceId === input.workspaceId &&
       presentation.status !== "archived"
@@ -549,6 +554,8 @@ export class MemoryPresentationTextAssistanceRepository
     )) {
       if (expire(row, now) || !active(row, now)) continue;
       if (!this.creatorEligible(row)) {
+        if (getMemoryAuthoringWorkspaceState(this.parent, row.workspaceId) === "suspended")
+          continue;
         error(row, "SOURCE_UNAVAILABLE", now, true);
         continue;
       }
@@ -567,7 +574,8 @@ export class MemoryPresentationTextAssistanceRepository
   }
   async hasActiveClaim(input: PresentationAiActiveClaim) {
     const normalized = fenceIds(input);
-    return fence(this.rows.get(normalized.jobId), normalized);
+    const row = this.rows.get(normalized.jobId);
+    return fence(row, normalized) && this.creatorEligible(row);
   }
   private finish(input: PresentationTextAssistanceFence, mutate: (row: Row) => void) {
     input = fenceIds(input);
@@ -698,40 +706,8 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
     exclusive = false,
     creatorIds: string[] = [],
   ): Promise<Set<string> | null> {
-    // Match account deletion's actor -> workspace/member -> source -> job lock order.
-    // Read paths lock every pre-read creator with the requester before touching workspace rows.
-    const actors = [...new Set([input.actorId, ...creatorIds])].sort(),
-      activeActors = new Set(
-        (await lockPresentationAssistanceActors(client, actors)).rows.map((row) => row.id),
-      );
-    if (!activeActors.has(input.actorId)) return null;
-    if (
-      !(
-        await client.query(
-          `SELECT id FROM workspaces WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM workspace_media_deletion_jobs deletion WHERE deletion.workspace_id=workspaces.id) ${exclusive ? "FOR UPDATE" : "FOR SHARE"}`,
-          [input.workspaceId],
-        )
-      ).rowCount
-    )
-      return null;
-    const members = await client.query<{ user_id: string }>(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=ANY($2::uuid[]) AND role IN('owner','editor') ORDER BY user_id FOR SHARE",
-      [input.workspaceId, actors],
-    );
-    const permitted = new Set(
-      members.rows.filter((row) => activeActors.has(row.user_id)).map((row) => row.user_id),
-    );
-    if (!permitted.has(input.actorId)) return null;
-    if (
-      !(
-        await client.query(
-          "SELECT id FROM presentations WHERE workspace_id=$1 AND id=$2 AND status<>'archived' FOR SHARE",
-          [input.workspaceId, input.presentationId],
-        )
-      ).rowCount
-    )
-      return null;
-    return permitted;
+    const access = await lockPostgresPresentationAiEditors(client, input, exclusive, creatorIds);
+    return access === "suspended" ? null : access;
   }
   private async save(client: PoolClient, row: Row) {
     const { proposal } = row.job;
@@ -964,22 +940,24 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
     // Release expiry row locks before acquiring any actor locks for the next claim.
     await this.purgeExpired(now);
     return this.tx(null, async (client) => {
-      const candidates = await client.query(
-        "SELECT id,workspace_id,presentation_id,created_by FROM presentation_text_assistance_jobs WHERE status IN('pending','processing') AND available_at<=$1 AND (lease_until IS NULL OR lease_until<=$1) AND expires_at>$1 ORDER BY created_at,id LIMIT 50",
-        [now],
+      const candidates = await getPostgresPresentationAiClaimCandidates(
+        client,
+        "presentation_text_assistance_jobs",
+        now,
       );
-      for (const candidate of candidates.rows) {
-        const eligible =
-          !!candidate.created_by &&
-          (await this.eligible(
-            client,
-            {
-              workspaceId: candidate.workspace_id,
-              presentationId: candidate.presentation_id,
-              actorId: candidate.created_by,
-            },
-            true,
-          ));
+      for (const candidate of candidates) {
+        const access = candidate.created_by
+          ? await lockPostgresPresentationAiEditors(
+              client,
+              {
+                workspaceId: candidate.workspace_id,
+                presentationId: candidate.presentation_id,
+                actorId: candidate.created_by,
+              },
+              true,
+            )
+          : null;
+        if (access === "suspended") continue;
         const found = (
           await client.query(
             "SELECT * FROM presentation_text_assistance_jobs WHERE id=$1 FOR UPDATE SKIP LOCKED",
@@ -990,7 +968,7 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
         const row = mapped(found);
         if (!active(row, now) || row.availableAt > now || (row.leaseUntil && row.leaseUntil > now))
           continue;
-        if (!eligible) {
+        if (!access) {
           error(row, "SOURCE_UNAVAILABLE", now, true);
           await this.save(client, row);
           continue;
@@ -1033,15 +1011,13 @@ export class PostgresPresentationTextAssistanceRepository implements Presentatio
           },
           true,
         ));
-      const found = (
-        await client.query(
-          "SELECT * FROM presentation_text_assistance_jobs WHERE id=$1 FOR UPDATE",
-          [input.jobId],
-        )
-      ).rows[0];
+      const found = await lockActivePostgresPresentationAiClaim(
+        client,
+        "presentation_text_assistance_jobs",
+        { ...input, now: input.now ?? new Date() },
+      );
       if (!found) return false;
       const row = mapped(found);
-      if (!fence(row, input)) return false;
       if (!eligible) {
         error(row, "SOURCE_UNAVAILABLE", input.now ?? new Date(), true);
         await this.save(client, row);

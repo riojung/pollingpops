@@ -22,8 +22,12 @@ import {
   type PresentationRepository,
   type Repository,
 } from "@openround/db";
-import { presentationAuthoringApplyResult } from "./presentation-authoring-apply-result.js";
+import {
+  presentationAuthoringApplyResult,
+  recoverPresentationAuthoringApply,
+} from "./presentation-authoring-apply-result.js";
 import { recoverCanceledAuthoringApply } from "./authoring-apply-recovery.js";
+import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 export class PresentationAssistanceServiceError extends Error {
   constructor(
@@ -105,6 +109,7 @@ export class PresentationAssistanceService {
       );
     if (
       (await this.repository.workspaceDeletionStarted(actor.workspaceId)) ||
+      (await workspaceOrganizationRestricted(this.repository, actor.workspaceId)) ||
       !(await this.featureEnabled(actor.workspaceId))
     )
       throw new PresentationAssistanceServiceError("NOT_FOUND", 404, "Presentation not found");
@@ -303,13 +308,18 @@ export class PresentationAssistanceService {
       )
       .digest("hex");
     const recover = () =>
-      this.presentations.recoverPresentationDraftMutation({
-        workspaceId: actor.workspaceId,
-        presentationId,
-        expectedRevision: input.expectedRevision,
-        mutationId: input.mutationId,
-        draftHash,
-      });
+      recoverPresentationAuthoringApply(
+        this.presentations,
+        {
+          workspaceId: actor.workspaceId,
+          presentationId,
+          expectedRevision: input.expectedRevision,
+          mutationId: input.mutationId,
+          draftHash,
+          authoringEditorId: actor.userId,
+        },
+        () => this.authorize(actor, presentationId),
+      );
     let recovered = await recover();
     const job = recovered
       ? null

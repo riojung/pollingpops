@@ -3,6 +3,7 @@ import { MemoryRepository } from "../src/index.js";
 import {
   expectCanceledQuestionsPreserveApplyReceipts,
   expectPresentationAiCancellation,
+  expectPresentationAiSuspensionPreservesAdmission,
   presentationAiQueues,
 } from "./support/presentation-ai-cancellation-conformance.js";
 import {
@@ -18,6 +19,13 @@ import {
 describe("Presentation question suggestions memory", () => {
   it.each(presentationAiQueues)("cancels queued, leased and ready %s jobs", async (queue) => {
     await expectPresentationAiCancellation(new MemoryRepository(), queue);
+  });
+  it.each(
+    presentationAiQueues.flatMap((queue) =>
+      (["workspace", "organization"] as const).map((scope) => [queue, scope] as const),
+    ),
+  )("keeps pending %s jobs and admission through %s suspension", async (queue, scope) => {
+    await expectPresentationAiSuspensionPreservesAdmission(new MemoryRepository(), queue, scope);
   });
   it("filters list before the limit and fences cancellation by output language", async () => {
     await expectQuestionSuggestionsLanguageFilter(new MemoryRepository());

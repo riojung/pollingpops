@@ -2690,7 +2690,7 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
     expect(sawLock).toBe(true);
     await expect(packs.getRecoveryPack(workspaceId, lateRecord.id)).resolves.toBeNull();
     await expect(
-      packs.replaySourceRecoveryPack(workspaceId, lateMutationId, requestHash),
+      packs.replaySourceRecoveryPack(workspaceId, lateMutationId, requestHash, userId),
     ).resolves.toBeNull();
 
     await repository.purgeExpired(new Date(Date.now() + 2 * 86_400_000));
@@ -2778,12 +2778,22 @@ describe.skipIf(!enabled)("PostgreSQL row-level isolation", () => {
       true,
     );
     expect(
-      await packs.replaySourceRecoveryPack(owner.workspaceId, mutationId, requestHash),
+      await packs.replaySourceRecoveryPack(
+        owner.workspaceId,
+        mutationId,
+        requestHash,
+        owner.userId,
+      ),
     ).toMatchObject({ id: pack.id });
     expect((await repository.exportAccount(owner.userId)).recoveryPackSourceApprovals).toEqual([]);
     await repository.deleteAccount(owner.userId);
     expect(
-      await packs.replaySourceRecoveryPack(owner.workspaceId, mutationId, requestHash),
+      await packs.replaySourceRecoveryPack(
+        owner.workspaceId,
+        mutationId,
+        requestHash,
+        owner.userId,
+      ),
     ).toBeNull();
     expect((await repository.exportAccount(other.userId)).recoveryPackSources).toEqual([]);
   });

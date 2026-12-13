@@ -5,6 +5,7 @@ export const accountEnglishMessages = {
   "account.ai.sourceDrafting":
     "Draft from source material for Rounds, Presentations and Recovery Packs",
   "account.ai.roundBrief": "Generate Round briefs and questions",
+  "account.ai.roundSummary": "Draft summaries from approved Round results",
   "account.ai.presentationOutline": "Draft a Presentation outline",
   "account.ai.presentationText": "Edit Presentation text",
   "account.ai.presentationQuestions": "Draft Presentation questions",

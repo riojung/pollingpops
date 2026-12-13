@@ -1,12 +1,32 @@
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import {
+  hasAuthoringAiProxyConfiguration,
+  isRoundSummaryHttpsEndpoint,
+  localOllamaLoopbackEndpoint,
+  localOllamaModel,
+  localOllamaNativeEndpoint,
+  localOllamaProvider,
+  nativeOllamaChatRequest,
+  openAiCompatibleChatRequest,
+  readRoundSummaryCompletionContent,
+  resolveRoundSummarySelection,
+  roundSummaryAssistanceSystemPrompt,
+  roundSummarySelectionResponseSchema,
+  ROUND_SUMMARY_OLLAMA_CONTEXT_TOKENS,
+  ROUND_SUMMARY_PROVIDER_MAX_OUTPUT_TOKENS,
+  ROUND_SUMMARY_PROVIDER_MAX_RESPONSE_BYTES,
+} from "./round-summary-provider-protocol.js";
 
-export interface AuthoringAiProviderProbeInput {
+type SummaryProviderProbe = { operation: "round_summary"; provider: string };
+
+export type AuthoringAiProviderProbeInput = {
   endpoint: string;
   model: string;
   apiKey?: string;
   allowLocalHttp: boolean;
-}
+} & ({ operation?: undefined } | SummaryProviderProbe);
 
 export type AuthoringAiProviderProbeResult =
   "passed" | "http_error" | "invalid_response" | "unreachable" | "timed_out";
@@ -29,6 +49,29 @@ const probeCompletionSchema = z.object({
 });
 const probeAnswerSchema = z.strictObject({ ok: z.literal(true) });
 
+const summaryProbeEvidence = [
+  { id: "question-1", kind: "question_accuracy", numerator: 5, denominator: 10, percent: 50 },
+  { id: "recovery-1", kind: "linked_recovery", numerator: 5, denominator: 5, percent: 100 },
+] as const;
+
+function isRoundSummaryProbeEndpoint(
+  input: AuthoringAiProviderProbeInput & SummaryProviderProbe,
+  endpoint: URL,
+) {
+  if (hasAuthoringAiProxyConfiguration()) return false;
+  if (endpoint.protocol === "https:") {
+    return !!input.apiKey && isRoundSummaryHttpsEndpoint(input.endpoint);
+  }
+  return (
+    input.allowLocalHttp &&
+    process.env.NODE_ENV !== "production" &&
+    input.apiKey === undefined &&
+    input.endpoint === localOllamaLoopbackEndpoint &&
+    input.model === localOllamaModel &&
+    input.provider === localOllamaProvider
+  );
+}
+
 function probeEndpoint(input: AuthoringAiProviderProbeInput): URL | null {
   if (!input.model.trim() || input.model.length > 200 || /[?#\\\s]/u.test(input.endpoint)) {
     return null;
@@ -41,6 +84,9 @@ function probeEndpoint(input: AuthoringAiProviderProbeInput): URL | null {
     endpoint = new URL(input.endpoint);
   } catch {
     return null;
+  }
+  if (input.operation === "round_summary") {
+    return isRoundSummaryProbeEndpoint(input, endpoint) ? endpoint : null;
   }
   if (endpoint.protocol === "https:") return endpoint;
   if (!input.allowLocalHttp || input.apiKey) return null;
@@ -57,8 +103,12 @@ export function supportsAuthoringAiProviderProbe(input: AuthoringAiProviderProbe
   return probeEndpoint(input) !== null;
 }
 
-async function readProbeResponse(response: Response, signal: AbortSignal): Promise<string> {
-  if (Number(response.headers.get("content-length")) > PROBE_MAX_RESPONSE_BYTES) {
+async function readProbeResponse(
+  response: Response,
+  signal: AbortSignal,
+  maximumBytes: number,
+): Promise<string> {
+  if (Number(response.headers.get("content-length")) > maximumBytes) {
     void response.body?.cancel().catch(() => undefined);
     return "";
   }
@@ -74,7 +124,7 @@ async function readProbeResponse(response: Response, signal: AbortSignal): Promi
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > PROBE_MAX_RESPONSE_BYTES) return "";
+      if (bytes > maximumBytes) return "";
       if (value.byteLength) chunks.push(value);
     }
     return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, bytes));
@@ -85,21 +135,56 @@ async function readProbeResponse(response: Response, signal: AbortSignal): Promi
   }
 }
 
+function summaryProbeRequest(model: string, nativeOllama: boolean) {
+  const input = {
+    model,
+    maxOutputTokens: ROUND_SUMMARY_PROVIDER_MAX_OUTPUT_TOKENS,
+    responseSchema: roundSummarySelectionResponseSchema(summaryProbeEvidence),
+    messages: [
+      { role: "system" as const, content: roundSummaryAssistanceSystemPrompt },
+      { role: "user" as const, content: JSON.stringify({ evidence: summaryProbeEvidence }) },
+    ],
+  };
+  return nativeOllama
+    ? nativeOllamaChatRequest({ ...input, contextTokens: ROUND_SUMMARY_OLLAMA_CONTEXT_TOKENS })
+    : openAiCompatibleChatRequest({ ...input, stream: false });
+}
+
+function creatorSourceProbeRequest(model: string, endpoint: URL) {
+  const localOllama =
+    endpoint.protocol === "http:" &&
+    endpoint.port === "11434" &&
+    endpoint.pathname === "/v1/chat/completions" &&
+    model === localOllamaModel;
+  return {
+    ...openAiCompatibleChatRequest({
+      model,
+      maxOutputTokens: 64,
+      stream: false,
+      messages: [
+        { role: "system", content: "Return JSON and nothing else." },
+        { role: "user", content: 'Return exactly this JSON object: {"ok":true}' },
+      ],
+    }),
+    ...(localOllama ? { reasoning_effort: "none" } : {}),
+  };
+}
+
 async function requestProbe(
   input: AuthoringAiProviderProbeInput,
   endpoint: URL,
   signal: AbortSignal,
   fetchImplementation: typeof fetch,
 ): Promise<AuthoringAiProviderProbeResult> {
+  const isSummary = input.operation === "round_summary";
+  const nativeOllama = isSummary && endpoint.protocol === "http:";
   let response: Response;
   try {
     const apiKey = endpoint.protocol === "https:" ? input.apiKey : undefined;
-    const localOllama =
-      endpoint.protocol === "http:" &&
-      endpoint.port === "11434" &&
-      endpoint.pathname === "/v1/chat/completions" &&
-      input.model === "qwen3:8b";
-    response = await fetchImplementation(endpoint.href, {
+    const body = isSummary
+      ? summaryProbeRequest(input.model, nativeOllama)
+      : creatorSourceProbeRequest(input.model, endpoint);
+    response = await fetchImplementation(nativeOllama ? localOllamaNativeEndpoint : endpoint.href, {
       method: "POST",
       redirect: "manual",
       credentials: "omit",
@@ -107,19 +192,9 @@ async function requestProbe(
       headers: {
         "content-type": "application/json",
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(isSummary && !nativeOllama ? { "x-client-request-id": randomUUID() } : {}),
       },
-      body: JSON.stringify({
-        model: input.model,
-        temperature: 0.2,
-        max_tokens: 64,
-        stream: false,
-        response_format: { type: "json_object" },
-        ...(localOllama ? { reasoning_effort: "none" } : {}),
-        messages: [
-          { role: "system", content: "Return JSON and nothing else." },
-          { role: "user", content: 'Return exactly this JSON object: {"ok":true}' },
-        ],
-      }),
+      body: JSON.stringify(body),
     });
   } catch {
     return signal.aborted ? "timed_out" : "unreachable";
@@ -131,11 +206,18 @@ async function requestProbe(
   }
 
   try {
-    const completion = probeCompletionSchema.parse(
-      JSON.parse(await readProbeResponse(response, signal)),
-    );
-    const { content } = completion.choices[0].message;
-    probeAnswerSchema.parse(JSON.parse(content));
+    const maximumBytes = isSummary
+      ? ROUND_SUMMARY_PROVIDER_MAX_RESPONSE_BYTES
+      : PROBE_MAX_RESPONSE_BYTES;
+    const envelope = JSON.parse(await readProbeResponse(response, signal, maximumBytes)) as unknown;
+    if (isSummary) {
+      const content = readRoundSummaryCompletionContent(envelope, nativeOllama);
+      if (content === null) return "invalid_response";
+      resolveRoundSummarySelection(JSON.parse(content), summaryProbeEvidence);
+    } else {
+      const { content } = probeCompletionSchema.parse(envelope).choices[0].message;
+      probeAnswerSchema.parse(JSON.parse(content));
+    }
     return "passed";
   } catch {
     return signal.aborted ? "timed_out" : "invalid_response";

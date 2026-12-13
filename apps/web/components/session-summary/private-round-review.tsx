@@ -100,6 +100,9 @@ function generationError(error: unknown): RoundPrivateReviewCopyKey | null {
   if (error.status === 429 && error.code === "RATE_LIMITED") {
     return "generationRateLimited";
   }
+  if (error.status === 429 && error.code === "SUMMARY_USAGE_BUDGET_EXHAUSTED") {
+    return "generationBudgetExhausted";
+  }
   return null;
 }
 

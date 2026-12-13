@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import {
+  memoryAuthoringProviderApproved,
+  type AuthoringAiDeployment,
+} from "./authoring-ai-registry.js";
 import { authoringPausedSql, memoryAuthoringPaused } from "./authoring-worker-control.js";
 import {
   MemoryRepository,
@@ -64,10 +68,14 @@ type RoundSummaryApprovalOptions = { communityMode?: boolean };
 
 export type RoundSummaryApprovalScope = RoundSummarySessionScope & { approvalId: string };
 
-type RoundSummaryGenerationDispatchScope = RoundSummaryApprovalScope & { creatorSessionId: string };
+type RoundSummaryGenerationDispatchScope = RoundSummaryApprovalScope & {
+  creatorSessionId: string;
+  provider: AuthoringAiDeployment;
+};
 
 type RoundSummaryGenerationDispatch =
-  { status: "ready"; approval: RoundSummaryApprovalRecord } | { status: "paused" | "unavailable" };
+  | { status: "ready"; approval: RoundSummaryApprovalRecord }
+  | { status: "paused" | "provider_unavailable" | "unavailable" };
 
 export type SaveRoundSummaryApprovalInput = RoundSummarySessionScope &
   RoundSummaryReportBinding & {
@@ -318,6 +326,20 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
     return approval && approvalIsCurrent(approval, scope, source, now) ? approval : null;
   }
 
+  hasRoundSummaryAuthoringApproval(workspaceId: string, approvalId: string, now: Date) {
+    const approval = this.approvals.get(approvalId);
+    if (approval?.workspaceId !== workspaceId || approval.draft || approval.expiresAt <= now)
+      return false;
+    const source = this.repository.getRoundSummaryApprovalSource(
+      workspaceId,
+      approval.sessionId,
+      now,
+    );
+    return (
+      !!source && approval.expiresAt <= source.retentionExpiresAt && matchesReport(approval, source)
+    );
+  }
+
   getApproval(scope: RoundSummaryApprovalScope, communityMode: boolean) {
     const snapshot = structuredClone(scope);
     return this.withSource(snapshot, communityMode, (source, now) => {
@@ -345,9 +367,15 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
           (creator.role !== "owner" && creator.role !== "editor")
         )
           return null;
-        return memoryAuthoringPaused(memoryStore)
-          ? { status: "paused" }
-          : { status: "ready", approval: structuredClone(approval) };
+        if (memoryAuthoringPaused(memoryStore)) return { status: "paused" };
+        if (
+          this.repository.workspaces
+            .get(snapshot.workspaceId)
+            ?.authoringAiDisabledOperations?.has("round_summary") ||
+          !memoryAuthoringProviderApproved(memoryStore, snapshot.provider, "round_summary")
+        )
+          return { status: "provider_unavailable" };
+        return { status: "ready", approval: structuredClone(approval) };
       },
     );
     return result ?? { status: "unavailable" };
@@ -770,7 +798,7 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
     scope: RoundSummaryGenerationDispatchScope,
   ): Promise<RoundSummaryGenerationDispatch> {
     const snapshot = structuredClone(scope);
-    const { workspaceId, actorId, sessionId, approvalId, creatorSessionId } = snapshot;
+    const { workspaceId, actorId, sessionId, approvalId, creatorSessionId, provider } = snapshot;
     const result = await this.withLockedSource<RoundSummaryGenerationDispatch>(
       snapshot,
       "round_summary_approvals",
@@ -780,12 +808,21 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
         await client.query("SELECT set_config('app.system_access', 'on', true)");
         const {
           rows: [row],
-        } = await client.query<ApprovalRow & { checked_at: Date; paused: boolean }>(
+        } = await client.query<
+          ApprovalRow & { checked_at: Date; paused: boolean; provider_allowed: boolean }
+        >(
           `WITH dispatch_clock AS MATERIALIZED (
              SELECT greatest($6::timestamptz, clock_timestamp()) AS checked_at
            )
-           SELECT approval.*, dispatch_clock.checked_at, ${authoringPausedSql} AS paused
+           SELECT approval.*, dispatch_clock.checked_at, ${authoringPausedSql} AS paused,
+             (NOT ('round_summary'=ANY(workspace.authoring_ai_disabled_operations))
+               AND EXISTS (
+                 SELECT 1 FROM authoring_ai_provider_registry provider
+                 WHERE provider.id=$7 AND provider.revision=$8 AND provider.fingerprint=$9
+                   AND provider.status='approved' AND 'round_summary'=ANY(provider.operations)
+               )) AS provider_allowed
            FROM round_summary_approvals approval
+           JOIN workspaces workspace ON workspace.id=approval.workspace_id
            JOIN creator_sessions creator ON creator.user_id=approval.actor_id
                                         AND creator.active_workspace_id=approval.workspace_id
            CROSS JOIN dispatch_clock
@@ -793,12 +830,24 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
              AND approval.id=$4 AND creator.id=$5 AND creator.revoked_at IS NULL
              AND creator.expires_at>dispatch_clock.checked_at
              AND creator.idle_expires_at>dispatch_clock.checked_at`,
-          [workspaceId, actorId, sessionId, approvalId, creatorSessionId, now],
+          [
+            workspaceId,
+            actorId,
+            sessionId,
+            approvalId,
+            creatorSessionId,
+            now,
+            provider.id,
+            provider.revision,
+            provider.fingerprint,
+          ],
         );
         if (!row) return null;
         const approval = mapApproval(row);
         if (!approvalIsCurrent(approval, snapshot, source, row.checked_at)) return null;
-        return { result: row.paused ? { status: "paused" } : { status: "ready", approval } };
+        if (row.paused) return { result: { status: "paused" } };
+        if (!row.provider_allowed) return { result: { status: "provider_unavailable" } };
+        return { result: { status: "ready", approval } };
       },
     );
     return result ?? { status: "unavailable" };

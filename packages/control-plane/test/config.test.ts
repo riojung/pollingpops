@@ -41,6 +41,12 @@ const standbyProvider = AuthoringAiProviderProfileSchema.parse({
   credentialRef: "east-standby",
   credentialVersion: "rotation-2",
 });
+const roundSummaryProvider = {
+  ...standbyProvider,
+  id: "round-summary",
+  dataClass: "approved_report_aggregates",
+  operations: ["round_summary"],
+};
 const providerEnv = {
   AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(primaryProvider),
   AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: JSON.stringify(standbyProvider),
@@ -89,6 +95,57 @@ describe("authoring AI route configuration", () => {
     expect(() =>
       loadControlConfig({ AUTHORING_AI_PROVIDER_PROFILE: JSON.stringify(standbyProvider) }),
     ).toThrow(/Registry approval is required/);
+  });
+
+  it("treats approved report aggregates as a separate provider approval scope", () => {
+    const qualified = AuthoringAiProviderProfileSchema.parse(roundSummaryProvider);
+    expect(qualified).toEqual(roundSummaryProvider);
+    expect(fingerprintAuthoringAiProvider(qualified)).not.toBe(
+      fingerprintAuthoringAiProvider(primaryProvider),
+    );
+    for (const invalid of [
+      { ...roundSummaryProvider, operations: ["round_brief"] },
+      { ...roundSummaryProvider, operations: ["round_summary", "round_source"] },
+      { ...roundSummaryProvider, operations: ["round_summary", "round_summary"] },
+      { ...roundSummaryProvider, dataClass: "creator_source" },
+    ]) {
+      expect(AuthoringAiProviderProfileSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("configures round summaries independently of the creator-source approval flag", () => {
+    expect(
+      loadControlConfig({
+        AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: JSON.stringify(roundSummaryProvider),
+      }),
+    ).toMatchObject({
+      AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: roundSummaryProvider,
+      AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: false,
+    });
+  });
+
+  it.each([
+    ["AUTHORING_AI_PROVIDER_PROFILE", roundSummaryProvider, /creator_source/],
+    ["AUTHORING_AI_FALLBACK_PROVIDER_PROFILE", roundSummaryProvider, /creator_source/],
+    ["AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE", standbyProvider, /approved_report_aggregates/],
+    [
+      "AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE",
+      { ...roundSummaryProvider, id: standbyProvider.id },
+      /different profile ID or revision/,
+    ],
+    [
+      "AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE",
+      {
+        ...roundSummaryProvider,
+        credentialRef: "AUTHORING_AI_API_KEY",
+        credentialVersion: undefined,
+      },
+      /named slot/,
+    ],
+  ])("rejects a profile outside the %s slot policy", (field, profile, message) => {
+    expect(() => loadControlConfig({ ...providerEnv, [field]: JSON.stringify(profile) })).toThrow(
+      message,
+    );
   });
 
   it("requires a primary profile when a fallback is configured", () => {

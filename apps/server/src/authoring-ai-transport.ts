@@ -1,12 +1,19 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
 import {
-  hasOllamaProxyConfiguration,
+  hasAuthoringAiProxyConfiguration,
+  isRoundSummaryHttpsEndpoint,
   localOllamaLoopbackEndpoint,
-  localOllamaPreset,
-  localOllamaRequestOptions,
-} from "./local-ollama.js";
+  localOllamaNativeEndpoint,
+  nativeOllamaChatRequest,
+  openAiCompatibleChatRequest,
+  readRoundSummaryCompletionContent,
+  ROUND_SUMMARY_PROVIDER_MAX_OUTPUT_TOKENS,
+  ROUND_SUMMARY_PROVIDER_MAX_RESPONSE_BYTES,
+} from "@openround/control-plane";
+import { localOllamaPreset, localOllamaRequestOptions } from "./local-ollama.js";
 
-type TransportOperation = AuthoringAiOperation | "round_summary";
+const opaqueClientRequestId =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 const shortDraftTransportLimits = {
   requestBytes: 128 * 1_024,
@@ -38,12 +45,12 @@ export const authoringAiTransportLimits = {
   round_brief: shortDraftTransportLimits,
   round_summary: {
     requestBytes: 16 * 1_024,
-    responseBytes: 16 * 1_024,
-    maxOutputTokens: 512,
+    responseBytes: ROUND_SUMMARY_PROVIDER_MAX_RESPONSE_BYTES,
+    maxOutputTokens: ROUND_SUMMARY_PROVIDER_MAX_OUTPUT_TOKENS,
     timeoutMs: 45_000,
   },
 } as const satisfies Record<
-  TransportOperation,
+  AuthoringAiOperation,
   { requestBytes: number; responseBytes: number; maxOutputTokens: number; timeoutMs: number }
 >;
 
@@ -162,7 +169,14 @@ function reportUsage(
   }
 }
 
-function structuredOutput(envelope: unknown, operation: TransportOperation) {
+function roundSummaryOutput(envelope: unknown, nativeOllama: boolean) {
+  const content = readRoundSummaryCompletionContent(envelope, nativeOllama);
+  if (content === null) throw new AuthoringAiProviderError("invalid_response");
+  return parseJson(content);
+}
+
+function structuredOutput(envelope: unknown, operation: AuthoringAiOperation) {
+  if (operation === "round_summary") return roundSummaryOutput(envelope, false);
   const choice = isObject(envelope) && Array.isArray(envelope.choices) ? envelope.choices[0] : null;
   const message = isObject(choice) ? choice.message : null;
   let content = isObject(message) ? message.content : null;
@@ -185,7 +199,7 @@ function structuredOutput(envelope: unknown, operation: TransportOperation) {
 
 export async function requestAuthoringAiOutput(
   input: {
-    operation: TransportOperation;
+    operation: AuthoringAiOperation;
     endpoint: string;
     apiKey: string | undefined;
     modelName: string;
@@ -215,7 +229,14 @@ export async function requestAuthoringAiOutput(
   try {
     if (
       operation === "round_summary" &&
-      (!useNativeOllama || clientRequestId !== undefined || hasOllamaProxyConfiguration())
+      (hasAuthoringAiProxyConfiguration() ||
+        !responseSchema ||
+        (useNativeOllama
+          ? clientRequestId !== undefined
+          : !apiKey ||
+            !isRoundSummaryHttpsEndpoint(endpoint) ||
+            !clientRequestId ||
+            !opaqueClientRequestId.test(clientRequestId)))
     ) {
       throw new AuthoringAiProviderError("provider_unavailable", false);
     }
@@ -232,37 +253,32 @@ export async function requestAuthoringAiOutput(
       ) {
         throw new AuthoringAiProviderError("provider_unavailable", false);
       }
-      body = JSON.stringify({
-        model: modelName,
-        messages,
-        format: responseSchema.schema,
-        options: {
-          num_ctx: ollamaContextTokens,
-          num_predict: limits.maxOutputTokens,
-          temperature: 0.2,
-        },
-        stream: false,
-        think: false,
-        truncate: false,
-        shift: false,
-      });
+      body = JSON.stringify(
+        nativeOllamaChatRequest({
+          model: modelName,
+          messages,
+          responseSchema,
+          maxOutputTokens: limits.maxOutputTokens,
+          contextTokens: ollamaContextTokens,
+        }),
+      );
     } else {
       body = JSON.stringify({
         ...localOllamaRequestOptions(endpoint, modelName, providerName),
-        model: modelName,
-        temperature: 0.2,
-        max_tokens: limits.maxOutputTokens,
-        response_format: responseSchema
-          ? { type: "json_schema", json_schema: { ...responseSchema, strict: true } }
-          : { type: "json_object" },
-        messages,
+        ...openAiCompatibleChatRequest({
+          model: modelName,
+          messages,
+          maxOutputTokens: limits.maxOutputTokens,
+          responseSchema,
+          ...(operation === "round_summary" ? { stream: false } : {}),
+        }),
       });
     }
     if (Buffer.byteLength(body, "utf8") > limits.requestBytes) {
       throw new AuthoringAiProviderError("provider_unavailable", false);
     }
     beforeFetch?.();
-    const response = await fetch(useNativeOllama ? "http://127.0.0.1:11434/api/chat" : endpoint, {
+    const response = await fetch(useNativeOllama ? localOllamaNativeEndpoint : endpoint, {
       method: "POST",
       redirect: "error",
       headers: {
@@ -274,9 +290,10 @@ export async function requestAuthoringAiOutput(
       signal,
     });
     // Compatible servers may use short-lived completion IDs that do not identify a billed request.
-    const headerRequestId = observeUsage
-      ? safeProviderRequestId(response.headers.get("x-request-id"), apiKey)
-      : undefined;
+    const headerRequestId =
+      observeUsage && !(operation === "round_summary" && useNativeOllama)
+        ? safeProviderRequestId(response.headers.get("x-request-id"), apiKey)
+        : undefined;
     if (headerRequestId) reportUsage(observeUsage, { providerRequestId: headerRequestId });
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
@@ -287,11 +304,7 @@ export async function requestAuthoringAiOutput(
     const bytes = await readBoundedResponse(response, limits.responseBytes);
     const envelope = parseJson(bytes);
     if (useNativeOllama) {
-      if (
-        !isObject(envelope) ||
-        envelope.done !== true ||
-        (operation === "round_summary" && envelope.done_reason === "length")
-      ) {
+      if (!isObject(envelope) || envelope.done !== true) {
         throw new AuthoringAiProviderError("invalid_response");
       }
       const { message, prompt_eval_count: inputTokens, eval_count: outputTokens } = envelope;
@@ -299,9 +312,10 @@ export async function requestAuthoringAiOutput(
         reportUsage(observeUsage, {
           inputTokens,
           outputTokens,
-          providerRequestId: headerRequestId,
+          ...(headerRequestId ? { providerRequestId: headerRequestId } : {}),
         });
       }
+      if (operation === "round_summary") return roundSummaryOutput(envelope, true);
       if (!isObject(message) || typeof message.content !== "string") {
         throw new AuthoringAiProviderError("invalid_response");
       }

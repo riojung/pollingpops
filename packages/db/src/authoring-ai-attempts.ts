@@ -73,6 +73,8 @@ export interface ReserveAuthoringAiAttempt {
   workspaceId: string;
   jobId: string;
   operation: AuthoringAiOperation;
+  /** Server-only approval binding for a synchronous round summary. Never stored in the ledger. */
+  summaryApprovalId?: string;
   now: Date;
   expiresAt: Date;
   monthlyLimit: number;
@@ -125,11 +127,17 @@ const monthlyAttemptCountSql = `SELECT count(*) FROM authoring_ai_attempts
     AND outcome IS DISTINCT FROM 'canceled'`;
 
 function validReservation(input: ReserveAuthoringAiAttempt) {
+  const approvalId = input.summaryApprovalId;
   return (
     validAttemptId(input.attemptId) &&
     validAttemptId(input.workspaceId) &&
     validAttemptId(input.jobId) &&
     authoringAiOperations.includes(input.operation) &&
+    (input.operation === "round_summary"
+      ? validAttemptId(approvalId) &&
+        approvalId.toLowerCase() !== input.jobId.toLowerCase() &&
+        approvalId.toLowerCase() !== input.attemptId.toLowerCase()
+      : approvalId === undefined) &&
     Number.isFinite(input.now.getTime()) &&
     Number.isFinite(input.expiresAt.getTime()) &&
     input.expiresAt > input.now &&
@@ -283,16 +291,25 @@ class MemoryAuthoringAiAttempts implements AuthoringAiAttemptRepository {
     if (!validReservation(input)) return "unavailable";
     const attemptId = input.attemptId.toLowerCase();
     const workspaceId = input.workspaceId.toLowerCase();
-    if (
-      this.attempts.has(attemptId) ||
-      !this.repository.hasAuthoringAiExecutionJob(
-        workspaceId,
-        input.jobId.toLowerCase(),
-        input.operation,
-        input.now,
+    const jobId = input.jobId.toLowerCase();
+    if (this.attempts.has(attemptId)) return "unavailable";
+    if (input.summaryApprovalId) {
+      const current = new Date(Math.max(Date.now(), input.now.getTime()));
+      if (
+        input.expiresAt <= current ||
+        this.repository.authoringAdmissions.has(`${workspaceId}:round_summary:${jobId}`) ||
+        !this.repository.hasRoundSummaryAuthoringApproval(
+          workspaceId,
+          input.summaryApprovalId.toLowerCase(),
+          current,
+        )
       )
-    )
+        return "unavailable";
+    } else if (
+      !this.repository.hasAuthoringAiExecutionJob(workspaceId, jobId, input.operation, input.now)
+    ) {
       return "unavailable";
+    }
 
     const { attempts, active } = this.usage(workspaceId, input.now, input.operation);
     if (attempts >= input.monthlyLimit) return "budget";
@@ -301,6 +318,8 @@ class MemoryAuthoringAiAttempts implements AuthoringAiAttemptRepository {
     if (usage && this.usageExceedsBudget(workspaceId, input.now, usage)) return "budget";
 
     // The checks and insert run synchronously so memory workers share the same admission fence.
+    if (input.operation === "round_summary")
+      this.repository.recordAuthoringAdmission("round_summary", workspaceId, jobId, input.now);
     this.attempts.set(attemptId, {
       workspaceId,
       operation: input.operation,
@@ -519,6 +538,19 @@ async function lockAvailableWorkspace(client: PoolClient, workspaceId: string) {
   return workspace.rowCount === 1;
 }
 
+const currentRoundSummaryApprovalSql = `SELECT 1 FROM round_summary_approvals approval
+  JOIN game_sessions session ON session.workspace_id=approval.workspace_id AND session.id=approval.session_id
+                            AND session.quiz_version_id=approval.quiz_version_id
+  JOIN quiz_versions version ON version.workspace_id=session.workspace_id AND version.id=session.quiz_version_id
+  JOIN reports report ON report.workspace_id=approval.workspace_id AND report.session_id=approval.session_id
+                     AND report.id=approval.report_id AND coalesce(report.evidence_revision, report.id)=approval.report_revision
+  WHERE approval.workspace_id=$1 AND approval.id=$3 AND approval.draft_saved_at IS NULL
+    AND session.state='finished' AND session.deleted_at IS NULL
+    AND report.status='ready' AND report.generated_at IS NOT NULL
+    AND approval.expires_at<=session.retention_expires_at
+    AND least(approval.expires_at, $5::timestamptz)>greatest($4::timestamptz, clock_timestamp())
+    AND NOT EXISTS (SELECT 1 FROM authoring_admission_receipts WHERE workspace_id=$1 AND kind='round_summary' AND job_id=$2)`;
+
 async function loadPostgresAttempt(client: PoolClient, attemptId: string, workspaceId: string) {
   const {
     rows: [row],
@@ -630,12 +662,29 @@ class PostgresAuthoringAiAttempts implements AuthoringAiAttemptRepository {
   async reserve(input: ReserveAuthoringAiAttempt): Promise<AuthoringAiAttemptReservation> {
     if (!validReservation(input)) return "unavailable";
     const { attemptId, workspaceId, jobId, operation, now, expiresAt } = input;
-    const { table, kind } = queues[operation];
+    const queue = operation === "round_summary" ? null : queues[operation];
+    const approvalId = input.summaryApprovalId?.toLowerCase();
+    const summaryAdmission = approvalId ? [workspaceId, jobId, approvalId, now, expiresAt] : null;
+    const acceptedSql = queue
+      ? `EXISTS (SELECT 1 FROM authoring_admission_receipts receipt
+                 JOIN ${queue.table} job ON job.workspace_id=receipt.workspace_id AND job.id=receipt.job_id
+                 WHERE receipt.workspace_id=$1 AND receipt.job_id=$7 AND receipt.kind=$8
+                   AND job.status IN ('pending', 'processing') AND job.expires_at>$4)`
+      : "true";
     const usage = input.usage ? newUsage(input.usage) : null;
     return this.repository.systemTransaction(
       async (client) => {
         // The workspace fence serializes budget and concurrency reads across workers and operations.
         if (!(await lockAvailableWorkspace(client, workspaceId))) return "unavailable";
+        if (summaryAdmission) {
+          await client.query(
+            `SELECT set_config('app.round_summary_admission_workspace_id', $1, true),
+                    set_config('app.round_summary_admission_approval_id', $2, true)`,
+            [workspaceId.toLowerCase(), approvalId],
+          );
+          if (!(await client.query(currentRoundSummaryApprovalSql, summaryAdmission)).rowCount)
+            return "unavailable";
+        }
         const {
           rows: [admission],
         } = await client.query<{
@@ -645,23 +694,19 @@ class PostgresAuthoringAiAttempts implements AuthoringAiAttemptRepository {
           attempts: string;
         }>(
           `SELECT
-           EXISTS (SELECT 1 FROM authoring_ai_attempts WHERE attempt_id=$7) AS duplicate,
-           EXISTS (SELECT 1 FROM authoring_admission_receipts receipt
-                     JOIN ${table} job ON job.workspace_id=receipt.workspace_id AND job.id=receipt.job_id
-                     WHERE receipt.workspace_id=$1 AND receipt.job_id=$4 AND receipt.kind=$6
-                       AND job.status IN ('pending', 'processing') AND job.expires_at>$5) AS accepted,
+           EXISTS (SELECT 1 FROM authoring_ai_attempts WHERE attempt_id=$5) AS duplicate,
+           ${acceptedSql} AS accepted,
            (${monthlyAttemptCountSql}) AS attempts,
-           (SELECT count(*) FROM authoring_ai_attempts WHERE workspace_id=$1 AND operation=$8
-             AND outcome IS NULL AND expires_at>$5) AS active`,
+           (SELECT count(*) FROM authoring_ai_attempts WHERE workspace_id=$1 AND operation=$6
+             AND outcome IS NULL AND expires_at>$4) AS active`,
           [
             workspaceId,
             monthStart(now),
             monthStart(now, 1),
-            jobId,
             now,
-            kind,
             attemptId,
             operation,
+            ...(queue ? [jobId, queue.kind] : []),
           ],
         );
         if (!admission?.accepted || admission.duplicate) return "unavailable";
@@ -669,6 +714,15 @@ class PostgresAuthoringAiAttempts implements AuthoringAiAttemptRepository {
         if (Number(admission.active) >= input.concurrentLimit) return "concurrency";
         if (usage && (await postgresUsageExceedsBudget(client, workspaceId, now, usage)))
           return "budget";
+        if (summaryAdmission) {
+          const receipt = await client.query(
+            `INSERT INTO authoring_admission_receipts (workspace_id, kind, job_id, created_at)
+             SELECT $1, 'round_summary', $2, $4 WHERE EXISTS (${currentRoundSummaryApprovalSql})
+             ON CONFLICT DO NOTHING`,
+            summaryAdmission,
+          );
+          if (receipt.rowCount !== 1) return "unavailable";
+        }
         const basis = usage?.basis;
         const result = await client.query(
           `INSERT INTO authoring_ai_attempts (
@@ -695,6 +749,12 @@ class PostgresAuthoringAiAttempts implements AuthoringAiAttemptRepository {
             usage?.monthlyUsdMicrosLimit ?? null,
           ],
         );
+        if (result.rowCount !== 1 && summaryAdmission) {
+          await client.query(
+            "DELETE FROM authoring_admission_receipts WHERE workspace_id=$1 AND kind='round_summary' AND job_id=$2",
+            [workspaceId, jobId],
+          );
+        }
         return result.rowCount === 1 ? "reserved" : "unavailable";
       },
       { readCommitted: true },
@@ -942,6 +1002,7 @@ class PostgresAuthoringAiAttempts implements AuthoringAiAttemptRepository {
         oldest: Date | null;
       }>(
         authoringAiOperations
+          .filter((operation) => operation !== "round_summary")
           .map(
             (operation) =>
               `SELECT '${operation}' AS operation, count(*) AS queued, min(created_at) AS oldest

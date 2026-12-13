@@ -69,7 +69,7 @@ export const viewDetails: Record<ConsoleView, { title: string; description: stri
   },
   "ai-providers": {
     title: "AI providers",
-    description: "Review, test, and approve AI provider profiles for creator-source requests.",
+    description: "Review, test, and approve AI provider profiles for creator requests.",
   },
   operations: {
     title: "Operations",

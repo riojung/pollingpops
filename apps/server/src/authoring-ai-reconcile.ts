@@ -15,8 +15,14 @@ import {
   authoringAiUsageBillingKey,
 } from "./authoring-ai-usage-config.js";
 
+const usageProfileNames = new Map([
+  ["primary", "AUTHORING_AI_PRIMARY_USAGE_PROFILE"],
+  ["fallback", "AUTHORING_AI_FALLBACK_USAGE_PROFILE"],
+  ["round-summary", "AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE"],
+]);
+
 const usage = `Usage
-  node dist/authoring-ai-reconcile.js key --route primary|fallback
+  node dist/authoring-ai-reconcile.js key --route ${[...usageProfileNames.keys()].join("|")}
   node dist/authoring-ai-reconcile.js list --month YYYY-MM --billing-key HEX [--limit N] [--after-attempt-id UUID]
   node dist/authoring-ai-reconcile.js apply --month YYYY-MM --billing-key HEX --attempt-id UUID --billed-usd-micros N --confirm YYYY-MM:UUID:N
 
@@ -30,13 +36,10 @@ class CommandError extends Error {}
 
 export function readReconciliationBillingKey(argv: string[], environment: NodeJS.ProcessEnv) {
   const [flag, route] = argv;
-  if (argv.length !== 2 || flag !== "--route" || (route !== "primary" && route !== "fallback")) {
-    throw new CommandError("Choose --route primary or --route fallback.");
+  const name = route && usageProfileNames.get(route);
+  if (argv.length !== 2 || flag !== "--route" || !name) {
+    throw new CommandError("Choose --route primary, fallback, or round-summary.");
   }
-  const name =
-    route === "primary"
-      ? "AUTHORING_AI_PRIMARY_USAGE_PROFILE"
-      : "AUTHORING_AI_FALLBACK_USAGE_PROFILE";
   const profile = AuthoringAiUsageProfileEnvSchema.safeParse(environment[name]);
   if (!profile.success || !profile.data) throw new CommandError(`Supply a valid ${name}.`);
   return authoringAiUsageBillingKey(profile.data);

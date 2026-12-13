@@ -234,6 +234,13 @@ const configSchema = z
         .regex(/^[a-f0-9]{64}$/)
         .optional(),
     ),
+    ROUND_SUMMARY_PILOT_PROVIDER_FINGERPRINT: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+    ),
     AUTHORING_AI_MODE: z.enum(["disabled", "openai_compatible"]).default("disabled"),
     AUTHORING_AI_ENDPOINT: optionalUrl,
     AUTHORING_AI_API_KEY: optionalSecret,
@@ -241,6 +248,7 @@ const configSchema = z
     AUTHORING_AI_PROVIDER_NAME: z.string().trim().min(1).max(80).default(defaultAuthoringProvider),
     AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_CREDENTIALS: AuthoringAiCredentialMapEnvSchema,
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: booleanString,
     AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(100_000).default(300),
@@ -249,6 +257,7 @@ const configSchema = z
     AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT: AuthoringAiMonthlyUsageLimitEnvSchema,
     AUTHORING_AI_PRIMARY_USAGE_PROFILE: AuthoringAiUsageProfileEnvSchema,
     AUTHORING_AI_FALLBACK_USAGE_PROFILE: AuthoringAiUsageProfileEnvSchema,
+    AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE: AuthoringAiUsageProfileEnvSchema,
     AUTHORING_WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3_000),
     AUTHORING_WORKER_LEASE_MS: z.coerce.number().int().min(10_000).max(600_000).default(120_000),
     AUTHORING_EXTRACTION_TIMEOUT_MS: z.coerce
@@ -587,7 +596,13 @@ const configSchema = z
       });
     }
     validateAuthoringAiRoutes(config, ctx);
-    if (config.AUTHORING_AI_MODE === "openai_compatible" && !config.AUTHORING_AI_ENDPOINT) {
+    if (
+      config.AUTHORING_AI_MODE === "openai_compatible" &&
+      !config.AUTHORING_AI_ENDPOINT &&
+      (!config.AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE ||
+        config.AUTHORING_AI_PROVIDER_PROFILE ||
+        config.AUTHORING_AI_API_KEY)
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["AUTHORING_AI_ENDPOINT"],

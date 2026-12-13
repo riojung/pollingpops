@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { AuthoringAiOperationSchema, authoringAiOperations } from "@openround/contracts";
 import { z } from "zod";
+import { ROUND_SUMMARY_PROVIDER_PROBE_REVISION } from "./round-summary-provider-protocol.js";
 
 const legacyCredentialRef = "AUTHORING_AI_API_KEY";
 const credentialSlotSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/u);
@@ -10,7 +11,7 @@ function isHttpsEndpoint(endpoint: string) {
   return URL.canParse(endpoint) && new URL(endpoint).protocol === "https:";
 }
 
-/** Operator-owned description of a deployment that can handle creator sources. */
+/** Operator-owned description of a deployment's approved data and operations. */
 export const AuthoringAiProviderProfileSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -38,7 +39,7 @@ export const AuthoringAiProviderProfileSchema = z
     storageRegion: z.string().trim().min(1).max(120),
     credentialRef: z.union([z.literal(legacyCredentialRef), credentialSlotSchema]).optional(),
     credentialVersion: credentialVersionSchema.optional(),
-    dataClass: z.literal("creator_source"),
+    dataClass: z.enum(["creator_source", "approved_report_aggregates"]),
     structuredOutput: z.boolean(),
     operations: z
       .array(AuthoringAiOperationSchema)
@@ -52,6 +53,22 @@ export const AuthoringAiProviderProfileSchema = z
   })
   .strict()
   .superRefine((profile, context) => {
+    if (profile.dataClass === "approved_report_aggregates") {
+      if (profile.operations.length !== 1 || profile.operations[0] !== "round_summary") {
+        context.addIssue({
+          code: "custom",
+          path: ["operations"],
+          message:
+            "Approved report aggregate profiles require round_summary as their only operation",
+        });
+      }
+    } else if (profile.operations.includes("round_summary")) {
+      context.addIssue({
+        code: "custom",
+        path: ["operations"],
+        message: "Round summaries require an approved_report_aggregates profile",
+      });
+    }
     const usesNamedSlot =
       profile.credentialRef !== undefined && profile.credentialRef !== legacyCredentialRef;
     if (usesNamedSlot !== (profile.credentialVersion !== undefined)) {
@@ -144,12 +161,55 @@ export function validateAuthoringAiRoutes(
   config: {
     AUTHORING_AI_PROVIDER_PROFILE?: AuthoringAiProviderProfile;
     AUTHORING_AI_FALLBACK_PROVIDER_PROFILE?: AuthoringAiProviderProfile;
+    AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE?: AuthoringAiProviderProfile;
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: boolean;
   },
   context: z.RefinementCtx,
 ) {
   const primary = config.AUTHORING_AI_PROVIDER_PROFILE;
   const fallback = config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE;
+  const roundSummary = config.AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE;
+  for (const field of [
+    "AUTHORING_AI_PROVIDER_PROFILE",
+    "AUTHORING_AI_FALLBACK_PROVIDER_PROFILE",
+  ] as const) {
+    const profile = config[field];
+    if (profile && profile.dataClass !== "creator_source") {
+      context.addIssue({
+        code: "custom",
+        path: [field, "dataClass"],
+        message: "This route requires a creator_source profile",
+      });
+    }
+  }
+  if (roundSummary) {
+    const summaryPath = ["AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE"];
+    if (roundSummary.dataClass !== "approved_report_aggregates") {
+      context.addIssue({
+        code: "custom",
+        path: [...summaryPath, "dataClass"],
+        message: "The Round summary route requires an approved_report_aggregates profile",
+      });
+    }
+    if (
+      [primary, fallback].some(
+        (profile) => profile?.id === roundSummary.id && profile.revision === roundSummary.revision,
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: summaryPath,
+        message: "The Round summary route needs a different profile ID or revision",
+      });
+    }
+    if (roundSummary.credentialRef === legacyCredentialRef) {
+      context.addIssue({
+        code: "custom",
+        path: [...summaryPath, "credentialRef"],
+        message: "A Round summary credential must use a named slot with a version",
+      });
+    }
+  }
   if ((primary?.credentialVersion || fallback) && !config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL) {
     context.addIssue({
       code: "custom",
@@ -218,6 +278,9 @@ export function fingerprintAuthoringAiProvider(profile: AuthoringAiProviderProfi
         profile.structuredOutput,
         [...profile.operations].sort(),
         ...(profile.credentialVersion === undefined ? [] : [profile.credentialVersion]),
+        ...(profile.dataClass === "approved_report_aggregates"
+          ? [ROUND_SUMMARY_PROVIDER_PROBE_REVISION]
+          : []),
       ]),
     )
     .digest("hex");

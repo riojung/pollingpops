@@ -62,6 +62,46 @@ function renderRegistry({
 }
 
 describe("AI provider registry presentation", () => {
+  it("shows approval and aggregate scope for a Round summary provider independently of creator settings", () => {
+    const summaryProfile: RegistryRow["profile"] = {
+      ...profile,
+      id: "summary-primary",
+      operations: ["round_summary"],
+    };
+    const markup = renderRegistry({
+      data: {
+        current: null,
+        fallback: null,
+        requireApproval: false,
+        roundSummary: { ...current, state: "active", profile: summaryProfile },
+        profiles: [{ ...tested, profile: summaryProfile }],
+      },
+    });
+    expect(markup).toContain("Round summary profile");
+    expect(markup).toContain("Approved report aggregates");
+    expect(markup).toContain("This exact profile revision needs approval");
+    expect(markup).toContain("Approve revision");
+    expect(markup).not.toContain("No AI provider profile is configured");
+    expect(markup).not.toContain("Approved provider fingerprint");
+    const fingerprint = "ab".repeat(32);
+    const approvedMarkup = renderRegistry({
+      data: {
+        current: null,
+        fallback: null,
+        requireApproval: false,
+        roundSummary: {
+          ...current,
+          state: "active",
+          profile: summaryProfile,
+          approvedFingerprint: fingerprint,
+        },
+        profiles: [{ ...approved, profile: summaryProfile }],
+      },
+    });
+    expect(approvedMarkup).toContain("Approved provider fingerprint");
+    expect(approvedMarkup).toContain(fingerprint);
+  });
+
   it("shows the exact configured metadata and keeps commands hidden from read-only operators", () => {
     const profileWithPrivateValues = {
       ...profile,

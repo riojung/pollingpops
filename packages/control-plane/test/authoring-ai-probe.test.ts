@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   runAuthoringAiProviderProbe,
   supportsAuthoringAiProviderProbe,
@@ -227,5 +227,220 @@ describe("authoring AI provider probe", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+const hostedSummaryInput = {
+  ...probeInput,
+  operation: "round_summary" as const,
+  provider: "Synthetic Provider",
+};
+const localSummaryInput = {
+  operation: "round_summary" as const,
+  endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+  model: "qwen3:8b",
+  provider: "ollama",
+  allowLocalHttp: true,
+};
+const selection = {
+  observations: ["question-1", "recovery-1"],
+  nextSteps: [{ evidenceId: "question-1", action: "review_and_recheck" }],
+};
+const localCompletion = (output: unknown = selection, metadata: Record<string, unknown> = {}) =>
+  Response.json({
+    done: true,
+    done_reason: "stop",
+    message: { content: JSON.stringify(output) },
+    ...metadata,
+  });
+
+describe("Round summary provider probe", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("exercises strict hosted chat completion with synthetic evidence and the selection schema", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(completion(JSON.stringify(selection)));
+
+    expect(supportsAuthoringAiProviderProbe(hostedSummaryInput)).toBe(true);
+    await expect(runAuthoringAiProviderProbe(hostedSummaryInput, fetcher)).resolves.toBe("passed");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [endpoint, init] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe(hostedSummaryInput.endpoint);
+    expect(init).toMatchObject({
+      method: "POST",
+      redirect: "manual",
+      credentials: "omit",
+      signal: expect.any(AbortSignal),
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${hostedSummaryInput.apiKey}`,
+        "x-client-request-id": expect.stringMatching(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        ),
+      },
+    });
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({
+      model: hostedSummaryInput.model,
+      max_tokens: 512,
+      stream: false,
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "round_summary_selection",
+          strict: true,
+          schema: {
+            additionalProperties: false,
+            required: ["observations", "nextSteps"],
+            properties: {
+              observations: { items: { enum: ["question-1", "recovery-1"] } },
+              nextSteps: {
+                items: {
+                  additionalProperties: false,
+                  properties: {
+                    evidenceId: { enum: ["question-1"] },
+                    action: { const: "review_and_recheck" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      messages: [
+        { role: "system", content: expect.stringContaining("synthetic Round") },
+        { role: "user", content: expect.any(String) },
+      ],
+    });
+    expect(JSON.parse(body.messages[1].content)).toEqual({
+      evidence: [
+        { id: "question-1", kind: "question_accuracy", numerator: 5, denominator: 10, percent: 50 },
+        { id: "recovery-1", kind: "linked_recovery", numerator: 5, denominator: 5, percent: 100 },
+      ],
+    });
+    expect(init?.body).not.toContain(hostedSummaryInput.apiKey);
+  });
+
+  it("uses native Ollama and the same selection schema exclusively for the exact loopback route", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(localCompletion())
+      .mockResolvedValueOnce(completion(JSON.stringify(selection)));
+
+    expect(supportsAuthoringAiProviderProbe(localSummaryInput)).toBe(true);
+    await expect(runAuthoringAiProviderProbe(localSummaryInput, fetcher)).resolves.toBe("passed");
+    await expect(runAuthoringAiProviderProbe(hostedSummaryInput, fetcher)).resolves.toBe("passed");
+    const [endpoint, init] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe("http://127.0.0.1:11434/api/chat");
+    expect(init).toMatchObject({
+      method: "POST",
+      redirect: "manual",
+      credentials: "omit",
+      headers: { "content-type": "application/json" },
+    });
+    expect(Object.keys(init?.headers ?? {})).toEqual(["content-type"]);
+    const hosted = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: localSummaryInput.model,
+      messages: hosted.messages,
+      format: hosted.response_format.json_schema.schema,
+      options: { num_ctx: 16_384, num_predict: 512, temperature: 0.2 },
+      stream: false,
+      think: false,
+      truncate: false,
+      shift: false,
+    });
+  });
+
+  it.each([
+    () => completion(),
+    () => completion(JSON.stringify({ ...selection, prose: "private output" })),
+    () => completion(JSON.stringify({ ...selection, observations: ["unprovided"] })),
+    () => completion(JSON.stringify({ ...selection, observations: ["question-1", "question-1"] })),
+    () => completion(JSON.stringify({ ...selection, observations: ["recovery-1"] })),
+    () =>
+      completion(
+        JSON.stringify({
+          ...selection,
+          nextSteps: [{ evidenceId: "recovery-1", action: "review_and_recheck" }],
+        }),
+      ),
+    () =>
+      completion(
+        JSON.stringify({
+          ...selection,
+          nextSteps: [{ evidenceId: "question-1", action: "unapproved_action" }],
+        }),
+      ),
+    () =>
+      Response.json({
+        choices: [{ finish_reason: "length", message: { content: JSON.stringify(selection) } }],
+      }),
+    () => localCompletion(),
+  ])("rejects invalid hosted summary responses", async (response) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response());
+    await expect(runAuthoringAiProviderProbe(hostedSummaryInput, fetcher)).resolves.toBe(
+      "invalid_response",
+    );
+  });
+
+  it.each([
+    () => localCompletion(selection, { done: false }),
+    () => localCompletion(selection, { done_reason: "length" }),
+    () => localCompletion({ observations: ["unknown"], nextSteps: [] }),
+    () => completion(JSON.stringify(selection)),
+  ])("rejects invalid native summary responses", async (response) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response());
+    await expect(runAuthoringAiProviderProbe(localSummaryInput, fetcher)).resolves.toBe(
+      "invalid_response",
+    );
+  });
+
+  it.each([
+    { ...hostedSummaryInput, apiKey: undefined },
+    { ...hostedSummaryInput, endpoint: "https://@provider.example/v1/chat/completions" },
+    { ...localSummaryInput, allowLocalHttp: false },
+    { ...localSummaryInput, model: "qwen3:14b" },
+    { ...localSummaryInput, provider: "other" },
+    { ...localSummaryInput, apiKey: "synthetic-probe-key" },
+    { ...localSummaryInput, endpoint: "http://localhost:11434/v1/chat/completions" },
+    { ...localSummaryInput, endpoint: "http://host.docker.internal:11434/v1/chat/completions" },
+    { ...localSummaryInput, endpoint: "http://host.lima.internal:11434/v1/chat/completions" },
+    { ...localSummaryInput, endpoint: "http://127.1:11434/v1/chat/completions" },
+    { ...localSummaryInput, endpoint: "http://127.0.0.1:11434/api/chat" },
+  ])("rejects incompatible summary routes before fetch", async (input) => {
+    const fetcher = vi.fn<typeof fetch>();
+    expect(supportsAuthoringAiProviderProbe(input)).toBe(false);
+    await expect(runAuthoringAiProviderProbe(input, fetcher)).resolves.toBe("unreachable");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["NODE_TLS_REJECT_UNAUTHORIZED", "0", hostedSummaryInput],
+    ["HTTPS_PROXY", "http://proxy.example", hostedSummaryInput],
+    ["ALL_PROXY", "http://proxy.example", localSummaryInput],
+    ["NODE_USE_ENV_PROXY", "1", localSummaryInput],
+    ["NODE_OPTIONS", "--use-env-proxy", hostedSummaryInput],
+    ["NODE_ENV", "production", localSummaryInput],
+  ])("rejects unsafe %s configuration before fetching", async (key, value, input) => {
+    vi.stubEnv(key, value);
+    const fetcher = vi.fn<typeof fetch>();
+    expect(supportsAuthoringAiProviderProbe(input)).toBe(false);
+    await expect(runAuthoringAiProviderProbe(input, fetcher)).resolves.toBe("unreachable");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("enforces the generation response limit even for a well-formed selection", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        choices: [{ message: { content: JSON.stringify(selection) } }],
+        extra: "a".repeat(16 * 1024),
+      }),
+    );
+    await expect(runAuthoringAiProviderProbe(hostedSummaryInput, fetcher)).resolves.toBe(
+      "invalid_response",
+    );
   });
 });

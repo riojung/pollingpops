@@ -209,6 +209,7 @@ describe("shared authoring request and apply contracts", () => {
 
 describe("workspace AI preference contracts", () => {
   it("accepts a single supported operation and a strict boolean preference", () => {
+    expect(authoringAiOperations).toContain("round_summary");
     for (const operation of authoringAiOperations) {
       const input = { operation, enabled: false };
       expect(WorkspaceAuthoringAiPreferenceUpdateSchema.parse(input)).toEqual(input);
@@ -230,6 +231,12 @@ describe("workspace AI preference contracts", () => {
       presentation_questions: { enabled: true, available: false, reason: "operator_paused" },
     };
     expect(WorkspaceAuthoringAiSettingsSchema.parse({ operations })).toEqual({ operations });
+    const summary = { enabled: true, available: false, reason: "provider_unavailable" };
+    expect(
+      WorkspaceAuthoringAiSettingsSchema.parse({
+        operations: { ...operations, round_summary: summary },
+      }).operations.round_summary,
+    ).toEqual(summary);
     const { presentation_questions, ...incomplete } = operations;
     expect(WorkspaceAuthoringAiSettingsSchema.safeParse({ operations: incomplete }).success).toBe(
       false,

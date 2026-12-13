@@ -995,8 +995,10 @@ profile for each configured route. A USD cap also requires rates for both token 
 Before enabling caps on a running deployment, pause outbound AI calls, let in-flight calls
 settle, and update all API and worker replicas. Resume after all replicas use the same settings.
 
-Set `AUTHORING_AI_PRIMARY_USAGE_PROFILE` and, for an approved standby,
-`AUTHORING_AI_FALLBACK_USAGE_PROFILE` to JSON objects like the following. The values are synthetic.
+Set `AUTHORING_AI_PRIMARY_USAGE_PROFILE` for the primary authoring provider and
+`AUTHORING_AI_FALLBACK_USAGE_PROFILE` for an approved standby. Set
+`AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE` on the API for a hosted Round summary provider.
+Each profile uses the following JSON format with synthetic values.
 
 ```json
 {
@@ -1034,30 +1036,63 @@ pricing or usage needs requalification.
 
 #### Reconcile provider charges
 
-From the built server directory, run the operator CLI with the restricted runtime `DATABASE_URL`.
-Keep the output in the restricted billing workspace. It contains attempt and provider request
-references for matching a reviewed per-request statement. The `key` command uses the route's
-usage profile. Set the earlier profile in the command environment when reconciling a rotated
-billing account.
+In Control, **Authoring AI activity → Provider usage this UTC month** shows aggregate usage
+and cost by operation, including **Round summaries**. Use the operator CLI from the built server
+directory for per-attempt reconciliation. The `list` and `apply` commands require the restricted
+runtime `DATABASE_URL`. Keep their output in the restricted billing workspace.
+
+The `key` command reads the matching usage profile from the command environment. Use
+`--route primary` for `AUTHORING_AI_PRIMARY_USAGE_PROFILE`, `--route fallback` for
+`AUTHORING_AI_FALLBACK_USAGE_PROFILE`, or `--route round-summary` for
+`AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE`. Supply the profile in effect for the billing account
+and deployment you are reconciling, including the earlier profile after a change in billing
+account, endpoint, provider label, or model.
+
+For a hosted Round summary provider, set `billing_month` to a UTC month in `YYYY-MM` format and
+run the read-only list command. Round summary rows have `"operation": "round_summary"`.
+Follow `nextAfterAttemptId` with `--after-attempt-id` to list another page.
 
 ```sh
-billing_key=$(node dist/authoring-ai-reconcile.js key --route primary)
+billing_key=$(node dist/authoring-ai-reconcile.js key --route round-summary)
 node dist/authoring-ai-reconcile.js list --month "$billing_month" --billing-key "$billing_key"
+```
+
+The default loopback Ollama profile for Round summaries meters tokens at zero cost and has
+no provider request IDs to reconcile. To inspect its attempts with `list`, supply the built-in
+profile to the `key` command for that invocation:
+
+```sh
+local_billing_key=$(
+  AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE='{
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "provider": "ollama",
+    "model": "qwen3:8b",
+    "billingAccount": "round_summary_local",
+    "inputTokenLimit": 15872,
+    "pricing": { "inputUsdMicrosPerMillion": 0, "outputUsdMicrosPerMillion": 0 }
+  }' node dist/authoring-ai-reconcile.js key --route round-summary
+)
+node dist/authoring-ai-reconcile.js list --month "$billing_month" --billing-key "$local_billing_key"
+```
+
+For a billed attempt, verify the amount in integer USD millionths and match the provider's
+`x-request-id`, which the API or worker captures before reading the response body. Metered
+hosted calls include the attempt UUID as `x-client-request-id` so a provider or approved gateway
+can correlate a timed-out call. Use that trail when a response request ID is missing. Leave
+unmatched billing lines or statements that only show aggregate charges for manual follow-up.
+[OpenAI request ID reference](https://developers.openai.com/api/reference/overview#supplying-your-own-request-id-with-x-client-request-id)
+
+After verifying the statement, set `attempt_id`, `amount`, and `verified_request_id` to the reviewed
+values and apply that charge. The CLI reads the request ID from standard input. Reapplying the
+same verified amount succeeds without changing the attempt. A conflicting amount or request
+reference requires review.
+
+```sh
 printf '%s\n' "$verified_request_id" |
   node dist/authoring-ai-reconcile.js apply --month "$billing_month" --billing-key "$billing_key" \
     --attempt-id "$attempt_id" --billed-usd-micros "$amount" \
     --confirm "$billing_month:$attempt_id:$amount"
 ```
-
-Follow `nextAfterAttemptId` with `--after-attempt-id` to list another page. Review the amount in
-integer USD millionths and match the provider's `x-request-id`, which workers capture before
-reading the response body. Calls sent with a usage profile
-include the attempt UUID as `x-client-request-id` so a provider or approved gateway can correlate
-a timed-out call. Use that trail when a response request ID is missing. Leave unmatched billing
-lines or statements that only show aggregate charges for manual follow-up. Reapplying the same
-verified amount succeeds without changing the attempt. A conflicting amount or request reference
-requires review.
-[OpenAI request ID reference](https://developers.openai.com/api/reference/overview#supplying-your-own-request-id-with-x-client-request-id)
 
 A reconciled charge replaces that attempt's estimate or outstanding USD hold. Missing token counts
 still hold the qualified token ceiling. This workflow leaves customer job allowances unchanged.

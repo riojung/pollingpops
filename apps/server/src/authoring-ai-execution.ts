@@ -3,6 +3,7 @@ import type { AuthoringAiOperation } from "@openround/contracts";
 import {
   createAuthoringAiAttemptRepository,
   type AuthoringAiAttemptOutcome,
+  type AuthoringAiAttemptReservation,
   type AuthoringAiAttemptRoute,
   type AuthoringAiReportedUsage,
   type AuthoringAiUsageBudget,
@@ -22,6 +23,7 @@ type Claim = {
   workspaceId: string;
   jobId: string;
   operation: AuthoringAiOperation;
+  summaryApprovalId?: string;
   expiresAt: Date;
 };
 
@@ -83,7 +85,7 @@ type ExecutionResult<Proposal, Blocked> =
   | { kind: "invalid_response"; error: unknown }
   | { kind: "proposal"; proposal: Proposal };
 
-export async function executeAuthoringAiAttempt<Proposal, Blocked extends string>({
+export async function executeAuthoringAiAttempt<Proposal, Blocked extends string, Raw = unknown>({
   budget,
   claim,
   currentTime,
@@ -92,22 +94,27 @@ export async function executeAuthoringAiAttempt<Proposal, Blocked extends string
   route,
   send,
   validate,
+  complete,
 }: {
   budget?: AuthoringAiExecutionBudget;
   claim: Claim;
   currentTime: () => Date;
   beforeSend?: () => Promise<Blocked | null | undefined>;
-  defer: (availableAt: Date) => Promise<Blocked>;
+  defer: (availableAt: Date, reason?: AuthoringAiAttemptReservation) => Promise<Blocked>;
   route: () => AuthoringAiAttemptRoute;
-  send: (usage?: AuthoringAiUsageContext) => Promise<unknown>;
-  validate: (raw: unknown) => Proposal;
+  send: (usage?: AuthoringAiUsageContext) => Promise<Raw>;
+  validate: (raw: Raw) => Proposal;
+  complete?: (proposal: Proposal) => Promise<void>;
 }): Promise<ExecutionResult<Proposal, Blocked>> {
   const attemptId = budget && randomUUID();
   const { timeoutMs } = authoringAiTransportLimits[claim.operation];
   const leaseHasTime = (now: Date) => now.getTime() + timeoutMs < claim.expiresAt.getTime();
-  const deferred = async (delay = AUTHORING_AI_PAUSE_RETRY_MS) => ({
+  const deferred = async (
+    delay = AUTHORING_AI_PAUSE_RETRY_MS,
+    reason?: AuthoringAiAttemptReservation,
+  ) => ({
     kind: "blocked" as const,
-    result: await defer(new Date(currentTime().getTime() + delay)),
+    result: await defer(new Date(currentTime().getTime() + delay), reason),
   });
 
   let selectedRoute: AuthoringAiAttemptRoute | undefined;
@@ -138,6 +145,7 @@ export async function executeAuthoringAiAttempt<Proposal, Blocked extends string
     if (reservation !== "reserved")
       return deferred(
         reservation === "budget" ? AUTHORING_AI_BUDGET_RETRY_MS : AUTHORING_AI_PAUSE_RETRY_MS,
+        reservation,
       );
   }
 
@@ -161,7 +169,7 @@ export async function executeAuthoringAiAttempt<Proposal, Blocked extends string
       return deferred();
     attemptRoute = dispatchRoute;
 
-    let raw: unknown;
+    let raw: Raw;
     try {
       raw =
         usageBudget && attemptId
@@ -182,14 +190,17 @@ export async function executeAuthoringAiAttempt<Proposal, Blocked extends string
       return { kind: "provider_error", error };
     }
 
+    let proposal: Proposal;
     try {
-      const proposal = validate(raw);
-      outcome = "succeeded";
-      return { kind: "proposal", proposal };
+      proposal = validate(raw);
     } catch (error) {
       outcome = "invalid_response";
       return { kind: "invalid_response", error };
     }
+    outcome = "succeeded";
+    // Synchronous generation can keep the shared lease through its private draft write.
+    if (complete) await complete(proposal);
+    return { kind: "proposal", proposal };
   } finally {
     if (budget && attemptId) {
       // The reservation already holds the budget. A lost settlement remains conservatively counted.

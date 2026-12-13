@@ -11,8 +11,10 @@ import {
 import { createAuthoringAiRegistryRepository, type Repository } from "@openround/db";
 import type { AppConfig } from "./config.js";
 import { workspaceFeatureEnabled } from "./feature-policy.js";
+import { configuredRoundSummaryProvider } from "./round-summary-generation.js";
 
-type Decision = WorkspaceAuthoringAiSettings["operations"][AuthoringAiOperation];
+type Decision = NonNullable<WorkspaceAuthoringAiSettings["operations"][AuthoringAiOperation]>;
+type CreatorOperation = Exclude<AuthoringAiOperation, "round_summary">;
 type Route = "primary" | "fallback";
 type Resolution = Decision & { route?: Route };
 const requiresPresentation = (operation: AuthoringAiOperation) =>
@@ -69,8 +71,8 @@ export function configuredAuthoringAiFallbackArgs(config: AppConfig): ProviderAr
 export function createAuthoringAiPolicy(
   repository: Repository,
   config: AppConfig,
-  providers: Record<AuthoringAiOperation, boolean>,
-  fallbackProviders?: Record<AuthoringAiOperation, boolean>,
+  providers: Record<CreatorOperation, boolean>,
+  fallbackProviders?: Record<CreatorOperation, boolean>,
 ) {
   const registry = createAuthoringAiRegistryRepository(repository);
   const primary = config.AUTHORING_AI_PROVIDER_PROFILE;
@@ -112,6 +114,10 @@ export function createAuthoringAiPolicy(
   };
 
   async function snapshot(workspaceId: string, operation?: AuthoringAiOperation) {
+    const summaryProvider =
+      operation === undefined || operation === "round_summary"
+        ? configuredRoundSummaryProvider(config)
+        : null;
     const [disabled, presentationsEnabled, roundBriefEnabled, deleting] = await Promise.all([
       repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId),
       operation === undefined || requiresPresentation(operation)
@@ -123,12 +129,16 @@ export function createAuthoringAiPolicy(
       repository.workspaceDeletionStarted(workspaceId),
     ]);
     // Sample operator pause and registry approval together as the final database read.
-    const dispatch = await registry.getDispatchState(candidates);
+    const [dispatch, summaryDispatch] = await Promise.all([
+      registry.getDispatchState(candidates),
+      summaryProvider ? registry.getDispatchState({ primary: summaryProvider.deployment }) : null,
+    ]);
     return {
       disabled,
       presentationsEnabled,
       roundBriefEnabled,
       deleting,
+      summaryDispatch,
       ...dispatch,
     };
   }
@@ -141,12 +151,26 @@ export function createAuthoringAiPolicy(
       presentationsEnabled,
       roundBriefEnabled,
       deleting,
+      summaryDispatch,
       primaryApproved,
       fallbackApproved,
     }: Awaited<ReturnType<typeof snapshot>>,
   ): Resolution {
     if (disabled.includes(operation))
       return { enabled: false, available: false, reason: "workspace_disabled" };
+    if (operation === "round_summary") {
+      if (deleting || !config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION)
+        return { enabled: true, available: false, reason: "operation_unavailable" };
+      if (
+        paused ||
+        summaryDispatch?.paused ||
+        config.AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE?.status === "paused"
+      )
+        return { enabled: true, available: false, reason: "operator_paused" };
+      return summaryDispatch?.primaryApproved
+        ? { enabled: true, available: true, route: "primary" }
+        : { enabled: true, available: false, reason: "provider_unavailable" };
+    }
     if (operation === "round_brief" && disabled.includes("round_source"))
       return { enabled: true, available: false, reason: "operation_unavailable" };
     if (paused || primary?.status === "paused")
@@ -194,7 +218,11 @@ export function createAuthoringAiPolicy(
   return {
     async settings(workspaceId: string) {
       const state = await snapshot(workspaceId);
-      const operations = authoringAiOperations.map((operation) => {
+      const configuredOperations = authoringAiOperations.filter(
+        (operation) =>
+          operation !== "round_summary" || config.AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE,
+      );
+      const operations = configuredOperations.map((operation) => {
         const { enabled, available, reason } = select(operation, state);
         return [operation, { enabled, available, ...(reason ? { reason } : {}) }] as const;
       });

@@ -135,6 +135,7 @@ const configSchema = z
     INTEGRATION_SECRET_KEY: optionalValue,
     AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
+    AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: z
       .enum(["true", "false"])
       .default("false")

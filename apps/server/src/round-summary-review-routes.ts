@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { QuizDraft, Report, SummarySource } from "@openround/contracts";
 import {
   createAuthoringAiRegistryRepository,
@@ -6,10 +7,15 @@ import {
   type Repository,
   type RoundSummaryApprovalRecord,
   type RoundSummaryDraftReview,
+  type RoundSummaryDraftSelection,
 } from "@openround/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
+import {
+  createAuthoringAiExecutionBudget,
+  executeAuthoringAiAttempt,
+} from "./authoring-ai-execution.js";
 import { AuthoringAiProviderError } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
 import {
@@ -31,8 +37,10 @@ import {
   reviewRoundSummaryEvidence,
 } from "./round-summary-assistance-evidence.js";
 import {
+  configuredRoundSummaryProvider,
   generateRoundSummarySelection,
-  roundSummaryProviderAvailable,
+  roundSummaryProviderInputFits,
+  type RoundSummaryProvider,
 } from "./round-summary-generation.js";
 import {
   materializeRoundSummaryDraftReview,
@@ -100,7 +108,7 @@ const generationUnavailable = (reply: FastifyReply) =>
     reply,
     503,
     "SUMMARY_GENERATION_UNAVAILABLE",
-    "Local summary generation is currently unavailable for this evidence",
+    "Summary generation is currently unavailable for this evidence",
   );
 
 const draftAlreadySaved = (reply: FastifyReply) =>
@@ -236,21 +244,23 @@ export function registerRoundSummaryReviewRoutes(
     communityMode: deps.config.COMMUNITY_MODE,
   });
   const aiRegistry = createAuthoringAiRegistryRepository(deps.repository);
-  let generating = false;
 
-  const pilotConfigured = () =>
-    Boolean(deps.config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION) &&
-    roundSummaryProviderAvailable(deps.config);
-
-  const matchesPilot = (bound: RoundSummaryBoundEvidence) =>
+  const pilotProvider = (bound: RoundSummaryBoundEvidence) =>
     bound.binding.evidenceRevision === deps.config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION &&
-    pilotConfigured();
+    configuredRoundSummaryProvider(deps.config);
 
-  const operatorAllowsGeneration = async (request: FastifyRequest) => {
+  const providerAvailable = async (
+    request: FastifyRequest,
+    workspaceId: string,
+    provider: RoundSummaryProvider,
+  ) => {
     try {
-      return !(await aiRegistry.getDispatchState({})).paused;
+      const disabled = await deps.repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId);
+      if (disabled.includes("round_summary")) return false;
+      const state = await aiRegistry.getDispatchState({ primary: provider.deployment });
+      return state.primaryApproved && !state.paused;
     } catch {
-      request.log.warn("Round summary AI pause state unavailable");
+      request.log.warn("Round summary AI approval state unavailable");
       return false;
     }
   };
@@ -356,8 +366,9 @@ export function registerRoundSummaryReviewRoutes(
     if (!source) return unavailable(reply);
     let selection = evaluateSelection(context, source, evidenceIds);
     let pilotAvailable = false;
-    if (!citationId && selection.bound && matchesPilot(selection.bound)) {
-      pilotAvailable = await operatorAllowsGeneration(request);
+    const provider = !citationId && selection.bound && pilotProvider(selection.bound);
+    if (provider) {
+      pilotAvailable = await providerAvailable(request, context.actor.workspaceId, provider);
       // The optional registry lookup can wait. Revalidate the evidence before returning it.
       source = await retainedSource(request, context, { includeRevision: true, recheck: true });
       if (!source) return unavailable(reply);
@@ -381,7 +392,13 @@ export function registerRoundSummaryReviewRoutes(
       expiresAt: source.expiresAt.toISOString(),
       ...review,
       binding: bound?.binding ?? null,
-      ...(bound && pilotAvailable && matchesPilot(bound) ? { canGenerateDraft: true } : {}),
+      ...(bound &&
+      provider &&
+      pilotAvailable &&
+      pilotProvider(bound) &&
+      roundSummaryProviderInputFits(bound, provider)
+        ? { canGenerateDraft: true }
+        : {}),
     };
   });
 
@@ -499,75 +516,157 @@ export function registerRoundSummaryReviewRoutes(
       if (!saved) return;
       const { context, scope, record, bound } = saved;
       if (record.draft) return sendCurrentApproval(request, reply, context, record.id, bound);
-      if (!matchesPilot(bound)) return generationUnavailable(reply);
+      const provider = pilotProvider(bound);
+      if (!provider || !roundSummaryProviderInputFits(bound, provider))
+        return generationUnavailable(reply);
       if (!(await approvals.draftReviewStorageAvailable())) return privateReviewUnavailable(reply);
-      if (generating)
-        return failure(
-          reply,
-          409,
-          "SUMMARY_GENERATION_IN_PROGRESS",
-          "A private summary is already being generated",
-        );
-      generating = true;
-      try {
-        if (
-          !(await deps.budget(request, reply, `summary-generation:${context.actor.workspaceId}`, 3))
-        )
-          return;
-        const session = await deps.auth.sessionFromRequest(request);
-        if (
-          session?.workspaceId !== context.actor.workspaceId ||
-          !(await canReturnPrivateData(request, context))
-        )
-          return unavailable(reply);
+      if (
+        !(await deps.budget(request, reply, `summary-generation:${context.actor.workspaceId}`, 3))
+      )
+        return;
+      const session = await deps.auth.sessionFromRequest(request);
+      if (session?.workspaceId !== context.actor.workspaceId) return unavailable(reply);
 
-        // Keep the live session, pause and retained approval in the same final storage check.
-        let dispatch: Awaited<ReturnType<typeof approvals.getGenerationDispatch>>;
+      const dispatchScope = {
+        ...scope,
+        creatorSessionId: session.sessionId,
+        provider: provider.deployment,
+      };
+      const readDispatch = async () => {
         try {
-          dispatch = await approvals.getGenerationDispatch({
-            ...scope,
-            creatorSessionId: session.sessionId,
-            now: new Date(),
-          });
+          return await approvals.getGenerationDispatch({ ...dispatchScope, now: new Date() });
         } catch {
           request.log.warn("Round summary generation dispatch state unavailable");
-          return generationUnavailable(reply);
+          return { status: "provider_unavailable" as const };
         }
-        if (dispatch.status === "paused") return generationUnavailable(reply);
-        if (dispatch.status !== "ready" || !isCurrentApproval(dispatch.approval, bound))
-          return unavailable(reply);
-        const current = dispatch.approval;
-        if (current.draft) return approvalResponse(current, bound);
+      };
+      const sameProvider = () => {
+        const current = pilotProvider(bound);
+        return current && current.deployment.fingerprint === provider.deployment.fingerprint;
+      };
+      const budget = createAuthoringAiExecutionBudget(deps.repository, deps.config);
+      type Blocked = "budget" | "concurrency" | "provider_unavailable" | "unavailable" | "saved";
+      let response: ReturnType<typeof approvalResponse> | FastifyReply | undefined;
+      const execution = await executeAuthoringAiAttempt<
+        RoundSummaryDraftSelection,
+        Blocked,
+        RoundSummaryDraftSelection
+      >({
+        budget: {
+          ...budget,
+          concurrentLimit: 1,
+          usage: {
+            monthlyTokenLimit: deps.config.AUTHORING_AI_MONTHLY_TOKEN_LIMIT ?? null,
+            monthlyUsdMicrosLimit: deps.config.AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT ?? null,
+            primary: provider.usageProfile,
+            fallback: undefined,
+          },
+        },
+        claim: {
+          workspaceId: scope.workspaceId,
+          jobId: randomUUID(),
+          summaryApprovalId: scope.approvalId,
+          operation: "round_summary",
+          expiresAt: new Date(Math.min(record.expiresAt.getTime(), Date.now() + 120_000)),
+        },
+        currentTime: () => new Date(),
+        route: () => "primary",
+        defer: async (_, reason) =>
+          reason === "budget" || reason === "concurrency" ? reason : "provider_unavailable",
+        beforeSend: async () => {
+          if (!sameProvider()) return "provider_unavailable";
+          if (!(await canReturnPrivateData(request, context))) return "unavailable";
+          // Recheck the live session, provider approval, workspace setting and frozen source
+          // in one final storage read after shared admission.
+          const dispatch = await readDispatch();
+          if (dispatch.status === "paused" || dispatch.status === "provider_unavailable")
+            return "provider_unavailable";
+          if (dispatch.status !== "ready" || !isCurrentApproval(dispatch.approval, bound))
+            return "unavailable";
+          if (dispatch.approval.draft) {
+            response = approvalResponse(dispatch.approval, bound);
+            return "saved";
+          }
+          return null;
+        },
+        send: (usage) =>
+          generateRoundSummarySelection(
+            bound,
+            provider,
+            () => {
+              if (!sameProvider() || !isCurrentApproval(record, bound))
+                throw new AuthoringAiProviderError("provider_unavailable", false);
+            },
+            usage,
+          ),
+        validate: (selection) => selection,
+        complete: async (selection) => {
+          if (!(await canReturnPrivateData(request, context))) {
+            response = unavailable(reply);
+            return;
+          }
+          const rebound = await boundForSavedApproval(request, reply, context, record);
+          if (!rebound) return;
+          const dispatch = await readDispatch();
+          if (
+            !sameProvider() ||
+            dispatch.status === "paused" ||
+            dispatch.status === "provider_unavailable"
+          ) {
+            response = generationUnavailable(reply);
+            return;
+          }
+          if (dispatch.status !== "ready" || !isCurrentApproval(dispatch.approval, rebound)) {
+            response = unavailable(reply);
+            return;
+          }
+          const result = await approvals.saveDraft({ ...scope, now: new Date() }, selection);
+          if (!result) response = unavailable(reply);
+          else if (result.status === "conflict") response = draftAlreadySaved(reply);
+          else
+            response = await sendCurrentApproval(
+              request,
+              reply,
+              context,
+              result.approval.id,
+              rebound,
+            );
+        },
+      });
 
-        let selection: Awaited<ReturnType<typeof generateRoundSummarySelection>>;
-        try {
-          selection = await generateRoundSummarySelection(bound, deps.config, () => {
-            if (!matchesPilot(bound) || !isCurrentApproval(current, bound))
-              throw new AuthoringAiProviderError("provider_unavailable", false);
-          });
-        } catch (error) {
-          if (!(error instanceof AuthoringAiProviderError)) throw error;
-          if (!error.sent) return generationUnavailable(reply);
-          return failure(
-            reply,
-            502,
-            "SUMMARY_GENERATION_FAILED",
-            "Local summary generation did not produce a valid draft",
-          );
+      if (execution.kind === "proposal") return response;
+      if (execution.kind === "blocked") {
+        switch (execution.result) {
+          case "saved":
+            return response;
+          case "unavailable":
+            return unavailable(reply);
+          case "provider_unavailable":
+            return generationUnavailable(reply);
+          case "budget":
+            return failure(
+              reply,
+              429,
+              "SUMMARY_USAGE_BUDGET_EXHAUSTED",
+              "The workspace AI usage budget is exhausted",
+            );
+          case "concurrency":
+            return failure(
+              reply,
+              409,
+              "SUMMARY_GENERATION_IN_PROGRESS",
+              "A private summary is already being generated",
+            );
         }
-
-        if (!matchesPilot(bound) || !(await operatorAllowsGeneration(request)))
-          return generationUnavailable(reply);
-        if (!(await canReturnPrivateData(request, context))) return unavailable(reply);
-        const rebound = await boundForSavedApproval(request, reply, context, current);
-        if (!rebound) return;
-        const result = await approvals.saveDraft({ ...scope, now: new Date() }, selection);
-        if (!result) return unavailable(reply);
-        if (result.status === "conflict") return draftAlreadySaved(reply);
-        return sendCurrentApproval(request, reply, context, result.approval.id, rebound);
-      } finally {
-        generating = false;
       }
+      if (execution.error instanceof AuthoringAiProviderError && !execution.error.sent)
+        return generationUnavailable(reply);
+      return failure(
+        reply,
+        502,
+        "SUMMARY_GENERATION_FAILED",
+        "Summary generation did not produce a valid draft",
+      );
     },
   );
 

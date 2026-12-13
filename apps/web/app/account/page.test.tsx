@@ -1520,6 +1520,37 @@ describe("workspace AI settings", () => {
     route.dispose();
   });
 
+  it("lets the owner turn off Round summaries independently of source drafting", async () => {
+    const settings = {
+      operations: {
+        ...aiSettings.operations,
+        round_source: { enabled: true, available: true },
+        round_summary: { enabled: true, available: true },
+      },
+    } satisfies WorkspaceAuthoringAiSettings;
+    const saved = {
+      operations: {
+        ...settings.operations,
+        round_summary: { enabled: false, available: false, reason: "workspace_disabled" },
+      },
+    } satisfies WorkspaceAuthoringAiSettings;
+    fixtures.apiFetch.mockImplementation(async (path: string, init?: RequestInit) =>
+      path === aiPath ? (init?.method === "PATCH" ? saved : settings) : response(path),
+    );
+    const route = harness();
+    const markup = await route.settle();
+    expect(markup).toContain("Draft summaries from approved Round results");
+    expect(markup).toContain('aria-describedby="account-ai-availability-round_summary"');
+    await aiControls().onChange("round_summary", false);
+    expect(settingsWrites()).toHaveLength(1);
+    expect(settingsWrites()[0]?.[1]?.body).toBe(
+      JSON.stringify({ operation: "round_summary", enabled: false }),
+    );
+    await route.settle();
+    expect(aiControls().state).toEqual({ status: "ready", data: saved });
+    route.dispose();
+  });
+
   it("refreshes an unconfirmed save with a read and gives retry without replaying the write", async () => {
     const route = harness();
     await route.settle();

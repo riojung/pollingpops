@@ -31,6 +31,8 @@ const english = {
     "A draft was saved for this selection. Choose Generate private draft again to review it.",
   generationFailed: "The private draft could not be generated. Try again or save a draft manually.",
   generationRateLimited: "Too many requests. Wait before trying again, or save a draft manually.",
+  generationBudgetExhausted:
+    "The workspace has reached its monthly AI budget. You can still save a draft manually.",
   reload: "Reload review",
   selectEvidence: "Choose evidence for a draft",
   chooseHelp: "Choose up to {limit} rows. You’ll confirm the exact counts before saving.",
@@ -42,7 +44,7 @@ const english = {
   confirmEvidenceHelp:
     "Saving manually uses the first {count} rows as observations. All selected rows are available as sources for corrections.",
   generateDraftHelp:
-    "Generating a draft approves this selection. The local AI model uses only the aggregate counts listed above.",
+    "Generating a draft approves this selection. The approved AI provider uses only the aggregate counts listed above.",
   editSelection: "Change selection",
   saveDraft: "Approve evidence and save draft",
   generateDraft: "Generate private draft",
@@ -130,6 +132,8 @@ const french: Copy = {
     "Impossible de générer le brouillon privé. Réessayez ou enregistrez un brouillon manuellement.",
   generationRateLimited:
     "Trop de demandes. Attendez avant de réessayer, ou enregistrez un brouillon manuellement.",
+  generationBudgetExhausted:
+    "L’espace de travail a atteint son budget mensuel d’IA. Vous pouvez toujours enregistrer un brouillon manuellement.",
   reload: "Recharger l’examen",
   selectEvidence: "Choisir les résultats du brouillon",
   chooseHelp:
@@ -143,7 +147,7 @@ const french: Copy = {
   confirmEvidenceHelp:
     "L’enregistrement manuel utilise les {count} premières lignes comme observations. Toutes les lignes sélectionnées peuvent servir de sources lors des corrections.",
   generateDraftHelp:
-    "La génération d’un brouillon approuve cette sélection. Le modèle d’IA local utilise uniquement les chiffres agrégés ci-dessus.",
+    "La génération d’un brouillon approuve cette sélection. Le fournisseur d’IA approuvé utilise uniquement les chiffres agrégés ci-dessus.",
   editSelection: "Modifier la sélection",
   saveDraft: "Approuver les résultats et enregistrer le brouillon",
   generateDraft: "Générer un brouillon privé",

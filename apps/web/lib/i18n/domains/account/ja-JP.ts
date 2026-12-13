@@ -6,6 +6,7 @@ const messages = {
     "このワークスペースで新しいリクエストを開始できる AI 作成ツールを選択します。",
   "account.ai.sourceDrafting": "資料からラウンド、プレゼンテーション、Recovery Pack の下書きを作成",
   "account.ai.roundBrief": "ラウンドの概要と質問を生成",
+  "account.ai.roundSummary": "承認済みのラウンド結果から要約の下書きを作成",
   "account.ai.presentationOutline": "プレゼンテーションの構成案を作成",
   "account.ai.presentationText": "プレゼンテーションの文章を編集",
   "account.ai.presentationQuestions": "プレゼンテーションの質問案を作成",

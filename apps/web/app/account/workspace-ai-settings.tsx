@@ -20,6 +20,7 @@ type OperationSettings = NonNullable<
 const operationLabels = {
   round_source: "account.ai.sourceDrafting",
   round_brief: "account.ai.roundBrief",
+  round_summary: "account.ai.roundSummary",
   presentation_outline: "account.ai.presentationOutline",
   presentation_text: "account.ai.presentationText",
   presentation_questions: "account.ai.presentationQuestions",

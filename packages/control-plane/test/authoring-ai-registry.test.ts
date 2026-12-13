@@ -8,7 +8,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { OperatorContext } from "../src/auth.js";
 import { AuthoringAiRegistryService } from "../src/authoring-ai-registry.js";
 import type { runAuthoringAiProviderProbe } from "../src/authoring-ai-probe.js";
-import { AuthoringAiProviderProfileSchema } from "../src/authoring-ai-provider-profile.js";
+import {
+  AuthoringAiProviderProfileSchema,
+  fingerprintAuthoringAiProvider,
+} from "../src/authoring-ai-provider-profile.js";
 import { OperatorService } from "../src/operator-service.js";
 
 const profile = AuthoringAiProviderProfileSchema.parse({
@@ -27,6 +30,16 @@ const profile = AuthoringAiProviderProfileSchema.parse({
   structuredOutput: true,
   operations: ["round_source"],
   status: "paused",
+});
+
+const summaryProfile = AuthoringAiProviderProfileSchema.parse({
+  ...profile,
+  id: "synthetic-summary",
+  model: "summary-model",
+  dataClass: "approved_report_aggregates",
+  operations: ["round_summary"],
+  credentialRef: "summary",
+  credentialVersion: "v1",
 });
 
 async function fixture(
@@ -115,6 +128,120 @@ function deferredProbe<T>() {
 }
 
 describe("operator authoring AI provider registry", () => {
+  it("qualifies a dedicated Round summary profile using only its scoped probe credential", async () => {
+    const { actor, config, operators, probe } = await fixture({
+      roundSummaryProfile: summaryProfile,
+      probeCredentials: { summary: { version: "v1", apiKey: "synthetic-summary-key" } },
+      requireApproval: false,
+    });
+    const tester = await actor("operations");
+    const reviewer = await actor("founder");
+    const support = await actor("support");
+    const requestId = randomUUID();
+    const view = () => operators.view(reviewer, "ai-providers");
+    const run = (context: OperatorContext, action: string, version?: number) =>
+      operators.command(
+        context,
+        command(`ai-providers.${action}`, version, summaryProfile),
+        requestId,
+      );
+
+    expect(await view()).toMatchObject({
+      requireApproval: false,
+      roundSummary: { profile: { operations: ["round_summary"] }, registration: "unregistered" },
+    });
+    expect(await view()).not.toHaveProperty("roundSummary.approvedFingerprint");
+    expect(await run(tester, "register")).toMatchObject({ status: "registered", version: 1 });
+    expect(await run(tester, "test", 1)).toMatchObject({ status: "tested", version: 2 });
+    expect(await view()).not.toHaveProperty("roundSummary.approvedFingerprint");
+    expect(probe).toHaveBeenCalledExactlyOnceWith({
+      endpoint: summaryProfile.endpoint,
+      model: summaryProfile.model,
+      operation: "round_summary",
+      provider: summaryProfile.provider,
+      apiKey: "synthetic-summary-key",
+      allowLocalHttp: false,
+    });
+    const approval = await run(reviewer, "approve", 2);
+    expect(approval).toMatchObject({ status: "approved", version: 3 });
+    expect(approval).not.toHaveProperty("fingerprint");
+    const approvedView = await view();
+    expect(approvedView).toHaveProperty(
+      "roundSummary.approvedFingerprint",
+      fingerprintAuthoringAiProvider(summaryProfile),
+    );
+    expect(JSON.stringify(approvedView)).not.toContain(summaryProfile.endpoint);
+    expect(JSON.stringify(approvedView)).not.toContain("synthetic-summary-key");
+    await expect(operators.view(support, "ai-providers")).rejects.toMatchObject({ status: 403 });
+
+    config.roundSummaryProfile = { ...summaryProfile, model: "changed-model" };
+    const conflictView = await view();
+    expect(conflictView).toHaveProperty("roundSummary.registration", "conflict");
+    expect(conflictView).not.toHaveProperty("roundSummary.approvedFingerprint");
+    config.roundSummaryProfile = summaryProfile;
+
+    expect(await run(reviewer, "revoke", 3)).toMatchObject({ status: "revoked", version: 4 });
+    expect(await view()).not.toHaveProperty("roundSummary.approvedFingerprint");
+  });
+
+  it("does not approve or expose a legacy generic probe pass for a Round summary profile", async () => {
+    const { actor, operators, probe, registry } = await fixture({
+      roundSummaryProfile: summaryProfile,
+      probeCredentials: { summary: { version: "v1", apiKey: "synthetic-summary-key" } },
+    });
+    const tester = await actor("operations");
+    const reviewer = await actor("founder");
+    const oldFingerprint = createHash("sha256")
+      .update(
+        JSON.stringify([
+          summaryProfile.schemaVersion,
+          summaryProfile.id,
+          summaryProfile.revision,
+          summaryProfile.adapter,
+          summaryProfile.endpoint,
+          summaryProfile.provider,
+          summaryProfile.model,
+          summaryProfile.modelVersion,
+          summaryProfile.processingRegion,
+          summaryProfile.storageRegion,
+          summaryProfile.credentialRef,
+          summaryProfile.dataClass,
+          summaryProfile.structuredOutput,
+          summaryProfile.operations,
+          summaryProfile.credentialVersion,
+        ]),
+      )
+      .digest("hex");
+    const requestId = randomUUID();
+    const audit = {
+      actorId: tester.operator.id,
+      requestId,
+      reason: "Historical development probe fixture",
+    };
+    await registry.register({ ...audit, profile: summaryProfile, fingerprint: oldFingerprint });
+    await registry.recordTest({
+      ...audit,
+      id: summaryProfile.id,
+      revision: summaryProfile.revision,
+      expectedVersion: 1,
+      result: "passed",
+    });
+    await expect(
+      operators.command(reviewer, command("ai-providers.approve", 2, summaryProfile), requestId),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining("new revision") });
+    await registry.approve({
+      ...audit,
+      actorId: reviewer.operator.id,
+      id: summaryProfile.id,
+      revision: summaryProfile.revision,
+      expectedVersion: 2,
+    });
+    const view = await operators.view(reviewer, "ai-providers");
+    expect(view).toHaveProperty("roundSummary.registration", "conflict");
+    expect(view).not.toHaveProperty("roundSummary.approvedFingerprint");
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("qualifies the exact paused deployment, records separate approval, and supports revocation", async () => {
     const { actor, operators, platform, probe } = await fixture();
     const tester = await actor("operations");

@@ -4,6 +4,10 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as db from "@openround/db";
 import {
+  fingerprintAuthoringAiProvider,
+  type AuthoringAiProviderProfile,
+} from "@openround/control-plane";
+import {
   PresentationContentSchema,
   QuizDraftSchema,
   type SummarySourceKind,
@@ -28,6 +32,46 @@ import { hashToken } from "../src/security.js";
 import type { createSessionSummaryExportService } from "../src/session-summary-export.js";
 
 const apps: FastifyInstance[] = [];
+const summaryProfile: AuthoringAiProviderProfile = {
+  schemaVersion: 1,
+  id: "synthetic-round-summary",
+  revision: 1,
+  adapter: "openai_compatible",
+  endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+  provider: "ollama",
+  model: "qwen3:8b",
+  modelVersion: "synthetic-qwen-revision",
+  processingRegion: "local",
+  storageRegion: "local",
+  dataClass: "approved_report_aggregates",
+  structuredOutput: true,
+  operations: ["round_summary"],
+  status: "active",
+};
+const summaryFingerprint = fingerprintAuthoringAiProvider(summaryProfile);
+
+async function approveSummaryProvider(repository: MemoryRepository, profile = summaryProfile) {
+  const registry = db.createAuthoringAiRegistryRepository(repository);
+  const action = {
+    id: profile.id,
+    revision: profile.revision,
+    actorId: "synthetic-operator",
+    reason: "Qualify approved aggregates for this test",
+    requestId: randomUUID(),
+  };
+  await registry.register({
+    ...action,
+    profile,
+    fingerprint: fingerprintAuthoringAiProvider(profile),
+  });
+  await registry.recordTest({ ...action, expectedVersion: 1, result: "passed" });
+  const reviewer = { ...action, actorId: "synthetic-reviewer" };
+  expect(await registry.approve({ ...reviewer, expectedVersion: 2 })).toMatchObject({
+    status: "approved",
+  });
+  return () => registry.revoke({ ...reviewer, expectedVersion: 3 });
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -51,6 +95,8 @@ async function fixture(
     plan?: "free" | "pro";
     allowlisted?: boolean;
     localSummaryProvider?: boolean;
+    unapprovedSummaryProvider?: boolean;
+    summaryTokenLimit?: string;
     summaryExports?: ReturnType<typeof createSessionSummaryExportService>;
   } = {},
 ) {
@@ -75,12 +121,16 @@ async function fixture(
       ? {
           OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
           AUTHORING_AI_MODE: "openai_compatible",
-          AUTHORING_AI_ENDPOINT: "http://127.0.0.1:11434/v1/chat/completions",
-          AUTHORING_AI_MODEL: "qwen3:8b",
-          AUTHORING_AI_PROVIDER_NAME: "ollama",
+          AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: JSON.stringify(summaryProfile),
+          ROUND_SUMMARY_PILOT_PROVIDER_FINGERPRINT: summaryFingerprint,
+          AUTHORING_AI_MONTHLY_TOKEN_LIMIT: options.summaryTokenLimit,
         }
       : {}),
   });
+  const revokeSummaryProvider =
+    options.localSummaryProvider && !options.unapprovedSummaryProvider
+      ? await approveSummaryProvider(repository)
+      : undefined;
   const built = await buildApp(config, {
     repository,
     cache: new MemorySessionCache(),
@@ -93,7 +143,7 @@ async function fixture(
     hashToken(headers.cookie.slice(headers.cookie.indexOf("=") + 1)),
     new Date(),
   ))!;
-  return { ...built, repository, config, workspaceId, creator, headers };
+  return { ...built, repository, config, workspaceId, creator, headers, revokeSummaryProvider };
 }
 
 async function source(
@@ -391,6 +441,8 @@ function summaryProviderResponse(selection: unknown) {
   return Response.json({
     done: true,
     message: { content: JSON.stringify(selection) },
+    prompt_eval_count: 49,
+    eval_count: 21,
   });
 }
 
@@ -500,6 +552,144 @@ describe("session summary APIs", () => {
     expect(reload.json()).toMatchObject({ current: generated.json() });
     expect((await f.app.inject(request)).json()).toEqual(generated.json());
     expect(provider).toHaveBeenCalledOnce();
+    const attempts = db.createAuthoringAiAttemptRepository(f.repository);
+    expect(await attempts.getMonthlyAttemptUsage(f.workspaceId, new Date())).toBe(1);
+    expect(
+      (await attempts.summary()).find(({ operation }) => operation === "round_summary"),
+    ).toMatchObject({ attempts: 1, usage: { reported: 1, inputTokens: "49", outputTokens: "21" } });
+  });
+
+  it.each([
+    "unapproved",
+    "wrong deployment",
+    "deployment disabled",
+    "workspace disabled",
+    "token budget",
+  ] as const)("withholds provider dispatch when the %s gate fails", async (blocked) => {
+    const f = await fixture({
+      localSummaryProvider: true,
+      unapprovedSummaryProvider: blocked === "unapproved",
+      summaryTokenLimit: blocked === "token budget" ? "0" : undefined,
+    });
+    const { round } = await sourceWithScoredCheckpoint(f);
+    const selected = await reviewScoredCheckpoint(f, round);
+    f.config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION = selected.binding.evidenceRevision;
+    if (blocked === "wrong deployment")
+      f.config.ROUND_SUMMARY_PILOT_PROVIDER_FINGERPRINT = "f".repeat(64);
+    if (blocked === "deployment disabled") f.config.AUTHORING_AI_MODE = "disabled";
+    if (blocked === "workspace disabled")
+      expect(
+        await f.repository.setWorkspaceAuthoringAiOperation({
+          workspaceId: f.workspaceId,
+          actorId: f.creator.userId,
+          operation: "round_summary",
+          enabled: false,
+        }),
+      ).toBe(true);
+    const { request, url } = await approvedGeneration(f, selected);
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const response = await f.app.inject(request);
+    expect(response.statusCode, response.body).toBe(blocked === "token budget" ? 429 : 503);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(
+      await db
+        .createAuthoringAiAttemptRepository(f.repository)
+        .getMonthlyAttemptUsage(f.workspaceId, new Date()),
+    ).toBe(0);
+    if (blocked === "deployment disabled") {
+      const review = await f.app.inject(selected.reviewRequest);
+      expect(review.statusCode, review.body).toBe(200);
+      expect(review.json().canGenerateDraft).toBeUndefined();
+      const manual = await f.app.inject({
+        method: "PUT",
+        url: `${url}/draft`,
+        headers: f.headers,
+        payload: checkpointDraftSelection,
+      });
+      expect(manual.statusCode, manual.body).toBe(200);
+    }
+  });
+
+  it("settles eligible hosted generation using provider tokens and the dedicated price profile", async () => {
+    const f = await fixture();
+    const profile: AuthoringAiProviderProfile = {
+      ...summaryProfile,
+      id: "synthetic-hosted-summary",
+      endpoint: "https://round-summary.example.test/v1/chat/completions",
+      provider: "synthetic-provider",
+      model: "synthetic-model",
+      credentialRef: "summary",
+      credentialVersion: "v1",
+    };
+    await approveSummaryProvider(f.repository, profile);
+    const { round } = await sourceWithScoredCheckpoint(f);
+    const selected = await reviewScoredCheckpoint(f, round);
+    Object.assign(f.config, {
+      AUTHORING_AI_MODE: "openai_compatible",
+      AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: profile,
+      AUTHORING_AI_CREDENTIALS: { summary: { version: "v1", apiKey: "synthetic-credential" } },
+      AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE: {
+        endpoint: profile.endpoint,
+        provider: profile.provider,
+        model: profile.model,
+        billingAccount: "synthetic",
+        inputTokenLimit: 4096,
+        pricing: { inputUsdMicrosPerMillion: 1_000_000, outputUsdMicrosPerMillion: 2_000_000 },
+      },
+      ROUND_SUMMARY_PILOT_EVIDENCE_REVISION: selected.binding.evidenceRevision,
+      ROUND_SUMMARY_PILOT_PROVIDER_FINGERPRINT: fingerprintAuthoringAiProvider(profile),
+    });
+    const { request } = await approvedGeneration(f, selected);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json(
+        {
+          choices: [{ message: { content: JSON.stringify(checkpointDraftSelection) } }],
+          usage: { prompt_tokens: 49, completion_tokens: 21, total_tokens: 70 },
+        },
+        { headers: { "x-request-id": "synthetic-provider-request" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const response = await f.app.inject(request);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(fetcher).toHaveBeenCalledWith(
+      profile.endpoint,
+      expect.objectContaining({
+        headers: expect.objectContaining({ "x-client-request-id": expect.any(String) }),
+      }),
+    );
+    expect(
+      (await db.createAuthoringAiAttemptRepository(f.repository).summary()).find(
+        ({ operation }) => operation === "round_summary",
+      ),
+    ).toMatchObject({
+      attempts: 1,
+      usage: { reported: 1, inputTokens: "49", outputTokens: "21", estimatedUsdMicros: "91" },
+    });
+  });
+
+  it("rechecks registry approval after reserving and releases an unsent attempt", async () => {
+    const f = await fixture({ localSummaryProvider: true });
+    const { round } = await sourceWithScoredCheckpoint(f);
+    const selected = await reviewScoredCheckpoint(f, round);
+    f.config.ROUND_SUMMARY_PILOT_EVIDENCE_REVISION = selected.binding.evidenceRevision;
+    const { request } = await approvedGeneration(f, selected);
+    const attempts = db.createAuthoringAiAttemptRepository(f.repository);
+    const reserve = attempts.reserve.bind(attempts);
+    const reserveSpy = vi.spyOn(attempts, "reserve").mockImplementation(async (input) => {
+      const reservation = await reserve(input);
+      expect(reservation).toBe("reserved");
+      expect(await f.revokeSummaryProvider!()).toMatchObject({ status: "revoked" });
+      return reservation;
+    });
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const response = await f.app.inject(request);
+    expect(response.statusCode, response.body).toBe(503);
+    expect(reserveSpy).toHaveBeenCalledOnce();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await attempts.getMonthlyAttemptUsage(f.workspaceId, new Date())).toBe(0);
   });
 
   it("rejects unsupported provider picks and leaves the approved evidence available for manual drafting", async () => {

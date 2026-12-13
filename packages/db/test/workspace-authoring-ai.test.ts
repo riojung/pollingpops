@@ -256,7 +256,12 @@ for (const backend of ["memory", "postgres"] as const) {
         await Promise.all([set("round_source", true), set("presentation_text", true)]);
         expect(
           await repository.getWorkspaceAuthoringAiDisabledOperations(owner.workspaceId),
-        ).toEqual(["round_brief", "presentation_outline", "presentation_questions"]);
+        ).toEqual([
+          "round_brief",
+          "round_summary",
+          "presentation_outline",
+          "presentation_questions",
+        ]);
       });
 
       it("requires current owner membership, including after stewardship transfer or deletion", async () => {

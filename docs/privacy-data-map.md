@@ -111,12 +111,16 @@ count projection. Raw participant data, report payloads, and free text stay outs
 Expiry is bounded by the source report's retention, and report deletion cascades to the approval,
 draft, and review.
 
-The internal provider pilot also requires a private processing approval for the exact evidence
-revision. An explicit generation request sends only approved evidence IDs, kinds, counts and
-percentages to Qwen3 8B on local loopback Ollama. Participant records, report identifiers, links
-and authored text stay in Polling Pops. The returned selection and actions use existing private
-draft storage. The server rebuilds all wording and citations. Manual review uses zero provider
-requests. The pilot has no publishing or export action.
+Provider generation requires private processing approval for the exact evidence revision and
+approved deployment. An explicit request sends only approved evidence IDs, kinds, counts and
+percentages to that provider. Participant records, report identifiers, links and authored text
+stay in Polling Pops. The returned selection and actions use existing private draft storage.
+The server rebuilds all wording and citations. Manual review uses zero provider requests.
+
+The shared AI ledger stores an opaque attempt and admission reference, workspace usage,
+provider request metadata when available, and reported or reserved token and cost totals.
+Report, evidence approval, and facilitator identifiers stay out of these usage records.
+Workspace deletion cascades to its usage ledger.
 
 ## Self-paced Survey participation
 

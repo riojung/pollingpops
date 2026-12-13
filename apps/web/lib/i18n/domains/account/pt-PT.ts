@@ -7,6 +7,7 @@ const messages = {
   "account.ai.sourceDrafting":
     "Criar rascunhos de rondas, apresentações e Recovery Packs a partir de materiais de origem",
   "account.ai.roundBrief": "Gerar planos e perguntas de Round",
+  "account.ai.roundSummary": "Redigir resumos a partir dos resultados aprovados de uma ronda",
   "account.ai.presentationOutline": "Preparar o esquema de uma apresentação",
   "account.ai.presentationText": "Editar o texto de uma apresentação",
   "account.ai.presentationQuestions": "Preparar perguntas para uma apresentação",

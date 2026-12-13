@@ -93,29 +93,51 @@ revision conflict. Report replacement, expiry, and loss of access make the saved
 
 ## Generate a draft in the internal pilot
 
+Apply migration 145. Set `AUTHORING_AI_MODE=openai_compatible` on the API. A summary-only
+deployment can leave `AUTHORING_AI_ENDPOINT` empty. The deployment mode `disabled` blocks
+provider generation and keeps manual draft review available.
+
+Configure `AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE` in Control and the API with
+`dataClass: "approved_report_aggregates"` and `operations: ["round_summary"]`. In Control's
+AI provider registry, register the exact revision, run its synthetic test, and have a separate
+authorized operator approve it. The test sends synthetic counts using the generation protocol.
+It checks strict JSON Schema on hosted endpoints and native structured output on loopback
+Ollama. If a summary deployment was qualified with the earlier generic probe, register and
+test a new revision. Check that the workspace permits **Round summary drafts** under AI
+settings.
+
+For local qualification, run the development API and Control directly on the machine running
+credential-free Qwen3 8B at `http://127.0.0.1:11434/v1/chat/completions`.
+For a separately qualified hosted provider, use HTTPS and a named, versioned credential slot
+from the API's credential map. Give Control its own probe credential for that slot. Configure
+`AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE` on the API for the exact endpoint, provider, and model
+with the qualified input ceiling and, for USD budgets, both token rates. Fixed loopback Ollama
+has a default zero-cost metering profile. For hosted billing statements, use the
+[Round summary reconciliation workflow](../quick-start.md#reconcile-provider-charges).
+
 Verify the separately recorded processing decision covers the exact `binding.evidenceRevision`
-and deployment. Then put that revision in the development API environment as
-`ROUND_SUMMARY_PILOT_EVIDENCE_REVISION`. Keep that value in the private environment. It pins one
-evidence set, actor, report version, retention bound and disclosure policy. Leave it unset to
-keep generation disabled. The API accepts generation only in a non-production development
-runtime with credential-free Qwen3 8B at the fixed loopback Ollama endpoint
-`http://127.0.0.1:11434/v1/chat/completions`. Use a direct development process on the same machine
-as Ollama.
+and approved deployment fingerprint. In the private API environment, set
+`ROUND_SUMMARY_PILOT_EVIDENCE_REVISION` to that evidence revision and
+`ROUND_SUMMARY_PILOT_PROVIDER_FINGERPRINT` to the fingerprint shown for the approved Round
+summary revision in Control. Both pins are required. A new deployment fingerprint requires a
+new processing decision before generation.
 
 Open **Review private summary**, choose the approved rows, then review the exact counts. Choose
 **Generate private draft** to send those counts for inference. The request uses the saved
-approval ID. It submits the evidence IDs, kinds, counts and percentages to Ollama. Report
+approval ID. It submits the evidence IDs, kinds, counts and percentages to the approved provider. Report
 identifiers, authored prompts, and participant data stay in Polling Pops. The model returns
 evidence IDs and permitted follow-up actions. Polling Pops verifies the selection and renders all
 statements and citations from the frozen report. Results are available only to the approving
 facilitator in private review.
 
-Immediately before dispatch, generation checks the live creator session, operator AI pause, and
-retained evidence approval together. The development API allows one in-flight request per process
-and rate-limits attempts. After inference, it checks the report and access again before saving.
-Reopening an existing draft uses zero inference requests. Manual evidence review and drafting
-remain available if the AI registry cannot be read. Removing the pilot setting disables new
-inference.
+Immediately before dispatch, generation checks the live creator session, workspace AI setting,
+operator pause, provider approval and retained evidence approval together. The shared AI ledger
+allows one in-flight Round summary per workspace and applies the workspace's monthly attempt,
+token and configured USD limits. It settles provider-reported token usage and keeps a
+conservative reservation when usage is missing. After inference, the API rechecks report
+access and provider approval before saving. Reopening an existing draft uses zero inference
+requests. Manual evidence review and drafting remain available during a pause or budget block.
+Clear either pilot pin to disable new inference.
 
 ## Resolve a private citation
 
@@ -184,10 +206,11 @@ a fresh authorized Round with its own approval.
 | Recover from invalidation | The facilitator checks a citation in the open synthetic draft after the operator rewrites its report. The citation is rejected as stale. After **Reload review**, the old draft is absent and the facilitator can find current eligible evidence.              |
 
 Run generation without concurrent inference or manual draft writes in the pilot environment.
-Confirm the generation request succeeds and the exact approval now has a saved draft. Match
-this run to one successful `POST /api/chat` in the local Ollama access log using its timestamp
-and status. Record that outcome and the new draft's save time in the private record. Keep
-provider request and response contents out of the record.
+Confirm the generation request succeeds and the exact approval now has a saved draft. For
+Ollama, match the run to one successful `POST /api/chat` in its access log by timestamp and
+status. For a hosted deployment, use the attempt's provider request metadata. Record the
+outcome and new draft's save time in the private record. Keep provider request and response
+contents out of the record.
 
 For invalidation, use a separate ready synthetic Round with a saved, open draft. Have a test
 operator use the fixture's `saveReport` path to change a synthetic checkpoint prompt while

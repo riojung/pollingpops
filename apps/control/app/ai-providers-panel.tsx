@@ -3,6 +3,7 @@ import type { AuthoringAiProbeResult, AuthoringAiRegistryProfile } from "@openro
 
 type RegisteredProfile = AuthoringAiRegistryView["profiles"][number];
 type ConfiguredProfile = NonNullable<AuthoringAiRegistryView["current"]>;
+type ProfileRole = "Primary" | "Fallback" | "Round summary";
 type ProfileReference = Pick<AuthoringAiRegistryProfile, "id" | "revision">;
 type AiProviderCommand = ProfileReference &
   (
@@ -28,7 +29,16 @@ const probeLabels = {
   timed_out: "Timed out",
 } satisfies Record<AuthoringAiProbeResult, string>;
 
-function ProfileDetails({ profile }: { profile: AuthoringAiRegistryProfile }) {
+function ProfileDetails({
+  profile,
+  approvedFingerprint,
+}: {
+  profile: AuthoringAiRegistryProfile;
+  approvedFingerprint?: string;
+}) {
+  const dataClass = profile.operations.includes("round_summary")
+    ? "Approved report aggregates"
+    : "Creator source";
   const fields = [
     ["Profile ID", profile.id],
     ["Revision", profile.revision],
@@ -38,12 +48,14 @@ function ProfileDetails({ profile }: { profile: AuthoringAiRegistryProfile }) {
     ["Processing region", profile.processingRegion],
     ["Storage region", profile.storageRegion],
     ["Structured output", profile.structuredOutput ? "Enabled" : "Disabled"],
+    ["Data class", dataClass],
     ["Operations", profile.operations.join(", ")],
   ];
   if (profile.credentialRef && profile.credentialVersion) {
     fields.push(["Credential reference", profile.credentialRef]);
     fields.push(["Credential version", profile.credentialVersion]);
   }
+  if (approvedFingerprint) fields.push(["Approved provider fingerprint", approvedFingerprint]);
   return (
     <dl className="ai-profile-details">
       {fields.map(([label, value]) => (
@@ -65,7 +77,7 @@ function ConfiguredProfilePanel({
   busy,
   onReview,
 }: {
-  role: "Primary" | "Fallback";
+  role: ProfileRole;
   configured: ConfiguredProfile;
   hasApproval: boolean;
   requireApproval: boolean;
@@ -76,6 +88,7 @@ function ConfiguredProfilePanel({
   const { profile, state, registration, probeAvailable } = configured;
   const { id, revision } = profile;
   const revisionLabel = `${id}, revision ${revision}`;
+  const requests = role === "Round summary" ? "Round summary requests" : "creator-source requests";
   return (
     <article className="ai-provider-revision">
       <div className="ai-provider-revision-heading">
@@ -84,12 +97,10 @@ function ConfiguredProfilePanel({
           {state === "paused" ? "Deployment paused" : "Deployment active"}
         </span>
       </div>
-      {state === "paused" && (
-        <p className="notice">This profile is paused for creator-source requests.</p>
-      )}
+      {state === "paused" && <p className="notice">This profile is paused for {requests}.</p>}
       {requireApproval && !hasApproval && (
         <p className="notice">
-          This exact profile revision needs approval before it can handle creator-source requests.
+          This exact profile revision needs approval before it can handle {requests}.
         </p>
       )}
       {registration === "conflict" && (
@@ -98,7 +109,12 @@ function ConfiguredProfilePanel({
           revision to register this profile.
         </p>
       )}
-      <ProfileDetails profile={profile} />
+      <ProfileDetails
+        profile={profile}
+        approvedFingerprint={
+          role === "Round summary" && hasApproval ? configured.approvedFingerprint : undefined
+        }
+      />
       {registration === "unregistered" && (
         <div className="ai-provider-actions">
           <span className="status-pill warning">Unregistered</span>
@@ -129,7 +145,7 @@ function ActorDetails({ record }: { record: NonNullable<RegisteredProfile["appro
 }
 
 export default function AiProvidersPanel({
-  data: { current, fallback, profiles, requireApproval },
+  data: { current, fallback, roundSummary, profiles, requireApproval },
   operatorId,
   canTest,
   canApprove,
@@ -146,9 +162,10 @@ export default function AiProvidersPanel({
   const configuredProfiles = [
     { role: "Primary", configured: current },
     { role: "Fallback", configured: fallback },
+    { role: "Round summary", configured: roundSummary },
   ] as const;
   const matchesConfigured = (
-    configured: ConfiguredProfile | null,
+    configured: ConfiguredProfile | null | undefined,
     { id, revision }: ProfileReference,
   ) =>
     configured?.registration === "registered" &&
@@ -160,13 +177,16 @@ export default function AiProvidersPanel({
       <section aria-labelledby="ai-provider-configured">
         <div className="section-heading">
           <h2 id="ai-provider-configured">Configured profiles</h2>
-          <div className="ai-provider-badges">
-            <span className={`status-pill${requireApproval ? " warning" : ""}`}>
-              {requireApproval ? "Approval required" : "Approval optional"}
-            </span>
-          </div>
+          {(current || fallback) && (
+            <div className="ai-provider-badges">
+              <span className={`status-pill${requireApproval ? " warning" : ""}`}>
+                {roundSummary ? "Creator-source approval" : "Approval"}{" "}
+                {requireApproval ? "required" : "optional"}
+              </span>
+            </div>
+          )}
         </div>
-        {requireApproval && (
+        {requireApproval && (current || fallback) && (
           <p className="note">
             The product API and authoring workers enforce this setting after they restart with the
             approval requirement enabled.
@@ -188,14 +208,14 @@ export default function AiProvidersPanel({
                 ({ profile, status }) =>
                   status === "approved" && matchesConfigured(configured, profile),
               )}
-              requireApproval={requireApproval}
+              requireApproval={role === "Round summary" || requireApproval}
               canTest={canTest}
               busy={busy}
               onReview={onReview}
             />
           ) : null,
         )}
-        {!current && !fallback && (
+        {!current && !fallback && !roundSummary && (
           <p className="empty">No AI provider profile is configured in this deployment.</p>
         )}
         {current && !fallback && <p className="note">No fallback profile is configured.</p>}

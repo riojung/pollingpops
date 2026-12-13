@@ -8145,7 +8145,7 @@ export class PostgresRepository implements Repository {
         if (monthlyLimit !== null) {
           const usage = await client.query(
             `SELECT count(*)::integer AS count FROM authoring_admission_receipts
-             WHERE workspace_id = $1 AND created_at >= $2`,
+             WHERE workspace_id = $1 AND created_at >= $2 AND kind <> 'round_summary'`,
             [input.workspaceId, since],
           );
           if (Number(usage.rows[0]?.count ?? 0) >= monthlyLimit) return null;
@@ -8167,7 +8167,7 @@ export class PostgresRepository implements Repository {
     const result = await this.workspaceQuery(
       workspaceId,
       `SELECT count(*)::integer AS count FROM authoring_admission_receipts
-       WHERE workspace_id = $1 AND created_at >= $2`,
+       WHERE workspace_id = $1 AND created_at >= $2 AND kind <> 'round_summary'`,
       [workspaceId, since],
     );
     return Number(result.rows[0]?.count ?? 0);

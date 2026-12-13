@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { LegacyReportSchema } from "@openround/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  createAuthoringAiRegistryRepository,
   createPlatformRepository,
   createRoundSummaryApprovalRepository,
   MemoryRepository,
@@ -10,6 +11,7 @@ import {
   type CreatorContext,
   type MemoryPlatformRepository,
   type Repository,
+  type RoundSummaryApprovalScope,
   type RoundSummaryDraftReviewInput,
   type RoundSummaryDraftSelection,
 } from "../src/index.js";
@@ -134,6 +136,44 @@ async function generationLogin(
   return { id, tokenHash };
 }
 
+async function generationDispatchScope(
+  repository: Repository,
+  scope: RoundSummaryApprovalScope,
+  creatorSessionId: string,
+) {
+  const registry = createAuthoringAiRegistryRepository(repository);
+  const provider = { id: randomUUID(), revision: 1, fingerprint: "a".repeat(64) };
+  const action = {
+    ...provider,
+    actorId: "synthetic-summary-provider-operator",
+    requestId: randomUUID(),
+    reason: "Qualify a synthetic Round summary deployment",
+  };
+  await registry.register({
+    ...action,
+    profile: {
+      id: provider.id,
+      revision: provider.revision,
+      provider: "synthetic",
+      model: "synthetic",
+      modelVersion: "1",
+      processingRegion: "test",
+      storageRegion: "test",
+      structuredOutput: true,
+      operations: ["round_summary"],
+    },
+  });
+  await registry.recordTest({ ...action, expectedVersion: 1, result: "passed" });
+  const reviewer = { ...action, actorId: "synthetic-summary-provider-reviewer" };
+  expect(await registry.approve({ ...reviewer, expectedVersion: 2 })).toMatchObject({
+    status: "approved",
+  });
+  return {
+    scope: { ...scope, creatorSessionId, provider },
+    revoke: () => registry.revoke({ ...reviewer, expectedVersion: 3 }),
+  };
+}
+
 function generationDispatchConformance(getRepository: () => Repository) {
   it("requires the exact live creator session in the approved workspace with a writer role", async () => {
     const repository = getRepository();
@@ -141,7 +181,11 @@ function generationDispatchConformance(getRepository: () => Repository) {
     const approval = (await approvals.saveApproval(input))!;
     const login = await generationLogin(repository, owner);
     const replacement = await generationLogin(repository, owner);
-    const dispatch = { ...scope(approval.id), creatorSessionId: login.id };
+    const { scope: dispatch } = await generationDispatchScope(
+      repository,
+      scope(approval.id),
+      login.id,
+    );
     expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "ready", approval });
     expect(
       await approvals.getGenerationDispatch({ ...dispatch, creatorSessionId: randomUUID() }),
@@ -158,6 +202,7 @@ function generationDispatchConformance(getRepository: () => Repository) {
     ).toEqual({ status: "unavailable" });
     const editorApproval = (await approvals.saveApproval({ ...input, actorId: editor.userId }))!;
     const editorDispatch = {
+      provider: dispatch.provider,
       ...scope(editorApproval.id),
       actorId: editor.userId,
       creatorSessionId: editorLogin.id,
@@ -203,10 +248,15 @@ function generationDispatchConformance(getRepository: () => Repository) {
     const idle = await generationLogin(repository, owner, {
       createdAt: new Date(input.now.getTime() - 86_400_000),
     });
+    const { scope: dispatch } = await generationDispatchScope(
+      repository,
+      scope(approval.id),
+      absolute.id,
+    );
     for (const creatorSessionId of [absolute.id, idle.id]) {
-      expect(
-        await approvals.getGenerationDispatch({ ...scope(approval.id), creatorSessionId }),
-      ).toEqual({ status: "unavailable" });
+      expect(await approvals.getGenerationDispatch({ ...dispatch, creatorSessionId })).toEqual({
+        status: "unavailable",
+      });
     }
     expect(await approvals.getApproval(scope(approval.id))).toEqual(approval);
   });
@@ -216,7 +266,11 @@ function generationDispatchConformance(getRepository: () => Repository) {
     const { approvals, input, owner, report, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
     const login = await generationLogin(repository, owner);
-    const dispatch = { ...scope(approval.id), creatorSessionId: login.id };
+    const { scope: dispatch, revoke } = await generationDispatchScope(
+      repository,
+      scope(approval.id),
+      login.id,
+    );
     const platform = createPlatformRepository(repository);
     for (const worker of ["authoring", "authoring-ai"]) {
       try {
@@ -236,6 +290,28 @@ function generationDispatchConformance(getRepository: () => Repository) {
       enabled: false,
     });
     expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "ready", approval });
+    expect(
+      await approvals.getGenerationDispatch({
+        ...dispatch,
+        provider: { ...dispatch.provider, fingerprint: "f".repeat(64) },
+      }),
+    ).toEqual({ status: "provider_unavailable" });
+    const setSummary = (enabled: boolean) =>
+      repository.setWorkspaceAuthoringAiOperation({
+        workspaceId: input.workspaceId,
+        actorId: input.actorId,
+        operation: "round_summary",
+        enabled,
+      });
+    expect(await setSummary(false)).toBe(true);
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({
+      status: "provider_unavailable",
+    });
+    expect(await setSummary(true)).toBe(true);
+    expect(await revoke()).toMatchObject({ status: "revoked" });
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({
+      status: "provider_unavailable",
+    });
     await repository.saveReport(input.workspaceId, report);
     expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "unavailable" });
   });
@@ -575,7 +651,11 @@ function conformance(getRepository: () => Repository) {
       await licensedFixture(repository);
     const record = (await approvals.saveApproval(input))!;
     const login = await generationLogin(repository, owner);
-    const dispatch = { ...scope(record.id), creatorSessionId: login.id };
+    const { scope: dispatch } = await generationDispatchScope(
+      repository,
+      scope(record.id),
+      login.id,
+    );
     expect(await approvals.getGenerationDispatch(dispatch)).toEqual({
       status: "ready",
       approval: record,
@@ -628,11 +708,14 @@ describe("Private Round summary approvals in memory", () => {
     const { approvals, input, owner, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
     const login = await generationLogin(repository, owner);
+    const { scope: dispatch } = await generationDispatchScope(
+      repository,
+      scope(approval.id),
+      login.id,
+    );
     // Primary workspace sessions resolve the mirrored role on the user record.
     repository.users.get(owner.userId)!.role = "viewer";
-    expect(
-      await approvals.getGenerationDispatch({ ...scope(approval.id), creatorSessionId: login.id }),
-    ).toEqual({ status: "unavailable" });
+    expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "unavailable" });
   });
 
   it("rejects work expiring while an in-flight platform transaction is finishing", async () => {
@@ -813,16 +896,18 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
     const { approvals, input, owner, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
     const login = await generationLogin(repository, owner);
+    const { scope: dispatch } = await generationDispatchScope(
+      repository,
+      scope(approval.id),
+      login.id,
+    );
     const platform = createPlatformRepository(repository);
     const blocker = await administrator.pool.connect();
     let pending: ReturnType<typeof approvals.getGenerationDispatch> | undefined;
     try {
       await blocker.query("BEGIN");
       await blocker.query("SELECT id FROM reports WHERE id=$1 FOR UPDATE", [input.reportId]);
-      pending = approvals.getGenerationDispatch({
-        ...scope(approval.id),
-        creatorSessionId: login.id,
-      });
+      pending = approvals.getGenerationDispatch(dispatch);
       expect(await waitForLock("%FROM reports WHERE workspace_id=%")).toBe(true);
       await platform.setWorkerControl("authoring-ai", true);
       await blocker.query("COMMIT");
@@ -1161,16 +1246,15 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
   it("returns unavailable on a pre-migration database without blocking report reads or retention", async () => {
     const { approvals, input, owner, report, scope } = await fixture(repository);
     const login = await generationLogin(repository, owner);
+    const identity = scope(randomUUID());
+    const { scope: dispatch } = await generationDispatchScope(repository, identity, login.id);
     await administrator.pool.query(
       "ALTER TABLE round_summary_approvals RENAME TO temporarily_unavailable",
     );
     try {
-      const identity = scope(randomUUID());
       expect(await approvals.saveApproval(input)).toBeNull();
       expect(await approvals.getApproval(identity)).toBeNull();
-      expect(
-        await approvals.getGenerationDispatch({ ...identity, creatorSessionId: login.id }),
-      ).toEqual({ status: "unavailable" });
+      expect(await approvals.getGenerationDispatch(dispatch)).toEqual({ status: "unavailable" });
       expect(await approvals.saveDraft(identity, selection)).toBeNull();
       expect(await repository.getReport(input.workspaceId, input.reportId)).toEqual(report);
       await expect(repository.purgeExpired(input.now)).resolves.toBeDefined();

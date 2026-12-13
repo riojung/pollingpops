@@ -11,6 +11,7 @@ import {
   AUTHORING_AI_PROVIDER_PROBE_MAX_TIMEOUT_MS,
   runAuthoringAiProviderProbe,
   supportsAuthoringAiProviderProbe,
+  type AuthoringAiProviderProbeInput,
 } from "./authoring-ai-probe.js";
 import {
   fingerprintAuthoringAiProvider,
@@ -62,12 +63,14 @@ type ConfiguredProfile = {
   state: AuthoringAiProviderProfile["status"];
   registration: "unregistered" | "registered" | "conflict";
   probeAvailable: boolean;
+  approvedFingerprint?: string;
 };
 
 export type AuthoringAiRegistryView = {
   requireApproval: boolean;
   current: ConfiguredProfile | null;
   fallback: ConfiguredProfile | null;
+  roundSummary?: ConfiguredProfile;
   profiles: ReturnType<typeof publicRow>[];
 };
 
@@ -81,6 +84,7 @@ export class AuthoringAiRegistryService {
     private readonly config: {
       profile?: AuthoringAiProviderProfile;
       fallbackProfile?: AuthoringAiProviderProfile;
+      roundSummaryProfile?: AuthoringAiProviderProfile;
       requireApproval: boolean;
       probeApiKey?: string;
       probeCredentials?: AuthoringAiCredentialMap;
@@ -98,12 +102,17 @@ export class AuthoringAiRegistryService {
       legacyKey,
     );
     if (!credential) return null;
-    const input = {
+    const summary = profile.dataClass === "approved_report_aggregates";
+    if (summary && profile.credentialRef === "AUTHORING_AI_API_KEY") return null;
+    const deployment = {
       endpoint: profile.endpoint,
       model: profile.model,
       apiKey: credential.apiKey,
       allowLocalHttp: this.config.allowLocalHttp,
     };
+    const input: AuthoringAiProviderProbeInput = summary
+      ? { ...deployment, operation: "round_summary", provider: profile.provider }
+      : deployment;
     return supportsAuthoringAiProviderProbe(input) ? input : null;
   }
 
@@ -116,15 +125,20 @@ export class AuthoringAiRegistryService {
     const selected = rows.find((row) => row.profile.id === id && row.profile.revision === revision);
     const configured = selected ?? (await this.registry.get(id, revision));
     if (configured && !selected) rows.unshift(configured);
+    const matches = configured?.fingerprint === fingerprintAuthoringAiProvider(profile);
+    const approvedFingerprint =
+      profile === this.config.roundSummaryProfile &&
+      matches &&
+      configured?.status === "approved" &&
+      configured.test?.result === "passed"
+        ? configured.fingerprint
+        : undefined;
     return {
       profile: publicProfile(profile),
       state: profile.status,
-      registration: configured
-        ? configured.fingerprint === fingerprintAuthoringAiProvider(profile)
-          ? "registered"
-          : "conflict"
-        : "unregistered",
+      registration: configured ? (matches ? "registered" : "conflict") : "unregistered",
       probeAvailable: Boolean(this.probeInput(profile)),
+      ...(approvedFingerprint ? { approvedFingerprint } : {}),
     };
   }
 
@@ -132,10 +146,15 @@ export class AuthoringAiRegistryService {
     const rows = await this.registry.list();
     const current = await this.describeConfiguredProfile(this.config.profile, rows);
     const fallback = await this.describeConfiguredProfile(this.config.fallbackProfile, rows);
+    const roundSummary = await this.describeConfiguredProfile(
+      this.config.roundSummaryProfile,
+      rows,
+    );
     return {
       requireApproval: this.config.requireApproval,
       current,
       fallback,
+      ...(roundSummary ? { roundSummary } : {}),
       profiles: rows.map(publicRow),
     };
   }
@@ -158,9 +177,11 @@ export class AuthoringAiRegistryService {
   }
 
   private configuredProfile({ id, revision }: AuthoringAiRegistryCommand) {
-    const profile = [this.config.profile, this.config.fallbackProfile].find(
-      (candidate) => candidate?.id === id && candidate.revision === revision,
-    );
+    const profile = [
+      this.config.profile,
+      this.config.fallbackProfile,
+      this.config.roundSummaryProfile,
+    ].find((candidate) => candidate?.id === id && candidate.revision === revision);
     if (!profile) throw conflict("Select the currently configured provider revision.");
     return { profile, fingerprint: fingerprintAuthoringAiProvider(profile) };
   }

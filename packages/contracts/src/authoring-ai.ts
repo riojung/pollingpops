@@ -4,6 +4,7 @@ import { PresentationTextLanguageSchema } from "./presentation-languages";
 export const authoringAiOperations = [
   "round_source",
   "round_brief",
+  "round_summary",
   "presentation_outline",
   "presentation_text",
   "presentation_questions",
@@ -190,6 +191,7 @@ export const WorkspaceAuthoringAiSettingsSchema = z.strictObject({
     round_source: WorkspaceAuthoringAiOperationSettingsSchema,
     // Allow the new client to read workspace settings during an API rollout.
     round_brief: WorkspaceAuthoringAiOperationSettingsSchema.optional(),
+    round_summary: WorkspaceAuthoringAiOperationSettingsSchema.optional(),
     presentation_outline: WorkspaceAuthoringAiOperationSettingsSchema,
     presentation_text: WorkspaceAuthoringAiOperationSettingsSchema,
     presentation_questions: WorkspaceAuthoringAiOperationSettingsSchema,

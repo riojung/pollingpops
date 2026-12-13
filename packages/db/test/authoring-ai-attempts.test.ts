@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   authoringAiOperations,
+  LegacyReportSchema,
   RoundBriefGenerationSchema,
   sourcePresentationBriefSourceDigest,
   type AuthoringAiOperation,
@@ -15,12 +16,14 @@ import {
   createAuthoringAiAttemptRepository,
   createPlatformRepository,
   createRoundBriefJobRepository,
+  createRoundSummaryApprovalRepository,
   MemoryRepository,
   PostgresRepository,
   roundQuestionProposalRevision,
   type AuthoringAiAttemptRepository,
   type AuthoringAiUsageBasis,
   type AuthoringAiUsageBudget,
+  type CreatorContext,
   type Repository,
   type ReserveAuthoringAiAttempt,
 } from "../src/index.js";
@@ -28,6 +31,7 @@ import { getMemoryPlatformRepository } from "../src/platform-memory.js";
 import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
 import { presentationAssistanceFixture } from "./support/presentation-assistance-conformance.js";
 import { questionSuggestionsFixture } from "./support/presentation-question-suggestions-conformance.js";
+import { createRoundReportFixture } from "./support/report-history-evidence-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
@@ -137,6 +141,47 @@ for (const backend of ["memory", "postgres"] as const) {
         const f = await presentationAssistanceFixture(repository);
         owners.add(f.actor.userId);
         return f;
+      }
+
+      async function summaryFixture(actor: CreatorContext) {
+        const round = await createRoundReportFixture(repository, actor);
+        const session = await round.createSession(true);
+        const report = LegacyReportSchema.parse({
+          id: randomUUID(),
+          sessionId: session.id,
+          status: "ready",
+          generatedAt: round.now.toISOString(),
+          expiresAt: round.expiresAt.toISOString(),
+          metrics: { participantCount: 6, completedCount: 6, answerCount: 6, accuracyPercent: 50 },
+          questions: [],
+          participants: [],
+        });
+        await repository.saveReport(actor.workspaceId, report);
+        const versioned = (await repository.getVersionedReportBySession(
+          actor.workspaceId,
+          session.id,
+        ))!;
+        const approvals = createRoundSummaryApprovalRepository(repository);
+        const approvalInput = {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          sessionId: session.id,
+          quizVersionId: session.quizVersionId,
+          reportId: report.id,
+          reportRevision: versioned.revision,
+          disclosureRevision: 1,
+          evidenceRevision: "a".repeat(64),
+          evidenceIds: ["question-1"],
+          expiresAt: new Date(round.now.getTime() + 60_000),
+          now: round.now,
+        };
+        const approval = (await approvals.saveApproval(approvalInput))!;
+        const reserve = (summaryApprovalId = approval.id, now = new Date()) => ({
+          ...reservation(actor.workspaceId, randomUUID(), now, "round_summary"),
+          summaryApprovalId,
+          usage: uncappedUsage,
+        });
+        return { report, approval, approvals, approvalInput, reserve };
       }
 
       async function briefFixture(sessionLifetimeMs = 15 * 60_000) {
@@ -1386,6 +1431,109 @@ for (const backend of ["memory", "postgres"] as const) {
         ).toEqual(["budget", "reserved"]);
       });
 
+      it("meters one synchronous Round Summary across workers and preserves only opaque accounting", async () => {
+        const f = await fixture();
+        const summary = await summaryFixture(f.actor);
+        const other = await fixture();
+        const sample = summary.reserve();
+        const { workspaceId, now } = sample;
+        for (const invalid of [
+          { summaryApprovalId: undefined },
+          { summaryApprovalId: randomUUID() },
+          { workspaceId: other.actor.workspaceId },
+          { jobId: summary.approval.id },
+          { attemptId: summary.approval.id },
+          { operation: "round_source" as const },
+        ]) {
+          expect(await attempts.reserve({ ...sample, ...invalid })).toBe("unavailable");
+        }
+        const requests = [sample, summary.reserve(summary.approval.id, now)];
+        const outcomes = await Promise.all(
+          requests.map((request, index) =>
+            (index === 0 ? attempts : peerAttempts).reserve(request),
+          ),
+        );
+        expect([...outcomes].sort()).toEqual(["concurrency", "reserved"]);
+        const accepted = requests[outcomes.indexOf("reserved")]!;
+        expect(await repository.countAuthoringJobsSince(workspaceId, f.since)).toBe(0);
+        expect(await peerAttempts.getMonthlyAttemptUsage(workspaceId, now)).toBe(1);
+        expect(
+          (await attempts.summary(now)).find(({ operation }) => operation === "round_summary"),
+        ).toMatchObject({ active: 1, attempts: 1, queued: 0, oldestQueuedAgeSeconds: null });
+
+        const legacy = await repository.createAuthoringJob(f.legacy());
+        const queued = reservation(workspaceId, legacy.id, accepted.now);
+        expect(await attempts.reserve({ ...queued, monthlyLimit: 1 })).toBe("budget");
+        expect(
+          await attempts.reserve({
+            ...queued,
+            usage: { ...uncappedUsage, monthlyTokenLimit: 120 },
+          }),
+        ).toBe("budget");
+        expect(
+          await attempts.reserve({
+            ...queued,
+            usage: { ...uncappedUsage, monthlyUsdMicrosLimit: 14 },
+          }),
+        ).toBe("budget");
+        expect(
+          await peerAttempts.finish({
+            ...finishInput(accepted),
+            outcome: "succeeded",
+            usage: { inputTokens: 40, outputTokens: 10 },
+          }),
+        ).toBe(true);
+        expect(await attempts.reserve({ ...summary.reserve(), jobId: accepted.jobId })).toBe(
+          "unavailable",
+        );
+        await repository.saveReport(workspaceId, summary.report);
+        expect(await attempts.reserve(summary.reserve())).toBe("unavailable");
+
+        const receipts = async () =>
+          repository instanceof PostgresRepository
+            ? (
+                await repository.systemTransaction((client) =>
+                  client.query(
+                    "SELECT job_id FROM authoring_admission_receipts WHERE workspace_id=$1 AND kind='round_summary'",
+                    [workspaceId],
+                  ),
+                )
+              ).rows.map(({ job_id }) => job_id)
+            : [...(repository as MemoryRepository).authoringAdmissions.keys()]
+                .filter((key) => key.startsWith(`${workspaceId}:round_summary:`))
+                .map((key) => key.split(":").at(-1));
+        expect(await receipts()).toEqual([accepted.jobId]);
+        expect(
+          await attempts.listUsageForReconciliation({ month: now, billingKey, limit: 10 }),
+        ).toEqual([
+          expect.objectContaining({
+            attemptId: accepted.attemptId,
+            operation: "round_summary",
+            inputTokens: 40,
+            outputTokens: 10,
+          }),
+        ]);
+        await repository.deleteAccount(f.actor.userId);
+        owners.delete(f.actor.userId);
+        expect(await receipts()).toEqual([]);
+        expect(await attempts.getMonthlyAttemptUsage(workspaceId, now)).toBe(0);
+      });
+
+      it("denies summary reservations for expired approvals and approvals with saved drafts", async () => {
+        const f = await fixture();
+        const summary = await summaryFixture(f.actor);
+        expect(
+          await attempts.reserve(summary.reserve(summary.approval.id, summary.approval.expiresAt)),
+        ).toBe("unavailable");
+        expect(
+          await summary.approvals.saveDraft(
+            { ...summary.approvalInput, approvalId: summary.approval.id },
+            { observations: ["question-1"], nextSteps: [] },
+          ),
+        ).toMatchObject({ status: "saved" });
+        expect(await attempts.reserve(summary.reserve())).toBe("unavailable");
+      });
+
       it("keeps expired attempts charged, refunds known cancellations and fences duplicate finishing", async () => {
         const f = await fixture();
         const month = new Date("2030-01-01T00:00:00.000Z");
@@ -1960,6 +2108,7 @@ for (const backend of ["memory", "postgres"] as const) {
         ).toEqual({
           round_source: 1,
           round_brief: 0,
+          round_summary: 0,
           presentation_outline: 1,
           presentation_text: 1,
           presentation_questions: 1,
@@ -1980,6 +2129,7 @@ for (const backend of ["memory", "postgres"] as const) {
         ).toEqual({
           round_source: 0,
           round_brief: 0,
+          round_summary: 0,
           presentation_outline: 0,
           presentation_text: 1,
           presentation_questions: 1,

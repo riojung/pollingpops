@@ -493,6 +493,40 @@ describe("production configuration", () => {
     ).toThrow(/Must exceed AUTHORING_EXTRACTION_TIMEOUT_MS/);
   });
 
+  it("allows an enabled deployment with only a dedicated Round summary route", () => {
+    const summaryProfile = JSON.stringify({
+      schemaVersion: 1,
+      id: "summary-provider",
+      revision: 1,
+      adapter: "openai_compatible",
+      endpoint: "https://summary.example.ca/v1/chat/completions",
+      provider: "approved-provider",
+      model: "approved-model",
+      modelVersion: "synthetic-revision",
+      processingRegion: "ca",
+      storageRegion: "ca",
+      credentialRef: "summary",
+      credentialVersion: "v1",
+      dataClass: "approved_report_aggregates",
+      structuredOutput: true,
+      operations: ["round_summary"],
+      status: "active",
+    });
+    const input = {
+      ...productionConfig,
+      AUTHORING_AI_MODE: "openai_compatible",
+      AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: summaryProfile,
+    };
+    const config = ConfigSchema.parse(input);
+    expect(config.AUTHORING_AI_ENDPOINT).toBeUndefined();
+    expect(config.AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE?.operations).toEqual([
+      "round_summary",
+    ]);
+    expect(() =>
+      ConfigSchema.parse({ ...input, AUTHORING_AI_API_KEY: "creator-test-key" }),
+    ).toThrow(/AUTHORING_AI_ENDPOINT/);
+  });
+
   it("loads versioned provider routes with generation credentials and redacts the config summary", () => {
     const primary = {
       schemaVersion: 1,

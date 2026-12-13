@@ -449,7 +449,9 @@ describe("versioned provider routing", () => {
 
   it("reuses each revision approval within settings and checks again for a worker send", async () => {
     const repository = new MemoryRepository();
-    const operations = authoringAiOperations.filter((operation) => operation !== "round_brief");
+    const operations = authoringAiOperations.filter(
+      (operation) => operation !== "round_brief" && operation !== "round_summary",
+    );
     const primaryRoute = { ...primary, operations };
     const standbyRoute = { ...standby, operations };
     const revokePrimary = await approve(repository, primaryRoute);
@@ -475,6 +477,7 @@ describe("versioned provider routing", () => {
         expect(settings.operations[operation]).toEqual({ enabled: true, available: true });
       }
       expect(settings.operations.round_brief?.available).toBe(false);
+      expect(settings.operations.round_summary).toBeUndefined();
       expect(registryReads()).toEqual([primaryKey, standbyKey]);
 
       await revokeStandby();

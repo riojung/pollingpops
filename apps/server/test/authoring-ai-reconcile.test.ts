@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -38,6 +39,53 @@ describe("authoring AI usage reconciliation command", () => {
     );
     expect(() => readReconciliationBillingKey(["--route", "fallback"], {})).toThrow(
       "AUTHORING_AI_FALLBACK_USAGE_PROFILE",
+    );
+  });
+
+  it("derives the dedicated Round summary key in a summary-only installation", () => {
+    const profile = {
+      endpoint: "https://round-summary.example.invalid/v1/chat/completions",
+      provider: "qualified-report-provider",
+      model: "report-model-2026",
+      billingAccount: "report-pilot-2026",
+      inputTokenLimit: 16384,
+      pricing: { inputUsdMicrosPerMillion: 10, outputUsdMicrosPerMillion: 20 },
+    };
+    const environment = {
+      AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE: JSON.stringify(profile),
+    };
+    const expectedDigest = createHash("sha256")
+      .update(
+        '["report-pilot-2026","https://round-summary.example.invalid/v1/chat/completions","qualified-report-provider","report-model-2026"]',
+      )
+      .digest("hex");
+    expect(authoringAiUsageBillingKey(profile)).toBe(expectedDigest);
+    expect(readReconciliationBillingKey(["--route", "round-summary"], environment)).toBe(
+      expectedDigest,
+    );
+    const authoringProfile = JSON.stringify({ ...profile, billingAccount: "authoring" });
+    const allRoutes = {
+      ...environment,
+      AUTHORING_AI_PRIMARY_USAGE_PROFILE: authoringProfile,
+      AUTHORING_AI_FALLBACK_USAGE_PROFILE: authoringProfile,
+    };
+    expect(readReconciliationBillingKey(["--route", "round-summary"], allRoutes)).toBe(
+      expectedDigest,
+    );
+    const embeddedCredential = JSON.stringify({
+      ...profile,
+      endpoint: "https://user@round-summary.example.invalid/v1/chat/completions",
+    });
+    for (const invalid of [undefined, "", "{", embeddedCredential]) {
+      expect(() =>
+        readReconciliationBillingKey(["--route", "round-summary"], {
+          ...allRoutes,
+          AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE: invalid,
+        }),
+      ).toThrow("Supply a valid AUTHORING_AI_ROUND_SUMMARY_USAGE_PROFILE.");
+    }
+    expect(() => readReconciliationBillingKey(["--route", "constructor"], allRoutes)).toThrow(
+      "Choose --route",
     );
   });
 

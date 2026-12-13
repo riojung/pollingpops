@@ -304,6 +304,7 @@ export interface MemoryRepositoryLifecycleExtension {
   ): void;
   beginWorkspaceErasure?(workspaceId: string): void;
   hasAuthoringAiExecutionJob?(workspaceId: string, jobId: string, now: Date): boolean;
+  hasRoundSummaryAuthoringApproval?(workspaceId: string, approvalId: string, now: Date): boolean;
   authoringAiQueueSummary?(now: Date): AuthoringAiQueueSummary;
   deleteLibraryShareMetadata?(shareId: string): void;
   deleteOrganizationGroupMembership?(organizationId: string, userId: string): (() => void) | void;
@@ -468,14 +469,22 @@ export class MemoryRepository implements Repository {
     AuthoringRoundApplyIdentity & { quizId: string }
   >();
   /** Compact admission receipts survive private source/job/deck retention. Kind prevents UUID collisions across queues. */
-  readonly authoringAdmissions = new Map<string, { workspaceId: string; createdAt: Date }>();
+  readonly authoringAdmissions = new Map<
+    string,
+    {
+      kind: "legacy" | "presentation" | "round_brief" | "round_summary";
+      workspaceId: string;
+      createdAt: Date;
+    }
+  >();
   recordAuthoringAdmission(
-    kind: "legacy" | "presentation" | "round_brief",
+    kind: "legacy" | "presentation" | "round_brief" | "round_summary",
     workspaceId: string,
     jobId: string,
     createdAt: Date,
   ) {
     this.authoringAdmissions.set(`${workspaceId}:${kind}:${jobId}`, {
+      kind,
       workspaceId,
       createdAt: new Date(createdAt),
     });
@@ -485,12 +494,27 @@ export class MemoryRepository implements Repository {
     const receipts = new Map(this.authoringAdmissions);
     for (const job of this.authoringJobs.values())
       receipts.set(`${job.workspaceId}:legacy:${job.id}`, {
+        kind: "legacy",
         workspaceId: job.workspaceId,
         createdAt: job.createdAt,
       });
     return [...receipts.values()].filter(
-      (receipt) => receipt.workspaceId === workspaceId && receipt.createdAt >= since,
+      (receipt) =>
+        receipt.kind !== "round_summary" &&
+        receipt.workspaceId === workspaceId &&
+        receipt.createdAt >= since,
     ).length;
+  }
+  hasRoundSummaryAuthoringApproval(workspaceId: string, approvalId: string, now: Date) {
+    if (
+      !this.workspaces.has(workspaceId) ||
+      this.workspaceMediaDeletionClaims.has(workspaceId) ||
+      this.workspaceMediaDeletionJobs.has(workspaceId)
+    )
+      return false;
+    return [...this.lifecycleExtensions.values()].some(({ lifecycle }) =>
+      lifecycle.hasRoundSummaryAuthoringApproval?.(workspaceId, approvalId, now),
+    );
   }
   activePresentationAssistanceJobs(workspaceId: string, now: Date): number {
     return [...this.lifecycleExtensions.values()].reduce(

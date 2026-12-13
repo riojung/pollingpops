@@ -1238,7 +1238,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             rows: [usage],
           } = await client.query<{ count: number }>(
             `SELECT count(*)::integer AS count FROM authoring_admission_receipts
-           WHERE workspace_id = $1 AND created_at >= $2`,
+           WHERE workspace_id = $1 AND created_at >= $2 AND kind <> 'round_summary'`,
             [input.workspaceId, since],
           );
           if ((usage?.count ?? 0) >= monthlyLimit) return null;

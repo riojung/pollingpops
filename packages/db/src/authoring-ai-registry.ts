@@ -66,7 +66,7 @@ export interface AuthoringAiRegistryAction extends OperatorAction {
   expectedVersion: number;
 }
 
-interface AuthoringAiDeployment {
+export interface AuthoringAiDeployment {
   id: string;
   revision: number;
   fingerprint: string;
@@ -282,6 +282,19 @@ class AuthoringAiRegistry implements AuthoringAiRegistryRepository {
 const registryKind = "authoring_ai_provider_registry";
 const profileKey = (id: string, revision: number) => JSON.stringify([id, revision]);
 
+export function memoryAuthoringProviderApproved(
+  store: MemoryPlatformStore,
+  { id, revision, fingerprint }: AuthoringAiDeployment,
+  operation?: AuthoringAiOperation,
+) {
+  const row = store.getSync<AuthoringAiRegistryRow>(registryKind, profileKey(id, revision));
+  return (
+    row?.status === "approved" &&
+    row.fingerprint === fingerprint &&
+    (!operation || row.profile.operations.includes(operation))
+  );
+}
+
 export type RoundBriefDispatchState = "allowed" | "paused" | "unavailable" | "identity_changed";
 
 type RoundBriefDispatchIdentity = {
@@ -396,12 +409,7 @@ function memoryRegistryRows(store: PlatformStore): RegistryRows {
   const put = (row: AuthoringAiRegistryRow) =>
     store.put(registryKind, profileKey(row.profile.id, row.profile.revision), null, row);
   const approved = (deployment?: AuthoringAiDeployment) => {
-    if (!deployment) return false;
-    const row = store.getSync<AuthoringAiRegistryRow>(
-      registryKind,
-      profileKey(deployment.id, deployment.revision),
-    );
-    return row?.status === "approved" && row.fingerprint === deployment.fingerprint;
+    return !!deployment && memoryAuthoringProviderApproved(store, deployment);
   };
   return {
     get,

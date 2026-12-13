@@ -1,42 +1,22 @@
+import {
+  authoringAiEnvironmentProxyEnabled,
+  localOllamaLoopbackEndpoint,
+  localOllamaModel,
+  localOllamaProvider,
+} from "@openround/control-plane";
 import type { AppConfig } from "./config.js";
 
 export const localOllamaPreset = {
   AUTHORING_AI_MODE: "openai_compatible",
   AUTHORING_AI_ENDPOINT: "http://host.docker.internal:11434/v1/chat/completions",
-  AUTHORING_AI_MODEL: "qwen3:8b",
-  AUTHORING_AI_PROVIDER_NAME: "ollama",
+  AUTHORING_AI_MODEL: localOllamaModel,
+  AUTHORING_AI_PROVIDER_NAME: localOllamaProvider,
 } as const;
-
-export const localOllamaLoopbackEndpoint = "http://127.0.0.1:11434/v1/chat/completions";
 
 const bridgeUrls = [
   localOllamaPreset.AUTHORING_AI_ENDPOINT,
   "http://host.lima.internal:11434/v1/chat/completions",
 ];
-
-const environmentProxyFlag = /^--use[-_]env[-_]proxy(?:=|$)/u;
-const environmentProxyOption = /(?:^|\s|")--use[-_]env[-_]proxy(?:=|\s|"|$)/u;
-const proxyEnvironmentKeys = [
-  "HTTP_PROXY",
-  "http_proxy",
-  "HTTPS_PROXY",
-  "https_proxy",
-  "ALL_PROXY",
-  "all_proxy",
-];
-
-function environmentProxyEnabled() {
-  return (
-    process.env.NODE_USE_ENV_PROXY === "1" ||
-    process.execArgv.some((argument) => environmentProxyFlag.test(argument)) ||
-    environmentProxyOption.test(process.env.NODE_OPTIONS ?? "")
-  );
-}
-
-export function hasOllamaProxyConfiguration() {
-  // A Node startup configuration file can enable proxying without the flag in execArgv.
-  return environmentProxyEnabled() || proxyEnvironmentKeys.some((name) => !!process.env[name]);
-}
 
 export function localOllamaLoopbackProvider(config: AppConfig) {
   if (
@@ -53,7 +33,7 @@ export function localOllamaLoopbackProvider(config: AppConfig) {
     config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE ||
     config.AUTHORING_AI_MONTHLY_USD_MICROS_LIMIT !== undefined ||
     config.AUTHORING_AI_FALLBACK_USAGE_PROFILE ||
-    environmentProxyEnabled()
+    authoringAiEnvironmentProxyEnabled()
   )
     return null;
   return {

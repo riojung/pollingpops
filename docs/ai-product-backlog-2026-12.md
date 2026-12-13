@@ -513,6 +513,7 @@ returned evidence selections and actions, rechecks the report and access, then s
 
 **Pending.** Identify an authorized non-fixture Round, record its evidence and processing
 approvals, and exercise the full workflow with a real facilitator, including draft invalidation.
+[Facilitator validation tasks](evidence/ai-11-round-report-qualification.md#validate-with-a-facilitator)
 Qualify any production provider and add shared usage metering before broader enablement.
 Review sharing and export disclosures separately. Qualify Presentations, Surveys and Boards
 before expanding the workflow to those reports.

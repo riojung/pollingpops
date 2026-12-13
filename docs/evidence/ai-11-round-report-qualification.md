@@ -1,10 +1,9 @@
 # AI-11 Round report qualification
 
-**Status.** No authorized, non-fixture Round report has been identified. Real report
-qualification and processing approval are pending. PR #425 evaluated synthetic cases. PR #426
+**Status.** PR #430 merged the local provider pilot. Real Round qualification, processing
+approval, and facilitator validation are pending. PR #425 evaluated synthetic cases. PR #426
 added private evidence review and tested it with fixture reports. PR #427 added binding checks
-for exact selections and private citation lookup. The saved approval and draft workflow below
-covers private facilitator review.
+for exact selections and private citation lookup.
 
 ## Review one report
 
@@ -42,6 +41,8 @@ disclosure revision, retention bound, and exact evidence set.
 ## Save a private evidence approval and draft
 
 Saving requires database migration 143. Evidence review remains available during the upgrade.
+For the provider walkthrough, follow steps 1–2 and confirm `draft: null`. The generation request
+creates the first draft for that approval.
 
 1. To approve the exact evidence set for private review, send
    `{evidenceIds, expectedBinding}` to `POST /v1/session-summaries/round/:id/evidence-approvals`.
@@ -92,13 +93,14 @@ revision conflict. Report replacement, expiry, and loss of access make the saved
 
 ## Generate a draft in the internal pilot
 
-After recording processing approval for the exact selection, put its `binding.evidenceRevision`
-in the development API environment as `ROUND_SUMMARY_PILOT_EVIDENCE_REVISION`. Keep that value in
-the private environment. It pins one evidence set, actor, report version, retention bound and
-disclosure policy. Leave it unset to keep generation disabled. The API accepts generation only
-in a non-production development runtime with credential-free Qwen3 8B at the fixed loopback
-Ollama endpoint `http://127.0.0.1:11434/v1/chat/completions`. Use a direct development process on
-the same machine as Ollama.
+Verify the separately recorded processing decision covers the exact `binding.evidenceRevision`
+and deployment. Then put that revision in the development API environment as
+`ROUND_SUMMARY_PILOT_EVIDENCE_REVISION`. Keep that value in the private environment. It pins one
+evidence set, actor, report version, retention bound and disclosure policy. Leave it unset to
+keep generation disabled. The API accepts generation only in a non-production development
+runtime with credential-free Qwen3 8B at the fixed loopback Ollama endpoint
+`http://127.0.0.1:11434/v1/chat/completions`. Use a direct development process on the same machine
+as Ollama.
 
 Open **Review private summary**, choose the approved rows, then review the exact counts. Choose
 **Generate private draft** to send those counts for inference. The request uses the saved
@@ -158,11 +160,51 @@ approver and reviewer, review date, approved evidence IDs, and the permitted pur
 audience. Keep report content, access details and consent records in the approved private
 evidence store.
 
-Record processing approval separately, including any allowed provider, exact model and deployment,
-processing location, retention and deletion terms. Until that approval exists, keep use to
-private evidence review and draft preparation. Keep the first pilot private. Recheck access,
-expiry, report version and disclosure before reuse. A missing report or lost access ends the
-qualification.
+Record the processing decision separately in the approved private evidence store. Include the
+authorized approver, decision and date, and a restricted reference to the dated decision. Bind the
+record to the exact evidence revision and authorized provider, model and deployment, including
+processing location and retention and deletion terms. Verify the approval and its scope before
+setting the pilot pin. Until approval exists, use private evidence review and manual draft
+preparation. Recheck access, expiry, report version and disclosure before reuse. A missing report
+or lost access ends the qualification.
+
+## Validate with a facilitator
+
+Use the workspace owner or editor who holds the evidence approval. Record the application build
+and verify the restricted processing approval reference before enabling generation. As that
+facilitator, confirm `GET /v1/session-summaries/round/:id/private-review` returns `current: null`
+and the exact saved evidence approval returns `draft: null`. If either check finds a draft, use
+a fresh authorized Round with its own approval.
+
+| Task                      | Pass condition                                                                                                                                                                                                                                                 |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review the selection      | The facilitator reconciles the numerator and denominator for each selected row, identifies the approved evidence that will go to the model, and can find the manual draft option.                                                                              |
+| Generate and verify       | The facilitator explicitly requests a draft. A successful provider call produces a new draft for the exact approval. Each observation and follow-up resolves through **View evidence** to the expected frozen report row. Every stated count matches that row. |
+| Correct and approve       | The facilitator corrects a citation using another approved row when one is available, hides or restores a row, saves, and explicitly approves the private summary. Reopening shows the approved revision and its visible rows.                                 |
+| Recover from invalidation | The facilitator checks a citation in the open synthetic draft after the operator rewrites its report. The citation is rejected as stale. After **Reload review**, the old draft is absent and the facilitator can find current eligible evidence.              |
+
+Run generation without concurrent inference or manual draft writes in the pilot environment.
+Confirm the generation request succeeds and the exact approval now has a saved draft. Match
+this run to one successful `POST /api/chat` in the local Ollama access log using its timestamp
+and status. Record that outcome and the new draft's save time in the private record. Keep
+provider request and response contents out of the record.
+
+For invalidation, use a separate ready synthetic Round with a saved, open draft. Have a test
+operator use the fixture's `saveReport` path to change a synthetic checkpoint prompt while
+keeping the report and session IDs, ready status, and eligible rows intact. This advances the
+report revision while the facilitator stays on the same report. [Synthetic rewrite test](../../apps/server/test/session-summary-api.test.ts#L1557)
+
+For each task, record pass, fail, or skipped with the reason. Capture where the facilitator needed
+help, whether they would use the draft, and any follow-up changes they requested. Record the
+facilitator's decision and the review date in the approved private evidence store. Keep report
+references, evidence counts, and consent records there. Qualification requires a pass for every
+task, including the facilitator's synthetic invalidation check, and resolution of any issue
+affecting privacy or evidence accuracy. Failed or skipped tasks keep qualification pending.
+
+**Synthetic preflight.** On the PR #430 merge commit, a local Qwen3 8B API rehearsal generated a
+draft from approved fixture rows, resolved its citations, saved a correction and hidden row, and
+reopened the approved revision. Replacing the fixture report invalidated the old citation and
+removed the draft from discovery.
 
 [Synthetic evaluation](ai-01-evaluation.md#evaluate-synthetic-round-summaries) ·
 [Session Summary disclosure](../idea-005-session-summaries-plan.md#evidence-and-privacy) ·

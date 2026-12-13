@@ -3,6 +3,12 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AuthoringAiProviderError } from "../../apps/server/src/authoring-ai-transport.js";
 import { roundSummaryAssistanceSystemPrompt } from "../../apps/server/src/round-summary-assistance-draft.js";
+import {
+  hasAuthoringAiProxyConfiguration,
+  localOllamaModel,
+  localOllamaNativeEndpoint,
+  roundSummarySystemPrompt,
+} from "../../packages/control-plane/src/round-summary-provider-protocol.js";
 import { evaluateFixture, ollamaOrigin, roundBriefSystemPrompt, sha256 } from "./evaluate.mjs";
 import { fixtures, roundBriefPromptFixture } from "./fixtures.mjs";
 import { roundSummaryFixtures } from "./round-summary-fixtures.mjs";
@@ -15,8 +21,6 @@ const controls = [
   { id: "invalid-json", status: 200, expected: "schema", failure: "invalid_response" },
   { id: "interrupted-body", status: 200, expected: "transport", failure: "provider_unavailable" },
 ] as const;
-
-const defaultModel = "qwen3:8b";
 
 async function ollamaJson<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(`${ollamaOrigin}${path}`, {
@@ -80,8 +84,9 @@ async function run() {
   const { values } = parseArgs({
     options: {
       output: { type: "string" },
-      model: { type: "string", default: defaultModel },
+      model: { type: "string", default: localOllamaModel },
       case: { type: "string" },
+      "native-round-summary": { type: "boolean", default: false },
       "include-review": { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
     },
@@ -89,6 +94,9 @@ async function run() {
   if (values.help) {
     console.log(
       "pnpm ai:evaluate --output NEW_DIRECTORY [--model INSTALLED_TAG] [--case FIXTURE_ID] [--include-review]",
+    );
+    console.log(
+      "pnpm ai:evaluate --native-round-summary --output NEW_DIRECTORY [--include-review]",
     );
     console.log("Fixtures: " + fixtures.map(({ id }) => id).join(", "));
     console.log(
@@ -98,6 +106,17 @@ async function run() {
     return;
   }
   if (!values.output) throw new Error("--output requires a new directory under an existing parent");
+  const nativeRoundSummary = values["native-round-summary"];
+  if (nativeRoundSummary) {
+    if (values.case !== undefined)
+      throw new Error("--native-round-summary cannot be used with --case");
+    if (values.model !== localOllamaModel) {
+      throw new Error(`--native-round-summary requires model ${localOllamaModel}`);
+    }
+    if (hasAuthoringAiProxyConfiguration()) {
+      throw new Error("Run the native Round summary evaluation without an environment proxy");
+    }
+  }
   if (
     process.env.NODE_USE_ENV_PROXY === "1" ||
     process.execArgv.includes("--use-env-proxy") ||
@@ -108,9 +127,11 @@ async function run() {
   const roundBriefOnly = values.case === roundBriefPromptFixture.id;
   const roundSummaryCase = roundSummaryFixtures.find(({ id }) => id === values.case);
   const optIn = roundBriefOnly ? roundBriefPromptFixture : roundSummaryCase;
-  const selected = optIn
-    ? [optIn]
-    : fixtures.filter(({ id }) => values.case === undefined || id === values.case);
+  const selected = nativeRoundSummary
+    ? roundSummaryFixtures
+    : optIn
+      ? [optIn]
+      : fixtures.filter(({ id }) => values.case === undefined || id === values.case);
   if (!selected.length) throw new Error(`Unknown fixture: ${values.case}`);
   const output = resolve(values.output);
   const version = await ollamaJson<{ version: string }>("/api/version");
@@ -120,14 +141,16 @@ async function run() {
   const startedAt = new Date();
   const results: Array<Awaited<ReturnType<typeof evaluateFixture>>> = [];
   for (const fixture of selected) {
-    const result = await evaluateFixture(fixture, identity.model);
+    const result = nativeRoundSummary
+      ? await evaluateFixture(fixture, identity.model, undefined, { nativeRoundSummary: true })
+      : await evaluateFixture(fixture, identity.model);
     results.push(result);
     console.log(`${fixture.id} ${result.summary.outcome} (${result.summary.elapsedMs} ms)`);
   }
 
   const fixture = fixtures.find(({ operation }) => operation === "presentation_outline")!;
   const transportChecks = [];
-  for (const control of controls) {
+  for (const control of nativeRoundSummary ? [] : controls) {
     const transport: typeof fetch = async (_input, init) => {
       if (!(init?.signal instanceof AbortSignal)) throw new Error("Missing provider deadline");
       if (control.status === null) throw new DOMException("Synthetic timeout", "TimeoutError");
@@ -182,22 +205,30 @@ async function run() {
     startedAt: startedAt.toISOString(),
     completedAt: new Date().toISOString(),
     fixtureDigest: sha256(
-      JSON.stringify({
-        fixtures: optIn ? [...fixtures, optIn] : fixtures,
-        controls,
-        raster: sha256(imageOnlyPdf()),
-        ...(roundBriefOnly
-          ? { roundBriefSystem: roundBriefSystemPrompt(roundBriefPromptFixture.language) }
-          : {}),
-        ...(roundSummaryCase ? { roundSummarySystem: roundSummaryAssistanceSystemPrompt } : {}),
-      }),
+      JSON.stringify(
+        nativeRoundSummary
+          ? { fixtures: selected, roundSummarySystem: roundSummarySystemPrompt }
+          : {
+              fixtures: optIn ? [...fixtures, optIn] : fixtures,
+              controls,
+              raster: sha256(imageOnlyPdf()),
+              ...(roundBriefOnly
+                ? { roundBriefSystem: roundBriefSystemPrompt(roundBriefPromptFixture.language) }
+                : {}),
+              ...(roundSummaryCase
+                ? { roundSummarySystem: roundSummaryAssistanceSystemPrompt }
+                : {}),
+            },
+      ),
     ),
     runtime: {
       node: process.version,
       platform: process.platform,
       architecture: process.arch,
       ollamaVersion: version.version,
-      endpoint: `${ollamaOrigin}/v1/chat/completions`,
+      endpoint: nativeRoundSummary
+        ? localOllamaNativeEndpoint
+        : `${ollamaOrigin}/v1/chat/completions`,
       processing: "local-host",
       ...identity,
       identityStable,
@@ -240,8 +271,20 @@ async function run() {
   console.log(
     `First-pass validation: ${valid}/${expectedGenerationCases} generation cases. Report: ${join(output, "report.json")}`,
   );
+  const nativeSummaryFailed =
+    nativeRoundSummary &&
+    roundSummaryFixtures.some(({ expectedOutcome }, index) => {
+      const attempt = attempts[index];
+      const expectedRequests = Number(expectedOutcome === "valid");
+      return (
+        attempt?.outcome !== expectedOutcome ||
+        attempt.requests.length !== expectedRequests ||
+        (expectedRequests === 1 && attempt.requests[0]?.status !== 200)
+      );
+    });
   if (
     !identityStable ||
+    nativeSummaryFailed ||
     (roundBriefOnly && valid !== expectedGenerationCases) ||
     (roundSummaryCase &&
       (attempts[0]?.outcome !== roundSummaryCase.expectedOutcome ||

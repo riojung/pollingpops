@@ -7,6 +7,7 @@ import {
   OpenAiCompatibleAuthoringAssistant,
   validateAuthoringOutput,
 } from "../../apps/server/src/authoring-assistant.js";
+import { ConfigSchema } from "../../apps/server/src/config.js";
 import {
   OpenAiCompatiblePresentationAssistanceProvider,
   validatePresentationAssistanceOutput,
@@ -28,18 +29,29 @@ import {
   roundSummarySelectionResponseSchema,
 } from "../../apps/server/src/round-summary-assistance-draft.js";
 import { selectRoundSummaryEvidence } from "../../apps/server/src/round-summary-assistance-evidence.js";
+import {
+  configuredRoundSummaryProvider,
+  generateRoundSummarySelection,
+} from "../../apps/server/src/round-summary-generation.js";
 import { extractSource } from "../../apps/server/src/source-extraction.js";
 import {
   RoundBriefPromptSchema,
   RoundBriefSchema,
   type SupportedLocale,
 } from "../../packages/contracts/src/index.js";
+import {
+  fingerprintAuthoringAiProvider,
+  localOllamaLoopbackEndpoint,
+  localOllamaNativeEndpoint,
+  localOllamaProvider,
+  type AuthoringAiProviderProfile,
+} from "../../packages/control-plane/src/index.js";
 import type { EvaluationFixture } from "./fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
-export const ollamaOrigin = "http://127.0.0.1:11434";
-const endpoint = `${ollamaOrigin}/v1/chat/completions`;
-const provider = "ollama";
+const endpoint = localOllamaLoopbackEndpoint;
+export const ollamaOrigin = new URL(endpoint).origin;
+const provider = localOllamaProvider;
 const finishReasons = ["stop", "length", "content_filter", "tool_calls", "function_call"];
 
 type Failure = "extraction" | "transport" | "schema" | "unsupported_claims" | "policy_availability";
@@ -78,6 +90,35 @@ function isTokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function nativeRoundSummaryProvider(model: string) {
+  // Keep fixture configuration isolated from the workspace deployment and its credentials.
+  const profile = {
+    schemaVersion: 1,
+    id: "synthetic-round-summary-preflight",
+    revision: 1,
+    adapter: "openai_compatible",
+    endpoint,
+    provider,
+    model,
+    modelVersion: "synthetic-preflight",
+    processingRegion: "same-host",
+    storageRegion: "same-host",
+    dataClass: "approved_report_aggregates",
+    structuredOutput: true,
+    operations: ["round_summary"],
+    status: "active",
+  } satisfies AuthoringAiProviderProfile;
+  return configuredRoundSummaryProvider(
+    ConfigSchema.parse({
+      NODE_ENV: "test",
+      OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+      AUTHORING_AI_MODE: "openai_compatible",
+      AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: JSON.stringify(profile),
+      ROUND_SUMMARY_PILOT_PROVIDER_FINGERPRINT: fingerprintAuthoringAiProvider(profile),
+    }),
+  );
+}
+
 async function readResponseMetadata(
   response: Response,
   request: RequestObservation,
@@ -97,13 +138,16 @@ async function readResponseMetadata(
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
       usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
       choices?: Array<{ finish_reason?: unknown }>;
+      prompt_eval_count?: unknown;
+      eval_count?: unknown;
+      done_reason?: unknown;
     };
-    const promptTokens = body.usage?.prompt_tokens;
-    const completionTokens = body.usage?.completion_tokens;
+    const promptTokens = body.usage?.prompt_tokens ?? body.prompt_eval_count;
+    const completionTokens = body.usage?.completion_tokens ?? body.eval_count;
     if (isTokenCount(promptTokens) && isTokenCount(completionTokens)) {
       request.usage = { promptTokens, completionTokens };
     }
-    const finishReason = body.choices?.[0]?.finish_reason;
+    const finishReason = body.choices?.[0]?.finish_reason ?? body.done_reason;
     if (typeof finishReason === "string" && finishReasons.includes(finishReason)) {
       request.finishReason = finishReason;
     }
@@ -161,9 +205,11 @@ export async function evaluateFixture(
   fixture: EvaluationFixture,
   model: string,
   transport: typeof fetch = globalThis.fetch,
+  { nativeRoundSummary = false }: { nativeRoundSummary?: boolean } = {},
 ) {
   const started = performance.now();
   const fixtureId = fixture.id;
+  const useNativeOllama = nativeRoundSummary && fixture.operation === "round_summary";
   const args = [endpoint, undefined, model, provider] as const;
   const identity = { model, provider, generatedAt: new Date() };
   const savedFetch = globalThis.fetch;
@@ -178,7 +224,8 @@ export async function evaluateFixture(
   let extraction: { characters: number; sections: number; truncated: boolean } | undefined;
 
   globalThis.fetch = async (input, init) => {
-    if (String(input) !== endpoint || init?.method !== "POST") {
+    const expectedEndpoint = useNativeOllama ? localOllamaNativeEndpoint : endpoint;
+    if (String(input) !== expectedEndpoint || init?.method !== "POST") {
       throw new Error("Evaluation only sends generation requests to local Ollama");
     }
     const body = typeof init.body === "string" ? init.body : "";
@@ -187,15 +234,18 @@ export async function evaluateFixture(
       max_tokens?: number;
       temperature?: number;
       response_format?: { type?: string };
+      think?: boolean;
+      format?: object;
+      options?: { num_predict?: number; temperature?: number };
     };
     const request: RequestObservation = {
       timeToHeadersMs: null,
       status: null,
       requestBytes: Buffer.byteLength(body),
-      reasoningEffort: settings.reasoning_effort ?? null,
-      maxTokens: settings.max_tokens ?? null,
-      temperature: settings.temperature ?? null,
-      responseFormat: settings.response_format?.type ?? null,
+      reasoningEffort: settings.think === false ? "none" : (settings.reasoning_effort ?? null),
+      maxTokens: settings.options?.num_predict ?? settings.max_tokens ?? null,
+      temperature: settings.options?.temperature ?? settings.temperature ?? null,
+      responseFormat: settings.format ? "json_schema" : (settings.response_format?.type ?? null),
       usage: null,
       finishReason: null,
     };
@@ -244,18 +294,25 @@ export async function evaluateFixture(
           },
           evidence,
         );
-        const selection = await requestAuthoringAiOutput({
-          operation: "presentation_text",
-          endpoint,
-          apiKey: undefined,
-          modelName: model,
-          providerName: provider,
-          messages: [
-            { role: "system", content: roundSummaryAssistanceSystemPrompt },
-            { role: "user", content: JSON.stringify({ evidence: approved.evidence }) },
-          ],
-          responseSchema: roundSummarySelectionResponseSchema(approved.evidence),
-        });
+        let selection: unknown;
+        if (useNativeOllama) {
+          const summaryProvider = nativeRoundSummaryProvider(model);
+          if (!summaryProvider) throw new AuthoringAiProviderError("provider_unavailable", false);
+          selection = await generateRoundSummarySelection(approved, summaryProvider, () => {});
+        } else {
+          selection = await requestAuthoringAiOutput({
+            operation: "presentation_text",
+            endpoint,
+            apiKey: undefined,
+            modelName: model,
+            providerName: provider,
+            messages: [
+              { role: "system", content: roundSummaryAssistanceSystemPrompt },
+              { role: "user", content: JSON.stringify({ evidence: approved.evidence }) },
+            ],
+            responseSchema: roundSummarySelectionResponseSchema(approved.evidence),
+          });
+        }
         stage = "validation";
         artifact = materializeRoundSummaryDraft(selection, approved);
         break;

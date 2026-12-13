@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-13T07:30:17.015Z",
+  "completedAt": "2026-12-13T07:30:30.777Z",
+  "fixtureDigest": "8bd87d4e921b921bdc48c53c775f695bc390a50250695ceb3e3e65ce8ffe5991",
+  "runtime": {
+    "node": "v26.10.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "ollamaVersion": "0.40.22",
+    "endpoint": "http://127.0.0.1:11434/api/chat",
+    "processing": "local-host",
+    "model": "qwen3:8b",
+    "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+    "quantization": "Q4_K_M",
+    "identityStable": true,
+    "observedContextLength": 16384
+  },
+  "summary": {
+    "selectedFixtures": 2,
+    "expectedGenerationCases": 1,
+    "inferenceAttempts": 1,
+    "validFirstPass": 1,
+    "expectedRejections": 1,
+    "latencyMs": {
+      "p50": 11544,
+      "p95": 11544
+    },
+    "cost": {
+      "providerChargeUsd": 0,
+      "basis": "local inference with no metered provider",
+      "hardwareAndEnergyMeasured": false
+    },
+    "independentReview": "pending"
+  },
+  "attempts": [
+    {
+      "id": "round-summary-synthetic",
+      "operation": "round_summary",
+      "tags": ["synthetic", "approved-aggregate", "paired-recovery"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 11544,
+      "requests": [
+        {
+          "timeToHeadersMs": 11478,
+          "status": 200,
+          "requestBytes": 1706,
+          "reasoningEffort": "none",
+          "maxTokens": 512,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 218,
+            "completionTokens": 18
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "round-summary-withheld",
+      "operation": "round_summary",
+      "tags": ["synthetic", "withheld", "no-model-request"],
+      "outcome": "expected_rejection",
+      "stage": "validation",
+      "elapsedMs": 4,
+      "requests": []
+    }
+  ],
+  "simulatedTransport": []
+}

@@ -478,12 +478,15 @@ describe("multilingual AI evaluation", () => {
     const slides = fixture.outline.split("\n").map((body, index) => ({
       title: `Step ${index + 1}`,
       body,
-      citations: [{ locator: `outline line ${index + 1}`, excerpt: body }],
+      citations: [index + 1],
     }));
     const transport = transportFor(slides);
     const result = await evaluateFixture(fixture, "qwen3:8b", transport);
     const { messages, response_format } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
-    expect(JSON.parse(messages[1].content).outputLanguage).toBe("ja");
+    expect(JSON.parse(messages[1].content)).toMatchObject({
+      outputLanguage: "ja",
+      outline: fixture.outline.split("\n").map((line, index) => ({ id: index + 1, text: line })),
+    });
     expect(response_format).toMatchObject({
       type: "json_schema",
       json_schema: {
@@ -495,6 +498,37 @@ describe("multilingual AI evaluation", () => {
     });
     expect(result.summary).toMatchObject({ outcome: "schema", stage: "validation" });
     expect(result.review.error?.message).toContain("requested writing system");
+    expect(result.review.raw).toMatchObject({
+      slides: slides.map(({ body }, index) => ({
+        citations: [{ locator: `outline line ${index + 1}`, excerpt: body }],
+      })),
+    });
+  });
+
+  it.each([
+    ["out-of-range citation", ["slides", 0, "citations", 0]],
+    ["wrong slide count", ["slides"]],
+  ] as const)("keeps the completion and validation details for %s", async (failure, path) => {
+    const fixture = multilingualFixtures
+      .filter((entry) => entry.operation === "presentation_outline")
+      .find((entry) => entry.outputLanguage === "ja")!;
+    const slides = fixture.outline.split("\n").map((_, index) => ({
+      title: "準備",
+      body: "テーブルに必要なものを用意する。",
+      citations: [index + 1],
+    }));
+    if (failure === "out-of-range citation") slides[0]!.citations = [999];
+    else slides.pop();
+    const transport = transportFor(slides);
+
+    const { summary, review } = await evaluateFixture(fixture, "qwen3:8b", transport);
+
+    expect(summary).toMatchObject({ outcome: "schema", stage: "validation" });
+    expect(summary).not.toHaveProperty("raw");
+    expect(review.raw).toEqual({ slides });
+    expect(review.artifact).toBeUndefined();
+    expect(JSON.parse(review.error!.message)).toEqual([expect.objectContaining({ path })]);
+    expect(transport).toHaveBeenCalledOnce();
   });
 
   it("binds discussion and reflection prompts to the selected locale", async () => {

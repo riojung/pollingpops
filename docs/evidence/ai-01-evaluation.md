@@ -53,19 +53,28 @@ starts from French. The other translations start from English.
 ```sh
 pnpm ai:evaluate --multilingual --output /tmp/polling-pops-ai-04-languages --include-review
 pnpm ai:evaluate --multilingual --case multilingual-presentation-outline-ja --output /tmp/polling-pops-ai-04-ja --include-review
+pnpm ai:evaluate --multilingual --operation presentation_outline --output /tmp/polling-pops-ai-04-outlines --include-review
 ```
 
+Use `--case` to run one fixture or `--operation` to run one operation across all twelve languages.
 Use a fresh output directory for each run. The runner records all first attempts and writes the
 report before exiting with a nonzero status if any case fails. Checkpoints, localized outlines,
 and discussion and reflection use the JSON Schema format configured for direct local Qwen3.
-Translation uses JSON object mode. Review packets contain raw model responses and stay in the
-private output directory.
+Translation uses JSON object mode. Review packets contain the outputs returned by the adapters
+and stay in the private output directory. If a localized outline fails its reference schema,
+the packet retains the decoded completion and the specific validation error.
+
+Each outline case requests an explicit output language on the direct development Qwen3 8B route.
+The model selects source excerpts using bounded 1-based references. The application inserts the
+exact source wording and original source line locators into the draft. Hosted routes and outline
+requests using the default output language continue to use the existing response format.
 
 For each schema-valid result, check the requested language and writing system, natural
 wording, source meaning, and suitability for review in the editor. Compare both Chinese
 variants explicitly. For grounded content, check that exact citations support the claims and
-stay in the source language. For checkpoints, also verify the answer, distractors and
-explanations. For discussion and reflection, check that the questions serve distinct purposes.
+stay in the source language. For outlines, verify the resolved excerpts and line locators against
+the source. For checkpoints, also verify the answer, distractors and explanations. For discussion
+and reflection, check that the questions serve distinct purposes.
 For translation, compare each fact, number and condition with the original. Use the
 [independent review rubric](#independent-review) for each operation and language. Record
 first-pass validation separately from fluent review and release qualification.

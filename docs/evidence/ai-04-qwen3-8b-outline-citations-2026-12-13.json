@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 1,
+  "suite": "authoring-multilingual",
+  "startedAt": "2026-12-14T04:40:36.946Z",
+  "completedAt": "2026-12-14T04:41:37.741Z",
+  "fixtureDigest": "d0acc64f1e9edb947f1d50b235bcc196e8f8e1f2c9cb1c469b36cd319c3fa37a",
+  "runtime": {
+    "node": "v26.10.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "ollamaVersion": "0.40.22",
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "processing": "local-host",
+    "model": "qwen3:8b",
+    "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+    "quantization": "Q4_K_M",
+    "identityStable": true,
+    "observedContextLength": 4096
+  },
+  "summary": {
+    "selectedFixtures": 12,
+    "expectedGenerationCases": 12,
+    "inferenceAttempts": 12,
+    "validFirstPass": 12,
+    "expectedRejections": 0,
+    "latencyMs": {
+      "p50": 4728,
+      "p95": 9420
+    },
+    "cost": {
+      "providerChargeUsd": 0,
+      "basis": "local inference with no metered provider",
+      "hardwareAndEnergyMeasured": false
+    },
+    "independentReview": "pending"
+  },
+  "attempts": [
+    {
+      "id": "multilingual-presentation-outline-en",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 9420,
+      "requests": [
+        {
+          "timeToHeadersMs": 9267,
+          "status": 200,
+          "requestBytes": 1856,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 119
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-fr",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4364,
+      "requests": [
+        {
+          "timeToHeadersMs": 4361,
+          "status": 200,
+          "requestBytes": 1855,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 146
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-es",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4339,
+      "requests": [
+        {
+          "timeToHeadersMs": 4329,
+          "status": 200,
+          "requestBytes": 1856,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 143
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-de",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4733,
+      "requests": [
+        {
+          "timeToHeadersMs": 4728,
+          "status": 200,
+          "requestBytes": 1855,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 155
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-it",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4728,
+      "requests": [
+        {
+          "timeToHeadersMs": 4723,
+          "status": 200,
+          "requestBytes": 1856,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 152
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-pt",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4302,
+      "requests": [
+        {
+          "timeToHeadersMs": 4298,
+          "status": 200,
+          "requestBytes": 1859,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 138
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-nl",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4652,
+      "requests": [
+        {
+          "timeToHeadersMs": 4648,
+          "status": 200,
+          "requestBytes": 1854,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 146
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-pl",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 5225,
+      "requests": [
+        {
+          "timeToHeadersMs": 5213,
+          "status": 200,
+          "requestBytes": 1855,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 167
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-ja",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4730,
+      "requests": [
+        {
+          "timeToHeadersMs": 4721,
+          "status": 200,
+          "requestBytes": 1857,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 148
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-ko",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 5243,
+      "requests": [
+        {
+          "timeToHeadersMs": 5235,
+          "status": 200,
+          "requestBytes": 1855,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 249,
+            "completionTokens": 155
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-zh-Hans",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4270,
+      "requests": [
+        {
+          "timeToHeadersMs": 4261,
+          "status": 200,
+          "requestBytes": 1879,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 257,
+            "completionTokens": 130
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-zh-Hant",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 4754,
+      "requests": [
+        {
+          "timeToHeadersMs": 4748,
+          "status": 200,
+          "requestBytes": 1880,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 256,
+            "completionTokens": 147
+          },
+          "finishReason": "stop"
+        }
+      ]
+    }
+  ],
+  "simulatedTransport": []
+}

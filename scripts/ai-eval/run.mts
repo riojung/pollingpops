@@ -10,7 +10,12 @@ import {
   roundSummarySystemPrompt,
 } from "../../packages/control-plane/src/round-summary-provider-protocol.js";
 import { evaluateFixture, ollamaOrigin, roundBriefSystemPrompt, sha256 } from "./evaluate.mjs";
-import { fixtures, multilingualFixtures, roundBriefPromptFixture } from "./fixtures.mjs";
+import {
+  fixtures,
+  multilingualFixtures,
+  roundBriefPromptFixture,
+  translationFidelityFixtures,
+} from "./fixtures.mjs";
 import { roundSummaryFixtures } from "./round-summary-fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
@@ -106,7 +111,9 @@ async function run() {
     console.log("Fixtures: " + fixtures.map(({ id }) => id).join(", "));
     console.log(
       "Opt-in fixtures: " +
-        [roundBriefPromptFixture, ...roundSummaryFixtures].map(({ id }) => id).join(", "),
+        [roundBriefPromptFixture, ...roundSummaryFixtures, ...translationFidelityFixtures]
+          .map(({ id }) => id)
+          .join(", "),
     );
     console.log("Multilingual fixtures: " + multilingualFixtures.map(({ id }) => id).join(", "));
     console.log(
@@ -147,7 +154,10 @@ async function run() {
   }
   const roundBriefOnly = values.case === roundBriefPromptFixture.id;
   const roundSummaryCase = roundSummaryFixtures.find(({ id }) => id === values.case);
-  const optIn = roundBriefOnly ? roundBriefPromptFixture : roundSummaryCase;
+  const translationFidelityCase = translationFidelityFixtures.find(({ id }) => id === values.case);
+  const optIn = roundBriefOnly
+    ? roundBriefPromptFixture
+    : (roundSummaryCase ?? translationFidelityCase);
   const available = nativeRoundSummary
     ? roundSummaryFixtures
     : multilingual
@@ -326,7 +336,7 @@ async function run() {
         ({ outcome, requests }) =>
           outcome !== "valid" || requests.length !== 1 || requests[0]?.status !== 200,
       )) ||
-    (roundBriefOnly && valid !== expectedGenerationCases) ||
+    ((roundBriefOnly || translationFidelityCase) && valid !== expectedGenerationCases) ||
     (roundSummaryCase &&
       (attempts[0]?.outcome !== roundSummaryCase.expectedOutcome ||
         inference.length !== expectedGenerationCases)) ||

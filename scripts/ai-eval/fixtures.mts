@@ -286,3 +286,54 @@ export const multilingualFixtures = PresentationTextLanguageSchema.options.flatM
       },
     ] satisfies readonly EvaluationFixture[],
 );
+
+export const translationFidelityFixtures = [
+  {
+    id: "translation-fidelity-en-ja-after",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the Japanese translation makes adding comments forbidden after the feedback session ends and optional before it ends.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "ja",
+    text: "Do not add comments after the feedback session ends. You may add comments before it ends.",
+  },
+  {
+    id: "translation-fidelity-en-ja-only-if",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the Japanese translation makes sharing the workshop notes optional with facilitator approval and forbidden without it.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "ja",
+    text: "You may share the workshop notes only if the facilitator approves them. If the facilitator has not approved them, do not share the notes.",
+  },
+  {
+    id: "translation-fidelity-ja-en-until",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the English translation makes turning over the response cards forbidden until the facilitator signals and optional afterward.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "ja",
+    targetLanguage: "en",
+    text: "進行役が合図を出すまでは、回答カードを裏返さないでください。合図が出た後は、カードを裏返してもかまいません。",
+  },
+  {
+    id: "translation-fidelity-en-ja-mixed",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that sharing is forbidden before approval, adding comments is forbidden after the session ends, and adding comments is optional before it ends.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "ja",
+    text: "Do not share the workshop notes until the facilitator approves them. Do not add comments after the feedback session ends. You may add comments before it ends.",
+  },
+] satisfies readonly EvaluationFixture[];

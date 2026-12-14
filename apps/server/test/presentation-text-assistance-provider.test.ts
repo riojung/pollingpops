@@ -21,7 +21,7 @@ const input = {
 };
 afterEach(() => vi.unstubAllGlobals());
 describe("Presentation text assistance provider", () => {
-  it("adds only a canonical translation target to the provider prompt and keeps the source annotation private", async () => {
+  it("sends the canonical translation target once and keeps the source annotation private", async () => {
     const fetcher = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -36,13 +36,17 @@ describe("Presentation text assistance provider", () => {
       input.model,
       input.provider,
     );
-    await provider.generate({
-      text: input.originalText,
-      role: input.role,
-      operation: "translate",
-      targetLanguage: "fr",
-    });
+    await expect(
+      provider.generate({
+        text: input.originalText,
+        role: input.role,
+        operation: "translate",
+        targetLanguage: "fr",
+      }),
+    ).resolves.toEqual({ text: "Objectif commun" });
+    expect(fetcher).toHaveBeenCalledOnce();
     const body = JSON.parse(fetcher.mock.calls[0]![1].body);
+    expect(body.messages[0].content).not.toContain("Bの前にAしないでください");
     expect(JSON.parse(body.messages[1].content)).toEqual({
       text: input.originalText,
       role: input.role,
@@ -50,6 +54,7 @@ describe("Presentation text assistance provider", () => {
       targetLanguage: "fr",
     });
     expect(body.max_tokens).toBe(2_048);
+    expect(body.response_format).toEqual({ type: "json_object" });
     const proposal = validatePresentationTextAssistanceOutput({
       ...input,
       operation: "translate",
@@ -63,6 +68,46 @@ describe("Presentation text assistance provider", () => {
       originalText: input.originalText,
       text: input.originalText,
     });
+  });
+  it("keeps source fidelity alongside explicit timing in Japanese translations", async () => {
+    const fetcher = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ text: "共通の目的" }) } }],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const provider = new OpenAiCompatiblePresentationTextAssistanceProvider(
+      "https://approved.example",
+      undefined,
+      input.model,
+      input.provider,
+    );
+    await provider.generate({
+      text: input.originalText,
+      role: input.role,
+      operation: "translate",
+      targetLanguage: "ja",
+    });
+    const body = JSON.parse(fetcher.mock.calls[0]![1].body);
+    expect(body.messages[0].content).toContain(
+      'Rephrase it as "Do not do A before B", then translate.',
+    );
+    expect(body.messages[0].content).toContain("Use 「BするまでAしないでください」");
+    expect(body.messages[0].content).toContain("Keep explicit after-prohibitions after B.");
+    expect(body.messages[0].content).toContain("Bの前にAしないでください");
+    expect(body.messages[0].content).toContain("Bした後はAしないでください");
+    expect(body.messages[0].content).toContain(
+      'For "You may do A only if B," use 「Bの場合に限り、Aできます」.',
+    );
+    expect(body.messages[0].content).toContain(
+      "Preserve names and identifiers even when their wording is unchanged.",
+    );
+    expect(body.messages[0].content).toContain(
+      "Preserve its meaning without adding facts, citations, links, questions or commentary.",
+    );
+    expect(JSON.parse(body.messages[1].content).text).toBe(input.originalText);
   });
   it("preserves exact original and proposed whitespace, binding unverified wording and both digests", () => {
     const text = "  Agree on a shared purpose.  ";
@@ -136,6 +181,10 @@ describe("Presentation text assistance provider", () => {
       max_tokens: 2_048,
       response_format: { type: "json_object" },
     });
+    expect(body.messages[0].content).toContain(
+      "For rewrite, improve clarity and change the wording.",
+    );
+    expect(body.messages[0].content).toContain("For shorten, use strictly fewer characters.");
     expect(JSON.parse(body.messages[1].content)).toEqual(selected);
     await expect(provider.generate({ ...selected, text: "x".repeat(161) })).rejects.toThrow();
     expect(fetcher).toHaveBeenCalledOnce();

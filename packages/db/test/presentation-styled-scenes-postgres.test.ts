@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PresentationContentSchema, type PresentationContent } from "@openround/contracts";
 import { PostgresRepository, createPresentationAssignmentRepository } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import { expectAdvancedInteractionConformance } from "./support/presentation-advanced-interaction-conformance.js";
 import {
   persistStyledPresentation,
@@ -50,7 +53,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("styled native Presentation PostgreSQ
     await administrator?.close();
     const cluster = new PostgresRepository(adminUrl!);
     try {
-      await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+      await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
     } finally {
       await cluster.close();
     }

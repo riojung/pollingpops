@@ -25,7 +25,10 @@ import {
   type IdeaBoardSourcePolicy,
   type PresentationSessionCreateInput,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import { lockPostgresPlatformScope } from "../src/platform-postgres.js";
 import {
   expectPresentationCreationRecovery,
@@ -87,7 +90,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH(FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

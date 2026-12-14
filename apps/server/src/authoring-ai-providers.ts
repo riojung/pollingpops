@@ -40,46 +40,42 @@ export function configureAuthoringAiProviders(
   config: AppConfig,
   overrides: Overrides = {},
 ) {
-  const primaryArgs = configuredAuthoringAiProviderArgs(config);
+  const configuredPrimaryArgs = configuredAuthoringAiProviderArgs(config);
   const fallbackArgs = configuredAuthoringAiFallbackArgs(config);
+  type AdapterArgs = [...NonNullable<typeof configuredPrimaryArgs>, responseFormat?: "json_schema"];
+  const primaryArgs: AdapterArgs | null = configuredPrimaryArgs && [...configuredPrimaryArgs];
+  // Registry approval tests JSON-object mode. The direct Qwen3 development preset
+  // has its own JSON Schema qualification for the adapters that opt in below.
+  const local = localOllamaLoopbackProvider(config);
+  const structuredPrimaryArgs: AdapterArgs | null = local
+    ? [local.endpoint, local.apiKey, local.modelName, local.providerName, undefined, "json_schema"]
+    : primaryArgs;
 
   function route<Provider>(
-    Adapter: new (...args: NonNullable<typeof primaryArgs>) => Provider,
+    Adapter: new (...args: AdapterArgs) => Provider,
     override: Provider | null | undefined,
     available: (provider: Provider | null) => boolean = Boolean,
+    args: AdapterArgs | null = primaryArgs,
   ) {
-    const primary =
-      override !== undefined ? override : primaryArgs ? new Adapter(...primaryArgs) : null;
+    const primary = override !== undefined ? override : args ? new Adapter(...args) : null;
     return {
       primary: available(primary) ? primary : null,
       fallback: fallbackArgs && override === undefined ? new Adapter(...fallbackArgs) : null,
     };
   }
 
-  const round = route(OpenAiCompatibleAuthoringAssistant, overrides.authoringAssistant);
-  // The registry probe qualifies JSON-object mode. Strict outline output is
-  // reserved for the direct development preset verified with local Qwen3.
-  const localOutline =
-    overrides.presentationAssistanceProvider === undefined
-      ? localOllamaLoopbackProvider(config)
-      : null;
-  const outline = localOutline
-    ? {
-        primary: new OpenAiCompatiblePresentationAssistanceProvider(
-          localOutline.endpoint,
-          localOutline.apiKey,
-          localOutline.modelName,
-          localOutline.providerName,
-          undefined,
-          "json_schema",
-        ),
-        fallback: null,
-      }
-    : route(
-        OpenAiCompatiblePresentationAssistanceProvider,
-        overrides.presentationAssistanceProvider,
-        presentationAssistanceProviderAvailable,
-      );
+  const round = route(
+    OpenAiCompatibleAuthoringAssistant,
+    overrides.authoringAssistant,
+    undefined,
+    structuredPrimaryArgs,
+  );
+  const outline = route(
+    OpenAiCompatiblePresentationAssistanceProvider,
+    overrides.presentationAssistanceProvider,
+    presentationAssistanceProviderAvailable,
+    structuredPrimaryArgs,
+  );
   const text = route(
     OpenAiCompatiblePresentationTextAssistanceProvider,
     overrides.presentationTextAssistanceProvider,
@@ -89,6 +85,7 @@ export function configureAuthoringAiProviders(
     OpenAiCompatiblePresentationQuestionSuggestionsProvider,
     overrides.presentationQuestionSuggestionsProvider,
     presentationQuestionSuggestionsProviderAvailable,
+    structuredPrimaryArgs,
   );
   const brief = localRoundBriefProvider(config);
   const executionBudget = createAuthoringAiExecutionBudget(repository, config);

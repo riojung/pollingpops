@@ -6,7 +6,10 @@ import {
   assertRestrictedRuntimeDatabasePrincipal,
   roundImportActorHash,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import {
   expectActiveRoundImport,
   expectRoundImportAuthority,
@@ -61,7 +64,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Round import PostgreSQL receipts", (
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH(FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

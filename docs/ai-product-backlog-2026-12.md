@@ -9,14 +9,14 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 
 ## Delivery order
 
-| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                       |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation, language selection and synthetic lifecycle validation. Hosted provider and multilingual qualification remain open. |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                    |
-| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.        |
-| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                   |
-| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                      |
-| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                         |
+| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                                                        |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation, language selection and synthetic lifecycle validation. First-pass authoring results cover all twelve languages. Fluent review and hosted qualification remain open. |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                                                     |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                                                         |
+| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | Start native visual composition alongside AI-06. Template saving and generated imagery qualify separately.                                                                                                                    |
+| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                                                                       |
+| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                                                          |
 
 Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
 changes, and **L** should ship as the listed checkpoints. Owners below are responsible roles.
@@ -161,8 +161,8 @@ sent remain subject to normal accounting. [Cancel an AI authoring job](quick-sta
 Trusted-source jobs can request one of the twelve languages already supported by Presentation text
 translation. The selection travels with the immutable job and is part of exact request replay.
 Generated checkpoint wording targets that language. Evidence excerpts, extracted slides, and
-source-derived Pack interventions retain their source wording. The existing default preserves its
-original prompt and request path. Older APIs cannot accept a localized submission, and older
+source-derived Pack interventions retain their source wording. An omitted selection uses the
+job's default language behavior. Older APIs cannot accept a localized submission, and older
 workers cannot claim one. [Choose a language for generated checkpoints](quick-start.md#choose-a-language-for-generated-checkpoints)
 
 On a synthetic fractions lesson, the local Qwen3 8B smoke check produced French checkpoints
@@ -170,10 +170,9 @@ with English evidence excerpts and passed the existing grounding and output vali
 Traditional Chinese attempt on the same source omitted a choice label and was rejected.
 
 In-deck discussion and reflection questions offer the same twelve output languages. The
-selected language is bound to the saved slide, job, and reviewed proposal. English keeps its
-existing request and prompt. Each localized proposal preserves the exact source excerpts in
-their authored language. A local Qwen3 8B smoke run produced two French questions with three
-verbatim English citations from a synthetic slide.
+selected language is bound to the saved slide, job, and reviewed proposal. Each proposal
+preserves the exact source excerpts in their authored language. A local Qwen3 8B smoke run
+produced two French questions with three verbatim English citations from a synthetic slide.
 [Choose a discussion question language](user-guide.md#suggest-discussion-questions-with-ai)
 
 In-deck outline jobs can also request a language for generated slide titles and bodies. The
@@ -189,8 +188,21 @@ queues, and Round Brief jobs. It checks retention, account erasure, workspace an
 changes, discarded late output, and recovery of accepted receipts with current authorization.
 [Lifecycle validation](evidence/ai-04-authoring-lifecycle.md)
 
-**Pending.** Measure multilingual output quality on qualified models. Repeat release
-qualification on the approved hosted deployments before broader rollout.
+The local Qwen3 8B authoring matrix covers all twelve languages across checkpoints, outlines,
+discussion and reflection, and translation. Production validators accepted 35 of 48 first
+attempts. The synthetic review identified missing fields, citation errors, recheck quality gaps
+and a Japanese translation that reversed a pre-send condition.
+[Multilingual evaluation](evidence/ai-04-multilingual-authoring-evaluation.md)
+
+The direct local Qwen3 8B preset now requests JSON Schema for trusted-source checkpoints and
+discussion suggestions. On the same fixture matrix, checkpoints rose from 5/12 to 12/12 and
+discussion suggestions rose from 8/12 to 12/12. The full matrix accepted 46/48. The assisted
+review still found source-meaning errors in accepted drafts.
+[Structured authoring follow-up](evidence/ai-04-structured-authoring-evaluation.md)
+
+**Pending.** Improve outline citation fidelity, distinct checkpoint applications, and meaning
+preservation in translations. Expand representative fixtures and repeat with independent fluent
+review. Qualify the approved hosted deployments before broader rollout.
 
 ### AI-05 Source brief and cited summary
 
@@ -678,8 +690,9 @@ Presentation creation, in-deck outline, text, and question queues, Recovery Pack
 trusted-source insertion into existing Presentations. It also covers explicit cancellation of
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints, in-deck outlines and discussion questions. Synthetic lifecycle tests cover expiry,
-erasure and access changes across the shared queues. Multilingual quality evaluation and hosted
-release qualification remain pending.
+erasure and access changes across the shared queues. The local JSON Schema follow-up passed all
+24 checkpoint and discussion cases across twelve languages. The full matrix accepted 46/48.
+Source fidelity, independent fluent review and hosted release qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.

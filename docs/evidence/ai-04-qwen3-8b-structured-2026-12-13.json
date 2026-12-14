@@ -1,0 +1,1252 @@
+{
+  "schemaVersion": 1,
+  "suite": "authoring-multilingual",
+  "startedAt": "2026-12-14T02:47:59.640Z",
+  "completedAt": "2026-12-14T02:53:56.612Z",
+  "fixtureDigest": "d0acc64f1e9edb947f1d50b235bcc196e8f8e1f2c9cb1c469b36cd319c3fa37a",
+  "runtime": {
+    "node": "v26.10.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "ollamaVersion": "0.40.22",
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "processing": "local-host",
+    "model": "qwen3:8b",
+    "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+    "quantization": "Q4_K_M",
+    "identityStable": true,
+    "observedContextLength": 4096
+  },
+  "summary": {
+    "selectedFixtures": 48,
+    "expectedGenerationCases": 48,
+    "inferenceAttempts": 48,
+    "validFirstPass": 46,
+    "expectedRejections": 0,
+    "latencyMs": {
+      "p50": 7227,
+      "p95": 17133
+    },
+    "cost": {
+      "providerChargeUsd": 0,
+      "basis": "local inference with no metered provider",
+      "hardwareAndEnergyMeasured": false
+    },
+    "independentReview": "pending"
+  },
+  "attempts": [
+    {
+      "id": "multilingual-round-en",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 17133,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 17119,
+          "status": 200,
+          "requestBytes": 7297,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 574
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-en",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7630,
+      "requests": [
+        {
+          "timeToHeadersMs": 7615,
+          "status": 200,
+          "requestBytes": 2208,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 219
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-en",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 8401,
+      "requests": [
+        {
+          "timeToHeadersMs": 8386,
+          "status": 200,
+          "requestBytes": 2730,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 358,
+            "completionTokens": 258
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-en",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1768,
+      "requests": [
+        {
+          "timeToHeadersMs": 1761,
+          "status": 200,
+          "requestBytes": 1179,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 222,
+            "completionTokens": 37
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-fr",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 10472,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 10464,
+          "status": 200,
+          "requestBytes": 7296,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 376
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-fr",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7227,
+      "requests": [
+        {
+          "timeToHeadersMs": 7202,
+          "status": 200,
+          "requestBytes": 2207,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 246
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-fr",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7968,
+      "requests": [
+        {
+          "timeToHeadersMs": 7959,
+          "status": 200,
+          "requestBytes": 2891,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 258
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-fr",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1268,
+      "requests": [
+        {
+          "timeToHeadersMs": 1265,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 41
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-es",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 16851,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 16832,
+          "status": 200,
+          "requestBytes": 7297,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 619
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-es",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "unsupported_claims",
+      "stage": "validation",
+      "elapsedMs": 7121,
+      "requests": [
+        {
+          "timeToHeadersMs": 7101,
+          "status": 200,
+          "requestBytes": 2208,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 260
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-es",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 8831,
+      "requests": [
+        {
+          "timeToHeadersMs": 8824,
+          "status": 200,
+          "requestBytes": 2892,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 280
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-es",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1233,
+      "requests": [
+        {
+          "timeToHeadersMs": 1229,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 43
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-de",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 11325,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 11318,
+          "status": 200,
+          "requestBytes": 7296,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 401
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-de",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7030,
+      "requests": [
+        {
+          "timeToHeadersMs": 7025,
+          "status": 200,
+          "requestBytes": 2207,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 258
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-de",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7851,
+      "requests": [
+        {
+          "timeToHeadersMs": 7846,
+          "status": 200,
+          "requestBytes": 2891,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 264
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-de",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1257,
+      "requests": [
+        {
+          "timeToHeadersMs": 1253,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 46
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-it",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 19493,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 19478,
+          "status": 200,
+          "requestBytes": 7297,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 684
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-it",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7022,
+      "requests": [
+        {
+          "timeToHeadersMs": 7011,
+          "status": 200,
+          "requestBytes": 2208,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 253
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-it",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7192,
+      "requests": [
+        {
+          "timeToHeadersMs": 7181,
+          "status": 200,
+          "requestBytes": 2892,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 269
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-it",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1243,
+      "requests": [
+        {
+          "timeToHeadersMs": 1240,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 48
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-pt",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 10906,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 10895,
+          "status": 200,
+          "requestBytes": 7300,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 374
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-pt",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6500,
+      "requests": [
+        {
+          "timeToHeadersMs": 6491,
+          "status": 200,
+          "requestBytes": 2211,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 240
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-pt",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7373,
+      "requests": [
+        {
+          "timeToHeadersMs": 7366,
+          "status": 200,
+          "requestBytes": 2895,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 237
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-pt",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1273,
+      "requests": [
+        {
+          "timeToHeadersMs": 1271,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 44
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-nl",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 10673,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 10656,
+          "status": 200,
+          "requestBytes": 7295,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 374
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-nl",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6613,
+      "requests": [
+        {
+          "timeToHeadersMs": 6603,
+          "status": 200,
+          "requestBytes": 2206,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 248
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-nl",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 7690,
+      "requests": [
+        {
+          "timeToHeadersMs": 7679,
+          "status": 200,
+          "requestBytes": 2890,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 261
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-nl",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1134,
+      "requests": [
+        {
+          "timeToHeadersMs": 1132,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 43
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-pl",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 11004,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 10990,
+          "status": 200,
+          "requestBytes": 7296,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 392
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-pl",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6937,
+      "requests": [
+        {
+          "timeToHeadersMs": 6924,
+          "status": 200,
+          "requestBytes": 2207,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 265
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-pl",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 8611,
+      "requests": [
+        {
+          "timeToHeadersMs": 8597,
+          "status": 200,
+          "requestBytes": 2891,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 300
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-pl",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1326,
+      "requests": [
+        {
+          "timeToHeadersMs": 1323,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 49
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-ja",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 11148,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 11139,
+          "status": 200,
+          "requestBytes": 7298,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 392
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-ja",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "unsupported_claims",
+      "stage": "validation",
+      "elapsedMs": 7307,
+      "requests": [
+        {
+          "timeToHeadersMs": 7289,
+          "status": 200,
+          "requestBytes": 2209,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 273
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-ja",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 5720,
+      "requests": [
+        {
+          "timeToHeadersMs": 5705,
+          "status": 200,
+          "requestBytes": 2893,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 185
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-ja",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1143,
+      "requests": [
+        {
+          "timeToHeadersMs": 1141,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 44
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-ko",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 20698,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 20683,
+          "status": 200,
+          "requestBytes": 7296,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 444,
+            "completionTokens": 775
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-ko",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6795,
+      "requests": [
+        {
+          "timeToHeadersMs": 6778,
+          "status": 200,
+          "requestBytes": 2207,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 276,
+            "completionTokens": 254
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-ko",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 8432,
+      "requests": [
+        {
+          "timeToHeadersMs": 8424,
+          "status": 200,
+          "requestBytes": 2891,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 389,
+            "completionTokens": 296
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-ko",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1323,
+      "requests": [
+        {
+          "timeToHeadersMs": 1318,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 50
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-zh-Hans",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 14424,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 14409,
+          "status": 200,
+          "requestBytes": 7315,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 450,
+            "completionTokens": 521
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-zh-Hans",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6076,
+      "requests": [
+        {
+          "timeToHeadersMs": 6049,
+          "status": 200,
+          "requestBytes": 2231,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 284,
+            "completionTokens": 224
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-zh-Hans",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 8046,
+      "requests": [
+        {
+          "timeToHeadersMs": 8039,
+          "status": 200,
+          "requestBytes": 2915,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 397,
+            "completionTokens": 278
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-zh-Hans",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 922,
+      "requests": [
+        {
+          "timeToHeadersMs": 917,
+          "status": 200,
+          "requestBytes": 1133,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 209,
+            "completionTokens": 31
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-round-zh-Hant",
+      "operation": "round",
+      "tags": ["synthetic", "multilingual", "scored", "pasted-text"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 10597,
+      "extraction": {
+        "characters": 131,
+        "sections": 1,
+        "truncated": false
+      },
+      "requests": [
+        {
+          "timeToHeadersMs": 10588,
+          "status": 200,
+          "requestBytes": 7316,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 449,
+            "completionTokens": 368
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-outline-zh-Hant",
+      "operation": "presentation_outline",
+      "tags": ["synthetic", "multilingual", "unscored", "outline"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 6687,
+      "requests": [
+        {
+          "timeToHeadersMs": 6682,
+          "status": 200,
+          "requestBytes": 2232,
+          "reasoningEffort": "none",
+          "maxTokens": 4096,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 283,
+            "completionTokens": 247
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-questions-zh-Hant",
+      "operation": "presentation_questions",
+      "tags": ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 8271,
+      "requests": [
+        {
+          "timeToHeadersMs": 8263,
+          "status": 200,
+          "requestBytes": 2916,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_schema",
+          "usage": {
+            "promptTokens": 396,
+            "completionTokens": 290
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-zh-Hant",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 970,
+      "requests": [
+        {
+          "timeToHeadersMs": 968,
+          "status": 200,
+          "requestBytes": 1133,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 209,
+            "completionTokens": 37
+          },
+          "finishReason": "stop"
+        }
+      ]
+    }
+  ],
+  "simulatedTransport": []
+}

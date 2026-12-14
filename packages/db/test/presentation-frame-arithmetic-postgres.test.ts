@@ -11,7 +11,10 @@ import {
 } from "@openround/contracts";
 import { PostgresRepository } from "../src/index.js";
 import { discoverMigrations, runMigrations } from "../src/migrations.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import { advancedInteractionContent } from "./support/presentation-advanced-interaction-conformance.js";
 import { interactionDocument } from "./support/presentation-interaction-fixture.js";
 import {
@@ -82,7 +85,7 @@ async function createDatabase(database: string) {
 async function dropDatabase(database: string) {
   const cluster = new PostgresRepository(adminUrl!);
   try {
-    await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+    await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
   } finally {
     await cluster.close();
   }

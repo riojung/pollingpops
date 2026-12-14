@@ -42,6 +42,34 @@ processing region (local host for this run), model tag and installed digest, Oll
 hardware, and whether the first request was cold. Record request settings and operation-specific
 deadlines when comparing configurations.
 
+## Evaluate authoring across the supported languages
+
+Run the AI-04 matrix with local `qwen3:8b` and proxy settings disabled.
+It exercises trusted-source checkpoints, Presentation outlines, discussion and reflection
+suggestions, and selected-text translation once in each of the twelve supported output
+languages. It uses a fixed synthetic input for each operation. The translation into English
+starts from French. The other translations start from English.
+
+```sh
+pnpm ai:evaluate --multilingual --output /tmp/polling-pops-ai-04-languages --include-review
+pnpm ai:evaluate --multilingual --case multilingual-presentation-outline-ja --output /tmp/polling-pops-ai-04-ja --include-review
+```
+
+Use a fresh output directory for each run. The runner records all first attempts and writes the
+report before exiting with a nonzero status if any case fails. Checkpoints, localized outlines,
+and discussion and reflection use the JSON Schema format configured for direct local Qwen3.
+Translation uses JSON object mode. Review packets contain raw model responses and stay in the
+private output directory.
+
+For each schema-valid result, check the requested language and writing system, natural
+wording, source meaning, and suitability for review in the editor. Compare both Chinese
+variants explicitly. For grounded content, check that exact citations support the claims and
+stay in the source language. For checkpoints, also verify the answer, distractors and
+explanations. For discussion and reflection, check that the questions serve distinct purposes.
+For translation, compare each fact, number and condition with the original. Use the
+[independent review rubric](#independent-review) for each operation and language. Record
+first-pass validation separately from fluent review and release qualification.
+
 ## Evaluate synthetic Round summaries
 
 AI-11 uses two opt-in cases built from a frozen synthetic Round report. Choose a new directory

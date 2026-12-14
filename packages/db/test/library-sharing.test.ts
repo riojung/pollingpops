@@ -19,7 +19,10 @@ import {
 import { createPostgresLibrarySharingRun } from "../src/library-sharing-postgres.js";
 import { surveyFixture } from "./support/survey-conformance.js";
 import { surveyPagesFixture } from "./support/survey-pages-conformance.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 
 async function principal(repository: Repository): Promise<CreatorContext> {
   const tokenHash = randomUUID();
@@ -217,7 +220,7 @@ for (const backend of ["memory", "postgres"] as const)
         if (backend === "postgres") {
           const cluster = new PostgresRepository(adminUrl!);
           try {
-            await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+            await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
           } finally {
             await cluster.close();
           }

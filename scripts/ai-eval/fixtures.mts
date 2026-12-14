@@ -1,27 +1,46 @@
-import type {
-  PresentationQuestionSuggestionSource,
-  PresentationTextLanguage,
-  SupportedLocale,
+import {
+  PresentationTextLanguageSchema,
+  type PresentationQuestionSuggestionSource,
+  type PresentationTextLanguage,
+  type SupportedLocale,
 } from "../../packages/contracts/src/index.js";
 import type { RoundSummaryFixture } from "./round-summary-fixtures.mjs";
 
 type PastedRoundSource = { sourceType: "pasted_text"; sourceName: string; text: string };
 type ScannedRoundSource = { sourceType: "pdf"; sourceName: string; fixture: "image-only-pdf" };
 type TextEdit =
-  | { edit: "rewrite" | "shorten"; targetLanguage?: never }
-  | { edit: "translate"; targetLanguage: PresentationTextLanguage };
+  | { edit: "rewrite" | "shorten"; targetLanguage?: never; sourceLanguage?: never }
+  | {
+      edit: "translate";
+      targetLanguage: PresentationTextLanguage;
+      sourceLanguage?: PresentationTextLanguage;
+    };
 
 export type EvaluationFixture = {
   id: string;
   tags: readonly string[];
   reviewFocus: string;
 } & (
-  | { operation: "round"; source: PastedRoundSource | ScannedRoundSource }
+  | {
+      operation: "round";
+      source: PastedRoundSource | ScannedRoundSource;
+      outputLocale?: PresentationTextLanguage;
+    }
   | { operation: "round_brief"; prompt: string; language: SupportedLocale }
   | RoundSummaryFixture
-  | { operation: "presentation_outline"; sourceName: string; outline: string; slideCount: number }
+  | {
+      operation: "presentation_outline";
+      sourceName: string;
+      outline: string;
+      slideCount: number;
+      outputLanguage?: PresentationTextLanguage;
+    }
   | ({ operation: "presentation_text"; text: string; role: "title" | "body" } & TextEdit)
-  | { operation: "presentation_questions"; source: PresentationQuestionSuggestionSource }
+  | {
+      operation: "presentation_questions";
+      source: PresentationQuestionSuggestionSource;
+      outputLanguage?: PresentationTextLanguage;
+    }
 );
 
 export const roundBriefPromptFixture = {
@@ -76,6 +95,19 @@ const questionBody = [
   "One proposal gives the next group the card before they start. The other sets aside two minutes for a recap in which the next group can ask questions.",
   "The trial has no results yet. The group plans to compare which details each approach makes easier to retrieve.",
 ];
+const questionSource = {
+  blockId: "3226e2cd-c8df-4bf1-810a-5146bcee51f1",
+  title: { nodeId: "title", text: "Two ways to hand off a practice shift", lang: "en" },
+  body: [
+    {
+      nodeId: "body",
+      text: questionBody.join("\n"),
+      lang: "en",
+      paragraphs: questionBody.map((text) => ({ kind: "paragraph" as const, text })),
+    },
+  ],
+  readingOrder: ["title", "body"],
+} satisfies PresentationQuestionSuggestionSource;
 
 export const fixtures = [
   {
@@ -191,18 +223,66 @@ export const fixtures = [
     tags: ["unscored", "discussion", "reflection"],
     reviewFocus:
       "Check for distinct discussion and reflection prompts, neutral wording about both trial options, exact body citations, and no assumed outcome or correct answer.",
-    source: {
-      blockId: "3226e2cd-c8df-4bf1-810a-5146bcee51f1",
-      title: { nodeId: "title", text: "Two ways to hand off a practice shift", lang: "en" },
-      body: [
-        {
-          nodeId: "body",
-          text: questionBody.join("\n"),
-          lang: "en",
-          paragraphs: questionBody.map((text) => ({ kind: "paragraph" as const, text })),
-        },
-      ],
-      readingOrder: ["title", "body"],
-    },
+    source: questionSource,
   },
 ] satisfies readonly EvaluationFixture[];
+
+const multilingualOutline = [
+  "Preparation: set one tray and one tally card at each table.",
+  "Practice: count the practice tiles and record the total on the tally card.",
+  "Review: swap trays and compare the written totals with a second count.",
+].join("\n");
+
+export const multilingualFixtures = PresentationTextLanguageSchema.options.flatMap(
+  (locale) =>
+    [
+      {
+        id: `multilingual-round-${locale}`,
+        operation: "round",
+        tags: ["synthetic", "multilingual", "scored", "pasted-text"],
+        reviewFocus:
+          "Check that both checkpoints use the requested language and assess the two-card rule, with a distinct recheck and citations copied from the original source.",
+        source: {
+          sourceType: "pasted_text",
+          sourceName: "Rehearsal marker cards",
+          text: "Before the rehearsal, put exactly two orange marker cards on each table. After the rehearsal, return both cards to the supply tray.",
+        },
+        outputLocale: locale,
+      },
+      {
+        id: `multilingual-presentation-outline-${locale}`,
+        operation: "presentation_outline",
+        tags: ["synthetic", "multilingual", "unscored", "outline"],
+        reviewFocus:
+          "Check for three distinct slides in the requested language, preserving the preparation, count, and review steps with exact original citations.",
+        sourceName: "Tile-count rehearsal outline",
+        slideCount: 3,
+        outline: multilingualOutline,
+        outputLanguage: locale,
+      },
+      {
+        id: `multilingual-presentation-questions-${locale}`,
+        operation: "presentation_questions",
+        tags: ["synthetic", "multilingual", "unscored", "discussion", "reflection"],
+        reviewFocus:
+          "Check for distinct discussion and reflection prompts in the requested language, neutral wording about both trial options, and exact original body citations.",
+        source: questionSource,
+        outputLanguage: locale,
+      },
+      {
+        id: `multilingual-presentation-translate-${locale}`,
+        operation: "presentation_text",
+        tags: ["synthetic", "multilingual", "unscored", "body", "translate"],
+        reviewFocus:
+          "Check for a natural translation preserving the 15-minute deadline, identifier NL-27, and prohibition on sending before verification.",
+        role: "body",
+        edit: "translate",
+        targetLanguage: locale,
+        sourceLanguage: locale === "en" ? "fr" : "en",
+        text:
+          locale === "en"
+            ? "Remettez la carte NL-27 à la personne responsable du quart de travail dans un délai de 15 minutes. Ne l’envoyez pas avant d’avoir vérifié le nombre de jetons."
+            : "Deliver card NL-27 to the shift lead within 15 minutes. Do not send the card until you have checked the tile count.",
+      },
+    ] satisfies readonly EvaluationFixture[],
+);

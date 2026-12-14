@@ -5,7 +5,10 @@ import { MemoryRepository } from "../src/memory.js";
 import { PostgresRepository } from "../src/postgres.js";
 import { createIdeaBoardRepository } from "../src/idea-boards.js";
 import type { Repository } from "../src/types.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import {
   boardInvitationRecipientId,
   createBoardInvitationRepository,
@@ -89,7 +92,7 @@ for (const backend of ["memory", "postgres"] as const)
         if (backend !== "postgres") return;
         const cluster = new PostgresRepository(adminUrl!);
         try {
-          await cluster.pool.query(`DROP DATABASE IF EXISTS "${ownedDatabase}" WITH(FORCE)`);
+          await dropPostgresTestDatabase(cluster.pool, ownedDatabase, { ifExists: true });
         } finally {
           await cluster.close();
         }

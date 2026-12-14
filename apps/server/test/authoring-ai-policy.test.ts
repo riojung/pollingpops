@@ -2,6 +2,9 @@ import { authoringAiOperations } from "@openround/contracts";
 import {
   AuthoringAiProviderProfileSchema,
   fingerprintAuthoringAiProvider,
+  localOllamaLoopbackEndpoint,
+  localOllamaModel,
+  localOllamaProvider,
   type AuthoringAiProviderProfile,
 } from "@openround/control-plane";
 import {
@@ -92,6 +95,55 @@ describe("deployment-managed authoring AI", () => {
       expect(route.primary?.modelVersion).toBe(profile.modelVersion);
     }
   });
+
+  it.each([
+    ["direct local", {}, "json_schema"],
+    [
+      "registry approval required",
+      { AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: "true" },
+      "json_object",
+    ],
+    ["authenticated endpoint", { AUTHORING_AI_API_KEY: "synthetic-key" }, "json_object"],
+  ] as const)(
+    "requests the qualified structured format for %s authoring",
+    async (_label, extra, format) => {
+      const local = {
+        NODE_ENV: "test",
+        OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+        AUTHORING_AI_MODE: "openai_compatible",
+        AUTHORING_AI_ENDPOINT: localOllamaLoopbackEndpoint,
+        AUTHORING_AI_MODEL: localOllamaModel,
+        AUTHORING_AI_PROVIDER_NAME: localOllamaProvider,
+      };
+      const { round, questions } = configureAuthoringAiProviders(
+        new MemoryRepository(),
+        ConfigSchema.parse({ ...local, ...extra }),
+      );
+      const fetcher = vi.fn(async (_endpoint: string, _request: RequestInit) =>
+        Response.json({ choices: [{ message: { content: "{}" } }] }),
+      );
+      vi.stubGlobal("fetch", fetcher);
+      try {
+        const text = "Give each team two tally cards.";
+        await round.primary!.generate({
+          sourceType: "pasted_text",
+          sourceName: "Team tally exercise",
+          characterCount: text.length,
+          sections: [{ locator: "paragraph 1", text }],
+        });
+        await questions.primary!.generate({
+          title: "Team tally exercise",
+          sections: [{ locator: "body paragraph 1", text }],
+          outputLanguage: "en",
+        });
+        expect(
+          fetcher.mock.calls.map(([, init]) => JSON.parse(String(init.body)).response_format.type),
+        ).toEqual([format, format]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("binds approval to the configured route and exposes only per-operation decisions", async () => {
     const config = ConfigSchema.parse(configInput);

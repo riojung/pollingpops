@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import {
   expectPresentationSharingConformance,
   presentationSharingFixture,
@@ -57,7 +60,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("private Presentation sharing Postgre
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH(FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

@@ -12,7 +12,10 @@ import {
   assertRestrictedRuntimeDatabasePrincipal,
   createPlatformRepository,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import {
   expectCanceledQuestionsPreserveApplyReceipts,
   expectPresentationAiCancellation,
@@ -86,7 +89,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation question suggestions Po
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH(FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

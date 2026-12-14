@@ -10,7 +10,10 @@ import {
   assertRestrictedRuntimeDatabasePrincipal,
   type Repository,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 
 async function principal(repository: Repository) {
   const tokenHash = randomUUID();
@@ -195,7 +198,7 @@ for (const backend of ["memory", "postgres"] as const)
         if (backend === "postgres") {
           const cluster = new PostgresRepository(adminUrl!);
           try {
-            await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+            await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
           } finally {
             await cluster.close();
           }

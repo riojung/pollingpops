@@ -5,7 +5,10 @@ import {
 import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { PostgresRepository, assertRestrictedRuntimeDatabasePrincipal } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import {
   expectPresentationQnaCountsConformance,
   expectPresentationRevealCountsConformance,
@@ -60,7 +63,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation session insights Postgr
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH(FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

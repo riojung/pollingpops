@@ -15,7 +15,10 @@ import {
   type RoundSummaryDraftReviewInput,
   type RoundSummaryDraftSelection,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
 import { createRoundReportFixture } from "./support/report-history-evidence-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
@@ -805,7 +808,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

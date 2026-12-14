@@ -9,6 +9,7 @@ import {
 } from "../../apps/server/src/authoring-assistant.js";
 import { ConfigSchema } from "../../apps/server/src/config.js";
 import {
+  InvalidStructuredOutlineCompletion,
   OpenAiCompatiblePresentationAssistanceProvider,
   validatePresentationAssistanceOutput,
 } from "../../apps/server/src/presentation-assistance-provider.js";
@@ -453,7 +454,7 @@ export async function evaluateFixture(
             }
           : fixture,
       error: errorDetail,
-      raw,
+      raw: raw instanceof InvalidStructuredOutlineCompletion ? raw.completion : raw,
       artifact,
     },
   };

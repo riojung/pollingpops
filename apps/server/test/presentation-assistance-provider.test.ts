@@ -5,6 +5,7 @@ import { MemoryRepository } from "@openround/db";
 import { configureAuthoringAiProviders } from "../src/authoring-ai-providers.js";
 import { ConfigSchema } from "../src/config.js";
 import {
+  InvalidStructuredOutlineCompletion,
   OpenAiCompatiblePresentationAssistanceProvider,
   presentationOutlineSections,
   validatePresentationAssistanceOutput,
@@ -49,6 +50,18 @@ const localOllamaEnvironment = {
   AUTHORING_AI_MODEL: "qwen3:8b",
   AUTHORING_AI_PROVIDER_NAME: "ollama",
 };
+
+function localOutlineProvider() {
+  return configureAuthoringAiProviders(
+    new MemoryRepository(),
+    ConfigSchema.parse(localOllamaEnvironment),
+  ).outline.primary!;
+}
+
+function completion(raw: unknown) {
+  return Response.json({ choices: [{ message: { content: JSON.stringify(raw) } }] });
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Presentation assistance provider", () => {
@@ -176,33 +189,40 @@ describe("Presentation assistance provider", () => {
   });
 
   it.each([
-    ["en", "English", 3],
-    ["zh-Hant", "Chinese (Traditional)", 8],
+    ["es", "Spanish", 3, "Propósito", "Acordar el propósito del proyecto."],
+    ["ja", "Japanese", 8, "目標", "チームで目標を話し合う。"],
   ] as const)(
-    "requests %s outlines with exact slide counts and original citations",
-    async (code, label, slideCount) => {
-      const fetcher = vi
-        .fn()
-        .mockResolvedValue(
-          new Response(
-            JSON.stringify({ choices: [{ message: { content: JSON.stringify(output()) } }] }),
-          ),
-        );
+    "requests %s outlines with exact slide counts and resolves numeric citations to source wording",
+    async (code, label, slideCount, title, body) => {
+      const sections = presentationOutlineSections(outline);
+      const structured = {
+        slides: Array.from({ length: slideCount }, (_, index) => ({
+          title,
+          body,
+          citations: [(index % sections.length) + 1],
+        })),
+      };
+      const fetcher = vi.fn().mockResolvedValue(completion(structured));
       vi.stubGlobal("fetch", fetcher);
-      const { outline: route } = configureAuthoringAiProviders(
-        new MemoryRepository(),
-        ConfigSchema.parse(localOllamaEnvironment),
+      const localizedInput = { ...input, slideCount, outputLanguage: code };
+      const raw = await localOutlineProvider().generate(localizedInput);
+      const proposal = validatePresentationAssistanceOutput({ ...localizedInput, raw });
+      expect(proposal.outputLanguage).toBe(code);
+      expect(proposal.slides).toMatchObject(
+        structured.slides.map(({ citations: [id], ...slide }) => {
+          const { locator, text } = sections[id! - 1]!;
+          return { ...slide, citations: [{ locator, excerpt: text }] };
+        }),
       );
-      await route.primary!.generate({ ...input, slideCount, outputLanguage: code });
       const request = fetcher.mock.calls[0]![1] as RequestInit;
       const { messages, response_format } = JSON.parse(request.body as string);
       expect(messages[0].content).toContain(`Return exactly ${slideCount} slides`);
       expect(messages[0].content).toContain(`titles and bodies in ${label} (${code})`);
-      expect(messages[0].content).toContain("Copy citation locators and excerpts verbatim");
+      expect(messages[0].content).toContain("integer source IDs");
       expect(JSON.parse(messages[1].content)).toEqual({
         sourceName: input.sourceName,
         slideCount,
-        outline: presentationOutlineSections(outline),
+        outline: sections.map(({ text }, index) => ({ id: index + 1, text })),
         outputLanguage: code,
       });
       expect(response_format).toMatchObject({
@@ -221,8 +241,12 @@ describe("Presentation assistance provider", () => {
                   additionalProperties: false,
                   required: ["title", "body", "citations"],
                   properties: {
+                    title: { type: "string", minLength: 1, maxLength: 160 },
+                    body: { type: "string", minLength: 1, maxLength: 2_000 },
                     citations: {
-                      items: { additionalProperties: false, required: ["locator", "excerpt"] },
+                      minItems: 1,
+                      maxItems: 4,
+                      items: { type: "integer", minimum: 1, maximum: sections.length },
                     },
                   },
                 },
@@ -233,6 +257,163 @@ describe("Presentation assistance provider", () => {
       });
     },
   );
+
+  it("preserves exact Unicode excerpts from later in long outline lines", async () => {
+    const first = "Introducción à l’équipe.";
+    const prefix = "é".repeat(499);
+    const middle = "🧪 原文の第2節です。";
+    const end = "résumé final";
+    const final = "Vérifier les progrès.";
+    const longLine = `${prefix}${middle}${" ".repeat(1_000)}${end}`;
+    const source = `${first}\r\n\t\r\n${longLine}\r\n  ${final}  `;
+    const structured = {
+      slides: [[2, 3], [4], [5]].map((citations) => ({
+        title: "発表の概要",
+        body: "チームで目標を話し合う。",
+        citations,
+      })),
+    };
+    const fetcher = vi.fn().mockResolvedValue(completion(structured));
+    vi.stubGlobal("fetch", fetcher);
+    const localizedInput = { ...input, outline: source, outputLanguage: "ja" } as const;
+    const raw = await localOutlineProvider().generate(localizedInput);
+    const { slides } = validatePresentationAssistanceOutput({ ...localizedInput, raw });
+    expect(slides.map(({ citations }) => citations)).toEqual([
+      [
+        { locator: "outline line 3", excerpt: prefix },
+        { locator: "outline line 3", excerpt: middle },
+      ],
+      [{ locator: "outline line 3", excerpt: end }],
+      [{ locator: "outline line 4", excerpt: final }],
+    ]);
+    const request = fetcher.mock.calls[0]![1] as RequestInit;
+    const { messages } = JSON.parse(request.body as string);
+    expect(JSON.parse(messages[1].content).outline).toEqual(
+      [first, prefix, middle, end, final].map((text, index) => ({ id: index + 1, text })),
+    );
+  });
+
+  const outlineLinePrefix = `${"Plan ".repeat(99)}de`;
+  it.each([
+    ["1200 units were recorded.", `${outlineLinePrefix} `],
+    ["ID-2026-014 identifies the final report.", `${outlineLinePrefix} `],
+    ["-1,200.50 units were adjusted.", `${outlineLinePrefix}\u00a0`],
+    ["東京に確定した注文を確認します。", "の".repeat(499)],
+  ])("keeps %s in one selectable excerpt across the cutoff", async (later, prefix) => {
+    const first = "Review the inventory report.";
+    const final = "Publish the reviewed report.";
+    const structured = {
+      slides: output().slides.map(({ title, body }, index) => ({
+        title,
+        body,
+        citations: [index + 2],
+      })),
+    };
+    const fetcher = vi.fn().mockResolvedValue(completion(structured));
+    vi.stubGlobal("fetch", fetcher);
+    const localizedInput = {
+      ...input,
+      outline: `${first}\n\n${prefix}${later}\n${final}`,
+      outputLanguage: "en",
+    } as const;
+    const raw = await localOutlineProvider().generate(localizedInput);
+    const { slides } = validatePresentationAssistanceOutput({ ...localizedInput, raw });
+    expect(slides[1]?.citations).toEqual([{ locator: "outline line 3", excerpt: later }]);
+    const request = fetcher.mock.calls[0]![1] as RequestInit;
+    const { messages } = JSON.parse(request.body as string);
+    expect(JSON.parse(messages[1].content).outline).toEqual(
+      [first, prefix.trimEnd(), later, final].map((text, index) => ({ id: index + 1, text })),
+    );
+  });
+
+  it("makes progress without splitting surrogate pairs inside an oversized word", async () => {
+    const letter = "𐐷";
+    const parts = [
+      `Cadre:\u00a0${letter.repeat(246)}`,
+      letter.repeat(250),
+      `${letter.repeat(104)} suite.`,
+    ];
+    const structured = {
+      slides: output().slides.map(({ title, body }, index) => ({
+        title,
+        body,
+        citations: [index + 1],
+      })),
+    };
+    const fetcher = vi.fn().mockResolvedValue(completion(structured));
+    vi.stubGlobal("fetch", fetcher);
+    const localizedInput = { ...input, outline: parts.join(""), outputLanguage: "en" } as const;
+    const raw = await localOutlineProvider().generate(localizedInput);
+    const { slides } = validatePresentationAssistanceOutput({ ...localizedInput, raw });
+    expect(slides.map(({ citations }) => citations)).toEqual(
+      parts.map((excerpt) => [{ locator: "outline line 1", excerpt }]),
+    );
+  });
+
+  it("keeps the most fragmented allowed outline within the transport limit", async () => {
+    const sectionCount = 6_000;
+    const structured = {
+      slides: output().slides.map(({ title, body }) => ({
+        title,
+        body,
+        citations: [sectionCount],
+      })),
+    };
+    const fetcher = vi.fn().mockResolvedValue(completion(structured));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      localOutlineProvider().generate({
+        ...input,
+        outline: "x\n".repeat(sectionCount).trimEnd(),
+        outputLanguage: "en",
+      }),
+    ).resolves.toEqual({
+      slides: structured.slides.map((slide) => ({
+        ...slide,
+        citations: [{ locator: `outline line ${sectionCount}`, excerpt: "x" }],
+      })),
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { citations: [0] },
+    { citations: [4] },
+    { citations: [1.5] },
+    { citations: ["1"] },
+    { citations: [{ locator: "outline line 1", excerpt: "Agree on a shared purpose" }] },
+    { citations: [] },
+    { citations: [1, 2, 3, 1, 2] },
+  ])(
+    "rejects invalid structured citations through proposal validation: $citations",
+    async ({ citations }) => {
+      const structured = {
+        slides: output().slides.map(({ title, body }, index) => ({
+          title,
+          body,
+          citations: index === 0 ? citations : [index + 1],
+        })),
+      };
+      const fetcher = vi.fn().mockResolvedValue(completion(structured));
+      vi.stubGlobal("fetch", fetcher);
+      const localizedInput = { ...input, outputLanguage: "es" } as const;
+      const raw = await localOutlineProvider().generate(localizedInput);
+      expect(raw).toBeInstanceOf(InvalidStructuredOutlineCompletion);
+      expect(() => validatePresentationAssistanceOutput({ ...localizedInput, raw })).toThrow();
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the default-language direct local route in JSON-object mode", async () => {
+    const raw = output();
+    const fetcher = vi.fn().mockResolvedValue(completion(raw));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(localOutlineProvider().generate(input)).resolves.toEqual(raw);
+    const request = fetcher.mock.calls[0]![1] as RequestInit;
+    const { messages, response_format } = JSON.parse(request.body as string);
+    expect(response_format).toEqual({ type: "json_object" });
+    expect(JSON.parse(messages[1].content).outline).toEqual(presentationOutlineSections(outline));
+  });
 
   it("uses JSON-object mode for hosted providers and registry-managed primary and fallback routes", async () => {
     const raw = output();

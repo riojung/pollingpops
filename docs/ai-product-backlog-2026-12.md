@@ -200,9 +200,16 @@ discussion suggestions rose from 8/12 to 12/12. The full matrix accepted 46/48. 
 review still found source-meaning errors in accepted drafts.
 [Structured authoring follow-up](evidence/ai-04-structured-authoring-evaluation.md)
 
-**Pending.** Improve outline citation fidelity, distinct checkpoint applications, and meaning
-preservation in translations. Expand representative fixtures and repeat with independent fluent
-review. Qualify the approved hosted deployments before broader rollout.
+Localized outlines on the direct local Qwen3 route now select source references. Polling Pops
+copies the verbatim excerpts and preserves their original line numbers. The outline subset
+rose from 10/12 to 12/12 accepted drafts. All 36 citations, including the Spanish and Japanese
+drafts' citations, matched their original lines.
+[Outline citation evaluation](evidence/ai-04-outline-citation-evaluation.md)
+
+**Pending.** Improve distinct checkpoint applications, reflection usefulness, and meaning
+preservation in translations. Expand representative fixtures and have fluent reviewers check
+wording and how well excerpts support each claim. Qualify the approved hosted deployments
+before broader rollout.
 
 ### AI-05 Source brief and cited summary
 
@@ -691,8 +698,9 @@ trusted-source insertion into existing Presentations. It also covers explicit ca
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints, in-deck outlines and discussion questions. Synthetic lifecycle tests cover expiry,
 erasure and access changes across the shared queues. The local JSON Schema follow-up passed all
-24 checkpoint and discussion cases across twelve languages. The full matrix accepted 46/48.
-Source fidelity, independent fluent review and hosted release qualification remain pending.
+24 checkpoint and discussion cases across twelve languages. The later outline-only run passed
+all twelve cases with exact source citations. Independent fluent review, evidence relevance,
+translation fidelity and hosted release qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.

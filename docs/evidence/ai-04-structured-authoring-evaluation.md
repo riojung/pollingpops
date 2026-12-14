@@ -20,7 +20,10 @@ request formats as the baseline.
 
 The direct development Qwen3 8B preset sends JSON Schema. Registry, hosted, and fallback
 routes use JSON object mode under the provider qualification workflow.
-[Reproduction steps](ai-01-evaluation.md#evaluate-authoring-across-the-supported-languages)
+
+To reproduce the PR #438 evaluation, check out `ef465b9df9de7f1bb66d7c674fd18924be098ee3`
+and run the `--multilingual` command from that checkout.
+[Reproduction steps](https://github.com/riojung/pollingpops/blob/ef465b9df9de7f1bb66d7c674fd18924be098ee3/docs/evidence/ai-01-evaluation.md#evaluate-authoring-across-the-supported-languages)
 
 ## First-pass comparison
 

@@ -86,6 +86,7 @@ async function run() {
       output: { type: "string" },
       model: { type: "string", default: localOllamaModel },
       case: { type: "string" },
+      operation: { type: "string" },
       multilingual: { type: "boolean", default: false },
       "native-round-summary": { type: "boolean", default: false },
       "include-review": { type: "boolean", default: false },
@@ -100,7 +101,7 @@ async function run() {
       "pnpm ai:evaluate --native-round-summary --output NEW_DIRECTORY [--include-review]",
     );
     console.log(
-      "pnpm ai:evaluate --multilingual --output NEW_DIRECTORY [--case FIXTURE_ID] [--include-review]",
+      "pnpm ai:evaluate --multilingual --output NEW_DIRECTORY [--case FIXTURE_ID | --operation OPERATION] [--include-review]",
     );
     console.log("Fixtures: " + fixtures.map(({ id }) => id).join(", "));
     console.log(
@@ -108,11 +109,17 @@ async function run() {
         [roundBriefPromptFixture, ...roundSummaryFixtures].map(({ id }) => id).join(", "),
     );
     console.log("Multilingual fixtures: " + multilingualFixtures.map(({ id }) => id).join(", "));
+    console.log(
+      "Multilingual operations: " +
+        [...new Set(multilingualFixtures.map(({ operation }) => operation))].join(", "),
+    );
     return;
   }
   if (!values.output) throw new Error("--output requires a new directory under an existing parent");
   const nativeRoundSummary = values["native-round-summary"];
   const multilingual = values.multilingual;
+  if (values.operation !== undefined && (!multilingual || values.case !== undefined))
+    throw new Error("--operation requires --multilingual and cannot be used with --case");
   if (multilingual) {
     if (nativeRoundSummary)
       throw new Error("--multilingual cannot be used with --native-round-summary");
@@ -148,8 +155,17 @@ async function run() {
       : optIn
         ? [optIn]
         : fixtures;
-  const selected = available.filter(({ id }) => values.case === undefined || id === values.case);
-  if (!selected.length) throw new Error(`Unknown fixture: ${values.case}`);
+  const selected = available.filter(
+    ({ id, operation }) =>
+      (values.case === undefined || id === values.case) &&
+      (values.operation === undefined || operation === values.operation),
+  );
+  if (!selected.length)
+    throw new Error(
+      values.operation === undefined
+        ? `Unknown fixture: ${values.case}`
+        : `Unknown multilingual operation: ${values.operation}`,
+    );
   const output = resolve(values.output);
   const version = await ollamaJson<{ version: string }>("/api/version");
   const identity = await modelIdentity(values.model);

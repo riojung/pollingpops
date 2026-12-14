@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { PresentationTextLanguageSchema } from "../../packages/contracts/src/index.js";
 import { evaluateFixture, sha256 } from "../../scripts/ai-eval/evaluate.mjs";
-import type { EvaluationFixture } from "../../scripts/ai-eval/fixtures.mjs";
+import { multilingualFixtures, type EvaluationFixture } from "../../scripts/ai-eval/fixtures.mjs";
 import {
   roundSummaryFixtures,
   type RoundSummaryFixture,
@@ -308,6 +309,7 @@ describe("local AI evaluation", () => {
           status: 200,
           reasoningEffort: "none",
           maxTokens: 4096,
+          responseFormat: "json_object",
           usage: { promptTokens: 275, completionTokens: 90 },
           finishReason: "stop",
         },
@@ -427,5 +429,104 @@ describe("local AI evaluation", () => {
     );
     expect(result.summary).toMatchObject({ outcome: "expected_rejection", requests: [] });
     expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe("multilingual AI evaluation", () => {
+  it("covers all four operations for each canonical locale exactly once", () => {
+    expect(multilingualFixtures.map(({ id }) => id)).toEqual(
+      PresentationTextLanguageSchema.options.flatMap((locale) =>
+        ["round", "presentation-outline", "presentation-questions", "presentation-translate"].map(
+          (operation) => `multilingual-${operation}-${locale}`,
+        ),
+      ),
+    );
+  });
+
+  it("requests checkpoints in the selected locale and uses original evidence", async () => {
+    const fixture = multilingualFixtures
+      .filter((entry) => entry.operation === "round")
+      .find((entry) => entry.outputLocale === "fr")!;
+    const checkpoint = {
+      type: "numeric",
+      explanation: "Chaque équipe reçoit deux marqueurs.",
+      citationIndexes: [0],
+      correctValue: "2",
+    };
+    const transport = briefTransport({
+      title: "Préparer les équipes",
+      conceptKey: "marker-cards",
+      citations: [{ locator: "paragraph 1", excerpt: fixture.source.text }],
+      main: { ...checkpoint, prompt: "Combien de cartes reçoit une équipe ?" },
+      recheck: { ...checkpoint, prompt: "Combien de cartes faut-il préparer pour la table ?" },
+    });
+    const result = await evaluateFixture(fixture, "qwen3:8b", transport);
+    const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
+    expect(messages[0].content).toContain("French (fr)");
+    expect(messages[1].content).toContain(fixture.source.text);
+    expect(result.summary).toMatchObject({ id: fixture.id, outcome: "valid" });
+  });
+
+  it("sends a strict localized outline schema and validates the writing system", async () => {
+    const fixture = multilingualFixtures
+      .filter((entry) => entry.operation === "presentation_outline")
+      .find((entry) => entry.outputLanguage === "ja")!;
+    const slides = fixture.outline.split("\n").map((body, index) => ({
+      title: `Step ${index + 1}`,
+      body,
+      citations: [{ locator: `outline line ${index + 1}`, excerpt: body }],
+    }));
+    const transport = transportFor(slides);
+    const result = await evaluateFixture(fixture, "qwen3:8b", transport);
+    const { messages, response_format } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(messages[1].content).outputLanguage).toBe("ja");
+    expect(response_format).toMatchObject({
+      type: "json_schema",
+      json_schema: {
+        strict: true,
+        schema: {
+          properties: { slides: { minItems: fixture.slideCount, maxItems: fixture.slideCount } },
+        },
+      },
+    });
+    expect(result.summary).toMatchObject({ outcome: "schema", stage: "validation" });
+    expect(result.review.error?.message).toContain("requested writing system");
+  });
+
+  it("binds discussion and reflection prompts to the selected locale", async () => {
+    const fixture = multilingualFixtures
+      .filter((entry) => entry.operation === "presentation_questions")
+      .find((entry) => entry.outputLanguage === "ko")!;
+    const transport = briefTransport({
+      suggestions: [
+        { kind: "discussion", prompt: "어떤 방식이 더 편할까요?" },
+        { kind: "reflection", prompt: "어떤 인수인계를 경험했나요?" },
+      ].map((entry) => ({
+        ...entry,
+        citations: [
+          { locator: "body 1 paragraph 1", excerpt: fixture.source.body[0]!.paragraphs[0]!.text },
+        ],
+      })),
+    });
+    const result = await evaluateFixture(fixture, "qwen3:8b", transport);
+    const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(messages[1].content).outputLanguage).toBe("ko");
+    expect(result.summary.outcome).toBe("valid");
+    expect(result.review.artifact).toMatchObject({ outputLanguage: "ko" });
+  });
+
+  it("uses French source text for the English translation", async () => {
+    const fixture = multilingualFixtures.find(
+      (entry) => entry.operation === "presentation_text" && entry.targetLanguage === "en",
+    )!;
+    const transport = briefTransport({ text: "Send card NL-27 within 15 minutes." });
+    const result = await evaluateFixture(fixture, "qwen3:8b", transport);
+    const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(messages[1].content)).toMatchObject({
+      text: expect.stringContaining("Ne l’envoyez pas"),
+      targetLanguage: "en",
+    });
+    expect(result.summary.outcome).toBe("valid");
+    expect(result.review.artifact).toMatchObject({ sourceLanguage: "fr", targetLanguage: "en" });
   });
 });

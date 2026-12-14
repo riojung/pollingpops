@@ -10,7 +10,7 @@ import {
   roundSummarySystemPrompt,
 } from "../../packages/control-plane/src/round-summary-provider-protocol.js";
 import { evaluateFixture, ollamaOrigin, roundBriefSystemPrompt, sha256 } from "./evaluate.mjs";
-import { fixtures, roundBriefPromptFixture } from "./fixtures.mjs";
+import { fixtures, multilingualFixtures, roundBriefPromptFixture } from "./fixtures.mjs";
 import { roundSummaryFixtures } from "./round-summary-fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
@@ -86,6 +86,7 @@ async function run() {
       output: { type: "string" },
       model: { type: "string", default: localOllamaModel },
       case: { type: "string" },
+      multilingual: { type: "boolean", default: false },
       "native-round-summary": { type: "boolean", default: false },
       "include-review": { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
@@ -98,15 +99,28 @@ async function run() {
     console.log(
       "pnpm ai:evaluate --native-round-summary --output NEW_DIRECTORY [--include-review]",
     );
+    console.log(
+      "pnpm ai:evaluate --multilingual --output NEW_DIRECTORY [--case FIXTURE_ID] [--include-review]",
+    );
     console.log("Fixtures: " + fixtures.map(({ id }) => id).join(", "));
     console.log(
       "Opt-in fixtures: " +
         [roundBriefPromptFixture, ...roundSummaryFixtures].map(({ id }) => id).join(", "),
     );
+    console.log("Multilingual fixtures: " + multilingualFixtures.map(({ id }) => id).join(", "));
     return;
   }
   if (!values.output) throw new Error("--output requires a new directory under an existing parent");
   const nativeRoundSummary = values["native-round-summary"];
+  const multilingual = values.multilingual;
+  if (multilingual) {
+    if (nativeRoundSummary)
+      throw new Error("--multilingual cannot be used with --native-round-summary");
+    if (values.model !== localOllamaModel)
+      throw new Error(`--multilingual requires model ${localOllamaModel}`);
+    if (hasAuthoringAiProxyConfiguration())
+      throw new Error("Run the multilingual evaluation without an environment proxy");
+  }
   if (nativeRoundSummary) {
     if (values.case !== undefined)
       throw new Error("--native-round-summary cannot be used with --case");
@@ -127,11 +141,14 @@ async function run() {
   const roundBriefOnly = values.case === roundBriefPromptFixture.id;
   const roundSummaryCase = roundSummaryFixtures.find(({ id }) => id === values.case);
   const optIn = roundBriefOnly ? roundBriefPromptFixture : roundSummaryCase;
-  const selected = nativeRoundSummary
+  const available = nativeRoundSummary
     ? roundSummaryFixtures
-    : optIn
-      ? [optIn]
-      : fixtures.filter(({ id }) => values.case === undefined || id === values.case);
+    : multilingual
+      ? multilingualFixtures
+      : optIn
+        ? [optIn]
+        : fixtures;
+  const selected = available.filter(({ id }) => values.case === undefined || id === values.case);
   if (!selected.length) throw new Error(`Unknown fixture: ${values.case}`);
   const output = resolve(values.output);
   const version = await ollamaJson<{ version: string }>("/api/version");
@@ -150,7 +167,7 @@ async function run() {
 
   const fixture = fixtures.find(({ operation }) => operation === "presentation_outline")!;
   const transportChecks = [];
-  for (const control of nativeRoundSummary ? [] : controls) {
+  for (const control of nativeRoundSummary || multilingual ? [] : controls) {
     const transport: typeof fetch = async (_input, init) => {
       if (!(init?.signal instanceof AbortSignal)) throw new Error("Missing provider deadline");
       if (control.status === null) throw new DOMException("Synthetic timeout", "TimeoutError");
@@ -202,23 +219,26 @@ async function run() {
   const valid = inference.filter(({ outcome }) => outcome === "valid").length;
   const report = {
     schemaVersion: 1,
+    ...(multilingual ? { suite: "authoring-multilingual" } : {}),
     startedAt: startedAt.toISOString(),
     completedAt: new Date().toISOString(),
     fixtureDigest: sha256(
       JSON.stringify(
         nativeRoundSummary
           ? { fixtures: selected, roundSummarySystem: roundSummarySystemPrompt }
-          : {
-              fixtures: optIn ? [...fixtures, optIn] : fixtures,
-              controls,
-              raster: sha256(imageOnlyPdf()),
-              ...(roundBriefOnly
-                ? { roundBriefSystem: roundBriefSystemPrompt(roundBriefPromptFixture.language) }
-                : {}),
-              ...(roundSummaryCase
-                ? { roundSummarySystem: roundSummaryAssistanceSystemPrompt }
-                : {}),
-            },
+          : multilingual
+            ? { fixtures: multilingualFixtures }
+            : {
+                fixtures: optIn ? [...fixtures, optIn] : fixtures,
+                controls,
+                raster: sha256(imageOnlyPdf()),
+                ...(roundBriefOnly
+                  ? { roundBriefSystem: roundBriefSystemPrompt(roundBriefPromptFixture.language) }
+                  : {}),
+                ...(roundSummaryCase
+                  ? { roundSummarySystem: roundSummaryAssistanceSystemPrompt }
+                  : {}),
+              },
       ),
     ),
     runtime: {
@@ -285,6 +305,11 @@ async function run() {
   if (
     !identityStable ||
     nativeSummaryFailed ||
+    (multilingual &&
+      attempts.some(
+        ({ outcome, requests }) =>
+          outcome !== "valid" || requests.length !== 1 || requests[0]?.status !== 200,
+      )) ||
     (roundBriefOnly && valid !== expectedGenerationCases) ||
     (roundSummaryCase &&
       (attempts[0]?.outcome !== roundSummaryCase.expectedOutcome ||

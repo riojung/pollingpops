@@ -42,6 +42,7 @@ import {
 import {
   fingerprintAuthoringAiProvider,
   localOllamaLoopbackEndpoint,
+  localOllamaModel,
   localOllamaNativeEndpoint,
   localOllamaProvider,
   type AuthoringAiProviderProfile,
@@ -336,26 +337,35 @@ export async function evaluateFixture(
           truncated: Boolean(source.truncated),
         };
         stage = "generation";
-        raw = await new OpenAiCompatibleAuthoringAssistant(...args).generate(source);
+        raw = await new OpenAiCompatibleAuthoringAssistant(...args).generate(
+          source,
+          undefined,
+          fixture.outputLocale,
+        );
         stage = "validation";
         artifact = validateAuthoringOutput({
           raw,
           source,
           sourceDigest: sha256(fixture.source.text),
+          outputLocale: fixture.outputLocale,
           ...identity,
         });
         break;
       }
       case "presentation_outline": {
-        const { sourceName, outline, slideCount } = fixture;
-        const input = { sourceName, outline, slideCount };
-        raw = await new OpenAiCompatiblePresentationAssistanceProvider(...args).generate(input);
+        const { sourceName, outline, slideCount, outputLanguage } = fixture;
+        const input = { sourceName, outline, slideCount, outputLanguage };
+        raw = await new OpenAiCompatiblePresentationAssistanceProvider(
+          ...args,
+          undefined,
+          model === localOllamaModel ? "json_schema" : "json_object",
+        ).generate(input);
         stage = "validation";
         artifact = validatePresentationAssistanceOutput({ raw, ...input, ...identity });
         break;
       }
       case "presentation_text": {
-        const { text, role, edit, targetLanguage } = fixture;
+        const { text, role, edit, targetLanguage, sourceLanguage } = fixture;
         const input =
           edit === "translate"
             ? { text, role, operation: edit, targetLanguage }
@@ -370,12 +380,14 @@ export async function evaluateFixture(
           nodeId: "evaluation-source",
           role,
           operation: edit,
-          ...(edit === "translate" ? { targetLanguage, sourceLanguage: null } : {}),
+          ...(edit === "translate"
+            ? { targetLanguage, sourceLanguage: sourceLanguage ?? null }
+            : {}),
         });
         break;
       }
       case "presentation_questions": {
-        const input = questionSuggestionsProviderInput(fixture.source);
+        const input = questionSuggestionsProviderInput(fixture.source, fixture.outputLanguage);
         raw = await new OpenAiCompatiblePresentationQuestionSuggestionsProvider(...args).generate(
           input,
         );
@@ -384,6 +396,7 @@ export async function evaluateFixture(
           ...identity,
           raw,
           source: fixture.source,
+          outputLanguage: input.outputLanguage,
         });
         break;
       }

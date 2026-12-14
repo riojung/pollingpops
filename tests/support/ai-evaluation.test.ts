@@ -556,6 +556,43 @@ describe("multilingual AI evaluation", () => {
     expect(result.review.artifact).toMatchObject({ outputLanguage: "ko" });
   });
 
+  it.each([
+    ["text only", {}, "valid"],
+    [
+      "echoed request fields",
+      { role: "body", operation: "translate", targetLanguage: "es" },
+      "schema",
+    ],
+  ] as const)("checks Spanish translation output with %s", async (_label, extra, outcome) => {
+    const fixture = multilingualFixtures
+      .filter((entry) => entry.operation === "presentation_text")
+      .find((entry) => entry.targetLanguage === "es")!;
+    const text =
+      "Entregue la tarjeta NL-27 al responsable del turno en 15 minutos. No la envíe antes de verificar el recuento de fichas.";
+    const transport = briefTransport({ text, ...extra });
+    const result = await evaluateFixture(fixture, "qwen3:8b", transport);
+    const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
+    expect(messages[0].content).toContain(
+      "Never copy input metadata keys role, operation or targetLanguage.",
+    );
+    expect(JSON.parse(messages[1].content)).toEqual({
+      text: fixture.text,
+      role: "body",
+      operation: "translate",
+      targetLanguage: "es",
+    });
+    expect(result.summary).toMatchObject({
+      outcome,
+      requests: [{ responseFormat: "json_schema" }],
+    });
+    if (outcome === "valid") {
+      expect(result.review.artifact).toMatchObject({ text, targetLanguage: "es" });
+    } else {
+      expect(result.summary.stage).toBe("validation");
+      expect(result.review.artifact).toBeUndefined();
+    }
+  });
+
   it("uses French source text for the English translation", async () => {
     const fixture = multilingualFixtures.find(
       (entry) => entry.operation === "presentation_text" && entry.targetLanguage === "en",

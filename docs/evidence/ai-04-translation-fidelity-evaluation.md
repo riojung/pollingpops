@@ -170,6 +170,31 @@ The full matrix accepted 11 of 12 outputs on the first pass. Spanish echoed
 request fields despite a byte-identical request to PR #441. The isolated
 Spanish rerun passed.
 
+## Spanish output fields
+
+The merged PR #442 prompt still allowed Qwen3 8B to echo `role`, `operation`, and
+`targetLanguage` when translating the card to Spanish. The strict validator rejected
+those responses. Spanish translations now share the Portuguese instruction to return
+only `text`. The qualified local Ollama route requests the same one-field schema for
+both languages. Providers configured for JSON-object mode receive the instruction and
+use the existing strict validator.
+
+```sh
+pnpm ai:evaluate --multilingual --case multilingual-presentation-translate-es --output /tmp/polling-pops-ai-04-es-card --include-review
+```
+
+Check that the response contains only `text` and that the translation retains the
+command, shift lead, `NL-27`, 15-minute deadline, and check-before-sending rule.
+
+On Qwen3 8B with Ollama 0.40.22, one of six baseline runs echoed the request fields.
+The matrix and five additional Spanish runs using JSON Schema all returned only
+`text`. Two local JSON-object runs also returned only `text`. All eight accepted
+drafts preserved the card instruction and timing rule. The Spanish wording kept
+the English word `tiles`.
+
+The twelve-language matrix passed first-pass schema validation, and all eleven
+focused translation probes passed assisted review.
+
 ## Remaining qualification
 
 Add more varied source passages and independent fluent review of permission, negation,

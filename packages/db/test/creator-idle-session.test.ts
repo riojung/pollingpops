@@ -11,7 +11,10 @@ import {
   type CreatorContext,
   type Repository,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -62,7 +65,7 @@ for (const backend of ["memory", "postgres"] as const) {
         if (backend !== "postgres") return;
         const cluster = new PostgresRepository(adminUrl!);
         try {
-          await cluster.pool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+          await dropPostgresTestDatabase(cluster.pool, databaseName, { ifExists: true });
         } finally {
           await cluster.close();
         }
@@ -567,9 +570,12 @@ for (const backend of ["memory", "postgres"] as const) {
           } finally {
             await migrationOwner?.close();
             await upgrade?.close();
-            await cluster.pool.query(`DROP DATABASE IF EXISTS "${upgradeDatabase}" WITH (FORCE)`);
-            await cluster.close();
-            await rm(temporaryMigrations, { recursive: true, force: true });
+            try {
+              await dropPostgresTestDatabase(cluster.pool, upgradeDatabase, { ifExists: true });
+            } finally {
+              await cluster.close();
+              await rm(temporaryMigrations, { recursive: true, force: true });
+            }
           }
         },
       );

@@ -11,7 +11,10 @@ import {
   type AuthoringAiRegistryRegistration,
   type Repository,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -86,7 +89,7 @@ for (const backend of ["memory", "postgres"] as const) {
         if (!databaseCreated) return;
         const cluster = new PostgresRepository(adminUrl!);
         try {
-          await cluster.pool.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+          await dropPostgresTestDatabase(cluster.pool, database);
         } finally {
           await cluster.close();
         }

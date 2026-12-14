@@ -6,7 +6,10 @@ import {
   type PresentationStageSnapshot,
 } from "@openround/contracts";
 import { PostgresRepository, type PresentationVersionRecord } from "@openround/db";
-import { preparePostgresTestRuntime } from "../../../packages/db/test/support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "../../../packages/db/test/support/postgres-test-runtime.js";
 import { presentationSharingFixture } from "../../../packages/db/test/support/presentation-sharing-conformance.js";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
@@ -53,7 +56,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation Stage transition Postgr
     await administrator?.close();
     const cluster = new PostgresRepository(adminUrl!);
     try {
-      await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+      await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
     } finally {
       await cluster.close();
     }

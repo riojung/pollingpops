@@ -12,7 +12,10 @@ import {
   createPresentationAssignmentRepository,
   createPresentationSessionRepository,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import { presentationSharingFixture } from "./support/presentation-sharing-conformance.js";
 import {
   advancedInteractionContent,
@@ -104,7 +107,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("motion background Presentation Postg
     await administrator?.close();
     const cluster = new PostgresRepository(adminUrl!);
     try {
-      await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+      await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
     } finally {
       await cluster.close();
     }

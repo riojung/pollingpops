@@ -20,7 +20,10 @@ import {
   presentationNavigationContent,
   presentationNavigationSlide,
 } from "./support/presentation-navigation-conformance.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL,
   runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -73,7 +76,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("spatial Presentation PostgreSQL", ()
     await repository?.close();
     const cluster = new PostgresRepository(adminUrl!);
     try {
-      await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
+      await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
     } finally {
       await cluster.close();
     }

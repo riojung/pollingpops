@@ -12,7 +12,10 @@ import {
   createPresentationSessionRepository,
   type PresentationSessionResponseRecord,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import {
   expectPresentationTranslationConformance,
   expectPresentationTranslationLanguageFence,
@@ -73,7 +76,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation text assistance Postgre
     if (created) {
       const cluster = new PostgresRepository(adminUrl!);
       try {
-        await cluster.pool.query(`DROP DATABASE "${database}" WITH(FORCE)`);
+        await dropPostgresTestDatabase(cluster.pool, database);
       } finally {
         await cluster.close();
       }

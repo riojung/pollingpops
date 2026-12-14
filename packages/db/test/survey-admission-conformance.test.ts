@@ -11,6 +11,7 @@ import {
   type SurveyRepository,
   type SurveyRoom,
 } from "../src/index.js";
+import { dropPostgresTestDatabase } from "./support/postgres-test-runtime.js";
 import { surveyFixture } from "./support/survey-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
@@ -57,7 +58,7 @@ for (const backend of ["memory", "postgres"] as const) {
         if (backend !== "postgres") return;
         const cluster = new PostgresRepository(adminUrl!);
         try {
-          await cluster.pool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+          await dropPostgresTestDatabase(cluster.pool, databaseName, { ifExists: true });
         } finally {
           await cluster.close();
         }

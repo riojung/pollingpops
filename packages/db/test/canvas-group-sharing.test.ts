@@ -18,7 +18,10 @@ import {
   type CreatorContext,
   type Repository,
 } from "../src/index.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 import { MemoryCollaborationGroupRepository } from "../src/groups.js";
 import { MemoryCanvasBoards } from "../src/canvas-board-store.js";
 
@@ -61,14 +64,20 @@ for (const backend of ["memory", "postgres"] as const)
         admin.pathname = runtime.pathname = `/${database}`;
         runtimeDatabaseUrl = runtime.toString();
         const migration = new PostgresRepository(admin.toString());
-        await migration.migrate();
-        await migration.close();
+        try {
+          await migration.migrate();
+        } finally {
+          await migration.close();
+        }
       });
       afterAll(async () => {
         if (backend !== "postgres") return;
         const cluster = new PostgresRepository(adminUrl!);
-        await cluster.pool.query(`DROP DATABASE IF EXISTS "${database}" WITH(FORCE)`);
-        await cluster.close();
+        try {
+          await dropPostgresTestDatabase(cluster.pool, database, { ifExists: true });
+        } finally {
+          await cluster.close();
+        }
       });
       beforeEach(async () => {
         repository =

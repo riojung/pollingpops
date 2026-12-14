@@ -18,7 +18,10 @@ import {
 } from "../src/index.js";
 import type { MemoryPlatformRepository } from "../src/platform-memory.js";
 import { createLibraryDeletionFixture } from "./support/library-deletion-fixtures.js";
-import { preparePostgresTestRuntime } from "./support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "./support/postgres-test-runtime.js";
 
 const snapshot = {
   plan: "pro" as const,
@@ -76,15 +79,18 @@ for (const backend of ["memory", "postgres"] as const) {
           isolatedAdminUrl = administrator.toString();
           isolatedRuntimeUrl = runtime.toString();
           const admin = new PostgresRepository(isolatedAdminUrl);
-          await admin.migrate();
-          await admin.close();
+          try {
+            await admin.migrate();
+          } finally {
+            await admin.close();
+          }
         }
       });
       afterAll(async () => {
         if (backend === "postgres") {
           const cluster = new PostgresRepository(adminUrl!);
           try {
-            await cluster.pool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+            await dropPostgresTestDatabase(cluster.pool, databaseName, { ifExists: true });
           } finally {
             await cluster.close();
           }
@@ -1400,10 +1406,13 @@ for (const backend of ["memory", "postgres"] as const) {
             if (member.userId === billing.userId) repository.workspaceMembers.delete(key);
         } else {
           const admin = new PostgresRepository(isolatedAdminUrl!);
-          await admin.pool.query("DELETE FROM workspace_members WHERE user_id=$1", [
-            billing.userId,
-          ]);
-          await admin.close();
+          try {
+            await admin.pool.query("DELETE FROM workspace_members WHERE user_id=$1", [
+              billing.userId,
+            ]);
+          } finally {
+            await admin.close();
+          }
         }
         const tokenHash = randomUUID();
         const now = new Date();
@@ -3119,11 +3128,14 @@ for (const backend of ["memory", "postgres"] as const) {
               });
             } else {
               const admin = new PostgresRepository(isolatedAdminUrl!);
-              await admin.pool.query(
-                "UPDATE platform_records SET data=jsonb_set(data,'{token}','\"replacement\"') WHERE kind='provider_lock' AND id=$1",
-                [key],
-              );
-              await admin.close();
+              try {
+                await admin.pool.query(
+                  "UPDATE platform_records SET data=jsonb_set(data,'{token}','\"replacement\"') WHERE kind='provider_lock' AND id=$1",
+                  [key],
+                );
+              } finally {
+                await admin.close();
+              }
             }
             await platform.grantCredits({
               organizationId: org,

@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 1,
+  "suite": "authoring-multilingual",
+  "startedAt": "2026-12-14T07:45:55.598Z",
+  "completedAt": "2026-12-14T07:46:09.335Z",
+  "fixtureDigest": "d0acc64f1e9edb947f1d50b235bcc196e8f8e1f2c9cb1c469b36cd319c3fa37a",
+  "runtime": {
+    "node": "v26.10.0",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "ollamaVersion": "0.40.22",
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "processing": "local-host",
+    "model": "qwen3:8b",
+    "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+    "quantization": "Q4_K_M",
+    "identityStable": true,
+    "observedContextLength": 4096
+  },
+  "summary": {
+    "selectedFixtures": 12,
+    "expectedGenerationCases": 12,
+    "inferenceAttempts": 12,
+    "validFirstPass": 12,
+    "expectedRejections": 0,
+    "latencyMs": {
+      "p50": 1149,
+      "p95": 1301
+    },
+    "cost": {
+      "providerChargeUsd": 0,
+      "basis": "local inference with no metered provider",
+      "hardwareAndEnergyMeasured": false
+    },
+    "independentReview": "pending"
+  },
+  "attempts": [
+    {
+      "id": "multilingual-presentation-translate-en",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1209,
+      "requests": [
+        {
+          "timeToHeadersMs": 1205,
+          "status": 200,
+          "requestBytes": 1179,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 222,
+            "completionTokens": 37
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-fr",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1143,
+      "requests": [
+        {
+          "timeToHeadersMs": 1142,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 41
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-es",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1057,
+      "requests": [
+        {
+          "timeToHeadersMs": 1056,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 43
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-de",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1138,
+      "requests": [
+        {
+          "timeToHeadersMs": 1137,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 46
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-it",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1201,
+      "requests": [
+        {
+          "timeToHeadersMs": 1201,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 48
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-pt",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1149,
+      "requests": [
+        {
+          "timeToHeadersMs": 1149,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 44
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-nl",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1151,
+      "requests": [
+        {
+          "timeToHeadersMs": 1150,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 43
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-pl",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1301,
+      "requests": [
+        {
+          "timeToHeadersMs": 1301,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 49
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-ja",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1247,
+      "requests": [
+        {
+          "timeToHeadersMs": 1246,
+          "status": 200,
+          "requestBytes": 1623,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 309,
+            "completionTokens": 43
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-ko",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 1285,
+      "requests": [
+        {
+          "timeToHeadersMs": 1284,
+          "status": 200,
+          "requestBytes": 1128,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 207,
+            "completionTokens": 50
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-zh-Hans",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 871,
+      "requests": [
+        {
+          "timeToHeadersMs": 870,
+          "status": 200,
+          "requestBytes": 1133,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 209,
+            "completionTokens": 31
+          },
+          "finishReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-presentation-translate-zh-Hant",
+      "operation": "presentation_text",
+      "tags": ["synthetic", "multilingual", "unscored", "body", "translate"],
+      "outcome": "valid",
+      "stage": "validation",
+      "elapsedMs": 969,
+      "requests": [
+        {
+          "timeToHeadersMs": 968,
+          "status": 200,
+          "requestBytes": 1133,
+          "reasoningEffort": "none",
+          "maxTokens": 2048,
+          "temperature": 0.2,
+          "responseFormat": "json_object",
+          "usage": {
+            "promptTokens": 209,
+            "completionTokens": 37
+          },
+          "finishReason": "stop"
+        }
+      ]
+    }
+  ],
+  "simulatedTransport": []
+}

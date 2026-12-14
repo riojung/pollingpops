@@ -115,7 +115,11 @@ describe("deployment-managed authoring AI", () => {
         AUTHORING_AI_MODEL: localOllamaModel,
         AUTHORING_AI_PROVIDER_NAME: localOllamaProvider,
       };
-      const { round, questions } = configureAuthoringAiProviders(
+      const {
+        round,
+        questions,
+        text: textAssistance,
+      } = configureAuthoringAiProviders(
         new MemoryRepository(),
         ConfigSchema.parse({ ...local, ...extra }),
       );
@@ -136,9 +140,41 @@ describe("deployment-managed authoring AI", () => {
           sections: [{ locator: "body paragraph 1", text }],
           outputLanguage: "en",
         });
-        expect(
-          fetcher.mock.calls.map(([, init]) => JSON.parse(String(init.body)).response_format.type),
-        ).toEqual([format, format]);
+        await textAssistance.primary!.generate({
+          text,
+          role: "body",
+          operation: "translate",
+          targetLanguage: "pt",
+        });
+        await textAssistance.primary!.generate({
+          text,
+          role: "body",
+          operation: "translate",
+          targetLanguage: "it",
+        });
+        const responseFormats = fetcher.mock.calls.map(
+          ([, init]) => JSON.parse(String(init.body)).response_format,
+        );
+        expect(responseFormats.map(({ type }) => type)).toEqual([
+          format,
+          format,
+          format,
+          "json_object",
+        ]);
+        if (format === "json_schema") {
+          expect(responseFormats[2]).toMatchObject({
+            type: "json_schema",
+            json_schema: {
+              strict: true,
+              schema: {
+                properties: { text: { type: "string" } },
+                required: ["text"],
+                additionalProperties: false,
+              },
+            },
+          });
+          expect(Object.keys(responseFormats[2].json_schema.schema.properties)).toEqual(["text"]);
+        }
       } finally {
         vi.unstubAllGlobals();
       }

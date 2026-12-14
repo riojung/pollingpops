@@ -80,6 +80,7 @@ export function configureAuthoringAiProviders(
     OpenAiCompatiblePresentationTextAssistanceProvider,
     overrides.presentationTextAssistanceProvider,
     presentationTextAssistanceProviderAvailable,
+    structuredPrimaryArgs,
   );
   const questions = route(
     OpenAiCompatiblePresentationQuestionSuggestionsProvider,

@@ -371,7 +371,9 @@ export async function evaluateFixture(
           edit === "translate"
             ? { text, role, operation: edit, targetLanguage }
             : { text, role, operation: edit };
-        raw = await new OpenAiCompatiblePresentationTextAssistanceProvider(...args).generate(input);
+        raw = await new OpenAiCompatiblePresentationTextAssistanceProvider(
+          ...structuredArgs,
+        ).generate(input);
         stage = "validation";
         artifact = validatePresentationTextAssistanceOutput({
           ...identity,

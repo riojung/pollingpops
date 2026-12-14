@@ -274,7 +274,7 @@ export const multilingualFixtures = PresentationTextLanguageSchema.options.flatM
         operation: "presentation_text",
         tags: ["synthetic", "multilingual", "unscored", "body", "translate"],
         reviewFocus:
-          "Check that the first sentence still instructs the reader to deliver card NL-27 to the shift lead within 15 minutes. A statement that the card will be delivered fails this check. Check that the second sentence still prohibits sending it before verifying the count.",
+          "Check that the first sentence instructs the reader to deliver card NL-27 within 15 minutes to the person responsible for the shift. A team lead, generic manager, or statement that the card will be delivered fails this check. Check that the second sentence prohibits sending it before verifying the count.",
         role: "body",
         edit: "translate",
         targetLanguage: locale,
@@ -371,5 +371,51 @@ export const translationFidelityFixtures = [
     sourceLanguage: "en",
     targetLanguage: "ja",
     text: "The facilitator sends the agenda before the meeting. Read the minutes after the meeting.",
+  },
+  ...(["it", "pt"] as const).map(
+    (targetLanguage) =>
+      ({
+        id: `translation-fidelity-en-${targetLanguage}-shift-and-team-leads`,
+        operation: "presentation_text",
+        tags: [
+          "synthetic",
+          "multilingual",
+          "unscored",
+          "body",
+          "translate",
+          "translation-fidelity",
+        ],
+        reviewFocus:
+          "Check that the person responsible for the shift receives the incident log and the team lead receives the equipment checklist. The two roles must remain distinct. The sentence should still direct the reader to deliver both items.",
+        role: "body",
+        edit: "translate",
+        sourceLanguage: "en",
+        targetLanguage,
+        text: "Give the incident log to the shift lead and the equipment checklist to the team lead.",
+      }) as const,
+  ),
+  {
+    id: "translation-fidelity-en-it-shift-lead-app",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the app name Shift Lead appears verbatim and that the team lead receives the log before the shift ends. Both sentences should remain directions.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "it",
+    text: "Open the Shift Lead app. Deliver the log to the team lead before the shift ends.",
+  },
+  {
+    id: "translation-fidelity-it-pt-shift-and-team-leads",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the output contains only the text field, the shift lead receives the log, and the team lead receives the checklist. Sending the log remains prohibited before verification.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "it",
+    targetLanguage: "pt",
+    text: "Consegna il registro al capoturno e la lista dei controlli al caposquadra. Non inviare il registro prima di verificare il conteggio.",
   },
 ] satisfies readonly EvaluationFixture[];

@@ -68,6 +68,8 @@ export type AuthoringAiUsageContext = {
   observeUsage: (usage: AuthoringAiUsageObservation) => void;
 };
 
+type AuthoringAiResponseSchema = { name: string; schema: Record<string, unknown> };
+
 export class AuthoringAiProviderError extends Error {
   constructor(
     readonly failure: AuthoringAiProviderFailure,
@@ -205,7 +207,8 @@ export async function requestAuthoringAiOutput(
     modelName: string;
     providerName: string;
     messages: { role: "system" | "user"; content: string }[];
-    responseSchema?: { name: string; schema: Record<string, unknown> };
+    responseSchema?: AuthoringAiResponseSchema;
+    compactResponseSchema?: AuthoringAiResponseSchema;
     ollamaContextTokens?: number;
     beforeFetch?: () => void;
   } & Partial<AuthoringAiUsageContext>,
@@ -218,6 +221,7 @@ export async function requestAuthoringAiOutput(
     providerName,
     messages,
     responseSchema,
+    compactResponseSchema,
     ollamaContextTokens,
     observeUsage,
     clientRequestId,
@@ -263,16 +267,22 @@ export async function requestAuthoringAiOutput(
         }),
       );
     } else {
-      body = JSON.stringify({
-        ...localOllamaRequestOptions(endpoint, modelName, providerName),
-        ...openAiCompatibleChatRequest({
-          model: modelName,
-          messages,
-          maxOutputTokens: limits.maxOutputTokens,
-          responseSchema,
-          ...(operation === "round_summary" ? { stream: false } : {}),
-        }),
-      });
+      const localOptions = localOllamaRequestOptions(endpoint, modelName, providerName);
+      const serialize = (schema: AuthoringAiResponseSchema | undefined) =>
+        JSON.stringify({
+          ...localOptions,
+          ...openAiCompatibleChatRequest({
+            model: modelName,
+            messages,
+            maxOutputTokens: limits.maxOutputTokens,
+            responseSchema: schema,
+            ...(operation === "round_summary" ? { stream: false } : {}),
+          }),
+        });
+      body = serialize(responseSchema);
+      if (compactResponseSchema && Buffer.byteLength(body, "utf8") > limits.requestBytes) {
+        body = serialize(compactResponseSchema);
+      }
     }
     if (Buffer.byteLength(body, "utf8") > limits.requestBytes) {
       throw new AuthoringAiProviderError("provider_unavailable", false);

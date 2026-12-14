@@ -161,8 +161,8 @@ sent remain subject to normal accounting. [Cancel an AI authoring job](quick-sta
 Trusted-source jobs can request one of the twelve languages already supported by Presentation text
 translation. The selection travels with the immutable job and is part of exact request replay.
 Generated checkpoint wording targets that language. Evidence excerpts, extracted slides, and
-source-derived Pack interventions retain their source wording. The existing default preserves its
-original prompt and request path. Older APIs cannot accept a localized submission, and older
+source-derived Pack interventions retain their source wording. An omitted selection uses the
+job's default language behavior. Older APIs cannot accept a localized submission, and older
 workers cannot claim one. [Choose a language for generated checkpoints](quick-start.md#choose-a-language-for-generated-checkpoints)
 
 On a synthetic fractions lesson, the local Qwen3 8B smoke check produced French checkpoints
@@ -170,10 +170,9 @@ with English evidence excerpts and passed the existing grounding and output vali
 Traditional Chinese attempt on the same source omitted a choice label and was rejected.
 
 In-deck discussion and reflection questions offer the same twelve output languages. The
-selected language is bound to the saved slide, job, and reviewed proposal. English keeps its
-existing request and prompt. Each localized proposal preserves the exact source excerpts in
-their authored language. A local Qwen3 8B smoke run produced two French questions with three
-verbatim English citations from a synthetic slide.
+selected language is bound to the saved slide, job, and reviewed proposal. Each proposal
+preserves the exact source excerpts in their authored language. A local Qwen3 8B smoke run
+produced two French questions with three verbatim English citations from a synthetic slide.
 [Choose a discussion question language](user-guide.md#suggest-discussion-questions-with-ai)
 
 In-deck outline jobs can also request a language for generated slide titles and bodies. The
@@ -195,9 +194,15 @@ attempts. The synthetic review identified missing fields, citation errors, reche
 and a Japanese translation that reversed a pre-send condition.
 [Multilingual evaluation](evidence/ai-04-multilingual-authoring-evaluation.md)
 
-**Pending.** Improve structured checkpoint and question responses and check meaning preservation
-in translations. Expand representative fixtures and repeat with independent fluent review.
-Qualify the approved hosted deployments before broader rollout.
+The direct local Qwen3 8B preset now requests JSON Schema for trusted-source checkpoints and
+discussion suggestions. On the same fixture matrix, checkpoints rose from 5/12 to 12/12 and
+discussion suggestions rose from 8/12 to 12/12. The full matrix accepted 46/48. The assisted
+review still found source-meaning errors in accepted drafts.
+[Structured authoring follow-up](evidence/ai-04-structured-authoring-evaluation.md)
+
+**Pending.** Improve outline citation fidelity, distinct checkpoint applications, and meaning
+preservation in translations. Expand representative fixtures and repeat with independent fluent
+review. Qualify the approved hosted deployments before broader rollout.
 
 ### AI-05 Source brief and cited summary
 
@@ -685,9 +690,9 @@ Presentation creation, in-deck outline, text, and question queues, Recovery Pack
 trusted-source insertion into existing Presentations. It also covers explicit cancellation of
 trusted-source and in-deck jobs, plus explicit output language selection for trusted-source
 checkpoints, in-deck outlines and discussion questions. Synthetic lifecycle tests cover expiry,
-erasure and access changes across the shared queues. The local multilingual evaluation covers
-48 attempts across twelve languages and records the remaining quality gaps. Independent fluent
-review and hosted release qualification remain pending.
+erasure and access changes across the shared queues. The local JSON Schema follow-up passed all
+24 checkpoint and discussion cases across twelve languages. The full matrix accepted 46/48.
+Source fidelity, independent fluent review and hosted release qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.

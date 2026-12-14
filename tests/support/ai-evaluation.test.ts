@@ -464,7 +464,11 @@ describe("multilingual AI evaluation", () => {
     const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
     expect(messages[0].content).toContain("French (fr)");
     expect(messages[1].content).toContain(fixture.source.text);
-    expect(result.summary).toMatchObject({ id: fixture.id, outcome: "valid" });
+    expect(result.summary).toMatchObject({
+      id: fixture.id,
+      outcome: "valid",
+      requests: [{ responseFormat: "json_schema" }],
+    });
   });
 
   it("sends a strict localized outline schema and validates the writing system", async () => {
@@ -511,7 +515,10 @@ describe("multilingual AI evaluation", () => {
     const result = await evaluateFixture(fixture, "qwen3:8b", transport);
     const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
     expect(JSON.parse(messages[1].content).outputLanguage).toBe("ko");
-    expect(result.summary.outcome).toBe("valid");
+    expect(result.summary).toMatchObject({
+      outcome: "valid",
+      requests: [{ responseFormat: "json_schema" }],
+    });
     expect(result.review.artifact).toMatchObject({ outputLanguage: "ko" });
   });
 

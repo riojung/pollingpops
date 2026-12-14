@@ -112,9 +112,70 @@ describe("authoring provider request", () => {
       const request = JSON.parse(fetcher.mock.calls[0]![1].body);
       expect(request.reasoning_effort).toBe(effort);
       expect(request.max_tokens).toBe(4_096);
+      expect(request.response_format).toEqual({ type: "json_object" });
       expect(request.messages[1].content).toContain('"locator":"paragraph 1"');
     },
   );
+
+  it("requests the checkpoint schema and reports usage when structured generation is enabled", async () => {
+    const output = generatedOutput();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        choices: [{ message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 42, completion_tokens: 20 },
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const assistant = new OpenAiCompatibleAuthoringAssistant(
+      "http://127.0.0.1:11434/v1/chat/completions",
+      undefined,
+      "qwen3:8b",
+      "ollama",
+      undefined,
+      "json_schema",
+    );
+    const clientRequestId = "test-request";
+    const observeUsage = vi.fn();
+
+    await expect(
+      assistant.generate(source, { clientRequestId, observeUsage }, "ja"),
+    ).resolves.toEqual(output);
+
+    const [, options] = fetcher.mock.calls[0]!;
+    const request = JSON.parse(String(options?.body));
+    expect(options?.headers).toMatchObject({ "x-client-request-id": clientRequestId });
+    expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ inputTokens: 42, outputTokens: 20 });
+    expect(request.reasoning_effort).toBe("none");
+    expect(request.max_tokens).toBe(4_096);
+    expect(request.messages[0].content).toContain(
+      "verify that its prompt differs from the main prompt",
+    );
+    expect(request.messages[0].content).toContain("Japanese (ja)");
+    expect(request.messages[0].content).toContain("Copy citation excerpts and locators exactly");
+    expect(request.messages[1].content).toContain(source.sections[0]!.text);
+    expect(request.response_format).toMatchObject({
+      type: "json_schema",
+      json_schema: { strict: true, schema: { type: "object" } },
+    });
+    const { properties, required } = request.response_format.json_schema.schema;
+    expect(required).toEqual(expect.arrayContaining(["citations", "main", "recheck"]));
+    expect(properties.citations.items.required).toEqual(["locator", "excerpt"]);
+    for (const checkpoint of [properties.main, properties.recheck]) {
+      const [choice, numeric] = checkpoint.oneOf;
+      expect(choice.properties.type.enum).toEqual(["single_select", "true_false", "multi_select"]);
+      expect(choice.required).toEqual(
+        expect.arrayContaining(["prompt", "citationIndexes", "choices"]),
+      );
+      expect(choice.properties.choices.items.required).toContain("isCorrect");
+      expect(choice.properties.choices.items.properties.isCorrect.type).toBe("boolean");
+      expect(numeric.properties.type.const).toBe("numeric");
+      expect(numeric.required).toEqual(
+        expect.arrayContaining(["prompt", "citationIndexes", "correctValue", "tolerance"]),
+      );
+      expect(numeric.properties.correctValue.type).toBe("string");
+      expect(numeric.properties.tolerance.type).toBe("string");
+    }
+  });
 
   it.each([
     { locale: "fr", language: "French" },

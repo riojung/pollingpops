@@ -56,9 +56,10 @@ pnpm ai:evaluate --multilingual --case multilingual-presentation-outline-ja --ou
 ```
 
 Use a fresh output directory for each run. The runner records all first attempts and writes the
-report before exiting with a nonzero status if any case fails. The outline cases use the
-structured response format configured for direct local Qwen3 outlines. Review packets contain
-raw model responses and stay in the private output directory.
+report before exiting with a nonzero status if any case fails. Checkpoints, localized outlines,
+and discussion and reflection use the JSON Schema format configured for direct local Qwen3.
+Translation uses JSON object mode. Review packets contain raw model responses and stay in the
+private output directory.
 
 For each schema-valid result, check the requested language and writing system, natural
 wording, source meaning, and suitability for review in the editor. Compare both Chinese

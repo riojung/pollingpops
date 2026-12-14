@@ -5,6 +5,7 @@ import {
   PresentationQuestionSuggestionSourceSchema,
   type PresentationTextLanguage,
 } from "@openround/contracts";
+import { authoringAiTransportLimits } from "../src/authoring-ai-transport.js";
 import {
   OpenAiCompatiblePresentationQuestionSuggestionsProvider,
   questionSuggestionsProviderInput,
@@ -134,6 +135,7 @@ describe("Presentation question suggestions provider", () => {
     );
     expect(JSON.parse(body.messages[1].content)).toEqual(minimal);
     expect(body.max_tokens).toBe(2048);
+    expect(body.response_format).toEqual({ type: "json_object" });
     expect(request.redirect).toBe("error");
     expect(request.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.stringify(body)).not.toContain("PRIVATE_");
@@ -149,6 +151,144 @@ describe("Presentation question suggestions provider", () => {
       }),
     ).toBe(false);
   });
+  it("constrains citation fields and locators for an opt-in structured response", async () => {
+    const localized = generatedWithPrompts(...localizedPrompts["zh-Hans"]);
+    const fetcher = vi.fn().mockResolvedValue(
+      Response.json({
+        choices: [{ message: { content: JSON.stringify(localized) } }],
+        usage: { prompt_tokens: 43, completion_tokens: 64 },
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const provider = new OpenAiCompatiblePresentationQuestionSuggestionsProvider(
+      "http://127.0.0.1:11434/v1/chat/completions",
+      undefined,
+      "qwen3:8b",
+      "ollama",
+      undefined,
+      "json_schema",
+    );
+    const minimal = questionSuggestionsProviderInput(source, "zh-Hans");
+    const observeUsage = vi.fn();
+    const clientRequestId = "10000000-0000-4000-8000-000000000002";
+    const output = await provider.generate(minimal, { clientRequestId, observeUsage });
+    const request = fetcher.mock.calls[0]![1] as RequestInit;
+    const { messages, response_format } = JSON.parse(request.body as string);
+    expect(JSON.parse(messages[1].content)).toEqual(minimal);
+    expect(response_format).toMatchObject({
+      type: "json_schema",
+      json_schema: {
+        name: "presentation_question_suggestions",
+        strict: true,
+        schema: {
+          additionalProperties: false,
+          required: ["suggestions"],
+          properties: {
+            suggestions: {
+              minItems: 2,
+              maxItems: 2,
+              items: {
+                additionalProperties: false,
+                required: ["kind", "prompt", "citations"],
+                properties: {
+                  kind: { enum: ["discussion", "reflection"] },
+                  prompt: { minLength: 1, maxLength: 500 },
+                  citations: {
+                    minItems: 1,
+                    maxItems: 4,
+                    items: {
+                      additionalProperties: false,
+                      required: ["locator", "excerpt"],
+                      properties: {
+                        locator: { enum: minimal.sections.map(({ locator }) => locator) },
+                        excerpt: { minLength: 1, maxLength: 500 },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(new Headers(request.headers).get("x-client-request-id")).toBe(clientRequestId);
+    expect(observeUsage).toHaveBeenCalledWith({ inputTokens: 43, outputTokens: 64 });
+    expect(validate(output, "zh-Hans").suggestions).toMatchObject(localized.suggestions);
+  });
+
+  it("keeps structured output within the transport limit on slides with many short paragraphs", async () => {
+    const paragraphs = Array.from({ length: 2_000 }, (_, index) => ({
+      kind: "paragraph",
+      text: index % 2 === 0 ? "X" : "Y",
+    }));
+    const selected = PresentationQuestionSuggestionSourceSchema.parse({
+      ...source,
+      body: [
+        { ...source.body[0], text: paragraphs.map(({ text }) => text).join("\n"), paragraphs },
+      ],
+    });
+    const input = questionSuggestionsProviderInput(selected);
+    expect(input.sections).toHaveLength(2_000);
+    const reply = {
+      suggestions: [
+        {
+          kind: "discussion",
+          prompt: "What pattern do you notice in the sequence?",
+          citations: [{ locator: "body 1 paragraph 1", excerpt: "X" }],
+        },
+        {
+          kind: "reflection",
+          prompt: "How would you remember the sequence?",
+          citations: [{ locator: "body 1 paragraph 2000", excerpt: "Y" }],
+        },
+      ],
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const provider = new OpenAiCompatiblePresentationQuestionSuggestionsProvider(
+      "http://127.0.0.1:11434/v1/chat/completions",
+      undefined,
+      "qwen3:8b",
+      "ollama",
+      undefined,
+      "json_schema",
+    );
+
+    const output = await provider.generate(input);
+    expect(output).toEqual(reply);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const request = fetcher.mock.calls[0]![1] as RequestInit;
+    const body = String(request.body);
+    expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(
+      authoringAiTransportLimits.presentation_questions.requestBytes,
+    );
+    const { messages, response_format } = JSON.parse(body);
+    expect(JSON.parse(messages[1].content)).toEqual(input);
+    expect(response_format).toMatchObject({ type: "json_schema", json_schema: { strict: true } });
+    const citations =
+      response_format.json_schema.schema.properties.suggestions.items.properties.citations.items;
+    expect(citations.required).toEqual(["locator", "excerpt"]);
+    expect(citations.properties.locator).toEqual({ type: "string", minLength: 1, maxLength: 120 });
+    const validation = {
+      source: selected,
+      provider: "ollama",
+      model: "qwen3:8b",
+      generatedAt: new Date(),
+    };
+    expect(
+      validatePresentationQuestionSuggestionsOutput({ ...validation, raw: output }).suggestions,
+    ).toMatchObject(reply.suggestions);
+    reply.suggestions[1]!.citations[0]!.locator = "body 1 paragraph 2001";
+    expect(() =>
+      validatePresentationQuestionSuggestionsOutput({ ...validation, raw: reply }),
+    ).toThrow();
+  });
+
   it.each(localizedLanguages)(
     "requests $label explicitly while preserving the original source wording",
     async ({ code, label, prompts }) => {

@@ -12,8 +12,11 @@ validators. Checkpoints use a short rule for distributing and returning rehearsa
 Outlines use three steps for a tile-count activity. Discussion and reflection use a slide
 about two handoff approaches whose trial has yet to collect results. Translation preserves
 a card identifier, time limit, and pre-send check. English translation uses a French source.
-[Fixture definitions](../../scripts/ai-eval/fixtures.mts) ·
-[Reproduction steps](ai-01-evaluation.md#evaluate-authoring-across-the-supported-languages)
+
+To reproduce the baseline, check out evaluator commit `80c7ee30d69a0aec93590974e368420b489e9241`
+from PR #437 and run the `--multilingual` command from that checkout.
+[Fixture definitions](https://github.com/riojung/pollingpops/blob/80c7ee30d69a0aec93590974e368420b489e9241/scripts/ai-eval/fixtures.mts) ·
+[Reproduction steps](https://github.com/riojung/pollingpops/blob/80c7ee30d69a0aec93590974e368420b489e9241/docs/evidence/ai-01-evaluation.md#evaluate-authoring-across-the-supported-languages)
 
 The Apple M4 Pro host had 24 GiB of memory. Ollama reported locally installed
 `qwen3:8b` GGUF weights at Q4_K_M quantization. The model was unloaded at preflight.

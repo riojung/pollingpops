@@ -273,21 +273,33 @@ describe("authoring AI transport", () => {
     expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ providerRequestId: requestId });
   });
 
-  it("rejects outbound prompts beyond the serialized UTF-8 byte limit before sending", async () => {
-    const fetcher = vi.fn();
-    const observeUsage = vi.fn();
-    vi.stubGlobal("fetch", fetcher);
+  it.each([false, true])(
+    "rejects outbound prompts beyond the UTF-8 byte limit before sending (compact schema: %s)",
+    async (compact) => {
+      const fetcher = vi.fn();
+      const observeUsage = vi.fn();
+      vi.stubGlobal("fetch", fetcher);
 
-    await expect(
-      requestAuthoringAiOutput({
-        ...input,
-        messages: [{ role: "user", content: "界".repeat(limits.requestBytes / 2) }],
-        observeUsage,
-      }),
-    ).rejects.toMatchObject({ failure: "provider_unavailable", sent: false });
-    expect(fetcher).not.toHaveBeenCalled();
-    expect(observeUsage).not.toHaveBeenCalled();
-  });
+      await expect(
+        requestAuthoringAiOutput({
+          ...input,
+          messages: [{ role: "user", content: "界".repeat(limits.requestBytes / 2) }],
+          ...(compact
+            ? {
+                responseSchema: localInput.responseSchema,
+                compactResponseSchema: {
+                  name: localInput.responseSchema.name,
+                  schema: { type: "object" },
+                },
+              }
+            : {}),
+          observeUsage,
+        }),
+      ).rejects.toMatchObject({ failure: "provider_unavailable", sent: false });
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(observeUsage).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["presentation_outline", "presentation_text", "presentation_questions"] as const)(
     "returns decoded JSON to %s proposal validation",

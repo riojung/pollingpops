@@ -212,6 +212,8 @@ export async function evaluateFixture(
   const fixtureId = fixture.id;
   const useNativeOllama = nativeRoundSummary && fixture.operation === "round_summary";
   const args = [endpoint, undefined, model, provider] as const;
+  const responseFormat = model === localOllamaModel ? "json_schema" : "json_object";
+  const structuredArgs = [...args, undefined, responseFormat] as const;
   const identity = { model, provider, generatedAt: new Date() };
   const savedFetch = globalThis.fetch;
   const requests: RequestObservation[] = [];
@@ -337,7 +339,7 @@ export async function evaluateFixture(
           truncated: Boolean(source.truncated),
         };
         stage = "generation";
-        raw = await new OpenAiCompatibleAuthoringAssistant(...args).generate(
+        raw = await new OpenAiCompatibleAuthoringAssistant(...structuredArgs).generate(
           source,
           undefined,
           fixture.outputLocale,
@@ -355,11 +357,9 @@ export async function evaluateFixture(
       case "presentation_outline": {
         const { sourceName, outline, slideCount, outputLanguage } = fixture;
         const input = { sourceName, outline, slideCount, outputLanguage };
-        raw = await new OpenAiCompatiblePresentationAssistanceProvider(
-          ...args,
-          undefined,
-          model === localOllamaModel ? "json_schema" : "json_object",
-        ).generate(input);
+        raw = await new OpenAiCompatiblePresentationAssistanceProvider(...structuredArgs).generate(
+          input,
+        );
         stage = "validation";
         artifact = validatePresentationAssistanceOutput({ raw, ...input, ...identity });
         break;
@@ -388,9 +388,9 @@ export async function evaluateFixture(
       }
       case "presentation_questions": {
         const input = questionSuggestionsProviderInput(fixture.source, fixture.outputLanguage);
-        raw = await new OpenAiCompatiblePresentationQuestionSuggestionsProvider(...args).generate(
-          input,
-        );
+        raw = await new OpenAiCompatiblePresentationQuestionSuggestionsProvider(
+          ...structuredArgs,
+        ).generate(input);
         stage = "validation";
         artifact = validatePresentationQuestionSuggestionsOutput({
           ...identity,

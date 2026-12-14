@@ -32,6 +32,7 @@ export interface PresentationQuestionSuggestionsProvider {
   ): Promise<unknown>;
 }
 
+const GeneratedCitationLocator = z.string().min(1).max(120);
 const GeneratedSuggestion = z
   .object({
     kind: z.enum(["discussion", "reflection"]),
@@ -39,7 +40,7 @@ const GeneratedSuggestion = z
     citations: z
       .array(
         z
-          .object({ locator: z.string().min(1).max(120), excerpt: z.string().min(1).max(500) })
+          .object({ locator: GeneratedCitationLocator, excerpt: z.string().min(1).max(500) })
           .strict(),
       )
       .min(1)
@@ -47,6 +48,10 @@ const GeneratedSuggestion = z
   })
   .strict();
 const GeneratedOutput = z.object({ suggestions: z.array(GeneratedSuggestion).length(2) }).strict();
+const baseQuestionResponseSchema = {
+  name: "presentation_question_suggestions",
+  schema: z.toJSONSchema(GeneratedOutput),
+};
 
 export function questionSuggestionsProviderInput(
   source: PresentationQuestionSuggestionSource,
@@ -109,6 +114,7 @@ export class OpenAiCompatiblePresentationQuestionSuggestionsProvider implements 
     public readonly modelName: string,
     public readonly providerName: string,
     public readonly modelVersion?: string,
+    private readonly responseFormat: "json_object" | "json_schema" = "json_object",
   ) {}
   async generate(
     input: Parameters<PresentationQuestionSuggestionsProvider["generate"]>[0],
@@ -130,12 +136,29 @@ export class OpenAiCompatiblePresentationQuestionSuggestionsProvider implements 
       input.outputLanguage === "en"
         ? ""
         : " Use the requested language for the question prompts only. Copy citations in their original language and keep the JSON keys and kind values exactly as shown.";
+    const responseSchema =
+      this.responseFormat === "json_schema"
+        ? {
+            ...baseQuestionResponseSchema,
+            schema: z.toJSONSchema(GeneratedOutput, {
+              // Constrain the wire schema to these locators. Proposal validation checks exact excerpts.
+              override: ({ zodSchema, jsonSchema }) => {
+                if (zodSchema === GeneratedCitationLocator)
+                  jsonSchema.enum = input.sections.map(({ locator }) => locator);
+              },
+            }),
+          }
+        : undefined;
     return requestAuthoringAiOutput({
       operation: "presentation_questions",
       endpoint: this.endpoint,
       apiKey: this.apiKey,
       modelName: this.modelName,
       providerName: this.providerName,
+      responseSchema,
+      // Large locator lists can exceed the request cap. Exact locator and excerpt
+      // matching still happens in proposal validation when the enum is omitted.
+      compactResponseSchema: responseSchema ? baseQuestionResponseSchema : undefined,
       ...usage,
       messages: [
         {

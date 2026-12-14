@@ -274,7 +274,7 @@ export const multilingualFixtures = PresentationTextLanguageSchema.options.flatM
         operation: "presentation_text",
         tags: ["synthetic", "multilingual", "unscored", "body", "translate"],
         reviewFocus:
-          "Check for a natural translation preserving the 15-minute deadline, identifier NL-27, and prohibition on sending before verification.",
+          "Check that the first sentence still instructs the reader to deliver card NL-27 to the shift lead within 15 minutes. A statement that the card will be delivered fails this check. Check that the second sentence still prohibits sending it before verifying the count.",
         role: "body",
         edit: "translate",
         targetLanguage: locale,
@@ -335,5 +335,41 @@ export const translationFidelityFixtures = [
     sourceLanguage: "en",
     targetLanguage: "ja",
     text: "Do not share the workshop notes until the facilitator approves them. Do not add comments after the feedback session ends. You may add comments before it ends.",
+  },
+  {
+    id: "translation-fidelity-en-ja-named-agenda",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that Riley Park and Juniper Relay appear verbatim, the agenda remains planned topics, and the sentence asks the reader to request a review.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "ja",
+    text: "Ask Riley Park to review the Juniper Relay agenda.",
+  },
+  {
+    id: "translation-fidelity-en-ja-brand-title",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "title", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the Japanese title keeps the product name asterFlow+ Cloud exactly, including capitalization and punctuation, while translating the surrounding title.",
+    role: "title",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "ja",
+    text: "Getting started with asterFlow+ Cloud",
+  },
+  {
+    id: "translation-fidelity-en-ja-agenda-and-minutes",
+    operation: "presentation_text",
+    tags: ["synthetic", "multilingual", "unscored", "body", "translate", "translation-fidelity"],
+    reviewFocus:
+      "Check that the first sentence describes when the facilitator sends the planned agenda. The second instructs the reader to read the meeting record afterward.",
+    role: "body",
+    edit: "translate",
+    sourceLanguage: "en",
+    targetLanguage: "ja",
+    text: "The facilitator sends the agenda before the meeting. Read the minutes after the meeting.",
   },
 ] satisfies readonly EvaluationFixture[];

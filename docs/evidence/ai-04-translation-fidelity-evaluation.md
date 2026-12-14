@@ -25,8 +25,10 @@ pnpm ai:evaluate --case translation-fidelity-ja-en-until --output /tmp/polling-p
 pnpm ai:evaluate --case translation-fidelity-en-ja-mixed --output /tmp/polling-pops-ai-04-ja-mixed --include-review
 ```
 
-For the twelve-language comparison, check the identifier, recipient, deadline, and the
-prohibition before verification. The additional cases check a prohibition after an event,
+For the twelve-language comparison, check that the first sentence tells the reader to
+deliver the card to the shift lead within 15 minutes and keeps the identifier. A statement
+that the card will be delivered fails even if the second sentence correctly prohibits
+sending before verification. The additional cases check a prohibition after an event,
 permission only with approval, an until-prohibition translated from Japanese, and both
 timing directions in one passage.
 
@@ -57,10 +59,60 @@ request to share. An earlier matrix run also rejected a Dutch response with extr
 fields. Its request matched the baseline byte for byte, and the final run accepted the
 Dutch response. The final prompt change applies only to Japanese translation.
 
+## Japanese product names and meeting wording
+
+PR #440's local smoke check preserved the person’s name but rendered `Juniper Relay` as
+`ジュニパー・レレイ` and “agenda” as `議事録` (minutes). The response passed structural
+validation. Reproduce that input and two related cases with the same local model:
+
+```sh
+pnpm ai:evaluate --case translation-fidelity-en-ja-named-agenda --output /tmp/polling-pops-ai-04-ja-named-agenda --include-review
+pnpm ai:evaluate --case translation-fidelity-en-ja-brand-title --output /tmp/polling-pops-ai-04-ja-brand-title --include-review
+pnpm ai:evaluate --case translation-fidelity-en-ja-agenda-and-minutes --output /tmp/polling-pops-ai-04-ja-agenda-and-minutes --include-review
+```
+
+Compare the strings `Riley Park`, `Juniper Relay`, and `asterFlow+ Cloud` against the
+source, including case, spaces, and punctuation. Check that the first case requests a
+review of a planned agenda and the last distinguishes the agenda sent before the meeting
+from the minutes to read afterward.
+
+The follow-up used the same Qwen3 8B model digest and Ollama 0.40.22. The three cases
+passed structural validation and assisted review. The named-agenda case returned
+`Riley ParkにJuniper Relayの議事次第を確認するよう依頼してください。` The title kept
+`asterFlow+ Cloud` exactly. The paired case kept the facilitator as the sender, the
+agenda before the meeting, and the request to read the minutes afterward.
+
+All 12 translation-matrix cases passed structural validation. The card retained the
+check-before-sending rule, and all four timing and permission probes passed assisted
+review. One card run still rendered the delivery instruction as a statement, even
+though the timing was correct. A stronger imperative prompt turned optional commenting
+into a directive in a separate trial. The model infers which text is a name from the
+selection. Authors review the wording before applying.
+
+## Japanese delivery command follow-up
+
+The Japanese body-text prompt illustrates a delivery command followed by a prohibition.
+The review criterion checks both sentences. To rerun the card separately:
+
+```sh
+pnpm ai:evaluate --multilingual --case multilingual-presentation-translate-ja --output /tmp/polling-pops-ai-04-ja-card --include-review
+```
+
+In the generated review packet, a direct request such as `届けてください` passes the
+delivery-command check. A declaration such as `届けます` fails it even when the
+draft passes schema validation. The stricter rubric changes the multilingual fixture
+digest. The source passages are identical to the earlier run.
+
+In review of the previous draft prompt, all six card attempts turned the delivery
+command into a statement. With the revised body prompt, both CLI card outputs and
+four additional repeats preserved the delivery request, 15-minute deadline, and
+check-before-sending rule. The 12-language matrix passed schema validation. The same
+local model passed all three name and wording probes and all four timing and permission
+probes in assisted review.
+
 ## Remaining qualification
 
 Add more varied source passages and independent fluent review of permission, negation,
-timing, terminology, and recipient roles. In a separate Japanese smoke check, the model
-transliterated a product name and rendered “agenda” as “minutes” despite the source
-fidelity instructions. The Italian and Portuguese rehearsal examples still need a more
-precise shift-lead translation. Qualify hosted providers before expanding availability.
+timing, terminology, and recipient roles. The Italian and Portuguese rehearsal examples
+still need a more precise shift-lead translation. Qualify hosted providers before
+expanding availability.

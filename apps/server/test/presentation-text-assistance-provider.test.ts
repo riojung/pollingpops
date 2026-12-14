@@ -69,46 +69,63 @@ describe("Presentation text assistance provider", () => {
       text: input.originalText,
     });
   });
-  it("keeps source fidelity alongside explicit timing in Japanese translations", async () => {
-    const fetcher = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [{ message: { content: JSON.stringify({ text: "共通の目的" }) } }],
-        }),
-      ),
-    );
-    vi.stubGlobal("fetch", fetcher);
-    const provider = new OpenAiCompatiblePresentationTextAssistanceProvider(
-      "https://approved.example",
-      undefined,
-      input.model,
-      input.provider,
-    );
-    await provider.generate({
-      text: input.originalText,
-      role: input.role,
-      operation: "translate",
-      targetLanguage: "ja",
-    });
-    const body = JSON.parse(fetcher.mock.calls[0]![1].body);
-    expect(body.messages[0].content).toContain(
-      'Rephrase it as "Do not do A before B", then translate.',
-    );
-    expect(body.messages[0].content).toContain("Use 「BするまでAしないでください」");
-    expect(body.messages[0].content).toContain("Keep explicit after-prohibitions after B.");
-    expect(body.messages[0].content).toContain("Bの前にAしないでください");
-    expect(body.messages[0].content).toContain("Bした後はAしないでください");
-    expect(body.messages[0].content).toContain(
-      'For "You may do A only if B," use 「Bの場合に限り、Aできます」.',
-    );
-    expect(body.messages[0].content).toContain(
-      "Preserve names and identifiers even when their wording is unchanged.",
-    );
-    expect(body.messages[0].content).toContain(
-      "Preserve its meaning without adding facts, citations, links, questions or commentary.",
-    );
-    expect(JSON.parse(body.messages[1].content).text).toBe(input.originalText);
-  });
+  it.each([
+    ["body", true],
+    ["title", false],
+  ] as const)(
+    "keeps source fidelity and explicit timing in Japanese %s translations",
+    async (role, includesDeliveryGuidance) => {
+      const fetcher = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ text: "共通の目的" }) } }],
+          }),
+        ),
+      );
+      vi.stubGlobal("fetch", fetcher);
+      const provider = new OpenAiCompatiblePresentationTextAssistanceProvider(
+        "https://approved.example",
+        undefined,
+        input.model,
+        input.provider,
+      );
+      await provider.generate({
+        text: input.originalText,
+        role,
+        operation: "translate",
+        targetLanguage: "ja",
+      });
+      const body = JSON.parse(fetcher.mock.calls[0]![1].body);
+      expect(body.messages[0].content).toContain(
+        'Rephrase it as "Do not do A before B", then translate.',
+      );
+      expect(body.messages[0].content).toContain("Use 「BするまでAしないでください」");
+      expect(body.messages[0].content).toContain("Keep explicit after-prohibitions after B.");
+      expect(body.messages[0].content).toContain("Bの前にAしないでください");
+      expect(body.messages[0].content).toContain("Bした後はAしないでください");
+      expect(body.messages[0].content).toContain(
+        'For "You may do A only if B," use 「Bの場合に限り、Aできます」.',
+      );
+      expect(body.messages[0].content).toContain(
+        "Preserve names and identifiers even when their wording is unchanged.",
+      );
+      expect(body.messages[0].content).toContain("copy product names in their original script");
+      expect(body.messages[0].content).toContain("A meeting agenda lists planned topics");
+      expect(body.messages[0].content).toContain("Meeting minutes record what happened");
+      expect(
+        body.messages[0].content.includes(
+          "Keep a direction as a command even if the next sentence is a prohibition.",
+        ),
+      ).toBe(includesDeliveryGuidance);
+      expect(body.messages[0].content).toContain(
+        "Translate a bare command with ～してください even when the previous sentence is a statement.",
+      );
+      expect(body.messages[0].content).toContain(
+        "Preserve its meaning without adding facts, citations, links, questions or commentary.",
+      );
+      expect(JSON.parse(body.messages[1].content).text).toBe(input.originalText);
+    },
+  );
   it("preserves exact original and proposed whitespace, binding unverified wording and both digests", () => {
     const text = "  Agree on a shared purpose.  ";
     const proposal = validatePresentationTextAssistanceOutput({ ...input, raw: { text } });

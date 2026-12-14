@@ -209,7 +209,10 @@ drafts' citations, matched their original lines.
 Japanese Presentation translation now distinguishes prohibitions before a prerequisite
 from prohibitions after an event. The Japanese card fixture preserves the check-before-send
 rule, and the follow-up passed all twelve timing checks and four focused permission and
-timing probes in assisted review.
+timing probes in assisted review. Three further Japanese probes preserved product names
+verbatim and distinguished planned agendas from recorded minutes. The delivery-command
+follow-up preserved the instruction and the check-before-sending rule in six Japanese
+card runs. All four timing and permission probes passed again.
 [Translation fidelity evaluation](evidence/ai-04-translation-fidelity-evaluation.md)
 
 **Pending.** Improve distinct checkpoint applications, reflection usefulness, and meaning
@@ -707,7 +710,8 @@ erasure and access changes across the shared queues. The local JSON Schema follo
 24 checkpoint and discussion cases across twelve languages. The later outline-only run passed
 all twelve cases with exact source citations. The subsequent translation run preserved the
 check-before-send rule in all twelve languages and passed four additional timing and permission
-probes in assisted review. Independent fluent review, evidence relevance, broader translation
+probes in assisted review. The Japanese wording follow-up passed three synthetic name and
+document-type checks. Independent fluent review, evidence relevance, broader translation
 fidelity and hosted release qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.

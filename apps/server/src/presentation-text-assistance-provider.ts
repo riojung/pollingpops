@@ -72,7 +72,7 @@ const JAPANESE_TRANSLATION_INSTRUCTIONS = [
 
 const OUTPUT_INSTRUCTIONS =
   'Keep title text within 160 characters and body text within 4000 characters. Return JSON only with a single nonblank plain text field: {"text":"..."}. All claims and translations remain unverified and the author must review the edit.';
-const PORTUGUESE_TRANSLATION_OUTPUT_INSTRUCTIONS = `${OUTPUT_INSTRUCTIONS} The output object has exactly one key, text. Never copy input metadata keys role, operation or targetLanguage.`;
+const STRICT_TRANSLATION_OUTPUT_INSTRUCTIONS = `${OUTPUT_INSTRUCTIONS} The output object has exactly one key, text. Never copy input metadata keys role, operation or targetLanguage.`;
 
 export function validatePresentationTextAssistanceOutput(input: {
   raw: unknown;
@@ -153,10 +153,11 @@ export class OpenAiCompatiblePresentationTextAssistanceProvider implements Prese
         instructions += ` ${ITALIAN_ROLE_INSTRUCTIONS}`;
       }
     }
-    const isPortugueseTranslation =
-      input.operation === "translate" && input.targetLanguage === "pt";
-    const outputInstructions = isPortugueseTranslation
-      ? PORTUGUESE_TRANSLATION_OUTPUT_INSTRUCTIONS
+    const usesStrictTranslationOutput =
+      input.operation === "translate" &&
+      (input.targetLanguage === "es" || input.targetLanguage === "pt");
+    const outputInstructions = usesStrictTranslationOutput
+      ? STRICT_TRANSLATION_OUTPUT_INSTRUCTIONS
       : OUTPUT_INSTRUCTIONS;
     return requestAuthoringAiOutput({
       operation: "presentation_text",
@@ -165,7 +166,7 @@ export class OpenAiCompatiblePresentationTextAssistanceProvider implements Prese
       modelName: this.modelName,
       providerName: this.providerName,
       responseSchema:
-        isPortugueseTranslation && this.localizedResponseFormat === "json_schema"
+        usesStrictTranslationOutput && this.localizedResponseFormat === "json_schema"
           ? generatedTextResponseSchema
           : undefined,
       ...usage,

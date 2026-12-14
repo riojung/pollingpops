@@ -216,6 +216,9 @@ card runs. All four timing and permission probes passed again.
 Italian and Portuguese translations now have guidance for the person responsible for
 the shift. The local card probes kept the recipient, delivery command, and timing rule.
 The paired-role probes assigned the log and checklist to the intended recipients.
+Spanish and Portuguese translations now share a one-field response schema on the
+qualified local Qwen3 route. The full twelve-language translation matrix passed
+structural validation after the Spanish fix.
 [Translation fidelity evaluation](evidence/ai-04-translation-fidelity-evaluation.md)
 
 **Pending.** Improve distinct checkpoint applications, reflection usefulness, and meaning
@@ -715,8 +718,10 @@ all twelve cases with exact source citations. The subsequent translation run pre
 check-before-send rule in all twelve languages and passed four additional timing and permission
 probes in assisted review. The Japanese wording follow-up passed three synthetic name and
 document-type checks. The Italian and Portuguese follow-up preserved the shift lead
-recipient in both card and paired-role probes. Independent fluent review, evidence
-relevance, broader translation fidelity and hosted release qualification remain pending.
+recipient in both card and paired-role probes. Spanish and Portuguese translations
+use a one-field response schema on the qualified local route. Independent fluent
+review, evidence relevance, broader translation fidelity and hosted release
+qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.

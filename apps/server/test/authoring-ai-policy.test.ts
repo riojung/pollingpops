@@ -140,18 +140,15 @@ describe("deployment-managed authoring AI", () => {
           sections: [{ locator: "body paragraph 1", text }],
           outputLanguage: "en",
         });
-        await textAssistance.primary!.generate({
-          text,
-          role: "body",
-          operation: "translate",
-          targetLanguage: "pt",
-        });
-        await textAssistance.primary!.generate({
-          text,
-          role: "body",
-          operation: "translate",
-          targetLanguage: "it",
-        });
+        for (const targetLanguage of ["pt", "es", "it"] as const) {
+          await textAssistance.primary!.generate({
+            text,
+            role: "body",
+            operation: "translate",
+            targetLanguage,
+          });
+        }
+        await textAssistance.primary!.generate({ text, role: "body", operation: "rewrite" });
         const responseFormats = fetcher.mock.calls.map(
           ([, init]) => JSON.parse(String(init.body)).response_format,
         );
@@ -159,21 +156,25 @@ describe("deployment-managed authoring AI", () => {
           format,
           format,
           format,
+          format,
+          "json_object",
           "json_object",
         ]);
         if (format === "json_schema") {
-          expect(responseFormats[2]).toMatchObject({
-            type: "json_schema",
-            json_schema: {
-              strict: true,
-              schema: {
-                properties: { text: { type: "string" } },
-                required: ["text"],
-                additionalProperties: false,
+          for (const responseFormat of responseFormats.slice(2, 4)) {
+            expect(responseFormat).toMatchObject({
+              type: "json_schema",
+              json_schema: {
+                strict: true,
+                schema: {
+                  properties: { text: { type: "string" } },
+                  required: ["text"],
+                  additionalProperties: false,
+                },
               },
-            },
-          });
-          expect(Object.keys(responseFormats[2].json_schema.schema.properties)).toEqual(["text"]);
+            });
+            expect(Object.keys(responseFormat.json_schema.schema.properties)).toEqual(["text"]);
+          }
         }
       } finally {
         vi.unstubAllGlobals();

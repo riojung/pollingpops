@@ -110,9 +110,68 @@ check-before-sending rule. The 12-language matrix passed schema validation. The 
 local model passed all three name and wording probes and all four timing and permission
 probes in assisted review.
 
+## Italian and Portuguese shift leads
+
+On the merged PR #441 code, both card translations passed schema validation. The Italian
+draft used `caposquadra`, which identifies a team lead. The Portuguese draft used
+`líder da turnada`. The revised prompts use `responsabile del turno` and
+`responsável pelo turno` for the person responsible for the work shift.
+
+```sh
+pnpm ai:evaluate --multilingual --case multilingual-presentation-translate-it --output /tmp/polling-pops-ai-04-it-card --include-review
+pnpm ai:evaluate --multilingual --case multilingual-presentation-translate-pt --output /tmp/polling-pops-ai-04-pt-card --include-review
+pnpm ai:evaluate --case translation-fidelity-en-it-shift-and-team-leads --output /tmp/polling-pops-ai-04-it-leads --include-review
+pnpm ai:evaluate --case translation-fidelity-en-pt-shift-and-team-leads --output /tmp/polling-pops-ai-04-pt-leads --include-review
+```
+
+In the card case, check who receives the card, the command to deliver it within 15
+minutes, and the prohibition on sending before checking the count. In the paired case,
+check that the shift lead receives the incident log and the team lead receives the
+equipment checklist. The updated rubric changes the multilingual fixture digest.
+The card source passages stay the same.
+
+With the same local Qwen3 8B model on Ollama 0.40.22, both card drafts used the intended
+term and preserved the delivery command, identifier, deadline, and timing rule. Both
+paired drafts assigned the log and checklist to the intended roles. The Italian
+paired draft used `caposquadra` for the team lead, where it fit the source.
+
+All twelve cases passed the production schema in the final matrix. One trial prompt
+produced the right Portuguese recipient with extra JSON fields, and the strict
+validator rejected that draft. The accepted Portuguese card still uses the English
+word `tiles` for the counted pieces. The Japanese agenda-and-minutes case returned
+mixed-language wording once and preserved both sentences on an isolated repeat. Its
+request matched PR #441 byte for byte. Fluent review remains open.
+
+## Product names and Portuguese output fields
+
+Review found that the Italian role guidance could rename the `Shift Lead` app and
+turn a team lead into a shift lead. A Portuguese draft copied `role`, `operation`,
+and `targetLanguage` from its request, causing strict validation to reject it.
+
+The Italian prompt now preserves app names verbatim and distinguishes the two job
+roles. The Portuguese prompt requires only the `text` field. The qualified direct
+local Ollama route also requests a strict schema derived from the existing validator.
+Hosted and registry-managed configurations continue to use JSON-object mode with
+the same validation.
+
+```sh
+pnpm ai:evaluate --case translation-fidelity-en-it-shift-lead-app --output /tmp/polling-pops-ai-04-it-shift-lead-app --include-review
+pnpm ai:evaluate --case translation-fidelity-it-pt-shift-and-team-leads --output /tmp/polling-pops-ai-04-it-pt-leads --include-review
+```
+
+Local Qwen3 8B preserved the app name and the team lead as the log recipient in
+all four Italian runs, including the review's seed. All four Portuguese schema
+runs returned only `text` and kept the log and checklist assigned to their source
+recipients. A Portuguese JSON-object run with the same seed also passed with the
+new prompt. The earlier card, paired-role, name, wording, timing, and permission
+probes still passed their relevant checks.
+
+The full matrix accepted 11 of 12 outputs on the first pass. Spanish echoed
+request fields despite a byte-identical request to PR #441. The isolated
+Spanish rerun passed.
+
 ## Remaining qualification
 
 Add more varied source passages and independent fluent review of permission, negation,
-timing, terminology, and recipient roles. The Italian and Portuguese rehearsal examples
-still need a more precise shift-lead translation. Qualify hosted providers before
-expanding availability.
+timing, terminology, and recipient roles. Qualify hosted providers before expanding
+availability.

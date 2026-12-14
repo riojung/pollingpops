@@ -213,6 +213,9 @@ timing probes in assisted review. Three further Japanese probes preserved produc
 verbatim and distinguished planned agendas from recorded minutes. The delivery-command
 follow-up preserved the instruction and the check-before-sending rule in six Japanese
 card runs. All four timing and permission probes passed again.
+Italian and Portuguese translations now have guidance for the person responsible for
+the shift. The local card probes kept the recipient, delivery command, and timing rule.
+The paired-role probes assigned the log and checklist to the intended recipients.
 [Translation fidelity evaluation](evidence/ai-04-translation-fidelity-evaluation.md)
 
 **Pending.** Improve distinct checkpoint applications, reflection usefulness, and meaning
@@ -711,8 +714,9 @@ erasure and access changes across the shared queues. The local JSON Schema follo
 all twelve cases with exact source citations. The subsequent translation run preserved the
 check-before-send rule in all twelve languages and passed four additional timing and permission
 probes in assisted review. The Japanese wording follow-up passed three synthetic name and
-document-type checks. Independent fluent review, evidence relevance, broader translation
-fidelity and hosted release qualification remain pending.
+document-type checks. The Italian and Portuguese follow-up preserved the shift lead
+recipient in both card and paired-role probes. Independent fluent review, evidence
+relevance, broader translation fidelity and hosted release qualification remain pending.
 AI-05 has a prompt-only beta preview, revision-bound Round and starter review, and a development
 Ollama pilot that produces editable Round briefs and cited summaries from selected excerpts.
 The pilot runs initial and follow-up turns through the shared authoring job and usage ledgers.

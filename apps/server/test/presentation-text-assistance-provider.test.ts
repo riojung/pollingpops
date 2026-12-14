@@ -47,6 +47,7 @@ describe("Presentation text assistance provider", () => {
     expect(fetcher).toHaveBeenCalledOnce();
     const body = JSON.parse(fetcher.mock.calls[0]![1].body);
     expect(body.messages[0].content).not.toContain("Bの前にAしないでください");
+    expect(body.messages[0].content).not.toContain("shift lead");
     expect(JSON.parse(body.messages[1].content)).toEqual({
       text: input.originalText,
       role: input.role,
@@ -69,6 +70,45 @@ describe("Presentation text assistance provider", () => {
       text: input.originalText,
     });
   });
+  it.each([
+    ["it", "responsabile del turno"],
+    ["pt", "responsável pelo turno"],
+  ] as const)(
+    "preserves the shift lead role when translating into %s",
+    async (targetLanguage, term) => {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(
+            JSON.stringify({ choices: [{ message: { content: JSON.stringify({ text: term }) } }] }),
+          ),
+        );
+      vi.stubGlobal("fetch", fetcher);
+      const provider = new OpenAiCompatiblePresentationTextAssistanceProvider(
+        "https://approved.example",
+        undefined,
+        input.model,
+        input.provider,
+      );
+      const selected = {
+        text: "Give the incident log to the shift lead and the equipment checklist to the team lead.",
+        role: "body",
+        operation: "translate",
+        targetLanguage,
+      } as const;
+      await provider.generate(selected);
+      expect(fetcher).toHaveBeenCalledOnce();
+      const { messages } = JSON.parse(fetcher.mock.calls[0]![1].body);
+      expect(messages[0].content).toContain(`translate it as "${term}"`);
+      expect(messages[0].content).toContain("preserve which person does or receives each action");
+      const guidance =
+        targetLanguage === "it"
+          ? "Copy product and app names verbatim"
+          : "Never copy input metadata keys role, operation or targetLanguage.";
+      expect(messages[0].content).toContain(guidance);
+      expect(JSON.parse(messages[1].content)).toEqual(selected);
+    },
+  );
   it.each([
     ["body", true],
     ["title", false],

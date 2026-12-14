@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { PostgresRepository } from "@openround/db";
-import { preparePostgresTestRuntime } from "../../../packages/db/test/support/postgres-test-runtime.js";
+import {
+  dropPostgresTestDatabase,
+  preparePostgresTestRuntime,
+} from "../../../packages/db/test/support/postgres-test-runtime.js";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
@@ -85,7 +88,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("PostgreSQL-backed email PIN API", ()
     if (!databaseCreated) return;
     const cluster = new PostgresRepository(adminUrl!);
     try {
-      await cluster.pool.query(`DROP DATABASE "${databaseName}" WITH (FORCE)`);
+      await dropPostgresTestDatabase(cluster.pool, databaseName);
     } finally {
       await cluster.close();
     }

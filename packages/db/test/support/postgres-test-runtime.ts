@@ -1,7 +1,26 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 
 function identifier(value: string) {
   return `"${value.replaceAll('"', '""')}"`;
+}
+
+/** Drop a suite's isolated database through its cluster admin pool after closing its pools. */
+export async function dropPostgresTestDatabase(pool: Pool, database: string) {
+  // Pool shutdown may resolve while PostgreSQL's backends are still closing.
+  // A forced drop can interrupt that shutdown and surface an unhandled 57P01.
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const { rows } = await pool.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM pg_stat_activity WHERE datname = $1",
+      [database],
+    );
+    if (rows[0]!.count === 0) {
+      await pool.query(`DROP DATABASE ${identifier(database)}`);
+      return;
+    }
+    await delay(10);
+  }
+  throw new Error(`Test connections to ${database} must drain before database cleanup`);
 }
 
 /** Use the shared cluster admin URL, not a suite's isolated database URL. */

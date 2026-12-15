@@ -11,6 +11,7 @@ import {
 } from "../../packages/control-plane/src/round-summary-provider-protocol.js";
 import { evaluateFixture, ollamaOrigin, roundBriefSystemPrompt, sha256 } from "./evaluate.mjs";
 import {
+  checkpointRecheckFixture,
   fixtures,
   multilingualFixtures,
   roundBriefPromptFixture,
@@ -18,6 +19,8 @@ import {
 } from "./fixtures.mjs";
 import { roundSummaryFixtures } from "./round-summary-fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
+
+const authoringFidelityFixtures = [checkpointRecheckFixture, ...translationFidelityFixtures];
 
 const controls = [
   { id: "rate-limit", status: 429, expected: "policy_availability", failure: "rate_limited" },
@@ -111,7 +114,7 @@ async function run() {
     console.log("Fixtures: " + fixtures.map(({ id }) => id).join(", "));
     console.log(
       "Opt-in fixtures: " +
-        [roundBriefPromptFixture, ...roundSummaryFixtures, ...translationFidelityFixtures]
+        [roundBriefPromptFixture, ...roundSummaryFixtures, ...authoringFidelityFixtures]
           .map(({ id }) => id)
           .join(", "),
     );
@@ -154,10 +157,8 @@ async function run() {
   }
   const roundBriefOnly = values.case === roundBriefPromptFixture.id;
   const roundSummaryCase = roundSummaryFixtures.find(({ id }) => id === values.case);
-  const translationFidelityCase = translationFidelityFixtures.find(({ id }) => id === values.case);
-  const optIn = roundBriefOnly
-    ? roundBriefPromptFixture
-    : (roundSummaryCase ?? translationFidelityCase);
+  const fidelityCase = authoringFidelityFixtures.find(({ id }) => id === values.case);
+  const optIn = roundBriefOnly ? roundBriefPromptFixture : (roundSummaryCase ?? fidelityCase);
   const available = nativeRoundSummary
     ? roundSummaryFixtures
     : multilingual
@@ -336,7 +337,7 @@ async function run() {
         ({ outcome, requests }) =>
           outcome !== "valid" || requests.length !== 1 || requests[0]?.status !== 200,
       )) ||
-    ((roundBriefOnly || translationFidelityCase) && valid !== expectedGenerationCases) ||
+    ((roundBriefOnly || fidelityCase) && valid !== expectedGenerationCases) ||
     (roundSummaryCase &&
       (attempts[0]?.outcome !== roundSummaryCase.expectedOutcome ||
         inference.length !== expectedGenerationCases)) ||

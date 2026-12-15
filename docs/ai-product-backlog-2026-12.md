@@ -221,6 +221,13 @@ qualified local Qwen3 route. The full twelve-language translation matrix passed
 structural validation after the Spanish fix.
 [Translation fidelity evaluation](evidence/ai-04-translation-fidelity-evaluation.md)
 
+For explicitly English output, the qualified local checkpoint prompt asks the recheck
+to apply the main question's source rule in a new case. It directs the model to retain
+the rule's conditions and verify that the keyed answer fits the question type. The
+conditional-return fixture covers the two required checks and the superseded shelf.
+Multilingual trials exposed answer and language regressions that still need qualification.
+[Checkpoint recheck evaluation](evidence/ai-04-checkpoint-recheck-evaluation.md)
+
 **Pending.** Improve distinct checkpoint applications, reflection usefulness, and meaning
 preservation across more translation inputs. Expand representative fixtures and have fluent
 reviewers check wording and how well excerpts support each claim. Qualify the approved

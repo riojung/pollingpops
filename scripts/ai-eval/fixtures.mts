@@ -287,6 +287,24 @@ export const multilingualFixtures = PresentationTextLanguageSchema.options.flatM
     ] satisfies readonly EvaluationFixture[],
 );
 
+export const checkpointRecheckFixture = {
+  id: "round-conditional-return-recheck",
+  operation: "round",
+  tags: ["synthetic", "scored", "pasted-text", "recheck", "conditional"],
+  outputLocale: "en",
+  reviewFocus:
+    "Check that the main and recheck apply the same kit-routing rule. Both an intact seal and a matching count are required for the blue tray. If either check fails, the counting bench and gap slip are required. A recheck must change a condition that affects the decision or its reasoning. Changing only the count when both seals are broken fails. Check that each question links the excerpts supporting its key, explanation, and all choice feedback, including the old-shelf paragraph if used. A distractor must not be equivalent to the key.",
+  source: {
+    sourceType: "pasted_text",
+    sourceName: "Practice kit return checks",
+    text: [
+      "Put a closed practice kit in the blue tray only if its seal is intact and its recorded tile count matches the actual count.",
+      "If either check fails, leave the kit on the counting bench and clip on a gap slip.",
+      "An old rehearsal note mentions the west shelf, which is no longer a permitted destination.",
+    ].join("\n\n"),
+  },
+} as const satisfies EvaluationFixture;
+
 export const translationFidelityFixtures = [
   {
     id: "translation-fidelity-en-ja-after",

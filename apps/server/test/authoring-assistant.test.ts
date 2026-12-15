@@ -61,12 +61,13 @@ function generatedOutput() {
     },
     recheck: {
       type: "single_select",
-      prompt: "Before maintenance, which action separates the machine from hazardous energy?",
+      prompt:
+        "A warning sign is posted, but the machine is still energized. What must change before maintenance begins?",
       purpose: "diagnostic",
       confidence: "optional",
       explanation: "Use lockout before maintenance begins.",
       timeLimitSeconds: 30,
-      citationIndexes: [0],
+      citationIndexes: [0, 1],
       choices: [
         {
           label: "Apply lockout",
@@ -138,7 +139,7 @@ describe("authoring provider request", () => {
     const observeUsage = vi.fn();
 
     await expect(
-      assistant.generate(source, { clientRequestId, observeUsage }, "ja"),
+      assistant.generate(source, { clientRequestId, observeUsage }, "en"),
     ).resolves.toEqual(output);
 
     const [, options] = fetcher.mock.calls[0]!;
@@ -147,12 +148,28 @@ describe("authoring provider request", () => {
     expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ inputTokens: 42, outputTokens: 20 });
     expect(request.reasoning_effort).toBe("none");
     expect(request.max_tokens).toBe(4_096);
+    expect(request.messages[0].content).toContain("Use the same source rule in both checkpoints.");
+    expect(request.messages[0].content).toContain("hypothetical");
     expect(request.messages[0].content).toContain(
-      "verify that its prompt differs from the main prompt",
+      "Change a condition or input that the learner must use",
     );
-    expect(request.messages[0].content).toContain("Japanese (ja)");
+    expect(request.messages[0].content).toContain("In each question's citationIndexes");
+    expect(request.messages[0].content).toContain(
+      "Solve each checkpoint from its prompt and cited source rules",
+    );
+    expect(request.messages[0].content).toContain(
+      "Use a numeric checkpoint only when its prompt asks for a number.",
+    );
+    expect(request.messages[0].content).toContain(
+      "Replace distractors that are equivalent to the key",
+    );
+    expect(request.messages[0].content).toContain(
+      "Do not hypothesize that an unapproved rule has been resolved.",
+    );
+    expect(request.messages[0].content).toContain("English (en)");
     expect(request.messages[0].content).toContain("Copy citation excerpts and locators exactly");
     expect(request.messages[1].content).toContain(source.sections[0]!.text);
+    expect(request.messages[1].content).toContain("with its own supporting citationIndexes");
     expect(request.response_format).toMatchObject({
       type: "json_schema",
       json_schema: { strict: true, schema: { type: "object" } },
@@ -162,6 +179,8 @@ describe("authoring provider request", () => {
     expect(properties.citations.items.required).toEqual(["locator", "excerpt"]);
     for (const checkpoint of [properties.main, properties.recheck]) {
       const [choice, numeric] = checkpoint.oneOf;
+      expect(Object.keys(choice.properties).at(-1)).toBe("citationIndexes");
+      expect(Object.keys(numeric.properties).at(-1)).toBe("citationIndexes");
       expect(choice.properties.type.enum).toEqual(["single_select", "true_false", "multi_select"]);
       expect(choice.required).toEqual(
         expect.arrayContaining(["prompt", "citationIndexes", "choices"]),
@@ -262,6 +281,10 @@ describe("source-grounded authoring validation", () => {
       delivery: "recheck",
       linkedRecheckQuestionId: null,
       basePoints: 0,
+      sourceCitations: [
+        expect.objectContaining({ sourceName: "Safety guide", locator: "paragraph 1" }),
+        expect.objectContaining({ sourceName: "Safety guide", locator: "paragraph 2" }),
+      ],
     });
     expect(main?.type === "single_select" ? main.choices[1] : null).toMatchObject({
       feedback: "A sign communicates danger but does not isolate energy.",
@@ -271,6 +294,7 @@ describe("source-grounded authoring validation", () => {
       expect.arrayContaining([
         expect.objectContaining({ checkpointId: main!.id, locator: "paragraph 1" }),
         expect.objectContaining({ checkpointId: recheck!.id, locator: "paragraph 1" }),
+        expect.objectContaining({ checkpointId: recheck!.id, locator: "paragraph 2" }),
       ]),
     );
     expect(output.contentSlideProposals).toEqual([

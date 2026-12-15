@@ -449,7 +449,7 @@ describe("multilingual AI evaluation", () => {
       .find((entry) => entry.outputLocale === "fr")!;
     const checkpoint = {
       type: "numeric",
-      explanation: "Chaque équipe reçoit deux marqueurs.",
+      explanation: "Chaque table doit avoir deux cartes orange.",
       citationIndexes: [0],
       correctValue: "2",
     };
@@ -457,17 +457,35 @@ describe("multilingual AI evaluation", () => {
       title: "Préparer les équipes",
       conceptKey: "marker-cards",
       citations: [{ locator: "paragraph 1", excerpt: fixture.source.text }],
-      main: { ...checkpoint, prompt: "Combien de cartes reçoit une équipe ?" },
-      recheck: { ...checkpoint, prompt: "Combien de cartes faut-il préparer pour la table ?" },
+      main: { ...checkpoint, prompt: "Combien de cartes orange faut-il placer sur chaque table ?" },
+      recheck: {
+        ...checkpoint,
+        prompt: "Une table a déjà une carte orange. Combien d’autres cartes faut-il ajouter ?",
+        explanation: "La table doit avoir deux cartes. Elle en a déjà une.",
+        correctValue: "1",
+      },
     });
     const result = await evaluateFixture(fixture, "qwen3:8b", transport);
     const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
     expect(messages[0].content).toContain("French (fr)");
+    expect(messages[0].content).toContain("verify that its prompt differs from the main prompt");
     expect(messages[1].content).toContain(fixture.source.text);
     expect(result.summary).toMatchObject({
       id: fixture.id,
       outcome: "valid",
       requests: [{ responseFormat: "json_schema" }],
+    });
+    expect(result.review.artifact).toMatchObject({
+      checkpointSet: {
+        questions: [
+          { delivery: "main", correctValue: "2" },
+          {
+            delivery: "recheck",
+            correctValue: "1",
+            sourceCitations: [{ excerpt: fixture.source.text }],
+          },
+        ],
+      },
     });
   });
 

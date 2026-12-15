@@ -225,13 +225,20 @@ For explicitly English output, the qualified local checkpoint prompt asks the re
 to apply the main question's source rule in a new case. It directs the model to retain
 the rule's conditions and verify that the keyed answer fits the question type. The
 conditional-return fixture covers the two required checks and the superseded shelf.
-Multilingual trials exposed answer and language regressions that still need qualification.
+French recheck guidance is available in four opt-in local evaluation cases. The card
+calculation and bilingual sorting recheck kept supported keys and verbatim links.
+The card repeat returned to recall. The conditional and conflicting-source cases still
+need complete keyed actions and consistent treatment of unresolved rules.
+Checkpoint validation now keeps the original
+excerpt when a provider changes its apostrophe typography and accepts misconception
+labels whose length previously left a trailing separator.
 [Checkpoint recheck evaluation](evidence/ai-04-checkpoint-recheck-evaluation.md)
 
-**Pending.** Improve distinct checkpoint applications, reflection usefulness, and meaning
-preservation across more translation inputs. Expand representative fixtures and have fluent
-reviewers check wording and how well excerpts support each claim. Qualify the approved
-hosted deployments before broader rollout.
+**Pending.** Qualify French checkpoint rechecks on held-out sources before enabling the
+guidance in the app, then extend the evaluation to other languages. Improve reflection
+usefulness and meaning preservation across more translation inputs. Expand representative
+fixtures and have fluent reviewers check wording and how well excerpts support each claim.
+Qualify the approved hosted deployments before broader rollout.
 
 ### AI-05 Source brief and cited summary
 

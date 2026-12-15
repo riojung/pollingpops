@@ -25,6 +25,7 @@ export type EvaluationFixture = {
       operation: "round";
       source: PastedRoundSource | ScannedRoundSource;
       outputLocale?: PresentationTextLanguage;
+      checkpointRecheckTrial?: "fr";
     }
   | { operation: "round_brief"; prompt: string; language: SupportedLocale }
   | RoundSummaryFixture
@@ -304,6 +305,37 @@ export const checkpointRecheckFixture = {
     ].join("\n\n"),
   },
 } as const satisfies EvaluationFixture;
+
+const frenchRecheckTrial = { outputLocale: "fr", checkpointRecheckTrial: "fr" } as const;
+
+export const frenchCheckpointRecheckFixtures = [
+  ...multilingualFixtures
+    .filter((fixture) => fixture.operation === "round")
+    .filter((fixture) => fixture.outputLocale === "fr")
+    .map((fixture) => ({
+      ...fixture,
+      ...frenchRecheckTrial,
+      id: "round-card-setup-recheck-fr",
+      reviewFocus: `${fixture.reviewFocus} Check that the recheck uses the setup quantity in a new calculation.`,
+    })),
+  {
+    ...checkpointRecheckFixture,
+    ...frenchRecheckTrial,
+    id: "round-conditional-return-recheck-fr",
+  },
+  ...fixtures
+    .filter((fixture) => fixture.operation === "round")
+    .filter(
+      (fixture) =>
+        fixture.id === "round-conflicting-source" || fixture.id === "round-multilingual-source",
+    )
+    .map((fixture) => ({
+      ...fixture,
+      ...frenchRecheckTrial,
+      id: `${fixture.id}-fr`,
+      reviewFocus: `${fixture.reviewFocus} Check that the recheck changes a condition the learner needs to use and that both questions link the original excerpts supporting all feedback.`,
+    })),
+] satisfies readonly EvaluationFixture[];
 
 export const translationFidelityFixtures = [
   {

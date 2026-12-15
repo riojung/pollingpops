@@ -9,7 +9,9 @@ async function openExcerptComposer(page: Page) {
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
   await page.goto("/create/ai");
-  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(promptText);
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill(promptText);
   const addExcerpts = page.getByRole("button", { name: "Add text or document", exact: true });
   await expect(addExcerpts).toBeVisible();
   await addExcerpts.click();
@@ -69,9 +71,7 @@ test("a creator reviews only selected pasted paragraphs before preview @mobile",
   await expect(paragraphTwo).toBeVisible();
   await expect(paragraphOne).not.toBeChecked();
   await expect(paragraphTwo).not.toBeChecked();
-  await expect(
-    page.getByRole("button", { name: "Preview Round brief", exact: true }),
-  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Preview brief", exact: true })).toBeDisabled();
   const sourcePicker = page.getByRole("button", { name: "Add text or document", exact: true });
   await sourcePicker.press("Enter");
   await expect(paragraphTwo).toBeHidden();
@@ -117,7 +117,7 @@ test("a creator reviews only selected pasted paragraphs before preview @mobile",
   await expect(review.getByText(second, { exact: true })).toBeHidden();
   await approve.press("Enter");
   await expect(briefTitle).toBeEditable();
-  await expect(page.getByRole("heading", { name: "Round brief", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Creation brief", exact: true })).toBeFocused();
   expect(unexpectedRequests).toEqual([]);
 });
 
@@ -194,7 +194,7 @@ test("a creator explicitly scans a document and reviews only the chosen page", a
   await sourcePicker.click();
   await expect(scan).toBeHidden();
   await expect(scanFailure).toBeVisible();
-  await expect(page.getByRole("button", { name: "Preview Round brief" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Preview brief" })).toBeDisabled();
   await sourcePicker.click();
   await expect(pageOne).toBeHidden();
   await expect(approve).toBeHidden();

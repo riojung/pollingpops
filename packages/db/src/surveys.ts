@@ -98,14 +98,15 @@ export interface SurveyRecord {
   /** Creator Library metadata. Published and participant snapshots carry only the draft. */
   provenance?:
     | { source: "reviewed_brief"; version: 1; language: SupportedLocale }
-    | {
-        source: "source_brief";
+    | ({
         version: 1;
         language: SupportedLocale;
         provider: string;
         model: string;
-        sourceDigest: string;
-      };
+      } & (
+        | { source: "reviewed_brief_ai"; briefDigest: string }
+        | { source: "source_brief"; sourceDigest: string }
+      ));
 }
 export interface SurveyVersion {
   schemaVersion: 1 | 2 | 3 | 4;
@@ -447,17 +448,14 @@ export class SurveyRepository {
           now,
         });
         if (catalog?.starter) assertStarterCurrent(catalog.starter);
-        const { provider, model, sourceDigest } = proposal;
+        const { basis, provider, model, sourceDigest } = proposal;
+        const provenance = { version: 1 as const, language: brief.language, provider, model };
         return {
           draft: createSourceSurveyBriefDraft(brief, proposal, selection, randomUUID, pageBreaks),
-          provenance: {
-            source: "source_brief",
-            version: 1,
-            language: brief.language,
-            provider,
-            model,
-            sourceDigest,
-          },
+          provenance:
+            basis === "reviewed-brief"
+              ? { source: "reviewed_brief_ai", ...provenance, briefDigest: sourceDigest }
+              : { source: "source_brief", ...provenance, sourceDigest },
         };
       },
       { sessionId, now },

@@ -28,13 +28,16 @@ test("a creator can review, edit, discard, and retry a Round brief @mobile", asy
   await expect(page).toHaveURL(/\/create\/ai$/);
   await expect(page.getByText("Beta", { exact: true })).toBeVisible();
 
-  const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
+  const prompt = page.getByRole("textbox", {
+    name: "Describe what you want to create",
+    exact: true,
+  });
   await expect(prompt).toHaveAttribute("spellcheck", "false");
   await prompt.fill(description);
-  const preview = page.getByRole("button", { name: "Preview Round brief", exact: true });
+  const preview = page.getByRole("button", { name: "Preview brief", exact: true });
   await preview.press("Enter");
 
-  await expect(page.getByRole("heading", { name: "Round brief", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Creation brief", exact: true })).toBeFocused();
   const assumptions = page.getByRole("heading", { name: "Assumptions to verify", exact: true });
   await expect(assumptions).toBeVisible();
   await expect
@@ -89,7 +92,7 @@ test("a creator can review, edit, discard, and retry a Round brief @mobile", asy
   await expect(objective).not.toHaveValue(/Finish by asking learners/);
   await expect(objective).toHaveAccessibleDescription(excerptNotice);
   await expect(page.getByText(excerptNotice, { exact: true })).toBeVisible();
-  const chat = page.getByRole("region", { name: "Plan your Round", exact: true });
+  const chat = page.getByRole("region", { name: "Plan your content", exact: true });
   await expect(chat.getByText(ending)).toBeVisible();
   expect(unexpectedRequests).toEqual([]);
 });

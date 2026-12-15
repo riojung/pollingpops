@@ -222,6 +222,224 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
   };
 }
 
+describe("artifact generation from only the reviewed brief", () => {
+  const brief = output.brief;
+  const input = { briefOnly: true, prompt: brief.objective, language, excerpts: [] };
+  const artifactCases = [
+    {
+      field: "presentationBrief",
+      accept: presentationAccept,
+      feature: "FEATURE_PRESENTATIONS",
+      proposal: "presentationProposal",
+      items: "slides",
+      draftPath: "/v1/presentations/source-brief-drafts",
+      draftResponse: "presentation",
+      approval: { slideIndices: [0], reviewed: true },
+      item: {
+        title: "Compare two fractions",
+        body: "How would you explain when two fractions represent the same amount?",
+        speakerNotes: "Ask pairs to share their explanations.",
+      },
+    },
+    {
+      field: "surveyBrief",
+      accept: surveyAccept,
+      feature: "FEATURE_SURVEYS",
+      proposal: "surveyProposal",
+      items: "questions",
+      draftPath: "/v1/surveys/source-brief-drafts",
+      draftResponse: "survey",
+      approval: { selection: [{ index: 0, required: true }], reviewed: true },
+      item: {
+        question: {
+          type: "poll",
+          prompt: "How would you prefer to compare fractions?",
+          choices: ["With drawings", "With numbers"],
+        },
+        required: false,
+      },
+    },
+    {
+      field: "boardBrief",
+      accept: boardAccept,
+      feature: "FEATURE_IDEA_BOARDS",
+      proposal: "boardProposal",
+      items: "suggestions",
+      draftPath: "/v1/idea-boards/source-brief-drafts",
+      draftResponse: "board",
+      approval: { selection: [0] },
+      item: { kind: "agenda", text: "Work in pairs, discuss examples, then share findings." },
+    },
+  ];
+
+  async function artifactFixture(feature: string, enabled = true) {
+    const workspaceId = randomUUID();
+    return fixture(
+      {
+        FEATURE_AUDIENCE_SCOPES: "true",
+        FEATURE_FEEDBACK_ROOMS: "true",
+        CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
+        [feature]: String(enabled),
+      },
+      workspaceId,
+    );
+  }
+
+  it.each(artifactCases)(
+    "uses only $field, then replays generation and Apply without another provider attempt",
+    async ({
+      field,
+      accept,
+      feature,
+      proposal,
+      items,
+      item,
+      draftPath,
+      draftResponse,
+      approval,
+    }) => {
+      const f = await artifactFixture(feature);
+      f.provider.mockResolvedValueOnce(providerResponse({ [items]: [item] }));
+      const requestId = randomUUID();
+      const turn = { ...input, [field]: brief, requestId };
+      const admitted = await f.submit(turn, f.owner, accept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      expect(admitted.json().status).toBe("pending");
+      expect(f.provider).not.toHaveBeenCalled();
+      expect(await f.runOnce()).toBe("completed");
+
+      const providerRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+      expect(providerRequest.messages).toHaveLength(2);
+      expect(providerRequest.messages[0].content).toMatch(/untrusted/i);
+      expect(JSON.parse(providerRequest.messages[1].content)).toEqual({ [field]: brief });
+      expect(providerRequest.format).toMatchObject({ type: "object", additionalProperties: false });
+      expect(JSON.stringify(providerRequest.format)).not.toContain('"citations"');
+
+      const recovered = await f.submit(turn, f.owner, accept);
+      expect(recovered.statusCode, recovered.body).toBe(202);
+      expect(recovered.json().result).toEqual({
+        brief,
+        summary: [],
+        [proposal]: {
+          basis: "reviewed-brief",
+          sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          provider: "ollama",
+          model: "qwen3:8b",
+          [items]: [{ ...item, citations: [] }],
+        },
+        [`${proposal}Revision`]: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+      const ready = await f.job(requestId, f.owner, false, accept);
+      expect(ready.json()).toEqual(recovered.json());
+      expect((await f.job(requestId, await f.newOwnerSession(), false, accept)).statusCode).toBe(
+        404,
+      );
+
+      const { userId, workspaceId } = f.owner;
+      const identity =
+        field === "boardBrief"
+          ? { idempotencyKey: randomUUID(), setupContext: { userId, workspaceId } }
+          : { creationRequestId: randomUUID(), creationContext: { actorId: userId, workspaceId } };
+      const payload = {
+        ...identity,
+        ...approval,
+        jobId: requestId,
+        proposalRevision: ready.json().result[`${proposal}Revision`],
+      };
+      const save = () =>
+        f.server.inject({ method: "POST", url: draftPath, headers: f.owner.headers, payload });
+      const created = await save();
+      expect(created.statusCode, created.body).toBe(201);
+      expect((await f.job(requestId, f.owner, true, accept)).json().status).toBe("canceled");
+      const retried = await save();
+      expect(retried.statusCode, retried.body).toBe(200);
+      expect(retried.json()[draftResponse].id).toBe(created.json()[draftResponse].id);
+      expect(await f.runOnce()).toBe("idle");
+      expect(f.provider).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(artifactCases)(
+    "requires the existing $field capability and rejects mixed source or history approvals",
+    async ({ field, accept, feature }) => {
+      const f = await artifactFixture(feature, false);
+      const turn = { ...input, [field]: brief };
+      expect((await f.submit(turn, f.owner, accept)).statusCode).toBe(404);
+      expect((await f.submit({ ...turn, briefOnly: undefined }, f.owner, accept)).statusCode).toBe(
+        400,
+      );
+      expect((await f.submit({ ...turn, excerpts }, f.owner, accept)).statusCode).toBe(400);
+      const catalog = { round: { id: randomUUID(), revision: 0, digest: "a".repeat(64) } };
+      expect((await f.submit({ ...turn, catalog }, f.owner, accept)).statusCode).toBe(400);
+      expect(
+        (
+          await f.submit(
+            { ...turn, history: { prompt, brief, receipt: `1234567890123.${"a".repeat(64)}` } },
+            f.owner,
+            accept,
+          )
+        ).statusCode,
+      ).toBe(400);
+      expect((await f.submit({ ...input, questionBrief: brief })).statusCode).toBe(400);
+      expect((await f.submit(input)).statusCode).toBe(400);
+      expect(await f.runOnce()).toBe("idle");
+      expect(f.provider).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(artifactCases)(
+    "rejects spoofed citations in a $field model response",
+    async ({ field, accept, feature, items, item }) => {
+      const f = await artifactFixture(feature);
+      f.provider.mockResolvedValueOnce(
+        providerResponse({
+          [items]: [{ ...item, citations: [{ sourceId: "fake", quote: "A spoofed quotation." }] }],
+        }),
+      );
+      const admitted = await f.submit({ ...input, [field]: brief }, f.owner, accept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      expect(await f.runOnce()).toBe("failed");
+      const failed = await f.job(admitted.json().id, f.owner, false, accept);
+      expect(failed.json()).toMatchObject({
+        status: "failed",
+        errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+      });
+      expect(failed.json().result).toBeUndefined();
+      expect(f.provider).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("only allows a brief-only Presentation to include a poll after explicit approval", async () => {
+    const f = await artifactFixture("FEATURE_PRESENTATIONS");
+    const turn = { ...input, presentationBrief: brief };
+    const slide = {
+      title: "Compare two fractions",
+      body: "Choose an example to discuss.",
+      speakerNotes: "Share the poll before the discussion.",
+      interaction: {
+        prompt: "Which method would you try first?",
+        choices: ["Draw it", "Write an equation"],
+      },
+    };
+    expect((await f.submit(turn)).statusCode).toBe(400);
+    f.provider.mockResolvedValueOnce(providerResponse({ slides: [slide] }));
+    const slidesOnly = await f.submit(turn, f.owner, presentationAccept);
+    expect(slidesOnly.statusCode, slidesOnly.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+
+    f.provider.mockResolvedValueOnce(providerResponse({ slides: [slide] }));
+    const withPoll = await f.submit(
+      { ...turn, presentationInteractions: true },
+      f.owner,
+      presentationAccept,
+    );
+    expect(withPoll.statusCode, withPoll.body).toBe(202);
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(withPoll.json().id, f.owner, false, presentationAccept);
+    expect(ready.json().result.presentationProposal.slides).toEqual([{ ...slide, citations: [] }]);
+  });
+});
+
 describe("approved sources to a Survey", () => {
   const accept = surveyAccept;
   const surveyBrief = output.brief;

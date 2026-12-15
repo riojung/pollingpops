@@ -24,8 +24,11 @@ async function openBriefPreview(page: Page, sourceSurveyEnabled = false) {
 }
 
 async function previewPromptOnlyBrief(page: Page, objective: string) {
-  const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
-  const preview = page.getByRole("button", { name: "Preview Round brief", exact: true });
+  const prompt = page.getByRole("textbox", {
+    name: "Describe what you want to create",
+    exact: true,
+  });
+  const preview = page.getByRole("button", { name: "Preview brief", exact: true });
   await expect(async () => {
     await prompt.fill(objective);
     await expect(preview).toBeEnabled({ timeout: 1_000 });
@@ -39,7 +42,7 @@ test("a source-backed brief shows the exact excerpts before generating Survey qu
   const excerpt = "The shared garden opens to residents at 9 a.m. on Saturdays.";
   await openBriefPreview(page, true);
   await page
-    .getByRole("textbox", { name: "Describe your Round", exact: true })
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
     .fill("Ask residents about using a shared garden.");
   await page.getByRole("button", { name: "Add text or document", exact: true }).click();
   await page.getByRole("button", { name: "Pasted text", exact: true }).click();
@@ -305,7 +308,10 @@ test("a confirmed Survey page denial unlocks the review and keeps the creation I
 test("Survey review is unavailable for a brief with selected source text or disabled Surveys", async ({
   page,
 }) => {
-  const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
+  const prompt = page.getByRole("textbox", {
+    name: "Describe what you want to create",
+    exact: true,
+  });
   const review = page.getByRole("button", { name: "Review Survey questions", exact: true });
   const sourceReview = page.getByRole("button", { name: "Review Survey inputs", exact: true });
   const briefTitle = page.getByRole("textbox", { name: "Title", exact: true });
@@ -334,7 +340,7 @@ test("Survey review is unavailable for a brief with selected source text or disa
   });
   await page.reload();
   await prompt.fill("Ask residents if they would like a community garden.");
-  await page.getByRole("button", { name: "Preview Round brief", exact: true }).click();
+  await page.getByRole("button", { name: "Preview brief", exact: true }).click();
   await expect(briefTitle).toBeVisible();
   await expect(review).toHaveCount(0);
   await expect(sourceReview).toHaveCount(0);

@@ -409,12 +409,14 @@ unpublished Library draft and opens it in the regular editor. An exact retry in 
 recovers that draft. The handoff uses the existing creation receipts and zero additional AI jobs.
 [Create a Presentation from a brief](quick-start.md#create-a-presentation-from-a-reviewed-brief)
 
-The local Ollama pilot can also propose up to three slides from a reviewed brief and approved
-sources. A turn can include one Library Round from My workspace, one built-in starter, and
-selected pasted or scanned excerpts. The creator reviews the exact text before spending one
-shared authoring job.
-The API rechecks the catalog selection at admission and immediately before sending it. Every
-proposed slide has an exact quotation and source locator. The creator checks each claim against
+The local Ollama pilot can propose up to three slides from the reviewed brief alone or with
+approved sources. Brief-only generation sends only the approved brief and flags slides and
+polls for review without citations. The browser preview is still available without a generation
+job. A source-backed turn can include a Library Round from My workspace, a built-in starter,
+and selected pasted or scanned excerpts. The creator reviews the exact text before spending
+one shared authoring job.
+The API rechecks the catalog selection at admission and immediately before sending it. Each
+source-backed slide has an exact quotation and source locator. The creator checks each claim against
 the quoted passage, then chooses the slides to save. Citations and facilitator cues stay in
 private draft fields. The saved text and layout remain editable, and the original creation
 receipt supports exact retry.
@@ -457,13 +459,15 @@ the regular Survey editor. Exact retries recover the same draft, and its origin 
 are recorded for creators. The preview and save use zero additional AI jobs.
 [Create a Survey from a reviewed brief](quick-start.md#create-a-survey-from-a-reviewed-brief)
 
-The local Ollama pilot can generate up to three Survey questions from a reviewed brief with
-approved pasted or scanned excerpts, a Library Round, or a built-in starter. Catalog inputs
-are limited to the text shown for review. Each poll or rating shows exact source quotations
-so the creator can check the question's topic, wording and balance. The creator approves
+The local Ollama pilot can generate up to three Survey questions from an approved brief alone
+or with pasted or scanned excerpts, a Library Round, or a built-in starter. Catalog inputs are
+limited to the text shown for review. Source-backed polls and ratings show exact quotations.
+The review flags brief-only results as uncited and asks the creator to check their wording and
+response choices. The creator approves
 each question and its response requirement before saving. The Survey generation uses one
-shared authoring job. Saving uses zero additional jobs. Creator provenance records the model
-and reviewed source digest. Quotes stay in the private review.
+shared authoring job. Saving uses zero additional jobs. Creator provenance distinguishes
+AI-generated drafts from browser previews and records the provider, model, and digest of the
+reviewed brief or approved sources for generated drafts. Quotes stay in the private review.
 [Generate cited Survey questions](quick-start.md#generate-cited-survey-questions)
 
 When Survey pages are enabled, creators can place page breaks between approved questions in
@@ -497,9 +501,9 @@ and save use zero additional AI jobs.
 [Create an Idea Board from a reviewed brief](quick-start.md#create-an-idea-board-from-a-reviewed-brief)
 
 The local Ollama pilot also proposes a contribution prompt, agenda, suggested groups, and
-starter ideas from a reviewed brief and approved excerpts, a Library Round, or a built-in
-starter. The review shows exact quotes for every suggestion and requires per-suggestion
-approval. Saving checks the proposal revision and current source access. It adds only the
+starter ideas from a reviewed brief alone or with approved excerpts, a Library Round, or a
+built-in starter. Per-suggestion approval applies in both modes. The review shows exact quotes
+for source-backed suggestions and flags brief-only suggestions as uncited. Saving checks the proposal revision and current source access. It adds only the
 approved setup to an editable Board and records approval in the creation audit. Citations
 stay in the private review. Generation uses one shared authoring job and saving uses zero.
 [Generate Idea Board setup with citations](quick-start.md#generate-idea-board-setup-with-citations)
@@ -757,16 +761,16 @@ objective to an editable Library Round draft.
 AI-06 has local review, manual editing and per-turn AI rewriting of individual questions,
 undo, rehearsal of the selected questions, and Apply into a new Library draft. Rewrite
 quality and full Recovery Loop delivery and reporting qualification remain open.
-AI-07 supports prompt-only and cited Presentation draft creation from reviewed Library Round and
-starter metadata or selected excerpts. Creators can approve cited slides and optional opinion
+AI-07 supports local provider generation for Presentations from a reviewed brief alone or with
+cited Library Round and starter metadata or selected excerpts. Creators can approve cited slides and optional opinion
 polls individually when creating a draft or inserting into an existing one at a reviewed
 position. Citation quality and facilitator and participant qualification remain pending.
-AI-08 supports editable Survey creation from a prompt-only brief and local provider generation
-from approved sources. Creators approve questions individually and can group them into pages
+AI-08 supports editable Survey creation with local provider generation from a reviewed brief
+alone or with approved sources. Creators approve questions individually and can group them into pages
 when the workspace has page authoring enabled. Multilingual question quality, facilitator and
 respondent validation, and rollout qualification remain open.
-AI-09 supports prompt-only and cited Idea Board creation with individually approved suggestions
-and editable private facilitator notes. Facilitator qualification remains open.
+AI-09 supports creation from a reviewed brief alone or with cited sources using the local
+provider, with individually approved suggestions and editable private facilitator notes. Facilitator qualification remains open.
 AI-10 has cited contextual Help and workspace availability guidance. Contextual editing and
 facilitator usability validation remain open. AI-11 has a synthetic summary evaluator, private
 Round evidence approvals, cited draft review, versioned provider approval controls, and shared
@@ -774,7 +778,14 @@ metering. The pilot is restricted to one exact evidence revision and deployment.
 qualification, processing approval, facilitator validation, and production provider
 qualification remain pending. Sharing and export have separate approval work.
 AI-18 has Round preset selection and scanned question images with editable alt text in
-review, rehearsal, and Apply. Editable composition for the other formats remains open.
+review, rehearsal, and Apply. Source-backed editable Presentation charts and diagrams, Survey
+page hierarchy preview, and editable Board layouts remain open.
 AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
 templates, and rollout.
+One synthetic English brief passed local Qwen3 8B validation for all three newly supported
+prompt-only formats. Presentation returned three slides, Survey returned three questions, and
+Idea Board returned seven suggestions. Earlier runs exposed factual claims, overlapping Survey
+choices, and transport timeouts. One passing brief does not establish quality or latency across
+languages or workspaces.
+
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

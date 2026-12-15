@@ -143,7 +143,9 @@ test("a source-backed Survey groups only approved questions into editable pages 
   expect(account.ok()).toBe(true);
   const { productFeatures } = await account.json();
   expect(productFeatures.surveyPages).toBe(true);
-  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(objective);
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill(objective);
   await page.getByRole("button", { name: "Add sources", exact: true }).click();
   await page
     .getByRole("combobox", { name: "Built-in starter", exact: true })

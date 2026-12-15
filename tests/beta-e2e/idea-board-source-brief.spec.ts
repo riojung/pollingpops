@@ -114,7 +114,9 @@ test("cited Idea Board review applies only selected setup and recovers the same 
   await signInBeta(page, undefined, { returnTo: "/create/ai" });
   await specialistLocale(page, "en-CA");
   await page.reload();
-  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(objective);
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill(objective);
   await page.getByRole("button", { name: "Add sources", exact: true }).click();
   await page
     .getByRole("combobox", { name: "Built-in starter", exact: true })

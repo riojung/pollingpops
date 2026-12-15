@@ -8,6 +8,7 @@ import {
   type SupportedLocale,
 } from "@openround/contracts";
 import { localeOptions } from "../../../lib/i18n/config";
+import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
@@ -69,6 +70,7 @@ export function RoundBriefInputReview({
   approved,
   generate,
   boardBrief,
+  briefOnly,
   presentationBrief,
   questionBrief,
   surveyBrief,
@@ -85,6 +87,7 @@ export function RoundBriefInputReview({
   approved: boolean;
   generate: boolean;
   boardBrief?: RoundBrief;
+  briefOnly?: true;
   presentationBrief?: RoundBrief;
   questionBrief?: RoundBrief;
   surveyBrief?: RoundBrief;
@@ -110,11 +113,14 @@ export function RoundBriefInputReview({
       : presentationBrief
         ? slideCopy
         : { reviewInputs: proposalCopy.review, consent: proposalCopy.consent };
-  const projectSources = boardBrief
-    ? sourceIdeaBoardBriefSources
-    : surveyBrief
-      ? sourceSurveyBriefSources
-      : undefined;
+  const consent = briefOnly ? reviewedBriefGenerationCopy(locale).consent : draftCopy.consent;
+  const projectSources = briefOnly
+    ? undefined
+    : boardBrief
+      ? sourceIdeaBoardBriefSources
+      : surveyBrief
+        ? sourceSurveyBriefSources
+        : undefined;
   const round = projectSources ? undefined : inputs?.round;
   const starter = projectSources ? undefined : inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
@@ -128,7 +134,7 @@ export function RoundBriefInputReview({
         {rewriteQuestion
           ? rewriteCopy.consent
           : brief
-            ? draftCopy.consent
+            ? consent
             : approved
               ? copy.approved
               : revision

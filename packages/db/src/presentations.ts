@@ -13,6 +13,7 @@ import {
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
+  type SourcePresentationBriefProposal,
 } from "@openround/contracts";
 import type { PoolClient, QueryResultRow } from "pg";
 import {
@@ -196,6 +197,7 @@ function briefProposalPresentationRecord(
 function briefProposalCreationAudit(
   input: PresentationBriefCreation,
   presentation: PresentationRecord,
+  proposal: SourcePresentationBriefProposal,
 ): AuditEventRecord {
   return {
     id: randomUUID(),
@@ -205,7 +207,12 @@ function briefProposalCreationAudit(
     targetType: "presentation",
     targetId: presentation.id,
     requestId: input.auditRequestId ?? input.creationRequestId,
-    metadata: { source: "source_presentation_brief" },
+    metadata: {
+      source:
+        proposal.basis === "reviewed-brief"
+          ? "reviewed_presentation_brief"
+          : "source_presentation_brief",
+    },
     createdAt: presentation.createdAt,
   };
 }
@@ -307,12 +314,16 @@ function briefProposalInsertionAudit(
   input: PresentationBriefInsertion,
   presentation: PresentationRecord,
   count: number,
+  proposal: SourcePresentationBriefProposal,
 ): AuditEventRecord {
   return {
     id: randomUUID(),
     workspaceId: input.workspaceId,
     actorId: input.actorId,
-    action: "presentation.source_brief.insert",
+    action:
+      proposal.basis === "reviewed-brief"
+        ? "presentation.reviewed_brief.insert"
+        : "presentation.source_brief.insert",
     targetType: "presentation",
     targetId: presentation.id,
     requestId: input.auditRequestId ?? input.mutationId,
@@ -1005,7 +1016,7 @@ export class MemoryPresentationRepository
         assertPresentationBriefCreationUnexpired(source, new Date());
         const { created: presentation } = this.insertPresentation(record);
         this.recordCreatedPresentation(identity, presentation);
-        repository.audits.push(briefProposalCreationAudit(input, presentation));
+        repository.audits.push(briefProposalCreationAudit(input, presentation, source.proposal));
         return { status: "created" as const, presentation: clone(presentation) };
       });
     });
@@ -1245,12 +1256,13 @@ export class MemoryPresentationRepository
       createdAt: updated.updatedAt,
     });
     const result = finish(clone(normalizePresentationRecord(updated)));
-    if (sourceBrief)
+    if (sourceBrief && briefSource)
       this.repository!.audits.push(
         briefProposalInsertionAudit(
           sourceBrief,
           updated,
           draft.blocks.length - currentDraft.blocks.length,
+          briefSource.proposal,
         ),
       );
     await this.repository?.replaceMediaReferences(
@@ -1936,7 +1948,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
       await this.recordCreatedPresentation(client, identity, presentation);
       await this.repository.insertAuditEvent(
         client,
-        briefProposalCreationAudit(input, presentation),
+        briefProposalCreationAudit(input, presentation, source.proposal),
       );
       const {
         rows: [clock],
@@ -2305,7 +2317,12 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (sourceBrief && briefSource) {
         await this.repository.insertAuditEvent(
           client,
-          briefProposalInsertionAudit(sourceBrief, record, briefInsertionCount),
+          briefProposalInsertionAudit(
+            sourceBrief,
+            record,
+            briefInsertionCount,
+            briefSource.proposal,
+          ),
         );
         const {
           rows: [clock],

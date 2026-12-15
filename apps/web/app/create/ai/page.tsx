@@ -109,6 +109,7 @@ type TurnReview = {
   presentationBrief?: RoundBrief;
   surveyBrief?: RoundBrief;
   boardBrief?: RoundBrief;
+  briefOnly?: true;
 };
 
 type GenerationAttempt = {
@@ -430,6 +431,11 @@ function RoundBriefPreview({
     },
     excerptIds: new Set(approvedExcerptSource?.sections.map(({ id }) => id)),
   };
+  const reviewedBriefOnly = !(
+    approvedSources.catalog.roundId ||
+    approvedSources.catalog.starterId ||
+    approvedSources.excerptIds.size
+  );
   const presentationSources =
     sourceRecovery?.artifact === "presentation" ? sourceRecovery.selection : approvedSources;
   const surveySources =
@@ -446,7 +452,12 @@ function RoundBriefPreview({
     presentationSelection.roundId || presentationSelection.starterId || presentationExcerptIds.size,
   );
   const sourcePresentationTurn =
-    presentationsEnabled && accepted?.reviewed && presentationHasSources ? accepted.turn : null;
+    presentationsEnabled && accepted?.reviewed && (presentationHasSources || reviewedBriefOnly)
+      ? accepted.turn
+      : null;
+  const presentationGenerationChecking = Boolean(
+    sourcePresentationTurn && sourcePresentationAccess?.turn !== sourcePresentationTurn,
+  );
   const sourcePresentationEnabled =
     sourcePresentationAccess?.turn === sourcePresentationTurn &&
     sourcePresentationAccess?.enabled === true;
@@ -454,17 +465,30 @@ function RoundBriefPreview({
     surveySelection.roundId || surveySelection.starterId || surveyExcerptIds.size,
   );
   const sourceSurveyTurn =
-    surveysEnabled && accepted?.reviewed && surveyHasSources ? accepted.turn : null;
+    surveysEnabled && accepted?.reviewed && (surveyHasSources || reviewedBriefOnly)
+      ? accepted.turn
+      : null;
+  const surveyGenerationChecking = Boolean(
+    sourceSurveyTurn && sourceSurveyAccess?.turn !== sourceSurveyTurn,
+  );
   const sourceSurveyEnabled =
     sourceSurveyAccess?.turn === sourceSurveyTurn && sourceSurveyAccess?.enabled === true;
   const canReviewSurvey = Boolean(
-    surveysEnabled && accepted && (!surveyHasSources || (sourceSurveyEnabled && !revisionDraft)),
+    surveysEnabled &&
+    accepted &&
+    !surveyGenerationChecking &&
+    (!surveyHasSources || (sourceSurveyEnabled && !revisionDraft)),
   );
   const boardHasSources = Boolean(
     boardSelection.roundId || boardSelection.starterId || boardExcerptIds.size,
   );
   const sourceIdeaBoardTurn =
-    onReviewIdeaBoard && accepted?.reviewed && boardHasSources ? accepted.turn : null;
+    onReviewIdeaBoard && accepted?.reviewed && (boardHasSources || reviewedBriefOnly)
+      ? accepted.turn
+      : null;
+  const boardGenerationChecking = Boolean(
+    sourceIdeaBoardTurn && sourceIdeaBoardAccess?.turn !== sourceIdeaBoardTurn,
+  );
   const sourceIdeaBoardEnabled =
     sourceIdeaBoardAccess?.turn === sourceIdeaBoardTurn && sourceIdeaBoardAccess?.enabled === true;
   const canReviewIdeaBoard = Boolean(
@@ -473,6 +497,7 @@ function RoundBriefPreview({
     !pending &&
     !review &&
     !revisionDraft &&
+    !boardGenerationChecking &&
     (!boardHasSources || sourceIdeaBoardEnabled),
   );
   const generationParams = new URLSearchParams({
@@ -603,6 +628,7 @@ function RoundBriefPreview({
   }, [generationEndpoint, onIdentityChanged]);
   useEffect(() => {
     if (!sourcePresentationTurn && !sourceSurveyTurn && !sourceIdeaBoardTurn) return;
+    let disposed = false;
     const request = new AbortController();
     const { signal } = request;
     const timeout = window.setTimeout(() => request.abort(), inputVerificationWaitMs);
@@ -617,14 +643,16 @@ function RoundBriefPreview({
         signal,
       }).then(
         (availability) => {
-          if (!signal.aborted)
+          if (!disposed)
             setAccess({
               turn,
-              enabled: availability?.enabled === true,
+              enabled: !signal.aborted && availability?.enabled === true,
             });
         },
         (error: unknown) => {
+          if (disposed) return;
           if (!signal.aborted && generationIdentityChanged(error)) onIdentityChanged();
+          else setAccess({ turn, enabled: false });
         },
       );
     }
@@ -645,6 +673,7 @@ function RoundBriefPreview({
         ),
     ]).finally(() => window.clearTimeout(timeout));
     return () => {
+      disposed = true;
       window.clearTimeout(timeout);
       request.abort();
     };
@@ -811,7 +840,8 @@ function RoundBriefPreview({
       else if (input.questionBrief) questionSourcesChanged();
       else inputsChanged("catalogStale");
     } else if (code === "ROUND_BRIEF_INPUT_TOO_LARGE") {
-      if (input.presentationBrief) presentationSourcesChanged("presentationInputTooLarge");
+      if (input.briefOnly) setError("inputTooLarge");
+      else if (input.presentationBrief) presentationSourcesChanged("presentationInputTooLarge");
       else if (input.surveyBrief) surveySourcesChanged("surveyInputTooLarge");
       else if (input.boardBrief) boardSourcesChanged("boardInputTooLarge");
       else setError("inputTooLarge");
@@ -876,6 +906,7 @@ function RoundBriefPreview({
           onReviewIdeaBoard?.(job.result.brief, {
             jobId: job.id,
             proposalRevision: boardProposalRevision,
+            basis: boardProposal.basis,
             suggestions: boardProposal.suggestions,
           })
         ) {
@@ -895,6 +926,7 @@ function RoundBriefPreview({
             source: {
               jobId: job.id,
               proposalRevision: surveyProposalRevision,
+              basis: surveyProposal.basis,
               questions: surveyProposal.questions,
             },
           });
@@ -913,6 +945,7 @@ function RoundBriefPreview({
             source: {
               jobId: job.id,
               proposalRevision: presentationProposalRevision,
+              basis: presentationProposal.basis,
               slides: presentationProposal.slides,
             },
           });
@@ -988,6 +1021,7 @@ function RoundBriefPreview({
   function generateTurn({
     turn,
     history,
+    briefOnly,
     questionBrief,
     questionRewrite,
     presentationBrief,
@@ -1011,6 +1045,7 @@ function RoundBriefPreview({
         prompt: turn.prompt,
         language: turn.locale,
         excerpts: generationExcerpts(turn.excerpts),
+        ...(briefOnly ? { briefOnly } : {}),
         ...(catalog ? { catalog } : {}),
         ...(presentationBrief ? { presentationBrief, presentationInteractions: true } : {}),
         ...(surveyBrief ? { surveyBrief } : {}),
@@ -1209,7 +1244,7 @@ function RoundBriefPreview({
   function startPresentationReview(brief: RoundBrief) {
     if (!accepted || !presentationsEnabled || activeRequest.current || generationAttempt.current)
       return;
-    if (!presentationHasSources) {
+    if (!presentationHasSources && !sourcePresentationEnabled) {
       setPresentationReview({ brief });
       return;
     }
@@ -1227,6 +1262,7 @@ function RoundBriefPreview({
           generate: true,
         },
         presentationBrief: brief,
+        briefOnly: presentationHasSources ? undefined : true,
       });
     }
     if (presentationSelection.roundId || presentationSelection.starterId) {
@@ -1241,7 +1277,7 @@ function RoundBriefPreview({
 
   function startSurveyReview(brief: RoundBrief) {
     if (!canReviewSurvey || activeRequest.current || generationAttempt.current) return;
-    if (!surveyHasSources) {
+    if (!surveyHasSources && !sourceSurveyEnabled) {
       setSurveyReview({ brief });
       return;
     }
@@ -1256,6 +1292,7 @@ function RoundBriefPreview({
       setReview({
         turn: { prompt: brief.objective, locale: brief.language, inputs, excerpts, generate: true },
         surveyBrief: brief,
+        briefOnly: surveyHasSources ? undefined : true,
       });
     }
     if (surveySelection.roundId || surveySelection.starterId) {
@@ -1272,7 +1309,7 @@ function RoundBriefPreview({
     if (!canReviewIdeaBoard || activeRequest.current || generationAttempt.current) return;
     restoreIdeaBoardReviewFocus.current = true;
     setError(null);
-    if (!boardHasSources) {
+    if (!boardHasSources && !sourceIdeaBoardEnabled) {
       onReviewIdeaBoard?.(brief);
       return;
     }
@@ -1286,6 +1323,7 @@ function RoundBriefPreview({
       setReview({
         turn: { prompt: brief.objective, locale: brief.language, inputs, excerpts, generate: true },
         boardBrief: brief,
+        briefOnly: boardHasSources ? undefined : true,
       });
     }
     if (boardSelection.roundId || boardSelection.starterId) {
@@ -1302,9 +1340,11 @@ function RoundBriefPreview({
     if (closeReview()) restoreIdeaBoardReviewFocus.current = true;
   }
 
-  function continueWithIdeaBoardBrief() {
-    if (!boardBrief || !onReviewIdeaBoard || !closeReview()) return;
-    onReviewIdeaBoard(boardBrief);
+  function continueWithArtifactPreview() {
+    if (!closeReview()) return;
+    if (presentationBrief) setPresentationReview({ brief: presentationBrief });
+    if (surveyBrief) setSurveyReview({ brief: surveyBrief });
+    if (boardBrief) onReviewIdeaBoard?.(boardBrief);
   }
 
   function boardSourcesChanged(reason: CatalogInputError | "boardInputTooLarge" = "catalogStale") {
@@ -1933,6 +1973,7 @@ function RoundBriefPreview({
           <RoundBriefInputReview
             approved={!review}
             boardBrief={boardBrief}
+            briefOnly={review?.briefOnly}
             briefLocale={displayedReview.locale}
             excerpts={displayedReview.excerpts}
             generate={displayedReview.generate}
@@ -2002,13 +2043,22 @@ function RoundBriefPreview({
                     {generationCopy.browserPreview}
                   </button>
                 ) : null}
-                {boardBrief &&
-                onReviewIdeaBoard &&
-                (canRetryGeneration || !sourceIdeaBoardEnabled) ? (
+                {review.briefOnly ? (
                   <button
                     className="button-quiet"
                     disabled={generationLocked}
-                    onClick={continueWithIdeaBoardBrief}
+                    onClick={continueWithArtifactPreview}
+                    type="button"
+                  >
+                    {generationCopy.browserPreview}
+                  </button>
+                ) : boardBrief &&
+                  onReviewIdeaBoard &&
+                  (canRetryGeneration || !sourceIdeaBoardEnabled) ? (
+                  <button
+                    className="button-quiet"
+                    disabled={generationLocked}
+                    onClick={continueWithArtifactPreview}
                     type="button"
                   >
                     {boardCopy.withoutSources}
@@ -2201,6 +2251,7 @@ function RoundBriefPreview({
             onReviewIdeaBoard={canReviewIdeaBoard ? startIdeaBoardReview : undefined}
             onReviewPresentation={
               presentationsEnabled &&
+              !presentationGenerationChecking &&
               (!presentationHasSources || (sourcePresentationEnabled && !revisionDraft))
                 ? startPresentationReview
                 : undefined
@@ -2212,16 +2263,16 @@ function RoundBriefPreview({
             questionActionButtonRef={questionActionButton}
             presentationActionButtonRef={presentationActionButton}
             presentationActionLabel={
-              presentationHasSources ? presentationCopy.reviewInputs : undefined
+              sourcePresentationEnabled ? presentationCopy.reviewInputs : undefined
             }
             questionReviewBlocked={questionSourcesStale}
             questionReviewPending={!revisionDraft && !review && pending && !visibleQuestionProposal}
             reviseButtonRef={focusReviseButton}
             revising={Boolean(revisionDraft)}
             surveyActionButtonRef={surveyActionButton}
-            surveyActionLabel={surveyHasSources ? surveyCopy.reviewInputs : undefined}
+            surveyActionLabel={sourceSurveyEnabled ? surveyCopy.reviewInputs : undefined}
             ideaBoardActionButtonRef={ideaBoardActionButton}
-            ideaBoardActionLabel={boardHasSources ? boardCopy.reviewInputs : undefined}
+            ideaBoardActionLabel={sourceIdeaBoardEnabled ? boardCopy.reviewInputs : undefined}
             workspaceId={workspaceId}
           >
             {sourceRecovery && !revisionDraft ? (

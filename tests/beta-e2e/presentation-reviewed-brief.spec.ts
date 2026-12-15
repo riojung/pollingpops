@@ -41,8 +41,10 @@ for (const suffix of ["", " @mobile"]) {
       return presentations.filter((deck) => deck.title === title && deck.status === "draft").length;
     }
     const before = await draftCount();
-    await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(objective);
-    await page.getByRole("button", { name: "Preview Round brief", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+      .fill(objective);
+    await page.getByRole("button", { name: "Preview brief", exact: true }).click();
     await page.getByRole("textbox", { name: "Title", exact: true }).fill(title);
     await page.getByRole("textbox", { name: "Learning objective", exact: true }).fill(objective);
     await page.getByRole("combobox", { name: "Language", exact: true }).selectOption(language);

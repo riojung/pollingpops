@@ -14,6 +14,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch } from "../../../lib/api";
 import { boardLaunchErrorKey } from "../../../lib/board-launch-availability";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
+import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { clientUuid } from "../../../lib/uuid";
@@ -28,6 +29,7 @@ type Suggestion = Omit<CitedSuggestion, "citations"> & {
 export type SourceIdeaBoardSetupReview = {
   jobId: string;
   proposalRevision: string;
+  basis?: "reviewed-brief";
   suggestions: SourceIdeaBoardBriefProposal["suggestions"];
 };
 
@@ -247,7 +249,7 @@ export function useReviewedBriefIdeaBoard({
       saving,
       select,
       selected,
-      sourced: Boolean(source),
+      source: source ? (source.basis ?? "citations") : undefined,
       suggestions,
     },
   };
@@ -272,7 +274,7 @@ export function ReviewedBriefIdeaBoard({
     saving,
     select,
     selected,
-    sourced,
+    source,
     suggestions,
   } = review;
   const copy = reviewedIdeaBoardCopy(locale);
@@ -301,7 +303,13 @@ export function ReviewedBriefIdeaBoard({
           {copy.review}
         </h2>
         <p>{copy.guide}</p>
-        {sourced ? <p>{copy.citationGuide}</p> : null}
+        {source ? (
+          <p>
+            {source === "reviewed-brief"
+              ? reviewedBriefGenerationCopy(locale).review
+              : copy.citationGuide}
+          </p>
+        ) : null}
       </header>
       <dl className={styles.reviewFields}>
         <dt>{briefCopy.title}</dt>

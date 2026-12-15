@@ -683,11 +683,31 @@ publish it through the normal Round editor. Creating the draft uses no AI allowa
 If the save response is lost, choose **Retry draft creation** in the same tab to recover the
 original draft.
 
+### Generate editable drafts from a short prompt
+
+In **Create → Create with AI**, describe what you want to create and review the brief.
+In an eligible workspace with local Ollama generation enabled, choose **Review question inputs**
+for a Round, **Review Presentation inputs**, **Review Survey inputs**, or **Review Idea Board
+inputs**. Review the exact brief again before you choose Generate. This generation uses one
+shared authoring job. Creating a draft from the approved selection uses no additional job.
+
+When you approve a brief without sources, the model receives only the brief shown in input
+review. No source citation is attached to the proposal. Check the suggested wording, factual
+claims, and choices before saving. **Preview in this browser** gives you a starter for a
+Presentation, Survey, or Idea Board without a generation job. The browser preview is available
+when AI generation is disabled and your workspace can create the format.
+
+Rounds open in the Round editor with the selected questions. Presentations, Surveys, and Idea
+Boards use their normal editors after you choose which slides, questions, or setup suggestions
+to keep. Use the source-backed workflows below when the draft needs citations to a specific
+document, Library Round, or starter.
+
 ### Create a Presentation from a reviewed brief
 
 With the beta builder and Presentations enabled, open **Create → Create with AI** and prepare
 a brief from a prompt. Review the title, objective, language, audience, and duration, then
-choose **Review Presentation slides**. Review the opening, discussion, and next-steps slides
+choose **Review Presentation slides**, or use **Preview in this browser** during input review.
+Review the opening, discussion, and next-steps slides
 and their private facilitator cues. Select the slides to keep, then choose **Create Presentation
 draft**. The unpublished draft opens in the regular Presentation editor and appears in
 **Library → My workspace → Presentations**. You can edit each title, text box, and speaker note
@@ -733,7 +753,8 @@ If an older draft can’t accept cited slides, choose another Presentation or cr
 
 With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a
 prompt-only brief. Review the title, objective, and output language, then select
-**Review Survey questions**. The preview offers a single-choice opinion poll and a labelled
+**Review Survey questions**, or use **Preview in this browser** during input review. The preview
+offers a single-choice opinion poll and a labelled
 1–5 rating. Choose the questions to include and set each response to **Required** or **Optional**.
 Use the estimated response time as a guide.
 
@@ -770,7 +791,8 @@ and worker versions after [applying migration 140](runbooks/upgrade.md#source-ba
 
 With the beta builder and Idea Boards enabled, open **Create → Create with AI** and preview
 a prompt-only brief. Review its title, objective, and language, then choose
-**Review Idea Board setup**. Select the contribution prompt, agenda, group suggestions, and
+**Review Idea Board setup**, or use **Preview in this browser** during input review. Select the
+contribution prompt, agenda, group suggestions, and
 starter ideas you want to keep. The contribution prompt is participant-facing. The remaining
 suggestions are private facilitator notes.
 

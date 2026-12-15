@@ -94,7 +94,9 @@ function observePreviewRequests(page: Page) {
 
 async function openComposer(page: Page, roundId: string) {
   await page.goto("/create/ai");
-  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(promptText);
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill(promptText);
   const addSources = page.getByRole("button", { name: "Add sources", exact: true });
   await expect(addSources).toBeVisible();
   await addSources.click();
@@ -161,7 +163,7 @@ test("a creator reviews and approves pinned Round and starter inputs @mobile", a
   await expect(
     page.getByRole("spinbutton", { name: "Duration (minutes)", exact: true }),
   ).toHaveValue("8");
-  await expect(page.getByRole("heading", { name: "Round brief", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Creation brief", exact: true })).toBeFocused();
   await expect(review.getByText(source.description, { exact: true })).toBeVisible();
   expect(reviewRequests).toEqual([
     {
@@ -203,9 +205,9 @@ test("editing a reviewed Round requires a fresh review before preview", async ({
   ).toBeVisible();
   await expect(briefTitle).toBeHidden();
   await expect(approveButton).toBeHidden();
-  await expect(page.getByRole("textbox", { name: "Describe your Round", exact: true })).toHaveValue(
-    promptText,
-  );
+  await expect(
+    page.getByRole("textbox", { name: "Describe what you want to create", exact: true }),
+  ).toHaveValue(promptText);
 
   const [refreshed] = await Promise.all([nextInputsResponse(page), reviewButton.click()]);
   expect(refreshed.status()).toBe(200);

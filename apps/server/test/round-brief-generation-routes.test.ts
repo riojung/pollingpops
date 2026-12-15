@@ -1684,6 +1684,207 @@ describe("Round question rewrites", () => {
 });
 
 describe("Round question proposals", () => {
+  it("saves a selected experience with the reviewed questions and binds it to the Apply receipt", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const [first, second] = proposal!.draft.questions;
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [second!.id, first!.id],
+    };
+    const confirmation = { ...request, experiencePresetId: "spark" };
+
+    const invalid = await f.apply(job.id, { ...request, experiencePresetId: "celebration" });
+    expect(invalid.statusCode, invalid.body).toBe(400);
+    const otherSession = await f.apply(job.id, confirmation, await f.newOwnerSession());
+    expect(otherSession.statusCode, otherSession.body).toBe(404);
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual([]);
+
+    const applied = await f.apply(job.id, confirmation);
+    expect(applied.statusCode, applied.body).toBe(201);
+    const quizId = applied.json().quiz.id;
+    const reopened = await f.server.inject({
+      url: `/v1/quizzes/${quizId}`,
+      headers: f.owner.headers,
+    });
+    expect(reopened.statusCode, reopened.body).toBe(200);
+    expect(reopened.json()).toMatchObject({
+      quiz: { id: quizId, status: "draft", currentVersionId: null, draftRevision: 0 },
+      currentVersion: null,
+    });
+    expect(reopened.json().quiz.draft).toEqual({
+      ...proposal!.draft,
+      experiencePreset: { id: "spark", version: 1 },
+      questions: [first, second],
+    });
+    expect((await f.job(job.id)).json()).toEqual(job);
+
+    expect((await f.job(job.id, f.owner, true)).statusCode).toBe(200);
+    const replay = await f.apply(job.id, confirmation);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(applied.json());
+    for (const changed of [{ ...request, experiencePresetId: "campus" }, request]) {
+      const conflict = await f.apply(job.id, changed);
+      expect(conflict.statusCode, conflict.body).toBe(409);
+      expect(conflict.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+    }
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+    expect(f.repository.sessions.size).toBe(0);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("blocks fresh preset selections when Round Experiences are paused and honors committed receipts", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [proposal!.draft.questions[0]!.id],
+    };
+    const confirmation = { ...request, experiencePresetId: "campus" };
+    const applied = await f.apply(job.id, confirmation);
+    expect(applied.statusCode, applied.body).toBe(201);
+
+    await f.repository.updateOperationalFeatures({ roundExperiences: false }, f.owner.userId);
+    const replay = await f.apply(job.id, confirmation);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(applied.json());
+
+    const newRequestId = randomUUID();
+    const rejected = await f.apply(job.id, { ...confirmation, requestId: newRequestId });
+    expect(rejected.statusCode, rejected.body).toBe(403);
+    expect(rejected.json().error.code).toBe("ROUND_EXPERIENCE_UNAVAILABLE");
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+
+    const changed = await f.apply(job.id, { ...request, requestId: newRequestId });
+    expect(changed.statusCode, changed.body).toBe(409);
+    expect(changed.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+
+    const savedWithoutSelection = await f.apply(job.id, { ...request, requestId: randomUUID() });
+    expect(savedWithoutSelection.statusCode, savedWithoutSelection.body).toBe(201);
+    const quiz = await f.repository.getQuiz(
+      f.owner.workspaceId,
+      savedWithoutSelection.json().quiz.id,
+    );
+    expect(quiz?.draft.experiencePreset).toEqual(proposal!.draft.experiencePreset);
+
+    await f.repository.updateOperationalFeatures({ roundExperiences: true }, f.owner.userId);
+    const deniedReplay = await f.apply(job.id, { ...confirmation, requestId: newRequestId });
+    expect(deniedReplay.statusCode, deniedReplay.body).toBe(403);
+    expect(deniedReplay.json().error.code).toBe("ROUND_EXPERIENCE_UNAVAILABLE");
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(2);
+  });
+
+  it("waits for an in-flight preset Apply to commit before resolving a denied retry", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const confirmation = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [proposal!.draft.questions[0]!.id],
+      experiencePresetId: "campus",
+    };
+    let markAuditStaged!: () => void;
+    const auditStaged = new Promise<void>((resolve) => (markAuditStaged = resolve));
+    let releaseAudit!: () => void;
+    const auditGate = new Promise<void>((resolve) => (releaseAudit = resolve));
+    const recordAudit = f.repository.recordAudit.bind(f.repository);
+    vi.spyOn(f.repository, "recordAudit").mockImplementationOnce(async (...args) => {
+      const event = await recordAudit(...args);
+      markAuditStaged();
+      await auditGate;
+      return event;
+    });
+
+    const first = Promise.resolve(f.apply(job.id, confirmation));
+    let retry: Promise<LightMyRequestResponse> | undefined;
+    try {
+      await auditStaged;
+      await f.repository.updateOperationalFeatures({ roundExperiences: false }, f.owner.userId);
+      let markRetryWaiting!: () => void;
+      const retryWaiting = new Promise<void>((resolve) => (markRetryWaiting = resolve));
+      const lock = f.repository.withPublicationLock.bind(f.repository);
+      vi.spyOn(f.repository, "withPublicationLock").mockImplementationOnce((...args) => {
+        const locked = lock(...args);
+        markRetryWaiting();
+        return locked;
+      });
+      retry = Promise.resolve(f.apply(job.id, confirmation));
+      expect(await Promise.race([retryWaiting.then(() => true), retry.then(() => false)])).toBe(
+        true,
+      );
+      releaseAudit();
+
+      const applied = await first;
+      const recovered = await retry;
+      expect(applied.statusCode, applied.body).toBe(201);
+      expect(recovered.statusCode, recovered.body).toBe(200);
+      expect(recovered.json()).toEqual(applied.json());
+      expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+    } finally {
+      releaseAudit();
+      await first;
+      await retry;
+    }
+  });
+
+  it("prevents an earlier preset Apply from committing after a retry is denied", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(proposalRequest);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const confirmation = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [proposal!.draft.questions[0]!.id],
+      experiencePresetId: "campus",
+    };
+    let markReadyToSave!: () => void;
+    const readyToSave = new Promise<void>((resolve) => (markReadyToSave = resolve));
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>((resolve) => (releaseSave = resolve));
+    const create = f.repository.createImportedQuiz.bind(f.repository);
+    vi.spyOn(f.repository, "createImportedQuiz").mockImplementationOnce(async (...args) => {
+      markReadyToSave();
+      await saveGate;
+      return create(...args);
+    });
+
+    const first = Promise.resolve(f.apply(job.id, confirmation));
+    try {
+      await readyToSave;
+      await f.repository.updateOperationalFeatures({ roundExperiences: false }, f.owner.userId);
+      const rejected = await f.apply(job.id, confirmation);
+      expect(rejected.statusCode, rejected.body).toBe(403);
+      expect(rejected.json().error.code).toBe("ROUND_EXPERIENCE_UNAVAILABLE");
+
+      await f.repository.updateOperationalFeatures({ roundExperiences: true }, f.owner.userId);
+      releaseSave();
+      const earlier = await first;
+      expect(earlier.statusCode, earlier.body).toBe(403);
+      expect(earlier.json().error.code).toBe("ROUND_EXPERIENCE_UNAVAILABLE");
+      expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual([]);
+    } finally {
+      releaseSave();
+      await first;
+    }
+  });
+
   it("applies the reviewed selection in proposal order and recovers an exact retry after cancellation", async () => {
     const f = await fixture();
     f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));

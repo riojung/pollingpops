@@ -1316,6 +1316,8 @@ export interface Repository {
     identity: RoundImportIdentity,
     options?: { requireActiveOrganization?: boolean },
   ): Promise<QuizRecord | null>;
+  /** Recover a committed Round or persist a terminal denial of the requested experience. */
+  getOrRejectRoundExperienceImport(identity: RoundImportIdentity): Promise<QuizRecord>;
   createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,

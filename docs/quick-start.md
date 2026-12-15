@@ -644,22 +644,25 @@ Use **Back to brief** to check the full inputs and **View question proposals** t
 same result in the current tab without using another AI job. Editing the brief or choosing
 **Discard question proposals** clears that result.
 Select the practice questions you want and include the diagnostic and recheck together. Choose
-**Rehearse Round** to try your selection. Use **Presenter view** to see the
+an **Experience preset** when Round Experiences are available in your workspace, then choose
+**Rehearse Round** to try the questions with that preset. Use **Presenter view** to see the
 facilitator intervention between the diagnostic and linked recheck, and **Participant view** to
-try the question flow. Test answers stay in this browser and are cleared when you choose
-**Back to question proposals**. Rehearsal uses no additional AI job.
+try the question flow with the workspace’s branding. Test answers stay in this browser and are
+cleared when you choose **Back to question proposals**. Rehearsal uses no additional AI job.
 If a catalog source has changed, revise or rebuild the brief with current inputs before reviewing
 another proposal.
 
-Choose **Apply to new Round draft** to save the selected questions and open the editor. The
+Choose **Apply to new Round draft** to save the selected questions and preset and open the editor. The
 draft is unpublished and appears in **Library → My workspace → Rounds**. The intervention
 and citations stay in private review. Apply uses no additional AI job. If the save response
 is lost, choose **Retry applying questions** in the same tab to recover the original draft.
 If access is temporarily denied during that retry, keep the proposal open and retry again once
-access returns. An operator pause or disabled workspace AI setting holds new saves until
-access returns or the proposal expires.
+access returns. If the server confirms the selected preset became unavailable and the original
+attempt ended without saving, choose **Apply to new Round draft** again to save the questions
+with the proposal’s original preset. An operator pause or disabled workspace AI setting holds
+new saves until access returns or the proposal expires.
 
-Apply [migrations 137 and 138](runbooks/upgrade.md#reviewed-round-question-proposals) before
+Apply the [reviewed Round proposal migrations](runbooks/upgrade.md#reviewed-round-question-proposals) before
 deploying the updated API and jobs. Generate a new proposal after upgrading if yours lacks
 the Apply or Rewrite action.
 

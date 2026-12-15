@@ -394,7 +394,7 @@ export class MemoryRepository implements Repository {
   readonly quizDraftMutations = new Map<string, QuizDraftMutationReceipt>();
   private readonly roundImportReceipts = new Map<
     string,
-    { workspaceId: string; quizId: string; requestHash: string; createdAt: Date }
+    { workspaceId: string; quizId: string | null; requestHash: string; createdAt: Date }
   >();
   private readonly starterCopyReceipts = new Map<
     string,
@@ -1685,6 +1685,7 @@ export class MemoryRepository implements Repository {
     if (!prior) return null;
     if (prior.requestHash !== identity.requestHash)
       throw new RoundImportError("IDEMPOTENCY_CONFLICT");
+    if (prior.quizId === null) throw new RoundImportError("ROUND_EXPERIENCE_UNAVAILABLE");
     const quiz = this.quizzes.get(prior.quizId);
     if (!quiz || quiz.workspaceId !== identity.workspaceId || quiz.status === "archived")
       throw new RoundImportError("IMPORT_TARGET_UNAVAILABLE");
@@ -1723,6 +1724,19 @@ export class MemoryRepository implements Repository {
     return this.withRoundImportAuthority(identity, requireActiveOrganization, () =>
       this.findImportedQuiz(identity),
     );
+  }
+
+  async getOrRejectRoundExperienceImport(identity: RoundImportIdentity) {
+    const recovered = await this.withPublicationLock(identity.workspaceId, () =>
+      this.withRoundImportAuthority(identity, true, () => {
+        const prior = this.findImportedQuiz(identity);
+        if (prior) return prior;
+        this.setRoundImportReceipt(identity, null, new Date());
+        return null;
+      }),
+    );
+    if (!recovered) throw new RoundImportError("ROUND_EXPERIENCE_UNAVAILABLE");
+    return recovered;
   }
 
   async createImportedQuiz(
@@ -1771,6 +1785,19 @@ export class MemoryRepository implements Repository {
     return null;
   }
 
+  private setRoundImportReceipt(
+    identity: RoundImportIdentity,
+    quizId: string | null,
+    createdAt: Date,
+  ) {
+    this.roundImportReceipts.set(roundImportKey(identity), {
+      workspaceId: identity.workspaceId,
+      quizId,
+      requestHash: identity.requestHash,
+      createdAt: new Date(createdAt),
+    });
+  }
+
   private saveImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
@@ -1780,12 +1807,7 @@ export class MemoryRepository implements Repository {
     try {
       // Publish the draft, initial history, media references, receipt and audit together.
       const quiz = this.insertQuiz(input);
-      this.roundImportReceipts.set(receiptKey, {
-        workspaceId: identity.workspaceId,
-        quizId: quiz.id,
-        requestHash: identity.requestHash,
-        createdAt: new Date(input.createdAt),
-      });
+      this.setRoundImportReceipt(identity, quiz.id, input.createdAt);
       this.audits.push(...stagedAudit);
       return { status: "created" as const, quiz };
     } catch (error) {

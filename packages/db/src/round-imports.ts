@@ -31,6 +31,7 @@ const roundImportErrorMessages = {
   ROUND_PROPOSAL_PAUSED: "Round question proposal Apply is paused",
   ROUND_PROPOSAL_ACCESS_DENIED:
     "The reviewed Round question proposal is unavailable for this workspace",
+  ROUND_EXPERIENCE_UNAVAILABLE: "Round Experiences are unavailable for this workspace",
 };
 
 export class RoundImportError extends Error {

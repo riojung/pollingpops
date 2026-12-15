@@ -687,6 +687,16 @@ text, and keyboard review. A scoped visual revision preserves accepted wording a
 Compare time to a usable draft, visual rework, and preview failures with existing templates on the
 same tasks. [Round draft contract](../packages/contracts/src/index.ts) · [Native Presentation composition](../apps/web/lib/presentation-designs.ts)
 
+**Current progress.** In Create with AI, authors with Round Experiences enabled can choose
+an existing preset during question proposal review. Presenter and participant rehearsal
+use the selected preset with the reviewed questions. Apply saves that preset in the editable
+Library draft. Retrying an unconfirmed save uses the same preset and receipt request.
+[Review and rehearse proposed questions](quick-start.md#try-local-round-brief-generation)
+
+**Pending.** Add scoped scanned question images with editable alt text. Qualify native
+Presentation charts and diagrams on approved source data, then adapt supported patterns to
+Surveys and Boards. Compare visual usefulness and rework with existing templates.
+
 ### AI-19 Save and remix AI-assisted templates
 
 **P1 · M · After the first accepted artifact workflow · Library, design, and permissions.** Save
@@ -761,5 +771,8 @@ Round evidence approvals, cited draft review, versioned provider approval contro
 metering. The pilot is restricted to one exact evidence revision and deployment. Real report
 qualification, processing approval, facilitator validation, and production provider
 qualification remain pending. Sharing and export have separate approval work.
-AI-12–AI-20 cover evidence follow-up, visuals, reusable templates, and rollout.
+AI-18 has Round preset selection, rehearsal and editable draft Apply. Scanned question
+images and editable visual composition for the other formats remain open.
+AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
+templates, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

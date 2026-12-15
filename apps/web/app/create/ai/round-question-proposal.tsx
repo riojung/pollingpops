@@ -1,12 +1,15 @@
-import { useRef, type Ref } from "react";
+import { useId, useRef, type Ref } from "react";
 import Link from "next/link";
 import type {
+  ExperiencePresetId,
   QuizContent,
   RoundQuestionProposal,
   RoundQuestionRevision,
   SupportedLocale,
 } from "@openround/contracts";
-import { resolveExperienceTheme } from "@openround/experience";
+import { experiencePresets, resolveExperienceTheme } from "@openround/experience";
+import { useLocale } from "../../../components/locale-provider";
+import { useWorkspace } from "../../../components/workspace/workspace-provider";
 import { confidenceControlCopy } from "../../../lib/i18n/confidence-control-copy";
 import { importPreviewCopy } from "../../../lib/i18n/import-preview-copy";
 import { packSourceConfidence, packSourceDelivery } from "../../../lib/i18n/pack-source-copy";
@@ -26,6 +29,7 @@ export function RoundQuestionProposalPreview({
   selectionValid,
   editedQuestionIds,
   editingQuestionId,
+  experiencePresetId,
   excerpts,
   language,
   locale,
@@ -34,6 +38,7 @@ export function RoundQuestionProposalPreview({
   onCancelEdit,
   onDiscard,
   onEditQuestion,
+  onExperiencePresetChange,
   onRehearse,
   onRewriteQuestion,
   onSaveEdit,
@@ -52,6 +57,7 @@ export function RoundQuestionProposalPreview({
   selectionValid: boolean;
   editedQuestionIds: string[];
   editingQuestionId?: string;
+  experiencePresetId: ExperiencePresetId;
   excerpts: RoundBriefExcerptSelection | null;
   language: SupportedLocale;
   locale: SupportedLocale;
@@ -60,6 +66,7 @@ export function RoundQuestionProposalPreview({
   onCancelEdit: () => void;
   onDiscard: () => void;
   onEditQuestion: (id: string) => void;
+  onExperiencePresetChange?: (id: ExperiencePresetId) => void;
   onRehearse: () => void;
   onRewriteQuestion?: (id: string) => void;
   onSaveEdit: (revision: RoundQuestionRevision) => boolean;
@@ -73,6 +80,8 @@ export function RoundQuestionProposalPreview({
   draftId?: string;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
+  const { t } = useLocale();
+  const presetDescriptionId = useId();
   const copy = roundQuestionProposalCopy(locale);
   const revisionCopy = roundQuestionRevisionCopy(locale);
   const rewriteCopy = roundQuestionRewriteCopy(locale);
@@ -98,6 +107,31 @@ export function RoundQuestionProposalPreview({
         <p>{copy.verifyRecheck}</p>
         <p id="round-question-selection-guide">{copy.selectionGuide}</p>
         <p id="round-question-apply-guide">{copy.applyGuide}</p>
+        {onExperiencePresetChange ? (
+          <div className={styles.proposalExperience}>
+            <label className="field">
+              <span>{t("live.experience.presetLabel")}</span>
+              <select
+                aria-describedby={presetDescriptionId}
+                className="select"
+                disabled={questionActionsDisabled}
+                onChange={(event) =>
+                  onExperiencePresetChange(event.currentTarget.value as ExperiencePresetId)
+                }
+                value={experiencePresetId}
+              >
+                {experiencePresets.map(({ preset: { id } }) => (
+                  <option key={id} value={id}>
+                    {t(`live.experience.preset.${id}.name`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p id={presetDescriptionId}>
+              {t(`live.experience.preset.${experiencePresetId}.description`)}
+            </p>
+          </div>
+        ) : null}
         <div className={styles.actions}>
           <button
             aria-disabled={rehearseDisabled || undefined}
@@ -345,9 +379,11 @@ export function RoundQuestionProposalRehearsal({
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const copy = roundQuestionProposalCopy(locale);
+  const { brandTheme } = useWorkspace();
   const experienceTheme = resolveExperienceTheme({
     category: draft.category ?? "general",
     presetId: draft.experiencePreset?.id,
+    brandTheme,
   });
 
   return (

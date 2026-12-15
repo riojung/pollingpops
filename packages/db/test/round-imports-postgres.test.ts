@@ -73,6 +73,87 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Round import PostgreSQL receipts", (
   it("serializes concurrent confirmation and recovers current content", async () => {
     await expectRoundImportRecovery(repository);
   });
+  it("recovers an import still committing when its selected experience becomes unavailable", async () => {
+    const f = await roundImportFixture(repository);
+    const record = f.record();
+    const identity = f.identity();
+    const blocker = await administrator.pool.connect();
+    let creating: ReturnType<PostgresRepository["createImportedQuiz"]> | undefined;
+    let recovering: ReturnType<PostgresRepository["getOrRejectRoundExperienceImport"]> | undefined;
+    try {
+      // Pause the real save transaction after it inserts the draft and receipt.
+      await blocker.query("BEGIN");
+      await blocker.query("LOCK TABLE audit_events IN SHARE MODE");
+      creating = repository.createImportedQuiz(record, identity, {
+        requireActiveOrganization: true,
+        audit: roundImportAudit(record, "blocked-import"),
+      });
+      void creating.catch(() => undefined);
+      await expect
+        .poll(
+          async () =>
+            (
+              await administrator.pool.query<{ waiting: boolean }>(
+                `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+           WHERE datname=$1 AND wait_event_type='Lock' AND query LIKE '%INSERT INTO audit_events%') AS waiting`,
+                [database],
+              )
+            ).rows[0]?.waiting,
+        )
+        .toBe(true);
+
+      recovering = repository.getOrRejectRoundExperienceImport(identity);
+      void recovering.catch(() => undefined);
+      await expect
+        .poll(
+          async () =>
+            (
+              await administrator.pool.query<{ waiting: boolean }>(
+                `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+           WHERE datname=$1 AND wait_event='advisory' AND query LIKE '%pg_advisory_xact_lock%') AS waiting`,
+                [database],
+              )
+            ).rows[0]?.waiting,
+        )
+        .toBe(true);
+
+      await blocker.query("COMMIT");
+      await expect(creating).resolves.toMatchObject({ status: "created", quiz: { id: record.id } });
+      await expect(recovering).resolves.toMatchObject({ id: record.id });
+      expect(await repository.listQuizzes(record.workspaceId)).toMatchObject([{ id: record.id }]);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled([creating, recovering]);
+    }
+  });
+  it("persists a denied experience receipt and prevents a later save with its request ID", async () => {
+    const f = await roundImportFixture(repository);
+    const record = f.record();
+    const identity = f.identity();
+    const denied = { code: "ROUND_EXPERIENCE_UNAVAILABLE" };
+    await expect(repository.getOrRejectRoundExperienceImport(identity)).rejects.toMatchObject(
+      denied,
+    );
+    await expect(repository.getImportedQuiz(identity)).rejects.toMatchObject(denied);
+    await expect(repository.createImportedQuiz(record, identity)).rejects.toMatchObject(denied);
+    await expect(
+      repository.createImportedQuiz(record, { ...identity, requestHash: "f".repeat(64) }),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    expect(await repository.listQuizzes(record.workspaceId)).toEqual([]);
+    expect(
+      (
+        await administrator.pool.query(
+          "SELECT quiz_id,request_hash FROM round_import_receipts WHERE workspace_id=$1 AND idempotency_key=$2",
+          [identity.workspaceId, identity.idempotencyKey],
+        )
+      ).rows,
+    ).toEqual([{ quiz_id: null, request_hash: identity.requestHash }]);
+
+    await expect(
+      repository.createImportedQuiz(record, { ...identity, idempotencyKey: randomUUID() }),
+    ).resolves.toMatchObject({ status: "created", quiz: { id: record.id } });
+  });
   it("requires an active organization and workspace for qualified creation and receipt reads", async () =>
     expectActiveRoundImport(repository));
   it("isolates actors/workspaces and retains only opaque identity after actor erasure", async () => {

@@ -39,6 +39,7 @@ const keys = [
   "applyUnavailable",
   "applyAccessUnavailable",
   "applyPaused",
+  "applyExperienceUnavailable",
 ] as const;
 
 type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
@@ -74,7 +75,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Participant view",
     "Back to question proposals",
     "Choose questions to include. The diagnostic and linked recheck are selected together.",
-    "Apply saves the selected questions in an unpublished Library draft. The intervention and citations stay in this review.",
+    "Apply saves the selected questions and experience preset in an unpublished Library draft. The intervention and citations stay in this review.",
     "Apply to new Round draft",
     "Retry applying questions",
     "Check your question selection and try again.",
@@ -82,6 +83,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "This proposal can no longer be applied. Generate a new proposal to create a draft.",
     "Applying questions is unavailable with your current access. Try again when access returns.",
     "Applying questions is paused. Try again when AI access resumes.",
+    "Experience presets are unavailable. Apply again to save the questions with the original preset.",
   ],
   "fr-FR": [
     "Vérifier les données pour les questions",
@@ -114,7 +116,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vue du participant",
     "Revenir aux propositions de questions",
     "Choisissez les questions à inclure. La question diagnostique et la revérification associée se sélectionnent ensemble.",
-    "L’application enregistre les questions sélectionnées dans un brouillon non publié de la bibliothèque. L’intervention et les citations restent dans cet aperçu.",
+    "L’application enregistre les questions sélectionnées et le préréglage d’expérience dans un brouillon non publié de la bibliothèque. L’intervention et les citations restent dans cet aperçu.",
     "Appliquer à un nouveau brouillon de Round",
     "Réessayer d’appliquer les questions",
     "Vérifiez votre sélection de questions, puis réessayez.",
@@ -122,6 +124,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Cette proposition ne peut plus être appliquée. Générez une nouvelle proposition pour créer un brouillon.",
     "Vos accès actuels ne vous permettent pas d’appliquer les questions. Réessayez une fois l’accès rétabli.",
     "L’application des questions est suspendue. Réessayez une fois l’accès à l’IA rétabli.",
+    "Les préréglages d’expérience sont indisponibles. Appliquez de nouveau pour enregistrer les questions avec le préréglage d’origine.",
   ],
   "de-DE": [
     "Eingaben für Fragen prüfen",
@@ -154,7 +157,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Teilnehmeransicht",
     "Zurück zu den Fragenvorschlägen",
     "Wähle die Fragen aus. Diagnosefrage und verknüpfte Kontrollfrage werden gemeinsam ausgewählt.",
-    "Die ausgewählten Fragen werden als unveröffentlichter Bibliotheksentwurf gespeichert. Intervention und Quellenbelege bleiben in dieser Ansicht.",
+    "Die ausgewählten Fragen und die Erlebnis-Voreinstellung werden in einem unveröffentlichten Bibliotheksentwurf gespeichert. Intervention und Quellenbelege bleiben in dieser Ansicht.",
     "Auf neuen Rundenentwurf anwenden",
     "Fragen erneut anwenden",
     "Prüfe die Fragenauswahl und versuche es erneut.",
@@ -162,6 +165,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Dieser Vorschlag kann nicht mehr angewendet werden. Erstelle einen neuen Vorschlag für den Entwurf.",
     "Mit deinem aktuellen Zugriff kannst du die Fragen nicht anwenden. Versuche es erneut, sobald der Zugriff wiederhergestellt ist.",
     "Das Anwenden der Fragen ist vorübergehend ausgesetzt. Versuche es erneut, sobald der KI-Zugriff wiederhergestellt ist.",
+    "Erlebnis-Voreinstellungen sind derzeit nicht verfügbar. Wende die Auswahl erneut an, um die Fragen mit der ursprünglichen Voreinstellung zu speichern.",
   ],
   "es-ES": [
     "Revisar los datos para las preguntas",
@@ -194,7 +198,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vista del participante",
     "Volver a las propuestas de preguntas",
     "Elige las preguntas que quieras incluir. La pregunta diagnóstica y la comprobación vinculada se seleccionan juntas.",
-    "Las preguntas seleccionadas se guardan en un borrador sin publicar de la biblioteca. La intervención y las citas permanecen en esta revisión.",
+    "Las preguntas seleccionadas y el ajuste de experiencia se guardan en un borrador sin publicar de la biblioteca. La intervención y las citas permanecen en esta revisión.",
     "Aplicar a un nuevo borrador de ronda",
     "Volver a aplicar las preguntas",
     "Revisa las preguntas seleccionadas y vuelve a intentarlo.",
@@ -202,6 +206,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Esta propuesta ya no se puede aplicar. Genera otra para crear un borrador.",
     "Tu acceso actual no te permite aplicar las preguntas. Vuelve a intentarlo cuando se restablezca el acceso.",
     "La aplicación de preguntas está en pausa. Vuelve a intentarlo cuando se restablezca el acceso a la IA.",
+    "Los ajustes de experiencia no están disponibles. Vuelve a aplicar la selección para guardar las preguntas con el ajuste original.",
   ],
   "it-IT": [
     "Rivedi i dati per le domande",
@@ -234,7 +239,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vista del partecipante",
     "Torna alle proposte di domande",
     "Scegli le domande da includere. La domanda diagnostica e la verifica collegata si selezionano insieme.",
-    "Le domande selezionate vengono salvate in una bozza non pubblicata nella libreria. L’intervento e le citazioni restano in questa revisione.",
+    "Le domande selezionate e il preset di esperienza vengono salvati in una bozza non pubblicata nella libreria. L’intervento e le citazioni restano in questa revisione.",
     "Applica a una nuova bozza di Round",
     "Riprova ad applicare le domande",
     "Controlla la selezione delle domande e riprova.",
@@ -242,6 +247,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Questa proposta non può più essere applicata. Generane una nuova per creare una bozza.",
     "Con il tuo accesso attuale non puoi applicare le domande. Riprova quando l’accesso sarà ripristinato.",
     "L’applicazione delle domande è sospesa. Riprova quando l’accesso all’IA sarà ripristinato.",
+    "I preset di esperienza non sono disponibili. Applica di nuovo la selezione per salvare le domande con il preset originale.",
   ],
   "pt-PT": [
     "Rever os dados para as perguntas",
@@ -274,7 +280,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vista do participante",
     "Voltar às propostas de perguntas",
     "Escolha as perguntas a incluir. A pergunta de diagnóstico e a verificação associada são selecionadas em conjunto.",
-    "As perguntas selecionadas são guardadas num rascunho não publicado na biblioteca. A intervenção e as citações ficam nesta revisão.",
+    "As perguntas selecionadas e a predefinição de experiência são guardadas num rascunho não publicado na biblioteca. A intervenção e as citações ficam nesta revisão.",
     "Aplicar a um novo rascunho de ronda",
     "Tentar aplicar as perguntas novamente",
     "Verifique as perguntas selecionadas e tente novamente.",
@@ -282,6 +288,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Já não é possível aplicar esta proposta. Gere uma nova proposta para criar um rascunho.",
     "O seu acesso atual não permite aplicar as perguntas. Tente novamente quando o acesso for restabelecido.",
     "A aplicação das perguntas está em pausa. Tente novamente quando o acesso à IA for restabelecido.",
+    "As predefinições de experiência estão indisponíveis. Volte a aplicar a seleção para guardar as perguntas com a predefinição original.",
   ],
   "ja-JP": [
     "問題作成に使う入力を確認",
@@ -314,7 +321,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "参加者ビュー",
     "質問案に戻る",
     "含める問題を選択してください。診断問題と関連する再確認問題はまとめて選択されます。",
-    "選択した問題は未公開の下書きとしてライブラリに保存されます。学習支援と出典引用はこの確認画面に残ります。",
+    "選択した問題と体験プリセットは未公開の下書きとしてライブラリに保存されます。学習支援と出典引用はこの確認画面に残ります。",
     "新しいラウンドの下書きに適用",
     "問題の適用を再試行",
     "問題の選択を確認してから、もう一度お試しください。",
@@ -322,6 +329,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "この問題案は適用できなくなりました。下書きを作成するには、新しい問題案を生成してください。",
     "現在のアクセス権では問題を適用できません。アクセスが復旧したら、もう一度お試しください。",
     "問題の適用は一時停止中です。AI へのアクセスが復旧したら、もう一度お試しください。",
+    "体験プリセットは現在利用できません。もう一度適用すると、元のプリセットで質問が保存されます。",
   ],
   "ko-KR": [
     "문제 생성 입력 검토",
@@ -354,7 +362,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "참가자 보기",
     "질문 제안으로 돌아가기",
     "포함할 문제를 선택하세요. 진단 문제와 연결된 재확인 문제는 함께 선택됩니다.",
-    "선택한 문제는 라이브러리에 게시되지 않은 초안으로 저장됩니다. 학습 개입과 출처 인용은 이 검토 화면에 남습니다.",
+    "선택한 문제와 경험 프리셋은 라이브러리에 게시되지 않은 초안으로 저장됩니다. 학습 개입과 출처 인용은 이 검토 화면에 남습니다.",
     "새 라운드 초안에 적용",
     "문제 적용 다시 시도",
     "문제 선택을 확인하고 다시 시도하세요.",
@@ -362,6 +370,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "이 제안은 더 이상 적용할 수 없습니다. 새 제안을 생성해 초안을 만드세요.",
     "현재 액세스 권한으로는 문제를 적용할 수 없습니다. 액세스가 복구되면 다시 시도하세요.",
     "문제 적용이 일시 중지되었습니다. AI 액세스가 복구되면 다시 시도하세요.",
+    "현재 경험 프리셋을 사용할 수 없습니다. 다시 적용하면 원래 프리셋으로 질문을 저장합니다.",
   ],
   "zh-CN": [
     "审核出题输入",
@@ -394,7 +403,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "参与者视图",
     "返回问题建议",
     "选择要纳入的题目。诊断题与关联复测题将一并选择。",
-    "所选题目将保存为资料库中的未发布草稿。教学干预和引用保留在此审核页面。",
+    "所选题目和体验预设将保存为资料库中的未发布草稿。教学干预和引用保留在此审核页面。",
     "应用到新的轮次草稿",
     "重试应用题目",
     "请检查所选题目，然后重试。",
@@ -402,6 +411,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "此建议已无法应用。请生成新的建议以创建草稿。",
     "当前访问权限无法应用题目。请在恢复访问权限后重试。",
     "应用题目的操作已暂停。请在恢复 AI 访问后重试。",
+    "体验预设目前不可用。再次应用可使用原有预设保存题目。",
   ],
   "zh-TW": [
     "審核出題輸入",
@@ -434,7 +444,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "參與者檢視",
     "返回題目建議",
     "選擇要納入的題目。診斷題與連結的複測題會一併選取。",
-    "選取的題目會儲存為資料庫中尚未發布的草稿。教學介入和引文會保留在這個審核畫面。",
+    "選取的題目和體驗預設會儲存為資料庫中尚未發布的草稿。教學介入和引文會保留在這個審核畫面。",
     "套用至新的回合草稿",
     "重試套用題目",
     "請檢查選取的題目，然後再試一次。",
@@ -442,6 +452,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "這項建議已無法套用。請產生新的建議以建立草稿。",
     "目前的存取權限無法套用題目。請在恢復存取權限後重試。",
     "套用題目的操作已暫停。請在恢復 AI 存取後重試。",
+    "體驗預設目前無法使用。再次套用即可用原有的預設儲存題目。",
   ],
 };
 

@@ -2726,16 +2726,19 @@ export class PostgresRepository implements Repository {
   }
 
   private async importedQuizForTransaction(client: PoolClient, identity: RoundImportIdentity) {
-    const prior = await client.query(
+    const {
+      rows: [prior],
+    } = await client.query<{ request_hash: string; quiz_id: string | null }>(
       "SELECT request_hash,quiz_id FROM round_import_receipts WHERE workspace_id=$1 AND actor_hash=$2 AND idempotency_key=$3",
       [identity.workspaceId, roundImportActorHash(identity.actorId), identity.idempotencyKey],
     );
-    if (!prior.rows[0]) return null;
-    if (prior.rows[0].request_hash !== identity.requestHash)
+    if (!prior) return null;
+    if (prior.request_hash !== identity.requestHash)
       throw new RoundImportError("IDEMPOTENCY_CONFLICT");
+    if (prior.quiz_id === null) throw new RoundImportError("ROUND_EXPERIENCE_UNAVAILABLE");
     const current = await client.query(
       "SELECT * FROM quizzes WHERE workspace_id=$1 AND id=$2 FOR SHARE",
-      [identity.workspaceId, prior.rows[0].quiz_id],
+      [identity.workspaceId, prior.quiz_id],
     );
     if (!current.rows[0] || current.rows[0].status === "archived")
       throw new RoundImportError("IMPORT_TARGET_UNAVAILABLE");
@@ -2774,6 +2777,48 @@ export class PostgresRepository implements Repository {
       },
       { workspaceId: identity.workspaceId },
     );
+  }
+
+  private async lockRoundImport(client: PoolClient, identity: RoundImportIdentity) {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `round-import:${roundImportKey(identity)}`,
+    ]);
+  }
+
+  private async insertRoundImportReceipt(
+    client: PoolClient,
+    identity: RoundImportIdentity,
+    quizId: string | null,
+    createdAt: Date,
+  ) {
+    await client.query(
+      "INSERT INTO round_import_receipts(workspace_id,actor_hash,idempotency_key,request_hash,quiz_id,created_at) VALUES($1,$2,$3,$4,$5,$6)",
+      [
+        identity.workspaceId,
+        roundImportActorHash(identity.actorId),
+        identity.idempotencyKey,
+        identity.requestHash,
+        quizId,
+        createdAt,
+      ],
+    );
+  }
+
+  async getOrRejectRoundExperienceImport(identity: RoundImportIdentity) {
+    const recovered = await this.transaction(
+      async (client) => {
+        await this.lockRoundImport(client, identity);
+        await this.assertRoundImportAuthority(client, identity, true);
+        const prior = await this.importedQuizForTransaction(client, identity);
+        if (prior) return prior;
+        await this.insertRoundImportReceipt(client, identity, null, new Date());
+        return null;
+      },
+      { workspaceId: identity.workspaceId, readCommitted: true },
+    );
+    // Surface the denial only after the receipt transaction commits.
+    if (!recovered) throw new RoundImportError("ROUND_EXPERIENCE_UNAVAILABLE");
+    return recovered;
   }
 
   private async assertRoundBriefProposalForImport(
@@ -2833,9 +2878,7 @@ export class PostgresRepository implements Repository {
     const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
     return this.transaction(
       async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-          `round-import:${roundImportKey(identity)}`,
-        ]);
+        await this.lockRoundImport(client, identity);
         await this.assertRoundImportAuthority(client, identity, activeOrganization);
         const prior = await this.importedQuizForTransaction(client, identity);
         if (prior) return { status: "duplicate" as const, quiz: prior };
@@ -2851,17 +2894,7 @@ export class PostgresRepository implements Repository {
         if (roundBriefProposal)
           await this.assertRoundBriefProposalForImport(client, identity, roundBriefProposal);
         const quiz = await this.insertQuiz(client, input);
-        await client.query(
-          "INSERT INTO round_import_receipts(workspace_id,actor_hash,idempotency_key,request_hash,quiz_id,created_at) VALUES($1,$2,$3,$4,$5,$6)",
-          [
-            identity.workspaceId,
-            roundImportActorHash(identity.actorId),
-            identity.idempotencyKey,
-            identity.requestHash,
-            quiz.id,
-            input.createdAt,
-          ],
-        );
+        await this.insertRoundImportReceipt(client, identity, quiz.id, input.createdAt);
         if (audit)
           await this.insertAuditEvent(client, {
             id: randomUUID(),

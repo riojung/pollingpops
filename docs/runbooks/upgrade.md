@@ -162,6 +162,11 @@ preset became unavailable. The matching API returns the existing draft if that r
 already saved it. Keep the migration applied during rollback and keep the matching API
 available to resolve interrupted Apply requests.
 
+Apply `149_round_import_image_denial.sql` before deploying image attachments for AI Round
+proposals. It lets the receipt record a terminal image rejection so the author can safely
+replace or remove the unavailable image and confirm a new Apply. Keep migration 149 applied
+and the matching API available for recovery when rolling back.
+
 ## Source-backed Presentation briefs
 
 Apply `139_round_brief_presentation_queue.sql` before deploying the matching API and jobs images.

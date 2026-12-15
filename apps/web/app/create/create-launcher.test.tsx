@@ -10,7 +10,7 @@ import type {
 } from "@openround/contracts";
 import { CheckpointSetImport } from "../../components/checkpoint-set-import";
 import { creationContent } from "../../lib/i18n/creation-content";
-import { englishMessages, translate, type MessageKey } from "../../lib/i18n/catalog";
+import { englishMessages, loadMessages, translate, type MessageKey } from "../../lib/i18n/catalog";
 import { creationMethodCopy } from "../../lib/i18n/creation-method-copy";
 
 interface Hooks {
@@ -49,6 +49,7 @@ const fixtures = vi.hoisted(() => ({
   hooks: null as Hooks | null,
   request: vi.fn(),
   locale: "en-CA" as SupportedLocale,
+  messages: {} as typeof englishMessages,
 }));
 
 vi.mock("react", async (original) => {
@@ -88,7 +89,7 @@ vi.mock("react", async (original) => {
 vi.mock("../../components/locale-provider", () => ({
   useLocale: () => ({
     locale: fixtures.locale,
-    t: (key: MessageKey) => translate(englishMessages, key),
+    t: (key: MessageKey) => translate(fixtures.messages, key),
   }),
 }));
 vi.mock("../../lib/api", () => ({
@@ -212,6 +213,7 @@ describe("Round creation launcher", () => {
     fixtures.hooks = null;
     fixtures.request.mockReset();
     fixtures.locale = "en-CA";
+    fixtures.messages = englishMessages;
     vi.stubGlobal(
       "window",
       Object.assign(new EventTarget(), {
@@ -250,6 +252,38 @@ describe("Round creation launcher", () => {
     fixtures.features = { ...allFeatures(), uxBeta: true };
     fixtures.canEdit = false;
     expect(renderToStaticMarkup(<CreatePage />)).not.toContain('href="/create/ai"');
+  });
+
+  it.each([
+    [{}, "Round"],
+    [{ presentations: true }, "Round or Presentation"],
+    [{ surveys: true }, "Round or Survey"],
+    [{ ideaBoards: true }, "Round or Idea board"],
+    [
+      { presentations: true, surveys: true, ideaBoards: true },
+      "Round, Presentation, Survey or Idea board",
+    ],
+  ])("lists the formats eligible for a reviewed brief with grants %j", (grants, formats) => {
+    fixtures.features = {
+      ...allFeatures(),
+      uxBeta: true,
+      presentations: false,
+      surveys: false,
+      ideaBoards: false,
+      ...grants,
+    };
+    expect(html(<CreatePage />)).toContain(
+      `<p>Start with a short prompt, review the brief, and choose a draft format (${formats}).</p>`,
+    );
+  });
+
+  it("localizes the names and list of formats in the AI entry", async () => {
+    fixtures.features = { ...allFeatures(), uxBeta: true };
+    fixtures.locale = "fr-FR";
+    fixtures.messages = await loadMessages(fixtures.locale, []);
+    expect(html(<CreatePage />)).toContain(
+      "Partez d’une courte description, vérifiez le plan, puis choisissez le format de votre brouillon (Round, Présentation, Sondage ou Tableau d’idées).",
+    );
   });
 
   it("opens a quiz blank draft form immediately and keeps alternatives in the same surface", () => {

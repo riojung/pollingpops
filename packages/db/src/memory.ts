@@ -394,7 +394,13 @@ export class MemoryRepository implements Repository {
   readonly quizDraftMutations = new Map<string, QuizDraftMutationReceipt>();
   private readonly roundImportReceipts = new Map<
     string,
-    { workspaceId: string; quizId: string | null; requestHash: string; createdAt: Date }
+    {
+      workspaceId: string;
+      quizId: string | null;
+      requestHash: string;
+      createdAt: Date;
+      denialCode?: "ROUND_QUESTION_IMAGE_UNAVAILABLE";
+    }
   >();
   private readonly starterCopyReceipts = new Map<
     string,
@@ -1685,7 +1691,8 @@ export class MemoryRepository implements Repository {
     if (!prior) return null;
     if (prior.requestHash !== identity.requestHash)
       throw new RoundImportError("IDEMPOTENCY_CONFLICT");
-    if (prior.quizId === null) throw new RoundImportError("ROUND_EXPERIENCE_UNAVAILABLE");
+    if (prior.quizId === null)
+      throw new RoundImportError(prior.denialCode ?? "ROUND_EXPERIENCE_UNAVAILABLE");
     const quiz = this.quizzes.get(prior.quizId);
     if (!quiz || quiz.workspaceId !== identity.workspaceId || quiz.status === "archived")
       throw new RoundImportError("IMPORT_TARGET_UNAVAILABLE");
@@ -1745,7 +1752,7 @@ export class MemoryRepository implements Repository {
     { requireActiveOrganization = false, audit, roundBriefProposal }: RoundImportOptions = {},
   ) {
     const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
-    return this.withPublicationLock(identity.workspaceId, async () => {
+    const result = await this.withPublicationLock(identity.workspaceId, async () => {
       const stagedAudit: AuditEventRecord[] = [];
       if (audit) {
         const prior = await this.withRoundImportAuthority(identity, activeOrganization, () =>
@@ -1763,10 +1770,30 @@ export class MemoryRepository implements Repository {
           if (!jobs?.assertRoundBriefProposal)
             throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
           jobs.assertRoundBriefProposal(identity, roundBriefProposal);
+          const unavailableImage = quizMediaIds(input.draft).some((mediaId) => {
+            const asset = this.mediaAssets.get(mediaId);
+            return (
+              asset?.workspaceId !== identity.workspaceId ||
+              asset.scanStatus !== "clean" ||
+              this.ideaBoardMediaOwners.has(mediaId) ||
+              this.canvasBoardMediaOwners.has(mediaId)
+            );
+          });
+          if (unavailableImage) {
+            this.setRoundImportReceipt(
+              identity,
+              null,
+              new Date(),
+              "ROUND_QUESTION_IMAGE_UNAVAILABLE",
+            );
+            return null;
+          }
         }
         return this.saveImportedQuiz(input, identity, stagedAudit);
       });
     });
+    if (!result) throw new RoundImportError("ROUND_QUESTION_IMAGE_UNAVAILABLE");
+    return result;
   }
 
   private checkRoundImportCreation(input: QuizRecord, identity: RoundImportIdentity) {
@@ -1789,12 +1816,14 @@ export class MemoryRepository implements Repository {
     identity: RoundImportIdentity,
     quizId: string | null,
     createdAt: Date,
+    denialCode?: "ROUND_QUESTION_IMAGE_UNAVAILABLE",
   ) {
     this.roundImportReceipts.set(roundImportKey(identity), {
       workspaceId: identity.workspaceId,
       quizId,
       requestHash: identity.requestHash,
       createdAt: new Date(createdAt),
+      denialCode,
     });
   }
 

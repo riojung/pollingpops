@@ -436,7 +436,9 @@ export function RoundRehearsal({
                 {question ? (
                   <>
                     <PanelHeading {...authored}>{question.prompt}</PanelHeading>
-                    {!proposal ? <PreviewMedia key={question.id} question={question} /> : null}
+                    {question.mediaId ? (
+                      <PreviewMedia key={question.id} question={question} />
+                    ) : null}
                     <RehearsalQuestion
                       question={question}
                       revealed={revealed}

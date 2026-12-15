@@ -2099,6 +2099,21 @@ const RoundQuestionRevisionsSchema = z
     "Revise each question at most once",
   );
 
+export const RoundQuestionImageSchema = z.strictObject({
+  questionId: z.uuid(),
+  mediaId: z.uuid().toLowerCase(),
+  mediaAlt: z.string().trim().min(1).max(300).refine(roundBriefDraftText),
+});
+export type RoundQuestionImage = z.infer<typeof RoundQuestionImageSchema>;
+
+const RoundQuestionImagesSchema = z
+  .array(RoundQuestionImageSchema)
+  .max(roundQuestionProposalLimits.questions)
+  .refine(
+    (images) => new Set(images.map(({ questionId }) => questionId)).size === images.length,
+    "Attach at most one image to each question",
+  );
+
 export const ApplyRoundQuestionProposalSchema = z
   .strictObject({
     requestId: AuthoringRequestIdSchema,
@@ -2110,11 +2125,17 @@ export const ApplyRoundQuestionProposalSchema = z
       .refine((ids) => new Set(ids).size === ids.length, "Select each question at most once"),
     questionRevisions: RoundQuestionRevisionsSchema.optional(),
     experiencePresetId: ExperiencePresetIdSchema.optional(),
+    questionImages: RoundQuestionImagesSchema.optional(),
   })
   .refine(
     ({ questionIds, questionRevisions }) =>
       !questionRevisions?.some(({ questionId }) => !questionIds.includes(questionId)),
     { path: ["questionRevisions"], message: "Only revise selected questions" },
+  )
+  .refine(
+    ({ questionIds, questionImages }) =>
+      !questionImages?.some(({ questionId }) => !questionIds.includes(questionId)),
+    { path: ["questionImages"], message: "Only attach images to selected questions" },
   );
 export type ApplyRoundQuestionProposal = z.infer<typeof ApplyRoundQuestionProposalSchema>;
 
@@ -2187,18 +2208,26 @@ export function reviseRoundQuestionProposal(
   return result.success ? result.data : null;
 }
 
-/** Rehearsal and Apply use the same question order, linkage rules, and preset. */
+/** Rehearsal and Apply use the same question order, linkage rules, preset, and reviewed images. */
 export function selectRoundQuestionProposalDraft(
   proposal: RoundQuestionProposal,
   questionIds: readonly string[],
   experiencePresetId?: ExperiencePresetId,
+  questionImages: readonly RoundQuestionImage[] = [],
 ): QuizContent | null {
   const selection = new Set(questionIds);
   const questions = proposal.draft.questions.filter(({ id }) => selection.has(id));
   if (questions.length !== questionIds.length) return null;
+  const images = RoundQuestionImagesSchema.safeParse(questionImages);
+  if (!images.success || images.data.some(({ questionId }) => !selection.has(questionId)))
+    return null;
+  const imagesByQuestionId = new Map(images.data.map((image) => [image.questionId, image]));
   const content = QuizContentSchema.safeParse({
     ...proposal.draft,
-    questions,
+    questions: questions.map((question) => {
+      const image = imagesByQuestionId.get(question.id);
+      return image ? { ...question, mediaId: image.mediaId, mediaAlt: image.mediaAlt } : question;
+    }),
     experiencePreset:
       experiencePresetId === undefined
         ? proposal.draft.experiencePreset

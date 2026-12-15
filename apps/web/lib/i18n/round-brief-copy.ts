@@ -38,7 +38,7 @@ type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
 const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   "en-CA": [
     "Create with AI",
-    "Try an editable Round brief from a short prompt.",
+    "Start with a short prompt, review the brief, and choose a draft format ({formats}).",
     "Beta",
     "Try the planning flow with a fictional topic.",
     "Plan your Round",
@@ -72,7 +72,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "fr-FR": [
     "Créer avec l’IA",
-    "Essayez un plan de Round modifiable à partir d’une courte description.",
+    "Partez d’une courte description, vérifiez le plan, puis choisissez le format de votre brouillon ({formats}).",
     "Beta",
     "Essayez la planification avec un sujet fictif.",
     "Planifier votre Round",
@@ -106,7 +106,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "de-DE": [
     "Mit KI erstellen",
-    "Erstelle aus einer kurzen Beschreibung einen bearbeitbaren Round-Plan.",
+    "Beginne mit einer kurzen Beschreibung, prüfe den Plan und wähle ein Format für deinen Entwurf ({formats}).",
     "Beta",
     "Probiere die Planung mit einem fiktiven Thema aus.",
     "Deinen Round planen",
@@ -140,7 +140,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "es-ES": [
     "Crear con IA",
-    "Prueba un plan de Round editable a partir de una descripción breve.",
+    "Empieza con una descripción breve, revisa el plan y elige un formato para tu borrador ({formats}).",
     "Beta",
     "Prueba la planificación con un tema ficticio.",
     "Planifica tu Round",
@@ -174,7 +174,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "it-IT": [
     "Crea con l’IA",
-    "Prova un piano Round modificabile a partire da una breve descrizione.",
+    "Parti da una breve descrizione, rivedi il piano e scegli un formato per la tua bozza ({formats}).",
     "Beta",
     "Prova la pianificazione con un tema fittizio.",
     "Pianifica il tuo Round",
@@ -208,7 +208,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "pt-PT": [
     "Criar com IA",
-    "Experimente um plano de Round editável a partir de uma descrição breve.",
+    "Comece com uma descrição breve, reveja o plano e escolha um formato para o seu rascunho ({formats}).",
     "Beta",
     "Experimente o planeamento com um tema fictício.",
     "Planear o seu Round",
@@ -242,7 +242,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "ja-JP": [
     "AIで作成",
-    "短い説明から編集できるラウンドの概要を試せます。",
+    "短い説明から概要を作り、内容を確認してから下書きの形式（{formats}）を選びます。",
     "ベータ版",
     "架空のテーマで計画をお試しください。",
     "ラウンドを計画",
@@ -276,7 +276,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "ko-KR": [
     "AI로 만들기",
-    "짧은 설명으로 편집 가능한 라운드 계획을 만들어 보세요.",
+    "짧은 설명으로 시작해 계획을 검토한 뒤 초안 형식({formats})을 선택하세요.",
     "베타",
     "가상의 주제로 계획을 작성해 보세요.",
     "라운드 계획하기",
@@ -310,7 +310,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "zh-CN": [
     "使用 AI 创建",
-    "通过简短描述试用可编辑的轮次计划。",
+    "先输入简短描述并查看计划，然后选择草稿格式（{formats}）。",
     "测试版",
     "请使用虚构主题试用规划流程。",
     "规划你的轮次",
@@ -344,7 +344,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
   ],
   "zh-TW": [
     "使用 AI 建立",
-    "使用簡短描述試用可編輯的回合計畫。",
+    "先輸入簡短說明並檢閱計畫，再選擇草稿格式（{formats}）。",
     "測試版",
     "請使用虛構主題試用規劃流程。",
     "規劃你的回合",

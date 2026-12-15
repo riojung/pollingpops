@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   authoringAiOperations,
+  CanvasBoardCreateSchema,
   LegacyReportSchema,
   RoundBriefGenerationSchema,
   sourcePresentationBriefSourceDigest,
@@ -14,6 +15,7 @@ import {
   AuthoringJobRequestConflictError,
   AuthoringJobUnavailableError,
   createAuthoringAiAttemptRepository,
+  createCanvasBoardRepository,
   createPlatformRepository,
   createRoundBriefJobRepository,
   createRoundSummaryApprovalRepository,
@@ -24,6 +26,7 @@ import {
   type AuthoringAiUsageBasis,
   type AuthoringAiUsageBudget,
   type CreatorContext,
+  type QuizRecord,
   type Repository,
   type ReserveAuthoringAiAttempt,
 } from "../src/index.js";
@@ -758,13 +761,119 @@ for (const backend of ["memory", "postgres"] as const) {
             proposalRevision,
           },
         };
-        const apply = (overrides = {}, id = identity, target = quiz) =>
+        const apply = (overrides = {}, id = identity, target: QuizRecord = quiz) =>
           peer.createImportedQuiz(target, id, {
             ...options,
             roundBriefProposal: { ...options.roundBriefProposal, ...overrides },
           });
         return { ...f, quiz, identity, apply };
       }
+
+      it("requires clean workspace media and closes the denied Round image receipt", async () => {
+        const f = await reviewedRoundImportFixture(false);
+        const { identity } = f;
+        const pendingImage = {
+          id: randomUUID(),
+          workspaceId: identity.workspaceId,
+          objectKey: randomUUID(),
+          mimeType: "image/png" as const,
+          sizeBytes: 512,
+          scanStatus: "pending" as const,
+          altText: "A fraction diagram",
+          createdAt: new Date(),
+        };
+        const image = await repository.createMediaAsset(pendingImage);
+        const quiz = {
+          ...f.quiz,
+          draft: {
+            ...f.quiz.draft,
+            questions: f.quiz.draft.questions.map((question, index) =>
+              index === 0 ? { ...question, mediaId: image.id, mediaAlt: image.altText } : question,
+            ),
+          },
+        };
+        const denying = { code: "ROUND_QUESTION_IMAGE_UNAVAILABLE" };
+        await expect(f.apply({}, identity, quiz)).rejects.toMatchObject(denying);
+        expect(await repository.getQuiz(identity.workspaceId, quiz.id)).toBeNull();
+
+        const finalizationToken = randomUUID();
+        await repository.claimMediaAssetFinalization(
+          identity.workspaceId,
+          image.id,
+          finalizationToken,
+        );
+        await repository.updateMediaAsset(identity.workspaceId, image.id, {
+          scanStatus: "clean",
+          objectKey: randomUUID(),
+          finalizationToken,
+          finalizedAt: new Date(),
+        });
+        await expect(f.apply({}, identity, quiz)).rejects.toMatchObject(denying);
+        await expect(repository.getImportedQuiz(identity)).rejects.toMatchObject(denying);
+        const foreign = await fixture();
+        const foreignImage = await repository.createMediaAsset({
+          ...pendingImage,
+          id: randomUUID(),
+          objectKey: randomUUID(),
+          scanStatus: "clean",
+          workspaceId: foreign.actor.workspaceId,
+        });
+        const boards = createCanvasBoardRepository(repository);
+        const board = await boards.create(
+          f.actor,
+          CanvasBoardCreateSchema.parse({
+            workspaceId: identity.workspaceId,
+            title: "Private Canvas",
+            boardType: "team",
+            operationId: randomUUID(),
+          }),
+        );
+        const boardImageId = randomUUID();
+        const boardImage = {
+          ...pendingImage,
+          id: boardImageId,
+          objectKey: `quarantine/${identity.workspaceId}/${boardImageId}.png`,
+        };
+        await boards.reserveMedia(f.actor, board.id, boardImage);
+        await repository.claimMediaAssetFinalization(
+          identity.workspaceId,
+          boardImage.id,
+          finalizationToken,
+        );
+        const cleanBoardImage = await repository.updateMediaAsset(
+          identity.workspaceId,
+          boardImage.id,
+          {
+            scanStatus: "clean",
+            objectKey: randomUUID(),
+            finalizationToken,
+            finalizedAt: new Date(),
+          },
+        );
+        expect(cleanBoardImage?.scanStatus).toBe("clean");
+        const quizWithImage = (mediaId: string) => ({
+          ...quiz,
+          draft: {
+            ...quiz.draft,
+            questions: [{ ...quiz.draft.questions[0]!, mediaId }, ...quiz.draft.questions.slice(1)],
+          },
+        });
+        for (const mediaId of [randomUUID(), foreignImage.id, boardImage.id]) {
+          await expect(
+            f.apply({}, { ...identity, idempotencyKey: randomUUID() }, quizWithImage(mediaId)),
+          ).rejects.toMatchObject(denying);
+        }
+
+        const applied = await f.apply({}, { ...identity, idempotencyKey: randomUUID() }, quiz);
+        expect(applied.status).toBe("created");
+        expect(applied.quiz.draft.questions[0]?.mediaId).toBe(image.id);
+        expect(
+          (await repository.listMediaReferences(identity.workspaceId, image.id))
+            .map((r) => r.ownerType)
+            .sort(),
+        ).toEqual(["quiz_draft", "quiz_history"]);
+        expect(await repository.claimMediaAssetDeletion(identity.workspaceId, image.id)).toBeNull();
+      });
 
       it.skipIf(backend !== "postgres")(
         "rechecks a worker pause while Apply waits for the catalog Round",

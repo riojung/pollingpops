@@ -13,6 +13,7 @@ import {
   roundBriefCatalogRefs,
   roundBriefExcerptLimits,
   roundBriefGenerationMatchesInput,
+  selectRoundQuestionProposalDraft,
 } from "../src/index";
 
 const excerpt = { id: "page-2", locator: "Page 2", text: "  The valve opens at dawn.\n" };
@@ -564,6 +565,34 @@ describe("Round question revisions", () => {
       { label: "Midday", isCorrect: false, feedback: "Midday is too late." },
     ],
   };
+
+  it("accepts only selected question image references with usable alt text", () => {
+    const image = { questionId: diagnostic.id, mediaId: jobId, mediaAlt: "  A valve diagram  " };
+    expect(ApplyRoundQuestionProposalSchema.parse({ ...apply, questionImages: [image] })).toEqual({
+      ...apply,
+      questionImages: [{ ...image, mediaAlt: "A valve diagram" }],
+    });
+    for (const questionImages of [
+      [image, image],
+      [{ ...image, questionId: jobId }],
+      [{ ...image, mediaId: "https://example.com/image.png" }],
+      [{ ...image, downloadUrl: "https://example.com/image.png" }],
+      ...["   ", "x".repeat(301), "image\u0000"].map((mediaAlt) => [{ ...image, mediaAlt }]),
+    ]) {
+      expect(ApplyRoundQuestionProposalSchema.safeParse({ ...apply, questionImages }).success).toBe(
+        false,
+      );
+    }
+    const draft = selectRoundQuestionProposalDraft(original, questionIds, "spark", [image]);
+    expect(draft?.questions[2]).toEqual({
+      ...diagnostic,
+      mediaId: jobId,
+      mediaAlt: "A valve diagram",
+    });
+    expect(draft?.experiencePreset).toEqual({ id: "spark", version: 1 });
+    expect(RoundQuestionProposalSchema.safeParse({ ...original, draft }).success).toBe(false);
+    expect(original.draft.questions[2]!.mediaId).toBeNull();
+  });
 
   it("accepts legacy Apply payloads and bounds edits to selected questions", () => {
     expect(ApplyRoundQuestionProposalSchema.parse(apply)).toEqual(apply);

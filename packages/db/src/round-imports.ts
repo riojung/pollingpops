@@ -32,6 +32,8 @@ const roundImportErrorMessages = {
   ROUND_PROPOSAL_ACCESS_DENIED:
     "The reviewed Round question proposal is unavailable for this workspace",
   ROUND_EXPERIENCE_UNAVAILABLE: "Round Experiences are unavailable for this workspace",
+  ROUND_QUESTION_IMAGE_UNAVAILABLE:
+    "A question image is unavailable. Remove it or upload a replacement.",
 };
 
 export class RoundImportError extends Error {

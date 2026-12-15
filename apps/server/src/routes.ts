@@ -26,6 +26,7 @@ import {
   requiresExtendedRoundResponses,
   AcceptWorkspaceInvitationSchema,
   ApplyAuthoringJobSchema,
+  AuthoringRequestIdSchema,
   BrandThemeSchema,
   CreateFolderSchema,
   FolderListQuerySchema,
@@ -335,6 +336,45 @@ function apiError(
   details?: Record<string, unknown>,
 ) {
   return reply.code(status).send({ error: { code, message, requestId, details } });
+}
+
+const MediaUploadIdentityQuerySchema = z
+  .object({
+    expectedActorId: AuthoringRequestIdSchema.optional(),
+    expectedWorkspaceId: AuthoringRequestIdSchema.optional(),
+  })
+  .refine(
+    ({ expectedActorId, expectedWorkspaceId }) =>
+      (expectedActorId === undefined) === (expectedWorkspaceId === undefined),
+  );
+
+function requireExpectedMediaUploadIdentity(
+  creator: Pick<CreatorContext, "userId" | "workspaceId">,
+  request: FastifyRequest,
+  reply: FastifyReply,
+) {
+  const identity = MediaUploadIdentityQuerySchema.safeParse(request.query);
+  if (!identity.success)
+    return apiError(
+      reply,
+      400,
+      "VALIDATION_ERROR",
+      "The media upload request is invalid",
+      request.id,
+    );
+  const { expectedActorId, expectedWorkspaceId } = identity.data;
+  if (
+    expectedActorId !== undefined &&
+    (expectedActorId !== creator.userId || expectedWorkspaceId !== creator.workspaceId)
+  )
+    return apiError(
+      reply,
+      409,
+      "ROUND_BRIEF_IDENTITY_CHANGED",
+      "The signed-in account or active workspace changed",
+      request.id,
+    );
+  return true;
 }
 
 function draftEtag(revision: number | undefined) {
@@ -3817,6 +3857,7 @@ export async function registerRoutes(
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
+    if (requireExpectedMediaUploadIdentity(creator, request, reply) !== true) return;
     if (!(await operationalFeatures()).effective.mediaUploads)
       return apiError(
         reply,
@@ -3859,6 +3900,7 @@ export async function registerRoutes(
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
+    if (requireExpectedMediaUploadIdentity(creator, request, reply) !== true) return;
     const { id } = IdParamsSchema.parse(request.params);
     // Board images must keep board visibility and expiry checks on every read.
     // Check provenance before fetching the asset: deleting a board cascades its

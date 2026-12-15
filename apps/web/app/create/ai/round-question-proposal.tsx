@@ -22,6 +22,10 @@ import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerp
 import { RoundRehearsal } from "../../quiz/[id]/preview/round-rehearsal";
 import styles from "./round-brief.module.css";
 import { RoundQuestionProposalEditor } from "./round-question-proposal-editor";
+import {
+  RoundQuestionProposalImage,
+  type ProposalImageControls,
+} from "./round-question-proposal-image";
 
 export function RoundQuestionProposalPreview({
   proposal,
@@ -51,6 +55,7 @@ export function RoundQuestionProposalPreview({
   applyLocked,
   draftId,
   headingRef,
+  imageControls,
 }: {
   proposal: RoundQuestionProposal;
   selectedQuestionIds: string[];
@@ -79,6 +84,7 @@ export function RoundQuestionProposalPreview({
   applyLocked: boolean;
   draftId?: string;
   headingRef: Ref<HTMLHeadingElement>;
+  imageControls?: ProposalImageControls;
 }) {
   const { t } = useLocale();
   const presetDescriptionId = useId();
@@ -157,7 +163,7 @@ export function RoundQuestionProposalPreview({
             </button>
           )}
         </div>
-        {pending ? (
+        {pending && !imageControls?.transfer ? (
           <p role="status">
             {applyLocked ? briefCopy.creatingDraft : roundBriefInputCopy(locale).checking}
           </p>
@@ -180,6 +186,8 @@ export function RoundQuestionProposalPreview({
         const citations = proposal.citations.filter(({ questionId }) => questionId === question.id);
         const editing = editingQuestionId === question.id;
         const edited = editedQuestionIds.includes(question.id);
+        const image = imageControls?.records?.[question.id];
+        const selected = selectedQuestionIds.includes(question.id);
 
         return (
           <div className={styles.proposalGroup} key={question.id}>
@@ -205,7 +213,7 @@ export function RoundQuestionProposalPreview({
                       ? "round-question-selection-guide"
                       : undefined
                   }
-                  checked={selectedQuestionIds.includes(question.id)}
+                  checked={selected}
                   disabled={questionActionsDisabled}
                   onChange={() => onToggleQuestion(question.id)}
                   type="checkbox"
@@ -328,6 +336,15 @@ export function RoundQuestionProposalPreview({
                     {linkedRecheck}
                   </a>
                 </p>
+              ) : null}
+              {imageControls &&
+              (imageControls.uploadsEnabled || image?.mediaId || image?.scanMediaId) ? (
+                <RoundQuestionProposalImage
+                  controls={imageControls}
+                  disabled={questionActionsDisabled || !selected}
+                  locale={locale}
+                  question={question}
+                />
               ) : null}
               {citations.length ? (
                 <>

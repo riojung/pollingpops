@@ -1,5 +1,6 @@
 import { createFolderState, updateFolderState, deleteFolderState } from "./folders.js";
 import { createHash, randomUUID } from "node:crypto";
+import { quizMediaIds } from "./media-references.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
@@ -2728,14 +2729,19 @@ export class PostgresRepository implements Repository {
   private async importedQuizForTransaction(client: PoolClient, identity: RoundImportIdentity) {
     const {
       rows: [prior],
-    } = await client.query<{ request_hash: string; quiz_id: string | null }>(
-      "SELECT request_hash,quiz_id FROM round_import_receipts WHERE workspace_id=$1 AND actor_hash=$2 AND idempotency_key=$3",
+    } = await client.query<{
+      request_hash: string;
+      quiz_id: string | null;
+      denial_code: "ROUND_QUESTION_IMAGE_UNAVAILABLE" | null;
+    }>(
+      "SELECT request_hash,quiz_id,denial_code FROM round_import_receipts WHERE workspace_id=$1 AND actor_hash=$2 AND idempotency_key=$3",
       [identity.workspaceId, roundImportActorHash(identity.actorId), identity.idempotencyKey],
     );
     if (!prior) return null;
     if (prior.request_hash !== identity.requestHash)
       throw new RoundImportError("IDEMPOTENCY_CONFLICT");
-    if (prior.quiz_id === null) throw new RoundImportError("ROUND_EXPERIENCE_UNAVAILABLE");
+    if (prior.quiz_id === null)
+      throw new RoundImportError(prior.denial_code ?? "ROUND_EXPERIENCE_UNAVAILABLE");
     const current = await client.query(
       "SELECT * FROM quizzes WHERE workspace_id=$1 AND id=$2 FOR SHARE",
       [identity.workspaceId, prior.quiz_id],
@@ -2790,9 +2796,10 @@ export class PostgresRepository implements Repository {
     identity: RoundImportIdentity,
     quizId: string | null,
     createdAt: Date,
+    denialCode: "ROUND_QUESTION_IMAGE_UNAVAILABLE" | null = null,
   ) {
     await client.query(
-      "INSERT INTO round_import_receipts(workspace_id,actor_hash,idempotency_key,request_hash,quiz_id,created_at) VALUES($1,$2,$3,$4,$5,$6)",
+      "INSERT INTO round_import_receipts(workspace_id,actor_hash,idempotency_key,request_hash,quiz_id,created_at,denial_code) VALUES($1,$2,$3,$4,$5,$6,$7)",
       [
         identity.workspaceId,
         roundImportActorHash(identity.actorId),
@@ -2800,6 +2807,7 @@ export class PostgresRepository implements Repository {
         identity.requestHash,
         quizId,
         createdAt,
+        denialCode,
       ],
     );
   }
@@ -2825,6 +2833,7 @@ export class PostgresRepository implements Repository {
     client: PoolClient,
     { workspaceId, actorId }: RoundImportIdentity,
     { jobId, sessionId, proposalRevision }: RoundBriefProposalImport,
+    input: QuizRecord,
   ) {
     await client.query("SELECT set_config('app.system_access','on',true)");
     const {
@@ -2855,7 +2864,8 @@ export class PostgresRepository implements Repository {
       );
       if (pinned.rowCount !== 1) throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
     }
-    // Recheck expiry and dispatch controls after acquiring the proposal, session, and Round locks.
+    const imagesAvailable = await this.roundProposalImagesAvailable(client, input);
+    // Recheck expiry and dispatch controls after acquiring all proposal and media locks.
     const timestamp = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
     const now = timestamp.rows[0]!.now;
     if (job.expiresAt <= now) throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
@@ -2868,6 +2878,25 @@ export class PostgresRepository implements Repository {
     });
     await client.query("SELECT set_config('app.system_access','',true)");
     assertRoundBriefProposalDispatchAllowed(dispatch);
+    return imagesAvailable;
+  }
+
+  private async roundProposalImagesAvailable(client: PoolClient, input: QuizRecord) {
+    const mediaIds = quizMediaIds(input.draft);
+    if (!mediaIds.length) return true;
+    // Hold the same asset locks as the reference triggers through the draft and receipt writes.
+    const available = await client.query(
+      `SELECT asset.id FROM media_assets asset
+       WHERE asset.workspace_id = $1 AND asset.id = ANY($2::uuid[])
+         AND asset.scan_status = 'clean' AND asset.canvas_board_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM idea_board_uploads upload
+           WHERE upload.workspace_id = asset.workspace_id AND upload.media_id = asset.id
+         )
+       ORDER BY asset.id FOR SHARE OF asset`,
+      [input.workspaceId, mediaIds],
+    );
+    return available.rowCount === mediaIds.length;
   }
 
   async createImportedQuiz(
@@ -2876,7 +2905,7 @@ export class PostgresRepository implements Repository {
     { requireActiveOrganization = false, audit, roundBriefProposal }: RoundImportOptions = {},
   ) {
     const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
-    return this.transaction(
+    const result = await this.transaction(
       async (client) => {
         await this.lockRoundImport(client, identity);
         await this.assertRoundImportAuthority(client, identity, activeOrganization);
@@ -2891,8 +2920,24 @@ export class PostgresRepository implements Repository {
           (input.draftRevision ?? 0) !== 0
         )
           throw new RoundImportError("IDEMPOTENCY_CONFLICT");
-        if (roundBriefProposal)
-          await this.assertRoundBriefProposalForImport(client, identity, roundBriefProposal);
+        if (
+          roundBriefProposal &&
+          !(await this.assertRoundBriefProposalForImport(
+            client,
+            identity,
+            roundBriefProposal,
+            input,
+          ))
+        ) {
+          await this.insertRoundImportReceipt(
+            client,
+            identity,
+            null,
+            new Date(),
+            "ROUND_QUESTION_IMAGE_UNAVAILABLE",
+          );
+          return null;
+        }
         const quiz = await this.insertQuiz(client, input);
         await this.insertRoundImportReceipt(client, identity, quiz.id, input.createdAt);
         if (audit)
@@ -2905,6 +2950,8 @@ export class PostgresRepository implements Repository {
       },
       { workspaceId: identity.workspaceId, readCommitted: Boolean(roundBriefProposal) },
     );
+    if (!result) throw new RoundImportError("ROUND_QUESTION_IMAGE_UNAVAILABLE");
+    return result;
   }
 
   private async assertStarterCopyActor(

@@ -131,6 +131,30 @@ describe("MediaEditor", () => {
     expect(onRemoveImage).toHaveBeenCalledOnce();
   });
 
+  it("associates each image control with its own label and help when editors share a page", () => {
+    const markup = renderToStaticMarkup([
+      editor({ idPrefix: "first-question" }),
+      editor({ idPrefix: "second-question" }),
+    ]);
+    for (const prefix of ["first-question", "second-question"]) {
+      expect(markup).toContain(`for="${prefix}-media-alt"`);
+      expect(markup).toContain(`id="${prefix}-media-alt"`);
+      expect(markup).toContain(`aria-describedby="${prefix}-media-alt-help"`);
+      expect(markup).toContain(`id="${prefix}-media-alt-help"`);
+      expect(markup).toContain(`for="${prefix}-media-upload"`);
+      expect(markup).toContain(`id="${prefix}-media-upload"`);
+      expect(markup).toContain(`aria-describedby="${prefix}-media-help"`);
+      expect(markup).toContain(`id="${prefix}-media-help"`);
+    }
+  });
+
+  it("locks alternative text, file selection and removal during review operations", () => {
+    const node = editor({ disabled: true, question: { ...question, mediaId: "attached-image" } });
+    expect(control(node, "media-alt").props.disabled).toBe(true);
+    expect(control(node, "media-upload").props.disabled).toBe(true);
+    expect(elements(node).find((item) => item.type === "button")?.props.disabled).toBe(true);
+  });
+
   it("blocks another upload while a finalized attachment waits, while preserving alternative-text editing", () => {
     const node = editor({ uploadBlocked: true });
     expect(control(node, "media-upload").props.disabled).toBe(true);

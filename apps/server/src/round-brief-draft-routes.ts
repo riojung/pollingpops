@@ -126,6 +126,8 @@ function importError(reply: FastifyReply, error: unknown) {
       return resultAccessDenied(reply);
     case "ROUND_EXPERIENCE_UNAVAILABLE":
       return draftError(reply, 403, error.code, error.message);
+    case "ROUND_QUESTION_IMAGE_UNAVAILABLE":
+      return draftError(reply, 409, error.code, error.message);
     case "IDEMPOTENCY_CONFLICT":
       return draftError(
         reply,
@@ -209,8 +211,8 @@ export function registerRoundBriefDraftRoutes(
 
   app.post(
     "/v1/authoring/round-brief/generation/:id/apply",
-    // Allow four edited questions, including JSON escapes in multibyte and multiline text.
-    { ...draftOptions, bodyLimit: 32 * 1024 },
+    // Allow four edited questions with alt text, including JSON escapes in multiline text.
+    { ...draftOptions, bodyLimit: 48 * 1024 },
     async (request, reply) => {
       const creator = await requireDraftCreator(auth, request, reply);
       if (!creator) return;
@@ -225,8 +227,12 @@ export function registerRoundBriefDraftRoutes(
         questionIds,
         questionRevisions = [],
         experiencePresetId,
+        questionImages = [],
       } = input.data;
       const revisions = [...questionRevisions].sort((left, right) =>
+        left.questionId.localeCompare(right.questionId),
+      );
+      const images = [...questionImages].sort((left, right) =>
         left.questionId.localeCompare(right.questionId),
       );
       const { workspaceId, userId: actorId } = creator;
@@ -244,6 +250,7 @@ export function registerRoundBriefDraftRoutes(
               // Preserve receipt digests when the corresponding optional inputs are omitted.
               ...(revisions.length ? [revisions] : []),
               ...(experiencePresetId ? [{ experiencePresetId }] : []),
+              ...(images.length ? [{ questionImages: images }] : []),
             ]),
           )
           .digest("hex"),
@@ -294,7 +301,8 @@ export function registerRoundBriefDraftRoutes(
           return proposalStale(reply);
         const revised = reviseRoundQuestionProposal(proposal, revisions);
         const content =
-          revised && selectRoundQuestionProposalDraft(revised, questionIds, experiencePresetId);
+          revised &&
+          selectRoundQuestionProposalDraft(revised, questionIds, experiencePresetId, images);
         if (!content) return invalidRequest(reply);
         await resolveRoundBriefCatalog(repository, workspaceId, job.proposalReview.catalog);
         if (

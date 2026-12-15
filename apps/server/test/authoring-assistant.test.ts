@@ -255,6 +255,79 @@ describe("authoring provider request", () => {
 });
 
 describe("source-grounded authoring validation", () => {
+  it.each([
+    {
+      difference: "apostrophe",
+      excerpt: "L’enveloppe reste sur la table de vérification.",
+      providerExcerpt: "L'enveloppe reste sur la table de vérification.",
+    },
+    {
+      difference: "apostrophe, whitespace, case and Unicode composition",
+      excerpt: "L’enveloppe reste sur la table de\r\nve\u0301rification.",
+      providerExcerpt: "l'enveloppe reste sur la table de vérification.",
+    },
+    {
+      difference: "an earlier normalized match that exceeds the citation length limit",
+      prefix: `L’enveloppe${" ".repeat(500)}reste sur la table de vérification.\n`,
+      excerpt: "L’enveloppe reste sur la table de\nvérification.",
+      providerExcerpt: "L'enveloppe reste sur la table de vérification.",
+    },
+  ])(
+    "links both checkpoints to the original excerpt despite $difference",
+    ({ excerpt, prefix = "", providerExcerpt }) => {
+      const raw = generatedOutput();
+      raw.citations[0]!.excerpt = providerExcerpt;
+
+      const draft = validateAuthoringOutput({
+        raw,
+        source: {
+          ...source,
+          sections: [
+            {
+              locator: "paragraph 1",
+              text: `Le ﬂacon est étiqueté.\n${prefix}${excerpt}\nFin de la consigne.`,
+            },
+            source.sections[1]!,
+          ],
+        },
+        sourceDigest: "a".repeat(64),
+        provider: "test-provider",
+        model: "test-model",
+        generatedAt: new Date("2026-09-17T12:00:00.000Z"),
+        outputLocale: "fr",
+      });
+      for (const question of draft.checkpointSet.questions) {
+        const citation = { locator: "paragraph 1", excerpt };
+        expect(question.sourceCitations?.[0]).toMatchObject(citation);
+        expect(draft.citations).toContainEqual({ checkpointId: question.id, ...citation });
+      }
+    },
+  );
+
+  it("keeps a valid misconception key when a French label is truncated at a word boundary", () => {
+    const raw = generatedOutput();
+    raw.main.choices[1]!.misconceptionLabel =
+      "Confusion entre les conditions de placement dans le bac bleu et la vérification.";
+
+    const draft = validateAuthoringOutput({
+      raw,
+      source,
+      sourceDigest: "a".repeat(64),
+      provider: "test-provider",
+      model: "test-model",
+      generatedAt: new Date("2026-09-17T12:00:00.000Z"),
+      outputLocale: "fr",
+    });
+    expect(draft.checkpointSet.questions[0]).toMatchObject({
+      choices: [
+        expect.any(Object),
+        expect.objectContaining({
+          misconceptionKey: "confusion-entre-les-conditions-de-placement-dans-le-bac-bleu-et",
+        }),
+      ],
+    });
+  });
+
   it("creates a linked, unscored recheck with grounded citations and misconception metadata", () => {
     const output = validateAuthoringOutput({
       raw: generatedOutput(),

@@ -13,6 +13,7 @@ import { evaluateFixture, ollamaOrigin, roundBriefSystemPrompt, sha256 } from ".
 import {
   checkpointRecheckFixture,
   fixtures,
+  frenchCheckpointRecheckFixtures,
   multilingualFixtures,
   roundBriefPromptFixture,
   translationFidelityFixtures,
@@ -20,7 +21,11 @@ import {
 import { roundSummaryFixtures } from "./round-summary-fixtures.mjs";
 import { imageOnlyPdf } from "./scanned-fixture.mjs";
 
-const authoringFidelityFixtures = [checkpointRecheckFixture, ...translationFidelityFixtures];
+const authoringFidelityFixtures = [
+  checkpointRecheckFixture,
+  ...frenchCheckpointRecheckFixtures,
+  ...translationFidelityFixtures,
+];
 
 const controls = [
   { id: "rate-limit", status: 429, expected: "policy_availability", failure: "rate_limited" },
@@ -177,6 +182,12 @@ async function run() {
         ? `Unknown fixture: ${values.case}`
         : `Unknown multilingual operation: ${values.operation}`,
     );
+  if (
+    values.model !== localOllamaModel &&
+    frenchCheckpointRecheckFixtures.some(({ id }) => id === values.case)
+  ) {
+    throw new Error(`The French checkpoint trial requires model ${localOllamaModel}`);
+  }
   const output = resolve(values.output);
   const version = await ollamaJson<{ version: string }>("/api/version");
   const identity = await modelIdentity(values.model);

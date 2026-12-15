@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { PresentationTextLanguageSchema } from "../../packages/contracts/src/index.js";
 import { evaluateFixture, sha256 } from "../../scripts/ai-eval/evaluate.mjs";
-import { multilingualFixtures, type EvaluationFixture } from "../../scripts/ai-eval/fixtures.mjs";
+import {
+  frenchCheckpointRecheckFixtures,
+  multilingualFixtures,
+  type EvaluationFixture,
+} from "../../scripts/ai-eval/fixtures.mjs";
 import {
   roundSummaryFixtures,
   type RoundSummaryFixture,
@@ -443,10 +447,15 @@ describe("multilingual AI evaluation", () => {
     );
   });
 
-  it("requests checkpoints in the selected locale and uses original evidence", async () => {
-    const fixture = multilingualFixtures
+  it.each([
+    { id: "multilingual-round-fr", fixtures: multilingualFixtures, trial: false },
+    { id: "round-card-setup-recheck-fr", fixtures: frenchCheckpointRecheckFixtures, trial: true },
+  ])("preserves French evidence for $id", async ({ id, fixtures, trial }) => {
+    const fixture = fixtures
       .filter((entry) => entry.operation === "round")
-      .find((entry) => entry.outputLocale === "fr")!;
+      .find((entry) => entry.id === id);
+    if (fixture?.source.sourceType !== "pasted_text")
+      throw new Error("Expected pasted text fixture");
     const checkpoint = {
       type: "numeric",
       explanation: "Chaque table doit avoir deux cartes orange.",
@@ -457,7 +466,10 @@ describe("multilingual AI evaluation", () => {
       title: "Préparer les équipes",
       conceptKey: "marker-cards",
       citations: [{ locator: "paragraph 1", excerpt: fixture.source.text }],
-      main: { ...checkpoint, prompt: "Combien de cartes orange faut-il placer sur chaque table ?" },
+      main: {
+        ...checkpoint,
+        prompt: "Combien de cartes orange faut-il placer sur chaque table ?",
+      },
       recheck: {
         ...checkpoint,
         prompt: "Une table a déjà une carte orange. Combien d’autres cartes faut-il ajouter ?",
@@ -466,10 +478,24 @@ describe("multilingual AI evaluation", () => {
       },
     });
     const result = await evaluateFixture(fixture, "qwen3:8b", transport);
-    const { messages } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
+    const { messages, response_format } = JSON.parse(String(transport.mock.calls[0]?.[1]?.body));
     expect(messages[0].content).toContain("French (fr)");
-    expect(messages[0].content).toContain("verify that its prompt differs from the main prompt");
     expect(messages[1].content).toContain(fixture.source.text);
+    if (trial) {
+      expect(messages[0].content).toContain("Changez une condition ou une donnée");
+      expect(messages[0].content).toContain("ne doit servir de règle dans aucune des questions");
+      expect(messages[0].content).toContain("Une traduction ou une reformulation");
+      expect(messages[1].content).toContain("même si un passage sert seulement à réfuter un choix");
+      const { main, recheck } = response_format.json_schema.schema.properties;
+      for (const checkpoint of [main, recheck]) {
+        for (const answerShape of checkpoint.oneOf) {
+          expect(Object.keys(answerShape.properties).at(-1)).toBe("citationIndexes");
+        }
+      }
+    } else {
+      expect(messages[0].content).toContain("verify that its prompt differs from the main prompt");
+      expect(messages[0].content).not.toContain("Changez une condition ou une donnée");
+    }
     expect(result.summary).toMatchObject({
       id: fixture.id,
       outcome: "valid",
@@ -478,11 +504,15 @@ describe("multilingual AI evaluation", () => {
     expect(result.review.artifact).toMatchObject({
       checkpointSet: {
         questions: [
-          { delivery: "main", correctValue: "2" },
+          {
+            delivery: "main",
+            correctValue: "2",
+            sourceCitations: [{ locator: "paragraph 1", excerpt: fixture.source.text }],
+          },
           {
             delivery: "recheck",
             correctValue: "1",
-            sourceCitations: [{ excerpt: fixture.source.text }],
+            sourceCitations: [{ locator: "paragraph 1", excerpt: fixture.source.text }],
           },
         ],
       },

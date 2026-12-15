@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   AuthoringDraftSchema,
   QuizContentSchema,
+  SourceCitationSchema,
   presentationTextLanguageLabel,
   type AuthoringDraft,
   type AuthoringContentSlideProposal,
@@ -56,7 +57,7 @@ const GeneratedOutputSchema = z.object({
     .array(
       z.object({
         locator: z.string().trim().min(1).max(120),
-        excerpt: z.string().trim().min(1).max(500),
+        excerpt: SourceCitationSchema.shape.excerpt,
       }),
     )
     .min(1)
@@ -72,24 +73,33 @@ const checkpointResponseSchema = {
 
 // Generate the citation links after the feedback that can introduce additional evidence.
 const citationIndexesLast = { citationIndexes: GeneratedCommonSchema.shape.citationIndexes };
-const EnglishCheckpointSchema = z.discriminatedUnion("type", [
+const GroundedCheckpointSchema = z.discriminatedUnion("type", [
   GeneratedChoiceCheckpointSchema.omit({ citationIndexes: true }).extend(citationIndexesLast),
   GeneratedNumericCheckpointSchema.omit({ citationIndexes: true }).extend(citationIndexesLast),
 ]);
-const englishCheckpointResponseSchema = {
+const groundedCheckpointResponseSchema = {
   name: checkpointResponseSchema.name,
   schema: z.toJSONSchema(
     GeneratedOutputSchema.extend({
-      main: EnglishCheckpointSchema,
-      recheck: EnglishCheckpointSchema,
+      main: GroundedCheckpointSchema,
+      recheck: GroundedCheckpointSchema,
     }),
   ),
 };
 
-const ENGLISH_RECHECK_INSTRUCTIONS = [
+const GROUNDED_RECHECK_INSTRUCTIONS = [
   " Use the same source rule in both checkpoints. In the recheck, give a hypothetical case where the same rule still applies. Change a condition or input that the learner must use to reach the answer. When a rule gives different actions for passing and failing its conditions, write one case that passes all checks and a second that fails a check. If both scenarios fail, a different failed condition must drive the second answer. Changing a detail that the learner can ignore is insufficient. State the relevant facts in the prompt without revealing the answer. Do not switch to a different step of a procedure.",
   "Use the source's exact quantities, colors, conditions, and destinations. Do not invent required actions or consequences. Solve each checkpoint from its prompt and cited source rules. Use a numeric checkpoint only when its prompt asks for a number.",
   "For single_select, exactly one choice should solve the stated case. Include every required action in the keyed choice. Replace distractors that are equivalent to the key, even if their wording differs. In each question's citationIndexes, include the zero-based indexes of all exact source excerpts that support its key, explanation, and every choice rationale. When feedback refers to a source paragraph, link that paragraph's excerpt to the question. If rules disagree, keep the disagreement unresolved in both questions. Do not hypothesize that an unapproved rule has been resolved. Choose one rule the sources agree on and use it for both questions.",
+].join(" ");
+
+// French draft guidance is exercised only by the local evaluation fixtures.
+const FRENCH_RECHECK_INSTRUCTIONS = [
+  "Rédigez le titre, la description, les questions, les choix et le retour pédagogique en français. Gardez les extraits mot pour mot dans leur langue d’origine. Si les versions divergent, trouvez ce qu’elles demandent toutes explicitement. Utilisez cette consigne commune pour les deux questions. Ce qui est contesté ne doit servir de règle dans aucune des questions, même dans un scénario hypothétique.",
+  "Présentez deux cas qui s’appuient sur une seule règle. Changez une condition ou une donnée à utiliser dans le second cas pour prendre une décision, faire un calcul ou corriger une erreur. Si la règle donne des actions différentes en cas de réussite ou d’échec, faites réussir toutes les vérifications dans l’un des cas et échouer une vérification dans l’autre. Ne passez pas à une autre étape de la procédure.",
+  "Par exemple, si une espèce fictive requiert quatre jetons par enclos, on peut demander un total pour trois enclos, puis demander si un stock de quinze jetons suffit pour quatre enclos. Suivez les faits de la source réelle et ne reprenez pas cet exemple.",
+  "Résolvez le cas de chaque question avant de fixer la clé. Respectez les quantités, les destinations et les actions exigées par la source. Une traduction ou une reformulation de la bonne réponse reste correcte : choisissez un autre distracteur. Une question numérique doit demander un nombre.",
+  "Dans les citationIndexes de chaque question, liez les extraits qui justifient la bonne réponse, l’explication et le retour sur chaque choix. Utilisez des identifiants ASCII courts pour conceptKey et misconceptionLabel.",
 ].join(" ");
 
 export interface AuthoringAssistant {
@@ -124,6 +134,7 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
     public readonly providerName: string,
     public readonly modelVersion?: string,
     private readonly responseFormat: "json_object" | "json_schema" = "json_object",
+    private readonly checkpointRecheckTrial?: "fr",
   ) {}
 
   async generate(
@@ -133,30 +144,37 @@ export class OpenAiCompatibleAuthoringAssistant implements AuthoringAssistant {
   ) {
     const exampleLocator = JSON.stringify(source.sections[0]?.locator ?? "");
     const structured = this.responseFormat === "json_schema";
-    const useEnglishRecheckInstructions = structured && outputLocale === "en";
-    const responseSchema = useEnglishRecheckInstructions
-      ? englishCheckpointResponseSchema
+    const useFrenchRecheckInstructions =
+      structured && outputLocale === "fr" && this.checkpointRecheckTrial === outputLocale;
+    const useGroundedRecheckInstructions =
+      useFrenchRecheckInstructions || (structured && outputLocale === "en");
+    const responseSchema = useGroundedRecheckInstructions
+      ? groundedCheckpointResponseSchema
       : structured
         ? checkpointResponseSchema
         : undefined;
-    const checkpointTask = useEnglishRecheckInstructions
+    const checkpointTask = useGroundedRecheckInstructions
       ? "Create one main checkpoint and one linked recheck."
       : "Create one main checkpoint and one conceptually equivalent but differently worded recheck.";
-    const recheckShape = useEnglishRecheckInstructions
+    const recheckShape = useGroundedRecheckInstructions
       ? "same checkpoint shape with its own supporting citationIndexes"
       : "same checkpoint shape and citationIndexes";
     const choicesExample =
       '"choices":[{"label":"...","isCorrect":true,"rationale":"...","misconceptionLabel":null}]';
-    const answerExample = useEnglishRecheckInstructions
+    const answerExample = useGroundedRecheckInstructions
       ? `${choicesExample},"citationIndexes":[0]`
       : `"citationIndexes":[0],${choicesExample}`;
-    const citationInstructions = useEnglishRecheckInstructions
-      ? " Fill each citationIndexes after composing the answer and feedback. Include the supporting indexes for every choice, including wrong choices."
-      : "";
+    const citationInstructions = useFrenchRecheckInstructions
+      ? " Écrivez deux cas qui appliquent la même règle. Pour un calcul, changez une donnée à utiliser, comme la quantité déjà disponible. Pour une décision, changez un fait déterminant. Pour chaque question, vérifiez la clé, l’explication et chaque choix rejeté. Ajoutez à citationIndexes tous les extraits qui justifient ces éléments, même si un passage sert seulement à réfuter un choix."
+      : useGroundedRecheckInstructions
+        ? " Fill each citationIndexes after composing the answer and feedback. Include the supporting indexes for every choice, including wrong choices."
+        : "";
     const checkpointInstructions = responseSchema
       ? [
-          useEnglishRecheckInstructions
-            ? ENGLISH_RECHECK_INSTRUCTIONS
+          useGroundedRecheckInstructions
+            ? useFrenchRecheckInstructions
+              ? ` ${FRENCH_RECHECK_INSTRUCTIONS}`
+              : GROUNDED_RECHECK_INSTRUCTIONS
             : " Give the recheck a different source-supported application or error to diagnose, and verify that its prompt differs from the main prompt.",
           'Include isCorrect as a JSON boolean on every choice. Write numeric correctValue and tolerance as quoted decimal strings, such as "12.5" and "0", using a period as the decimal separator.',
         ].join(" ")
@@ -195,13 +213,59 @@ function conceptKey(value: string) {
     .replace(/[\u0300-\u036f]/g, "")
     .toLocaleLowerCase("en-CA")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
+    .replace(/^-+/g, "")
+    .slice(0, 64)
+    .replace(/-+$/g, "");
   return normalized || `concept-${createHash("sha256").update(value).digest("hex").slice(0, 8)}`;
 }
 
-function normalizedEvidence(value: string) {
-  return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLocaleLowerCase("en-CA");
+function foldEvidence(value: string, form: "NFKC" | "NFKD" = "NFKC") {
+  return value.normalize(form).replace(/\s+/g, " ").toLocaleLowerCase("en-CA");
+}
+
+const evidenceGraphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+function originalApostropheExcerpt(source: string, excerpt: string): string | undefined {
+  const straightApostrophes = (value: string) => value.replaceAll("’", "'");
+  const exact = straightApostrophes(source).indexOf(straightApostrophes(excerpt));
+  if (exact !== -1) return source.slice(exact, exact + excerpt.length);
+
+  const fold = (value: string) => straightApostrophes(foldEvidence(value, "NFKD"));
+  const quote = fold(excerpt).trim();
+  const text = fold(source).trim();
+  let match = text.indexOf(quote);
+  if (match === -1) return;
+
+  // Decomposition keeps grapheme lengths additive. Keep original offsets at whole grapheme boundaries.
+  const sourceOffsets = new Map<number, number>();
+  const lastMatchEnd = text.lastIndexOf(quote) + quote.length;
+  let normalizedLength = 0;
+  let afterSpace = true;
+  for (const { index, segment } of evidenceGraphemes.segment(source)) {
+    const folded = fold(segment);
+    const piece: string = afterSpace ? folded.replace(/^ /, "") : folded;
+    if (!piece) continue;
+    sourceOffsets.set(normalizedLength, index);
+    normalizedLength += piece.length;
+    sourceOffsets.set(normalizedLength, index + segment.length);
+    if (normalizedLength >= lastMatchEnd) break;
+    afterSpace = piece.endsWith(" ");
+  }
+
+  while (match !== -1) {
+    const start = sourceOffsets.get(match);
+    const end = sourceOffsets.get(match + quote.length);
+    if (start !== undefined && end !== undefined) {
+      const original = source.slice(start, end);
+      if (
+        SourceCitationSchema.shape.excerpt.safeParse(original).success &&
+        fold(original).trim() === quote
+      ) {
+        return original;
+      }
+    }
+    match = text.indexOf(quote, match + 1);
+  }
 }
 
 function sourceText(value: string) {
@@ -341,18 +405,20 @@ export function validateAuthoringOutput(input: {
   outputLocale?: PresentationTextLanguage;
 }): AuthoringDraft {
   const generated = GeneratedOutputSchema.parse(input.raw);
-  const sections = new Map(
-    input.source.sections.map((section) => [section.locator, normalizedEvidence(section.text)]),
-  );
-  for (const citation of generated.citations) {
+  const sections = new Map(input.source.sections.map((section) => [section.locator, section.text]));
+  const groundedCitations = generated.citations.map((citation) => {
     const sourceText = sections.get(citation.locator);
     if (!sourceText) throw new Error(`Citation locator is not in the source: ${citation.locator}`);
-    if (!sourceText.includes(normalizedEvidence(citation.excerpt))) {
-      throw new Error(`Citation excerpt is not grounded in ${citation.locator}`);
+    if (foldEvidence(sourceText).trim().includes(foldEvidence(citation.excerpt).trim())) {
+      return citation;
     }
-  }
+    const excerpt = originalApostropheExcerpt(sourceText, citation.excerpt);
+    if (excerpt === undefined)
+      throw new Error(`Citation excerpt is not grounded in ${citation.locator}`);
+    return { ...citation, excerpt };
+  });
   for (const item of [generated.main, generated.recheck]) {
-    if (item.citationIndexes.some((index) => !generated.citations[index])) {
+    if (item.citationIndexes.some((index) => !groundedCitations[index])) {
       throw new Error("Checkpoint references a citation that does not exist");
     }
   }
@@ -370,7 +436,7 @@ export function validateAuthoringOutput(input: {
     normalizedConceptKey,
     input.source.sourceName,
     input.sourceDigest,
-    generated.citations,
+    groundedCitations,
   );
   const recheck = checkpoint(
     generated.recheck,
@@ -380,7 +446,7 @@ export function validateAuthoringOutput(input: {
     normalizedConceptKey,
     input.source.sourceName,
     input.sourceDigest,
-    generated.citations,
+    groundedCitations,
   );
   const checkpointSet = QuizContentSchema.parse({
     title: generated.title,
@@ -390,11 +456,11 @@ export function validateAuthoringOutput(input: {
   const citations = [
     ...generated.main.citationIndexes.map((index) => ({
       checkpointId: mainId,
-      ...generated.citations[index]!,
+      ...groundedCitations[index]!,
     })),
     ...generated.recheck.citationIndexes.map((index) => ({
       checkpointId: recheckId,
-      ...generated.citations[index]!,
+      ...groundedCitations[index]!,
     })),
   ];
   const conversionNotes: string[] = [

@@ -340,11 +340,10 @@ export async function evaluateFixture(
           truncated: Boolean(source.truncated),
         };
         stage = "generation";
-        raw = await new OpenAiCompatibleAuthoringAssistant(...structuredArgs).generate(
-          source,
-          undefined,
-          fixture.outputLocale,
-        );
+        raw = await new OpenAiCompatibleAuthoringAssistant(
+          ...structuredArgs,
+          fixture.checkpointRecheckTrial,
+        ).generate(source, undefined, fixture.outputLocale);
         stage = "validation";
         artifact = validateAuthoringOutput({
           raw,

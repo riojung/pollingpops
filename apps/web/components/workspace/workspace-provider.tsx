@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import type {
+  BrandTheme,
   CheckpointSetImportUnavailableReason,
   Entitlements,
   SupportedLocale,
@@ -67,6 +68,7 @@ interface WorkspaceAccountResponse {
   creator: WorkspaceCreator;
   workspace?: WorkspaceAccountContext;
   entitlements: Entitlements;
+  brandTheme?: BrandTheme | null;
   csvExportUnavailableReason?: unknown;
   checkpointSetImportUnavailableReason?: unknown;
   productFeatures: WorkspaceProductFeatures;
@@ -77,6 +79,7 @@ interface WorkspaceContextValue {
   creator: WorkspaceCreator | null;
   workspace: WorkspaceAccountContext | null;
   entitlements: Entitlements | null;
+  brandTheme: BrandTheme | null;
   csvExportUnavailableReason?: WorkspaceCapabilityUnavailableReason;
   checkpointSetImportUnavailableReason?: CheckpointSetImportUnavailableReason;
   productFeatures: WorkspaceProductFeatures | null;
@@ -105,6 +108,7 @@ export function WorkspaceProvider({ children }: Readonly<{ children: React.React
     actorId: string;
     workspaceId: string;
     entitlements: Entitlements;
+    brandTheme: BrandTheme | null;
     exportUnavailableReason?: WorkspaceCapabilityUnavailableReason;
     importUnavailableReason?: CheckpointSetImportUnavailableReason;
   } | null>(null);
@@ -116,6 +120,7 @@ export function WorkspaceProvider({ children }: Readonly<{ children: React.React
       ? access
       : null;
   const entitlements = scopedAccess?.entitlements ?? null;
+  const brandTheme = scopedAccess?.brandTheme ?? null;
   const csvExportUnavailableReason =
     entitlements?.csvExport === false ? scopedAccess?.exportUnavailableReason : undefined;
   const checkpointSetImportUnavailableReason =
@@ -138,6 +143,7 @@ export function WorkspaceProvider({ children }: Readonly<{ children: React.React
         actorId: account.creator.userId,
         workspaceId: account.creator.workspaceId,
         entitlements: account.entitlements,
+        brandTheme: account.brandTheme ?? null,
         exportUnavailableReason: WorkspaceCapabilityUnavailableReasonSchema.safeParse(
           account.csvExportUnavailableReason,
         ).data,
@@ -200,6 +206,7 @@ export function WorkspaceProvider({ children }: Readonly<{ children: React.React
       creator,
       workspace,
       entitlements,
+      brandTheme,
       csvExportUnavailableReason,
       checkpointSetImportUnavailableReason,
       productFeatures,
@@ -219,6 +226,7 @@ export function WorkspaceProvider({ children }: Readonly<{ children: React.React
       },
     }),
     [
+      brandTheme,
       checkpointSetImportUnavailableReason,
       confirmNavigation,
       creator,

@@ -7,6 +7,8 @@ import {
   sourcePresentationBriefExcerptsDigest,
   sourcePresentationBriefProposalReviewAccept,
   sourcePresentationBriefSourceDigest,
+  type ApplyRoundQuestionProposal,
+  type BrandTheme,
   type RoundBriefInputs,
   type SourcePresentationBriefProposal,
   type RoundBrief,
@@ -1449,6 +1451,20 @@ for (const tag of ["", " @mobile"]) {
   test(`an author rehearses and applies a reviewed selection with an exact retry${tag}`, async ({
     page,
   }) => {
+    const brandTheme: BrandTheme = {
+      organizationName: "Tree workshop",
+      primaryColor: "#0B2239",
+      accentColor: "#075E63",
+      colorMode: "dark",
+    };
+    await page.route("**/v1/auth/me", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) {
+        await route.fulfill({ response });
+        return;
+      }
+      await route.fulfill({ response, json: { ...(await response.json()), brandTheme } });
+    });
     const result = questionProposalResult(brief, [firstExcerpt]);
     const proposalRevision = "a".repeat(64);
     const [first, second, diagnostic, recheck] = result.proposal.draft.questions;
@@ -1470,7 +1486,12 @@ for (const tag of ["", " @mobile"]) {
     const writes: {
       path: string;
       query: Record<string, string>;
-      body: { requestId: string; proposalRevision: string; questionIds: string[] };
+      body: {
+        requestId: string;
+        proposalRevision: string;
+        questionIds: string[];
+        experiencePresetId: string;
+      };
     }[] = [];
     await page.route(
       (url) => url.pathname.startsWith(`${generationPath}/`) && url.pathname.endsWith("/apply"),
@@ -1532,8 +1553,14 @@ for (const tag of ["", " @mobile"]) {
     const secondSelection = checkbox(second.prompt);
     const diagnosticSelection = checkbox(diagnostic.prompt);
     const recheckSelection = checkbox(recheck.prompt);
+    const experiencePreset = proposal.getByRole("combobox", {
+      name: "Experience preset",
+      exact: true,
+    });
     const rehearse = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
     const apply = proposal.getByRole("button", { name: "Apply to new Round draft", exact: true });
+    await expect(experiencePreset).toHaveValue("focus");
+    await experiencePreset.selectOption("spark");
     for (const selection of [
       firstSelection,
       secondSelection,
@@ -1558,7 +1585,17 @@ for (const tag of ["", " @mobile"]) {
       rehearsal.getByRole("heading", { name: second.prompt, exact: true }),
     ).toBeVisible();
     await expect(rehearsal.getByRole("button", { name: "Next checkpoint" })).toBeDisabled();
+    await rehearsal.getByRole("button", { name: "Participant view", exact: true }).click();
+    const viewport = rehearsal.locator(".live-shell");
+    await expect(viewport).toBeVisible();
+    await expect(viewport).toHaveAttribute("data-corners", "round");
+    await expect(viewport).toHaveAttribute("data-motion", "lively");
+    await expect(viewport).toHaveAttribute("data-pattern", "confetti");
+    await expect(viewport).toHaveAttribute("data-typography", "playful");
+    await expect(viewport).toHaveCSS("--experience-color-scheme", "dark");
+    await expect(viewport).toHaveCSS("--experience-primary-fill", brandTheme.primaryColor);
     await rehearsal.getByRole("button", { name: "Back to question proposals" }).click();
+    await expect(experiencePreset).toHaveValue("spark");
     await expect(recheckSelection).not.toBeChecked();
     await recheckSelection.check();
     await expect(diagnosticSelection).toBeChecked();
@@ -1574,6 +1611,8 @@ for (const tag of ["", " @mobile"]) {
     await expect(retry).toBeEnabled();
     await expect(retry).toBeFocused();
     await expect(firstSelection).toBeDisabled();
+    await expect(experiencePreset).toBeDisabled();
+    await expect(experiencePreset).toHaveValue("spark");
     await expect(rehearse).toBeDisabled();
     await expect(
       proposal.getByRole("button", { name: "Back to brief", exact: true }),
@@ -1589,6 +1628,7 @@ for (const tag of ["", " @mobile"]) {
           requestId: expect.stringMatching(/^[\da-f-]{36}$/i),
           proposalRevision,
           questionIds: [second.id, diagnostic.id, recheck.id],
+          experiencePresetId: "spark",
         },
       },
     ]);
@@ -1599,6 +1639,8 @@ for (const tag of ["", " @mobile"]) {
       await expect(retry).toBeEnabled();
       await expect(retry).toBeFocused();
       await expect(firstSelection).toBeDisabled();
+      await expect(experiencePreset).toBeDisabled();
+      await expect(experiencePreset).toHaveValue("spark");
       await expect(firstSelection).not.toBeChecked();
       await expect(secondSelection).toBeChecked();
       await expect(proposal.getByRole("alert")).toHaveText(
@@ -2049,6 +2091,110 @@ test("a fresh Apply denial and an expired proposal unlock question proposal revi
   await proposal.getByRole("button", { name: "Back to brief", exact: true }).click();
   await expect(page.getByRole("button", { name: "View question proposals" })).toBeFocused();
 });
+
+for (const scenario of ["fresh Apply", "retry after a timeout"] as const) {
+  test(`a preset denial on ${scenario} allows Apply with the original preset`, async ({ page }) => {
+    const timedOut = scenario === "retry after a timeout";
+    const deniedAttempt = timedOut ? 2 : 1;
+    const result = questionProposalResult(brief, [firstExcerpt]);
+    const proposalRevision = "a".repeat(64);
+    const [first, second, diagnostic, recheck] = result.proposal.draft.questions;
+    const { requestIds } = await stubGeneration(page, firstGeneration, {
+      ...result,
+      proposalRevision,
+    });
+    await generateBriefWithSource(page);
+    const created = await page.request.post(`${api}/v1/quizzes`, { data: { title: brief.title } });
+    expect(created.ok()).toBe(true);
+    const { quiz } = (await created.json()) as { quiz: { id: string } };
+    const writes: ApplyRoundQuestionProposal[] = [];
+    await page.route(
+      (url) => url.pathname.startsWith(`${generationPath}/`) && url.pathname.endsWith("/apply"),
+      async (route) => {
+        const request = route.request();
+        const headers = {
+          "access-control-allow-credentials": "true",
+          "access-control-allow-headers": "content-type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": new URL(page.url()).origin,
+        };
+        if (request.method() === "OPTIONS") {
+          await route.fulfill({ status: 204, headers });
+          return;
+        }
+        expect(request.method()).toBe("POST");
+        const body = request.postDataJSON() as ApplyRoundQuestionProposal;
+        writes.push(body);
+        if (timedOut && writes.length === 1) {
+          await route.abort("timedout");
+          return;
+        }
+        if (writes.length === deniedAttempt) {
+          await route.fulfill({
+            status: 403,
+            headers,
+            json: { error: { code: "ROUND_EXPERIENCE_UNAVAILABLE" } },
+          });
+          return;
+        }
+        await route.fulfill({
+          headers,
+          json: {
+            quiz: { id: quiz.id },
+            receipt: {
+              schemaVersion: 1,
+              jobId: requestIds[1],
+              mutationId: body.requestId,
+              destination: "round",
+              artifactId: quiz.id,
+            },
+          },
+        });
+      },
+    );
+
+    await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+    const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+    const selection = (prompt: string) =>
+      proposal.getByRole("checkbox", { name: prompt, exact: true });
+    const preset = proposal.getByRole("combobox", { name: "Experience preset", exact: true });
+    const apply = proposal.getByRole("button", { name: "Apply to new Round draft", exact: true });
+    await selection(first.prompt).uncheck();
+    await preset.selectOption("spark");
+    await apply.click();
+    const retry = proposal.getByRole("button", { name: "Retry applying questions", exact: true });
+    if (timedOut) {
+      await expect(retry).toBeEnabled();
+      await expect(preset).toBeDisabled();
+      await expect(selection(second.prompt)).toBeDisabled();
+      await retry.press("Enter");
+    }
+    await expect(proposal.getByRole("alert")).toHaveText(
+      "Experience presets are unavailable. Apply again to save the questions with the original preset.",
+    );
+    await expect(preset).toHaveCount(0);
+    await expect(apply).toBeEnabled();
+    await expect(retry).toBeHidden();
+    await expect(selection(first.prompt)).not.toBeChecked();
+    for (const question of [second, diagnostic, recheck])
+      await expect(selection(question.prompt)).toBeChecked();
+    const approvedSelection = {
+      proposalRevision,
+      questionIds: [second.id, diagnostic.id, recheck.id],
+    };
+    expect(writes).toEqual([
+      { ...approvedSelection, requestId: expect.any(String), experiencePresetId: "spark" },
+      ...(timedOut ? [writes[0]] : []),
+    ]);
+
+    await apply.click();
+    await expect(page).toHaveURL(new RegExp(`/quiz/${quiz.id}$`));
+    expect(writes).toHaveLength(deniedAttempt + 1);
+    expect(writes.at(-1)).toEqual({ ...approvedSelection, requestId: expect.any(String) });
+    expect(writes.at(-1)?.requestId).not.toBe(writes[0].requestId);
+  });
+}
 
 test("an author reviews the edited brief and selected excerpt before proposing questions", async ({
   page,

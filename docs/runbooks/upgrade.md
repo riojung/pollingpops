@@ -156,6 +156,12 @@ completing a rewrite. Keep migration 138 applied during rollback. To preserve pe
 keep a compatible worker available until they finish. The existing cancellation and expiry paths
 clear their private inputs and output.
 
+Apply `148_round_import_experience_denial.sql` before deploying AI Round experience selection.
+It lets the Round creation receipt reserve an Apply request that ended because the selected
+preset became unavailable. The matching API returns the existing draft if that request had
+already saved it. Keep the migration applied during rollback and keep the matching API
+available to resolve interrupted Apply requests.
+
 ## Source-backed Presentation briefs
 
 Apply `139_round_brief_presentation_queue.sql` before deploying the matching API and jobs images.

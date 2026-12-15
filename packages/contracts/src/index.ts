@@ -2109,6 +2109,7 @@ export const ApplyRoundQuestionProposalSchema = z
       .max(roundQuestionProposalLimits.questions)
       .refine((ids) => new Set(ids).size === ids.length, "Select each question at most once"),
     questionRevisions: RoundQuestionRevisionsSchema.optional(),
+    experiencePresetId: ExperiencePresetIdSchema.optional(),
   })
   .refine(
     ({ questionIds, questionRevisions }) =>
@@ -2186,15 +2187,23 @@ export function reviseRoundQuestionProposal(
   return result.success ? result.data : null;
 }
 
-/** Rehearsal and Apply use the same ordered questions and linkage rules. */
+/** Rehearsal and Apply use the same question order, linkage rules, and preset. */
 export function selectRoundQuestionProposalDraft(
   proposal: RoundQuestionProposal,
   questionIds: readonly string[],
+  experiencePresetId?: ExperiencePresetId,
 ): QuizContent | null {
   const selection = new Set(questionIds);
   const questions = proposal.draft.questions.filter(({ id }) => selection.has(id));
   if (questions.length !== questionIds.length) return null;
-  const content = QuizContentSchema.safeParse({ ...proposal.draft, questions });
+  const content = QuizContentSchema.safeParse({
+    ...proposal.draft,
+    questions,
+    experiencePreset:
+      experiencePresetId === undefined
+        ? proposal.draft.experiencePreset
+        : { id: experiencePresetId, version: 1 },
+  });
   // PostgreSQL stores ordinary Round content as jsonb, which rejects NUL and unpaired surrogates.
   return content.success && roundProposalStorageSafe(content.data) ? content.data : null;
 }

@@ -28,6 +28,7 @@ import {
   surveyBriefProposalRevision,
   type ApplyRoundQuestionProposal,
   type CreateRoundBriefJob,
+  type ExperiencePresetId,
   type RoundBrief,
   type RoundBriefGenerationRequest,
   type RoundBriefGenerationResponse,
@@ -138,6 +139,7 @@ type QuestionProposalResult = {
   proposalRevision?: string;
   proposal: RoundQuestionProposal;
   selectedQuestionIds: string[];
+  experiencePresetId?: ExperiencePresetId;
   excerpts: TurnInputs["excerpts"];
   inputs: TurnInputs["inputs"];
   brief: RoundBrief;
@@ -150,6 +152,7 @@ type QuestionProposalResult = {
     attempt?: ApplyRoundQuestionProposal;
     error?:
       | "applyAccessUnavailable"
+      | "applyExperienceUnavailable"
       | "applyInvalid"
       | "applyPaused"
       | "applyStale"
@@ -257,6 +260,7 @@ function RoundBriefPreview({
   workspaceId,
   reviewingIdeaBoard,
   presentationsEnabled,
+  roundExperiencesEnabled,
   surveysEnabled,
   surveyPagesEnabled,
   onIdentityChanged,
@@ -267,6 +271,7 @@ function RoundBriefPreview({
   workspaceId: string;
   reviewingIdeaBoard: boolean;
   presentationsEnabled: boolean;
+  roundExperiencesEnabled: boolean;
   surveysEnabled: boolean;
   surveyPagesEnabled: boolean;
   onIdentityChanged: () => void;
@@ -372,6 +377,7 @@ function RoundBriefPreview({
       ? selectRoundQuestionProposalDraft(
           selectedProposal,
           visibleQuestionProposal.selectedQuestionIds,
+          visibleQuestionProposal.experiencePresetId,
         )
       : null;
   const proposalApply = visibleQuestionProposal?.apply;
@@ -1404,6 +1410,19 @@ function RoundBriefPreview({
     });
   }
 
+  function selectProposalExperience(presetId: ExperiencePresetId) {
+    if (!roundExperiencesEnabled || activeRequest.current) return;
+    setQuestionProposal((current) => {
+      if (current?.view !== "review" || current.editingQuestionId || current.apply?.attempt)
+        return current;
+      const originalPresetId = current.proposal.draft.experiencePreset?.id ?? "focus";
+      return {
+        ...current,
+        experiencePresetId: presetId === originalPresetId ? undefined : presetId,
+      };
+    });
+  }
+
   function editProposalQuestion(questionId: string) {
     if (activeRequest.current) return;
     setQuestionProposal((current) =>
@@ -1505,6 +1524,7 @@ function RoundBriefPreview({
       proposalRevision: proposal.proposalRevision,
       questionIds: selectedProposalDraft.questions.map(({ id }) => id),
       ...(selectedQuestionRevisions.length ? { questionRevisions: selectedQuestionRevisions } : {}),
+      ...(proposal.experiencePresetId ? { experiencePresetId: proposal.experiencePresetId } : {}),
     };
     function updateApply(apply: QuestionProposalResult["apply"]) {
       setQuestionProposal((current) =>
@@ -1539,6 +1559,19 @@ function RoundBriefPreview({
           }
           if (error.code === "ROUND_BRIEF_PROPOSAL_STALE") {
             updateApply({ error: "applyStale" });
+            return;
+          }
+          if (error.code === "ROUND_EXPERIENCE_UNAVAILABLE") {
+            // The receipt has been closed for this request, so a new Apply cannot duplicate it.
+            setQuestionProposal((current) =>
+              current?.jobId === jobId
+                ? {
+                    ...current,
+                    experiencePresetId: undefined,
+                    apply: { error: "applyExperienceUnavailable" },
+                  }
+                : current,
+            );
             return;
           }
           if (
@@ -2168,6 +2201,11 @@ function RoundBriefPreview({
           editedQuestionIds={questionRevisions.map(({ questionId }) => questionId)}
           editingQuestionId={visibleQuestionProposal.editingQuestionId}
           error={error === "inputsError" ? inputCopy.inputsError : null}
+          experiencePresetId={
+            visibleQuestionProposal.experiencePresetId ??
+            revisedProposal.draft.experiencePreset?.id ??
+            "focus"
+          }
           excerpts={visibleQuestionProposal.excerpts}
           headingRef={proposalHeading}
           language={visibleQuestionProposal.language}
@@ -2177,6 +2215,11 @@ function RoundBriefPreview({
           onCancelEdit={cancelQuestionEdit}
           onDiscard={discardQuestionProposals}
           onEditQuestion={editProposalQuestion}
+          onExperiencePresetChange={
+            roundExperiencesEnabled && proposalApplyError !== "applyExperienceUnavailable"
+              ? selectProposalExperience
+              : undefined
+          }
           onRehearse={() => openQuestionProposal("rehearsal")}
           onRewriteQuestion={
             generationEnabled &&
@@ -2234,6 +2277,7 @@ function CreateAiAuthoring({
               locale={locale}
               reviewingIdeaBoard={Boolean(ideaBoard.review)}
               presentationsEnabled={productFeatures?.presentations === true}
+              roundExperiencesEnabled={workspaceReady && productFeatures?.roundExperiences === true}
               surveysEnabled={workspaceReady && productFeatures?.surveys === true}
               surveyPagesEnabled={workspaceReady && productFeatures?.surveyPages === true}
               onIdentityChanged={onIdentityChanged}

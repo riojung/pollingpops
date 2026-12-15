@@ -17,6 +17,7 @@ import {
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
 import { blankRoundDraft } from "./blank-round-draft.js";
+import { workspaceProductFeatures } from "./feature-policy.js";
 import {
   canEditRoundBrief,
   readRoundBriefReadyResult,
@@ -123,6 +124,8 @@ function importError(reply: FastifyReply, error: unknown) {
       return sendRoundBriefResultPaused(reply);
     case "ROUND_PROPOSAL_ACCESS_DENIED":
       return resultAccessDenied(reply);
+    case "ROUND_EXPERIENCE_UNAVAILABLE":
+      return draftError(reply, 403, error.code, error.message);
     case "IDEMPOTENCY_CONFLICT":
       return draftError(
         reply,
@@ -216,7 +219,13 @@ export function registerRoundBriefDraftRoutes(
       if (!params.success || !input.success) return invalidRequest(reply);
 
       const { id: jobId } = params.data;
-      const { requestId, proposalRevision, questionIds, questionRevisions = [] } = input.data;
+      const {
+        requestId,
+        proposalRevision,
+        questionIds,
+        questionRevisions = [],
+        experiencePresetId,
+      } = input.data;
       const revisions = [...questionRevisions].sort((left, right) =>
         left.questionId.localeCompare(right.questionId),
       );
@@ -232,8 +241,9 @@ export function registerRoundBriefDraftRoutes(
               jobId,
               proposalRevision,
               [...questionIds].sort(),
-              // Preserve the original receipt digest for confirmations without edits.
+              // Preserve receipt digests when the corresponding optional inputs are omitted.
               ...(revisions.length ? [revisions] : []),
+              ...(experiencePresetId ? [{ experiencePresetId }] : []),
             ]),
           )
           .digest("hex"),
@@ -283,9 +293,17 @@ export function registerRoundBriefDraftRoutes(
         if (roundQuestionProposalRevision(proposal) !== proposalRevision)
           return proposalStale(reply);
         const revised = reviseRoundQuestionProposal(proposal, revisions);
-        const content = revised && selectRoundQuestionProposalDraft(revised, questionIds);
+        const content =
+          revised && selectRoundQuestionProposalDraft(revised, questionIds, experiencePresetId);
         if (!content) return invalidRequest(reply);
         await resolveRoundBriefCatalog(repository, workspaceId, job.proposalReview.catalog);
+        if (
+          experiencePresetId &&
+          !(await workspaceProductFeatures(repository, config, workspaceId)).roundExperiences
+        ) {
+          const recovered = await repository.getOrRejectRoundExperienceImport(identity);
+          return response(recovered.id);
+        }
 
         const draft = blankRoundDraft(creator, content);
         const { status, quiz } = await repository.createImportedQuiz(

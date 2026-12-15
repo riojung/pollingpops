@@ -52,6 +52,11 @@
   line-height: 1.5;
 }
 
+.proposalExperience {
+  max-inline-size: 32rem;
+  margin-block: 0.4rem;
+}
+
 .promptMessage {
   justify-self: end;
   max-inline-size: 95%;

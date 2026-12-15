@@ -13,14 +13,18 @@ export function MediaEditor({
   uxBeta,
   mediaUploadsEnabled,
   mediaState,
+  disabled = false,
+  idPrefix,
   uploadBlocked = false,
   mediaPreviewUrl,
   onRemoveImage,
   onUpdateQuestion,
   onUploadImage,
 }: {
-  question: QuestionDraft;
+  question: Pick<QuestionDraft, "mediaId" | "mediaAlt">;
   uxBeta: boolean;
+  disabled?: boolean;
+  idPrefix?: string;
   mediaUploadsEnabled: boolean;
   mediaState: MediaEditorState;
   uploadBlocked?: boolean;
@@ -34,6 +38,11 @@ export function MediaEditor({
   const authoring = authoringWorkflowCopy(locale);
   const toolsCopy = roundToolsCopy(locale);
   const attached = Boolean(question.mediaId || mediaPreviewUrl);
+  const prefix = idPrefix ? `${idPrefix}-` : "";
+  const altId = `${prefix}media-alt`;
+  const altHelpId = `${prefix}media-alt-help`;
+  const uploadId = `${prefix}media-upload`;
+  const uploadHelpId = `${prefix}media-help`;
   return (
     <details
       className={styles.container}
@@ -56,13 +65,14 @@ export function MediaEditor({
       </summary>
       <div className={`media-editor ${styles.editor}`} data-has-preview={Boolean(mediaPreviewUrl)}>
         <div className={`field ${styles.fields}`}>
-          <label htmlFor="media-alt">
+          <label htmlFor={altId}>
             {uxBeta ? toolsCopy("Alternative text") : t("delivery.builder.media")}
           </label>
           <input
-            aria-describedby={uxBeta ? "media-alt-help" : undefined}
+            aria-describedby={uxBeta ? altHelpId : undefined}
             className="input"
-            id="media-alt"
+            disabled={disabled}
+            id={altId}
             lang={question.mediaAlt ? "" : locale}
             maxLength={300}
             onChange={(event) =>
@@ -75,26 +85,26 @@ export function MediaEditor({
             value={question.mediaAlt ?? ""}
           />
           {uxBeta ? (
-            <small className={styles.help} id="media-alt-help" lang={locale}>
+            <small className={styles.help} id={altHelpId} lang={locale}>
               {toolsCopy("Describe the image information needed to answer the question.")}
             </small>
           ) : null}
-          <label className={uxBeta ? undefined : "sr-only"} htmlFor="media-upload" lang={locale}>
+          <label className={uxBeta ? undefined : "sr-only"} htmlFor={uploadId} lang={locale}>
             {authoring.chooseImage}
           </label>
           <input
             accept="image/jpeg,image/png,image/webp"
-            aria-describedby="media-help"
+            aria-describedby={uploadHelpId}
             className={styles.upload}
-            disabled={!mediaUploadsEnabled || mediaState !== "idle" || uploadBlocked}
-            id="media-upload"
+            disabled={disabled || !mediaUploadsEnabled || mediaState !== "idle" || uploadBlocked}
+            id={uploadId}
             onChange={(event) => {
               onUploadImage(event.target.files?.[0] ?? null);
               event.currentTarget.value = "";
             }}
             type="file"
           />
-          <small className="muted" id="media-help" lang={locale}>
+          <small className="muted" id={uploadHelpId} lang={locale}>
             {uploadBlocked
               ? authoring.imagePending
               : mediaUploadsEnabled
@@ -128,6 +138,7 @@ export function MediaEditor({
             ) : null}
             <button
               className={`danger-link ${styles.remove}`}
+              disabled={disabled}
               onClick={onRemoveImage}
               type="button"
             >

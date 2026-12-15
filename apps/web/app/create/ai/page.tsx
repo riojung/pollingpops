@@ -35,6 +35,7 @@ import {
   type RoundBriefInputRequest,
   type RoundBriefInputs,
   type RoundBriefJob,
+  type RoundQuestionImage,
   type RoundQuestionProposal,
   type RoundQuestionRevision,
   type SupportedLocale,
@@ -52,11 +53,17 @@ import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
+import { roundQuestionImageCopy } from "../../../lib/i18n/round-question-image-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
 import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
+import {
+  finalizeQuestionImage,
+  QuestionImageRejectedError,
+  uploadQuestionImage,
+} from "../../../lib/question-image-upload";
 import { clientUuid } from "../../../lib/uuid";
 import {
   ReviewedBriefPresentation,
@@ -78,6 +85,7 @@ import {
   RoundQuestionProposalRehearsal,
 } from "./round-question-proposal";
 import { questionRevisionFields } from "./round-question-proposal-editor";
+import type { ProposalImageControls, QuestionImageReview } from "./round-question-proposal-image";
 import { RoundQuestionRewritePanel } from "./round-question-rewrite-panel";
 import {
   RoundBriefSourcePicker,
@@ -140,6 +148,7 @@ type QuestionProposalResult = {
   proposal: RoundQuestionProposal;
   selectedQuestionIds: string[];
   experiencePresetId?: ExperiencePresetId;
+  images?: Partial<Record<string, QuestionImageReview>>;
   excerpts: TurnInputs["excerpts"];
   inputs: TurnInputs["inputs"];
   brief: RoundBrief;
@@ -153,6 +162,7 @@ type QuestionProposalResult = {
     error?:
       | "applyAccessUnavailable"
       | "applyExperienceUnavailable"
+      | "applyImageUnavailable"
       | "applyInvalid"
       | "applyPaused"
       | "applyStale"
@@ -296,6 +306,8 @@ function RoundBriefPreview({
   });
   const [review, setReview] = useState<TurnReview | null>(null);
   const [questionProposal, setQuestionProposal] = useState<QuestionProposalResult | null>(null);
+  const [mediaUploadsEnabled, setMediaUploadsEnabled] = useState(false);
+  const [imageTransfer, setImageTransfer] = useState<ProposalImageControls["transfer"]>(null);
   const [presentationReview, setPresentationReview] = useState<{
     brief: RoundBrief;
     source?: SourcePresentationSlideReview;
@@ -372,12 +384,23 @@ function RoundBriefPreview({
     visibleQuestionProposal && selectedQuestionRevisions.length !== questionRevisions.length
       ? reviseRoundQuestionProposal(visibleQuestionProposal.proposal, selectedQuestionRevisions)
       : revisedProposal;
+  const selectedQuestionImages: RoundQuestionImage[] =
+    visibleQuestionProposal?.selectedQuestionIds.flatMap((questionId) => {
+      const image = visibleQuestionProposal.images?.[questionId];
+      return image?.mediaId
+        ? [{ questionId, mediaId: image.mediaId, mediaAlt: image.mediaAlt }]
+        : [];
+    }) ?? [];
+  const selectedImageScanning = visibleQuestionProposal?.selectedQuestionIds.some(
+    (questionId) => visibleQuestionProposal.images?.[questionId]?.scanMediaId,
+  );
   const selectedProposalDraft =
-    visibleQuestionProposal && selectedProposal
+    visibleQuestionProposal && selectedProposal && !selectedImageScanning
       ? selectRoundQuestionProposalDraft(
           selectedProposal,
           visibleQuestionProposal.selectedQuestionIds,
           visibleQuestionProposal.experiencePresetId,
+          selectedQuestionImages,
         )
       : null;
   const proposalApply = visibleQuestionProposal?.apply;
@@ -502,6 +525,17 @@ function RoundBriefPreview({
     },
     [],
   );
+  useEffect(() => {
+    const request = new AbortController();
+    void apiFetch<{ mediaUploads: boolean }>("/v1/features", { signal: request.signal })
+      .then(({ mediaUploads }) => {
+        if (!request.signal.aborted) setMediaUploadsEnabled(mediaUploads === true);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setMediaUploadsEnabled(false);
+      });
+    return () => request.abort();
+  }, []);
   useEffect(() => {
     if (generationStatus === "canceled" && !pending) approveButton.current?.focus();
   }, [generationStatus, pending]);
@@ -1432,6 +1466,101 @@ function RoundBriefPreview({
     );
   }
 
+  function editableImageJob(questionId: string) {
+    const proposal = visibleQuestionProposal;
+    if (
+      activeRequest.current ||
+      proposal?.view !== "review" ||
+      proposal.editingQuestionId ||
+      proposal.apply?.attempt ||
+      !canApplyProposal ||
+      !proposal.selectedQuestionIds.includes(questionId)
+    )
+      return undefined;
+    return proposal.jobId;
+  }
+
+  function updateQuestionImage(
+    jobId: string,
+    questionId: string,
+    update: (image: QuestionImageReview) => QuestionImageReview,
+  ) {
+    setQuestionProposal((current) =>
+      current?.jobId === jobId && current.view === "review"
+        ? {
+            ...current,
+            images: {
+              ...current.images,
+              [questionId]: update(current.images?.[questionId] ?? { mediaAlt: "" }),
+            },
+            apply: current.apply?.error === "applyImageUnavailable" ? undefined : current.apply,
+          }
+        : current,
+    );
+  }
+
+  function editQuestionImage(
+    questionId: string,
+    update: (image: QuestionImageReview) => QuestionImageReview,
+  ) {
+    const jobId = editableImageJob(questionId);
+    if (jobId) updateQuestionImage(jobId, questionId, update);
+  }
+
+  function transferQuestionImage(questionId: string, file?: File) {
+    const jobId = editableImageJob(questionId);
+    if (!jobId) return;
+    const image = visibleQuestionProposal?.images?.[questionId];
+    const alt = image?.mediaAlt.trim();
+    const scanMediaId = image?.scanMediaId;
+    if (file ? !mediaUploadsEnabled || scanMediaId : !scanMediaId) return;
+    if (!alt) {
+      updateQuestionImage(jobId, questionId, (current) => ({ ...current, error: "description" }));
+      return;
+    }
+
+    setImageTransfer({ questionId, phase: file ? "uploading" : "scanning" });
+    updateQuestionImage(jobId, questionId, (current) => ({ ...current, error: undefined }));
+    const expectedIdentity = { actorId, workspaceId };
+    void runRequest(
+      async (signal) => {
+        const options = { signal, expectedIdentity, requestTimeoutMs: 60_000 };
+        const { mediaId } = file
+          ? await uploadQuestionImage(file, alt, {
+              ...options,
+              onScanning: (id) => {
+                // Keep the uploaded image available if the author leaves while scanning.
+                updateQuestionImage(jobId, questionId, (current) => ({
+                  ...current,
+                  scanMediaId: id,
+                }));
+                setImageTransfer({ questionId, phase: "scanning" });
+              },
+            })
+          : await finalizeQuestionImage(scanMediaId!, options);
+        if (signal.aborted) return;
+        updateQuestionImage(jobId, questionId, () => ({ mediaId, mediaAlt: alt }));
+        setImageTransfer(null);
+      },
+      (error) => {
+        setImageTransfer(null);
+        if (
+          error instanceof ApiClientError &&
+          (error.code === "ROUND_BRIEF_IDENTITY_CHANGED" || error.status === 401)
+        ) {
+          onIdentityChanged();
+          return;
+        }
+        const rejected = error instanceof QuestionImageRejectedError;
+        updateQuestionImage(jobId, questionId, (current) => ({
+          ...current,
+          scanMediaId: rejected ? undefined : current.scanMediaId,
+          error: rejected ? "rejected" : current.scanMediaId ? "scan" : "upload",
+        }));
+      },
+    );
+  }
+
   function cancelQuestionEdit() {
     setQuestionProposal((current) =>
       current?.editingQuestionId ? { ...current, editingQuestionId: undefined } : current,
@@ -1525,6 +1654,7 @@ function RoundBriefPreview({
       questionIds: selectedProposalDraft.questions.map(({ id }) => id),
       ...(selectedQuestionRevisions.length ? { questionRevisions: selectedQuestionRevisions } : {}),
       ...(proposal.experiencePresetId ? { experiencePresetId: proposal.experiencePresetId } : {}),
+      ...(selectedQuestionImages.length ? { questionImages: selectedQuestionImages } : {}),
     };
     function updateApply(apply: QuestionProposalResult["apply"]) {
       setQuestionProposal((current) =>
@@ -1574,6 +1704,10 @@ function RoundBriefPreview({
             );
             return;
           }
+          if (error.code === "ROUND_QUESTION_IMAGE_UNAVAILABLE") {
+            updateApply({ error: "applyImageUnavailable" });
+            return;
+          }
           if (
             error.code === "ROUND_BRIEF_DRAFT_UNAVAILABLE" ||
             error.code === "ROUND_BRIEF_RESULT_UNAVAILABLE" ||
@@ -1616,6 +1750,7 @@ function RoundBriefPreview({
     if (generationAttempt.current) return false;
     activeRequest.current?.abort();
     activeRequest.current = null;
+    setImageTransfer(null);
     setPending(false);
     clearGenerationAttempt();
     setError(null);
@@ -2190,11 +2325,13 @@ function RoundBriefPreview({
           applyError={
             proposalApplyError === "draftUnconfirmed" || proposalApplyError === "draftUnavailable"
               ? copy[proposalApplyError]
-              : proposalApplyError
-                ? proposalCopy[proposalApplyError]
-                : !visibleQuestionProposal.proposalRevision
-                  ? proposalCopy.applyUnavailable
-                  : null
+              : proposalApplyError === "applyImageUnavailable"
+                ? roundQuestionImageCopy(locale).applyUnavailable
+                : proposalApplyError
+                  ? proposalCopy[proposalApplyError]
+                  : !visibleQuestionProposal.proposalRevision
+                    ? proposalCopy.applyUnavailable
+                    : null
           }
           applyLocked={Boolean(proposalApply?.attempt)}
           draftId={proposalApply?.draftId}
@@ -2208,6 +2345,30 @@ function RoundBriefPreview({
           }
           excerpts={visibleQuestionProposal.excerpts}
           headingRef={proposalHeading}
+          imageControls={
+            canApplyProposal
+              ? {
+                  records: visibleQuestionProposal.images,
+                  transfer: imageTransfer,
+                  uploadsEnabled: mediaUploadsEnabled,
+                  onAltChange: (questionId, mediaAlt) =>
+                    editQuestionImage(questionId, (image) => ({
+                      ...image,
+                      mediaAlt,
+                      error: image.error === "description" ? undefined : image.error,
+                    })),
+                  onUpload: transferQuestionImage,
+                  onRetryScan: transferQuestionImage,
+                  onDiscardScan: (questionId) =>
+                    editQuestionImage(questionId, (image) => ({
+                      ...image,
+                      scanMediaId: undefined,
+                      error: undefined,
+                    })),
+                  onRemove: (questionId) => editQuestionImage(questionId, () => ({ mediaAlt: "" })),
+                }
+              : undefined
+          }
           language={visibleQuestionProposal.language}
           locale={locale}
           onApply={canApplyProposal ? applyQuestionSelection : undefined}

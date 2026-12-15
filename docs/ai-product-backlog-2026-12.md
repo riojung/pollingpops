@@ -691,10 +691,12 @@ same tasks. [Round draft contract](../packages/contracts/src/index.ts) · [Nativ
 an existing preset during question proposal review. Presenter and participant rehearsal
 use the selected preset with the reviewed questions. Apply saves that preset in the editable
 Library draft. Retrying an unconfirmed save uses the same preset and receipt request.
+Authors can also attach a scanned workspace image to a selected question, edit its alternative
+text, and review it in rehearsal. Apply saves those images and descriptions with the questions.
+The shared media scan and access checks run outside the AI generation path.
 [Review and rehearse proposed questions](quick-start.md#try-local-round-brief-generation)
 
-**Pending.** Add scoped scanned question images with editable alt text. Qualify native
-Presentation charts and diagrams on approved source data, then adapt supported patterns to
+**Pending.** Qualify native Presentation charts and diagrams on approved source data, then adapt supported patterns to
 Surveys and Boards. Compare visual usefulness and rework with existing templates.
 
 ### AI-19 Save and remix AI-assisted templates
@@ -771,8 +773,8 @@ Round evidence approvals, cited draft review, versioned provider approval contro
 metering. The pilot is restricted to one exact evidence revision and deployment. Real report
 qualification, processing approval, facilitator validation, and production provider
 qualification remain pending. Sharing and export have separate approval work.
-AI-18 has Round preset selection, rehearsal and editable draft Apply. Scanned question
-images and editable visual composition for the other formats remain open.
+AI-18 has Round preset selection and scanned question images with editable alt text in
+review, rehearsal, and Apply. Editable composition for the other formats remains open.
 AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
 templates, and rollout.
 Hosted model approval, independent review, and measured facilitator outcomes remain pending.

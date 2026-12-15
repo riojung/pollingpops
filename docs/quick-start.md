@@ -652,7 +652,14 @@ cleared when you choose **Back to question proposals**. Rehearsal uses no additi
 If a catalog source has changed, revise or rebuild the brief with current inputs before reviewing
 another proposal.
 
-Choose **Apply to new Round draft** to save the selected questions and preset and open the editor. The
+To add an instructional image, open **Add image** on a selected question, enter alternative
+text, and choose a JPEG, PNG, or WebP up to 10 MB. Polling Pops scans the upload in workspace
+media storage before it can appear in rehearsal. If the scan is interrupted, choose **Retry
+image scan** to check the same upload. You can edit the alternative text after scanning or
+remove the image before Apply. Question images and their alt text stay outside AI generation.
+
+Choose **Apply to new Round draft** to save the selected questions, their scanned images and
+alt text, and the preset. The normal editor opens for further editing. The
 draft is unpublished and appears in **Library → My workspace → Rounds**. The intervention
 and citations stay in private review. Apply uses no additional AI job. If the save response
 is lost, choose **Retry applying questions** in the same tab to recover the original draft.
@@ -661,6 +668,7 @@ access returns. If the server confirms the selected preset became unavailable an
 attempt ended without saving, choose **Apply to new Round draft** again to save the questions
 with the proposal’s original preset. An operator pause or disabled workspace AI setting holds
 new saves until access returns or the proposal expires.
+If a selected image is no longer available, replace or remove it and Apply again.
 
 Apply the [reviewed Round proposal migrations](runbooks/upgrade.md#reviewed-round-question-proposals) before
 deploying the updated API and jobs. Generate a new proposal after upgrading if yours lacks

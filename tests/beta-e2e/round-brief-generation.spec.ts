@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import {
   presentationBriefProposalRevision,
   RoundBriefInputsSchema,
@@ -2026,6 +2026,238 @@ for (const tag of ["", " @mobile"]) {
     await rewritten.getByRole("button", { name: "Undo last edit", exact: true }).click();
     await expect(card(current.prompt)).toBeVisible();
     expect(posts).toHaveLength(4);
+  });
+}
+
+for (const tag of ["", " @mobile"]) {
+  test(`an author keeps instructional images with selected questions through rehearsal and Apply${tag}`, async ({
+    browserName,
+    page,
+  }) => {
+    const result = questionProposalResult(brief, [firstExcerpt]);
+    const [first, second, diagnostic] = result.proposal.draft.questions;
+    const proposalRevision = "a".repeat(64);
+    const { posts, requestIds } = await stubGeneration(page, firstGeneration, {
+      ...result,
+      proposalRevision,
+    });
+    await page.route(`${api}/v1/features`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), mediaUploads: true } });
+    });
+    await generateBriefWithSource(page);
+    await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Generate question proposals", exact: true }).click();
+
+    const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+    const selection = (prompt: string) =>
+      proposal.getByRole("checkbox", { name: prompt, exact: true });
+    const card = (prompt: string) =>
+      proposal.getByRole("article").filter({
+        has: page.getByRole("checkbox", { name: prompt, exact: true }),
+      });
+    const altField = (prompt: string) =>
+      card(prompt).getByRole("textbox", { name: "Alternative text", exact: true });
+    const rehearse = proposal.getByRole("button", { name: "Rehearse Round", exact: true });
+    const apply = proposal.getByRole("button", { name: "Apply to new Round draft", exact: true });
+    await expect(proposal).toBeVisible();
+    expect(posts[1].query).toEqual({
+      expectedActorId: expect.stringMatching(/^[\da-f-]{36}$/i),
+      expectedWorkspaceId: expect.stringMatching(/^[\da-f-]{36}$/i),
+    });
+
+    const origin = new URL(page.url()).origin;
+    const headers = {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-headers": "content-type",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-allow-origin": origin,
+    };
+    const imageBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQSNT4DwAC1wGhGJcAzQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const images = [
+      { prompt: first.prompt, alt: "Leaves on a young tree", fileName: "leaves.png" },
+      { prompt: second.prompt, alt: "Two roadside trees", fileName: "two-trees.png" },
+    ].map((image) => {
+      const mediaId = randomUUID();
+      return {
+        ...image,
+        mediaId,
+        uploadUrl: `${origin}/test-image-upload/${mediaId}?signature=upload`,
+        downloadUrl: `${origin}/test-private-images/${mediaId}?signature=download`,
+      };
+    });
+    const [selected, omitted] = images;
+    const tickets: string[] = [];
+    const uploads: string[] = [];
+    const finalizations: string[] = [];
+    const writes: ApplyRoundQuestionProposal[] = [];
+    let releaseFirstScan!: () => void;
+    const firstScan = new Promise<void>((resolve) => {
+      releaseFirstScan = resolve;
+    });
+
+    const routeScopedPost = (pathname: string, handle: (route: Route) => Promise<void>) =>
+      page.route(
+        (url) => url.pathname === pathname,
+        async (route) => {
+          const request = route.request();
+          if (request.method() === "OPTIONS") {
+            await route.fulfill({ status: 204, headers });
+            return;
+          }
+          expect(request.method()).toBe("POST");
+          expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual(posts[1].query);
+          await handle(route);
+        },
+      );
+    await routeScopedPost("/v1/media", async (route) => {
+      const { mediaId, fileName, uploadUrl, alt } = images[tickets.length];
+      expect(route.request().postDataJSON()).toEqual({
+        fileName,
+        mimeType: "image/png",
+        sizeBytes: imageBytes.length,
+        altText: alt,
+      });
+      tickets.push(mediaId);
+      await route.fulfill({
+        status: 201,
+        headers,
+        json: { mediaId, uploadUrl, expiresInSeconds: 600, scanStatus: "pending" },
+      });
+    });
+    for (const { mediaId, uploadUrl, downloadUrl } of images) {
+      await page.route(uploadUrl, async (route) => {
+        expect(route.request().method()).toBe("PUT");
+        expect(route.request().headers()["content-type"]).toBe("image/png");
+        // WebKit's route inspection omits request bytes for uploads with a File body.
+        if (browserName !== "webkit") expect(route.request().postDataBuffer()).toEqual(imageBytes);
+        uploads.push(mediaId);
+        await route.fulfill({ status: 204 });
+      });
+      const mediaPath = `/v1/media/${mediaId}`;
+      const finalized = { media: { id: mediaId, scanStatus: "clean" }, downloadUrl };
+      await routeScopedPost(`${mediaPath}/complete`, async (route) => {
+        finalizations.push(mediaId);
+        if (finalizations.length === 1) {
+          await firstScan;
+          await route.fulfill({ status: 409, headers, json: { error: { code: "CONFLICT" } } });
+          return;
+        }
+        await route.fulfill({ headers, json: finalized });
+      });
+      await page.route(
+        (url) => url.pathname === mediaPath,
+        (route) => route.fulfill({ headers, json: finalized }),
+      );
+      await page.route(downloadUrl, (route) =>
+        route.fulfill({ contentType: "image/png", body: imageBytes }),
+      );
+    }
+    const applyPath = `${generationPath}/${requestIds[1]}/apply`;
+    await routeScopedPost(applyPath, async (route) => {
+      writes.push(route.request().postDataJSON() as ApplyRoundQuestionProposal);
+      await route.abort("failed");
+    });
+
+    const chooseImage = async ({ prompt, alt, fileName }: (typeof images)[number]) => {
+      const question = card(prompt);
+      await question.getByText("Add image", { exact: true }).click();
+      await altField(prompt).fill(alt);
+      await question.getByLabel("Choose instructional image", { exact: true }).setInputFiles({
+        name: fileName,
+        mimeType: "image/png",
+        buffer: imageBytes,
+      });
+    };
+    const selectedCard = card(selected.prompt);
+    try {
+      await chooseImage(selected);
+      await expect.poll(() => finalizations).toEqual([selected.mediaId]);
+      await expect(selectedCard.getByRole("img", { name: selected.alt, exact: true })).toBeHidden();
+      await expect(apply).toBeDisabled();
+      await expect(rehearse).toBeDisabled();
+      await proposal.getByRole("button", { name: "Back to brief", exact: true }).click();
+      await page.getByRole("button", { name: "View question proposals", exact: true }).click();
+      await expect(apply).toBeDisabled();
+      await expect(rehearse).toBeDisabled();
+    } finally {
+      releaseFirstScan();
+    }
+    const retryScan = selectedCard.getByRole("button", { name: "Retry image scan", exact: true });
+    await retryScan.click();
+    await expect(selectedCard.getByRole("img", { name: selected.alt, exact: true })).toBeVisible();
+
+    const reviewedAlt = "Wilting leaves droop from the branch of a young tree";
+    await altField(selected.prompt).fill(reviewedAlt);
+    await expect(selectedCard.getByRole("img", { name: reviewedAlt, exact: true })).toBeVisible();
+    await chooseImage(omitted);
+    await expect(
+      card(omitted.prompt).getByRole("img", { name: omitted.alt, exact: true }),
+    ).toBeVisible();
+    await selection(omitted.prompt).uncheck();
+    await selection(diagnostic.prompt).uncheck();
+
+    await rehearse.click();
+    const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+    await expect(
+      rehearsal.getByRole("heading", { name: selected.prompt, exact: true }),
+    ).toBeVisible();
+    const rehearsalImage = rehearsal.getByRole("img", { name: reviewedAlt, exact: true });
+    await expect(rehearsalImage).toBeVisible();
+    await expect(rehearsalImage).toHaveAttribute("src", selected.downloadUrl);
+    await expect(rehearsalImage).toHaveJSProperty("naturalWidth", 1);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+      .toBeLessThanOrEqual(1);
+    await rehearsal
+      .getByRole("button", { name: "Back to question proposals", exact: true })
+      .click();
+    await expect(altField(selected.prompt)).toHaveValue(reviewedAlt);
+    await expect(selection(omitted.prompt)).not.toBeChecked();
+    expect(tickets).toEqual([selected.mediaId, omitted.mediaId]);
+    expect(uploads).toEqual(tickets);
+    expect(finalizations).toEqual([selected.mediaId, selected.mediaId, omitted.mediaId]);
+    expect(writes).toEqual([]);
+
+    await apply.click();
+    const retryApply = proposal.getByRole("button", {
+      name: "Retry applying questions",
+      exact: true,
+    });
+    await expect(retryApply).toBeEnabled();
+    await expect(altField(selected.prompt)).toBeDisabled();
+    await expect(
+      selectedCard.getByLabel("Choose instructional image", { exact: true }),
+    ).toBeDisabled();
+    await expect(
+      selectedCard.getByRole("button", { name: "Remove image", exact: true }),
+    ).toBeDisabled();
+    await expect(rehearse).toBeDisabled();
+    expect(writes).toEqual([
+      {
+        requestId: expect.stringMatching(/^[\da-f-]{36}$/i),
+        proposalRevision,
+        questionIds: [first.id],
+        questionImages: [
+          { questionId: first.id, mediaId: selected.mediaId, mediaAlt: reviewedAlt },
+        ],
+      },
+    ]);
+    await retryApply.click();
+    await expect.poll(() => writes).toEqual([writes[0], writes[0]]);
+    await expect(retryApply).toBeEnabled();
+    expect(posts.map(({ body }) => body)).toEqual([
+      { prompt: firstPrompt, language: "en-CA", excerpts: [firstExcerpt] },
+      {
+        prompt: brief.objective,
+        language: brief.language,
+        excerpts: [firstExcerpt],
+        questionBrief: brief,
+      },
+    ]);
   });
 }
 

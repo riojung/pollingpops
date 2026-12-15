@@ -28,6 +28,7 @@ import { creationGoalMessages } from "../../lib/i18n/creation-goal-messages";
 import { creationContent } from "../../lib/i18n/creation-content";
 import { creationMethodCopy } from "../../lib/i18n/creation-method-copy";
 import { roundBriefCopy } from "../../lib/i18n/round-brief-copy";
+import { formatList } from "../../lib/i18n/format";
 import { canPreviewRoundBrief } from "../../lib/round-brief";
 import launcherStyles from "./create-launcher.module.css";
 
@@ -123,6 +124,17 @@ function CreateContent() {
       ? "poll"
       : "single_select";
 
+  const formatLabels = {
+    round: t("common.round"),
+    presentation: t("common.presentation"),
+    survey: copy.survey,
+    ideaBoard: copy.ideaBoard,
+  };
+  const briefFormats = [formatLabels.round];
+  if (productFeatures?.presentations) briefFormats.push(formatLabels.presentation);
+  if (productFeatures?.surveys) briefFormats.push(formatLabels.survey);
+  if (productFeatures?.ideaBoards) briefFormats.push(formatLabels.ideaBoard);
+
   const roundCards = builderEnabled
     ? (["quiz", "poll", "custom"] as const).map((type) => ({
         id: type,
@@ -135,7 +147,7 @@ function CreateContent() {
         .map((option) => ({
           id: "round",
           href: option.href,
-          label: t("common.round"),
+          label: formatLabels.round,
           description: t("workspace.create.roundDescription"),
         }));
   const productCards = creationOptions
@@ -143,12 +155,7 @@ function CreateContent() {
     .map((option) => ({
       id: option.kind,
       href: option.href,
-      label:
-        option.kind === "presentation"
-          ? t("common.presentation")
-          : option.kind === "survey"
-            ? copy.survey
-            : copy.ideaBoard,
+      label: formatLabels[option.kind],
       description:
         option.kind === "presentation"
           ? t("workspace.create.presentationDescription")
@@ -273,7 +280,12 @@ function CreateContent() {
         <div className={launcherStyles.goalLauncher}>
           {canPreviewRoundBrief(canEdit, productFeatures) ? (
             <div className={launcherStyles.aiPreviewEntry}>
-              <p>{briefCopy.entry}</p>
+              <p>
+                {briefCopy.entry.replace(
+                  "{formats}",
+                  formatList(locale, briefFormats, { type: "disjunction" }),
+                )}
+              </p>
               <Link className="button-quiet" href="/create/ai">
                 {briefCopy.create}
               </Link>

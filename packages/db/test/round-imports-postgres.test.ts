@@ -230,6 +230,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Round import PostgreSQL receipts", (
       "request_hash",
       "quiz_id",
       "created_at",
+      "denial_code",
     ]);
     const f = await roundImportFixture(repository);
     await repository.createImportedQuiz(f.record(), f.identity());

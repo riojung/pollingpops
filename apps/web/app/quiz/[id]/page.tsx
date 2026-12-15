@@ -93,6 +93,7 @@ import {
   matchesSavedHealthDraft,
   mayAdoptHealthDraft,
 } from "../../../lib/question-health-draft-sync";
+import { uploadQuestionImage as uploadScannedQuestionImage } from "../../../lib/question-image-upload";
 import { retryWithBackoff } from "../../../lib/retry";
 import { useRoundRehearsalBrand } from "../../../lib/round-rehearsal-brand";
 import { clientUuid } from "../../../lib/uuid";
@@ -1379,46 +1380,20 @@ export default function QuizEditorPage() {
     setErrorIsRaw(false);
     setMediaState("uploading");
     try {
-      const ticket = await apiFetch<{
-        mediaId: string;
-        uploadUrl: string;
-        scanStatus: "pending";
-      }>("/v1/media", {
-        method: "POST",
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type,
-          sizeBytes: file.size,
-          altText,
-        }),
+      const { mediaId, downloadUrl } = await uploadScannedQuestionImage(file, altText, {
+        onScanning: () => setMediaState("scanning"),
       });
-      const uploaded = await fetch(ticket.uploadUrl, {
-        method: "PUT",
-        headers: { "content-type": file.type },
-        body: file,
-      });
-      if (!uploaded.ok) throw new Error(`Image upload failed (${uploaded.status})`);
-      setMediaState("scanning");
-      const finalized = await apiFetch<{
-        media: { id: string; scanStatus: "clean" | "rejected"; altText: string };
-        downloadUrl?: string;
-      }>(`/v1/media/${ticket.mediaId}/complete`, { method: "POST", body: "{}" });
-      if (finalized.media.scanStatus !== "clean" || !finalized.downloadUrl) {
-        throw new Error("The image did not pass security validation.");
-      }
       setDraft((latest) =>
         latest
           ? {
               ...latest,
               questions: latest.questions.map((question) =>
-                question.id === questionId
-                  ? { ...question, mediaId: ticket.mediaId, mediaAlt: altText }
-                  : question,
+                question.id === questionId ? { ...question, mediaId, mediaAlt: altText } : question,
               ),
             }
           : latest,
       );
-      setMediaPreviewUrl(finalized.downloadUrl);
+      setMediaPreviewUrl(downloadUrl);
     } catch (caught) {
       setError(humanError(caught));
       setErrorIsRaw(true);

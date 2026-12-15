@@ -5,6 +5,7 @@ import {
   QuizContentSchema,
   roundBriefExcerptLimits,
   roundBriefLimits,
+  roundQuestionRevisionLimits,
   roundQuestionProposalReviewAccept,
   sourceIdeaBoardBriefProposalReviewAccept as boardAccept,
   sourcePresentationBriefProposalReviewAccept as presentationAccept,
@@ -1684,6 +1685,147 @@ describe("Round question rewrites", () => {
 });
 
 describe("Round question proposals", () => {
+  it("applies scanned images with edited alt text and binds image identity to the receipt", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const job = (await f.generate(proposalRequest)).json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const [first, second] = proposal!.draft.questions;
+    const createMedia = (scanStatus: "pending" | "clean") =>
+      f.repository.createMediaAsset({
+        id: randomUUID(),
+        workspaceId: f.owner.workspaceId,
+        objectKey: randomUUID(),
+        mimeType: "image/png",
+        sizeBytes: 512,
+        scanStatus,
+        altText: "Original description",
+        createdAt: new Date(),
+      });
+    const [asset, pending] = await Promise.all([createMedia("clean"), createMedia("pending")]);
+    const request = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [first!.id, second!.id],
+      questionImages: [
+        { questionId: first!.id, mediaId: asset.id, mediaAlt: "  Edited description  " },
+        { questionId: second!.id, mediaId: pending.id, mediaAlt: "Second description" },
+      ],
+    };
+
+    const rejected = await f.apply(job.id, request);
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(rejected.json().error.code).toBe("ROUND_QUESTION_IMAGE_UNAVAILABLE");
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toEqual([]);
+    expect(await f.repository.listMediaReferences(f.owner.workspaceId, asset.id)).toEqual([]);
+    const token = randomUUID();
+    await f.repository.claimMediaAssetFinalization(f.owner.workspaceId, pending.id, token);
+    await f.repository.updateMediaAsset(f.owner.workspaceId, pending.id, {
+      scanStatus: "clean",
+      objectKey: randomUUID(),
+      finalizationToken: token,
+      finalizedAt: new Date(),
+    });
+    expect((await f.apply(job.id, request)).json().error.code).toBe(
+      "ROUND_QUESTION_IMAGE_UNAVAILABLE",
+    );
+
+    const confirmation = { ...request, requestId: randomUUID(), experiencePresetId: "spark" };
+    const applied = await f.apply(job.id, confirmation);
+    expect(applied.statusCode, applied.body).toBe(201);
+    const quizId = applied.json().quiz.id;
+    const reopened = await f.server.inject({
+      url: `/v1/quizzes/${quizId}`,
+      headers: f.owner.headers,
+    });
+    expect(reopened.json().quiz.draft.questions).toEqual([
+      { ...first, mediaId: asset.id, mediaAlt: "Edited description" },
+      { ...second, mediaId: pending.id, mediaAlt: "Second description" },
+    ]);
+    expect(
+      (await f.repository.listMediaReferences(f.owner.workspaceId, asset.id))
+        .map((r) => r.ownerType)
+        .sort(),
+    ).toEqual(["quiz_draft", "quiz_history"]);
+    expect((await f.job(job.id)).json()).toEqual(job);
+    const retry = await f.apply(job.id, {
+      ...confirmation,
+      questionImages: [...request.questionImages].reverse(),
+    });
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json()).toEqual(applied.json());
+    const changed = await f.apply(job.id, {
+      ...confirmation,
+      questionImages: [
+        { ...request.questionImages[0], mediaAlt: "Changed again" },
+        request.questionImages[1],
+      ],
+    });
+    expect(changed.json().error.code).toBe("IDEMPOTENCY_CONFLICT");
+  });
+
+  it("checks the reviewed actor and workspace before requesting or completing a media upload", async () => {
+    const f = await fixture();
+    const expected = new URLSearchParams({
+      expectedActorId: f.owner.userId,
+      expectedWorkspaceId: randomUUID(),
+    });
+    for (const mediaPath of ["/v1/media", `/v1/media/${randomUUID()}/complete`]) {
+      const rejected = await f.server.inject({
+        method: "POST",
+        url: `${mediaPath}?${expected}`,
+        headers: f.owner.headers,
+        payload: {},
+      });
+      expect(rejected.statusCode, rejected.body).toBe(409);
+      expect(rejected.json().error.code).toBe("ROUND_BRIEF_IDENTITY_CHANGED");
+    }
+    expect(await f.repository.listMediaAssets(f.owner.workspaceId)).toEqual([]);
+  });
+
+  it("accepts four complete edits and maximum-length alt text with JSON escaping", async () => {
+    const f = await fixture();
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const job = (await f.generate(proposalRequest)).json<RoundBriefJob>();
+    const { proposal, proposalRevision } = job.result!;
+    const asset = await f.repository.createMediaAsset({
+      id: randomUUID(),
+      workspaceId: f.owner.workspaceId,
+      objectKey: randomUUID(),
+      mimeType: "image/png",
+      sizeBytes: 512,
+      scanStatus: "clean",
+      altText: "A fraction diagram",
+      createdAt: new Date(),
+    });
+    const questionIds = proposal!.draft.questions.map(({ id }) => id);
+    const atLimit = (prefix: string, length: number) => prefix.padEnd(length, "\u0001");
+    const limits = roundQuestionRevisionLimits;
+    const payload = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds,
+      questionRevisions: proposal!.draft.questions.map((question, index) => ({
+        questionId: question.id,
+        prompt: atLimit(`Question ${index + 1}`, limits.prompt),
+        explanation: atLimit("Explanation", limits.explanation),
+        choices: question.choices.map((choice, choiceIndex) => ({
+          label: atLimit(`Choice ${choiceIndex + 1}`, limits.choiceLabel),
+          isCorrect: choice.isCorrect,
+          feedback: atLimit("Feedback", limits.choiceFeedback),
+        })),
+      })),
+      questionImages: questionIds.map((questionId) => ({
+        questionId,
+        mediaId: asset.id,
+        mediaAlt: atLimit("Fraction diagram", 300),
+      })),
+    };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(32 * 1024);
+    const applied = await f.apply(job.id, payload);
+    expect(applied.statusCode, applied.body).toBe(201);
+  });
+
   it("saves a selected experience with the reviewed questions and binds it to the Apply receipt", async () => {
     const f = await fixture();
     f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));

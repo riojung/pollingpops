@@ -360,9 +360,18 @@ describe("Round rehearsal workspace", () => {
       participantLabel: "Participant view",
       interventionLabel: "Intervention",
     } as const;
+    const questionWithImage: QuestionDraft = {
+      ...question,
+      mediaId: "66666666-6666-4666-8666-666666666666",
+      mediaAlt: "Deux modèles côte à côte",
+    };
     const view = mount(() =>
       RoundRehearsal({
-        draft: { ...draft, title: "Les données", questions: [question, diagnostic, recheck] },
+        draft: {
+          ...draft,
+          title: "Les données",
+          questions: [questionWithImage, diagnostic, recheck],
+        },
         experienceTheme: theme,
         proposal,
       }),
@@ -387,6 +396,9 @@ describe("Round rehearsal workspace", () => {
     expect(initial).not.toContain("Saved draft preview");
     expect(initial).not.toContain("including for published rounds");
     expect(initial).toContain("Checkpoint 1 of 4");
+    expect(find(view.render(), (element) => element.type === PreviewMedia)?.props.question).toBe(
+      questionWithImage,
+    );
     expect(button("Participant view")).toBeDefined();
 
     click("Next checkpoint");

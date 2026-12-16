@@ -449,7 +449,7 @@ describe("reviewed source brief to new Survey", () => {
     expect(await createSurveyRepository(f.repository).list(f.workspaceId)).toEqual([]);
   });
 
-  async function sourceBriefFixture() {
+  async function sourceBriefFixture(briefOnly = false) {
     const quote = "The internal guide was reviewed during onboarding.";
     const citations = [{ sourceId: "page-1", quote }];
     const questions = [
@@ -475,7 +475,11 @@ describe("reviewed source brief to new Survey", () => {
         done: true,
         message: {
           content: JSON.stringify({
-            questions: questions.map((question) => ({ question, required: false, citations })),
+            questions: questions.map((question) => ({
+              question,
+              required: false,
+              ...(briefOnly ? {} : { citations }),
+            })),
           }),
         },
         prompt_eval_count: 240,
@@ -511,7 +515,9 @@ describe("reviewed source brief to new Survey", () => {
         prompt: surveyBrief.objective,
         language: surveyBrief.language,
         surveyBrief,
-        excerpts: [{ id: "page-1", locator: "Private document page 1", text: quote }],
+        ...(briefOnly
+          ? { briefOnly: true, excerpts: [] }
+          : { excerpts: [{ id: "page-1", locator: "Private document page 1", text: quote }] }),
       },
     });
     expect(admitted.statusCode, admitted.body).toBe(202);
@@ -552,25 +558,29 @@ describe("reviewed source brief to new Survey", () => {
     };
   }
 
-  it("saves approved questions once, preserves creator provenance and opens a normal Survey room", async () => {
-    const f = await sourceBriefFixture();
+  it.each([false, true])("keeps AI provenance private (brief only: %s)", async (briefOnly) => {
+    const f = await sourceBriefFixture(briefOnly);
     const responses = await Promise.all([f.create(), f.create(), f.create()]);
     expect(responses.map(({ statusCode }) => statusCode).sort(), responses[0]!.body).toEqual([
       200, 200, 201,
     ]);
     const { survey } = responses[0]!.json();
+    const origin = briefOnly ? "reviewed_brief_ai" : "source_brief";
+    const provenance = {
+      source: origin,
+      version: 1,
+      language: "en-CA",
+      model: "qwen3:8b",
+      provider: "ollama",
+      ...(briefOnly
+        ? { briefDigest: f.proposal.sourceDigest }
+        : { sourceDigest: f.proposal.sourceDigest }),
+    };
+    expect(survey.provenance).toEqual(provenance);
     expect(survey).toMatchObject({
       status: "draft",
       versionId: null,
       revision: 0,
-      provenance: {
-        source: "source_brief",
-        version: 1,
-        language: "en-CA",
-        model: "qwen3:8b",
-        provider: "ollama",
-        sourceDigest: f.proposal.sourceDigest,
-      },
       draft: {
         schemaVersion: 2,
         items: [
@@ -602,7 +612,7 @@ describe("reviewed source brief to new Survey", () => {
     expect(await f.repository.countAuthoringJobsSince(f.workspaceId, new Date(0))).toBe(1);
     const audits = f.repository.audits.filter(({ action }) => action === "survey.created");
     expect(audits).toMatchObject([
-      { metadata: { source: "source_brief", contentLocale: "en-CA", contentVersion: 1 } },
+      { metadata: { source: origin, contentLocale: "en-CA", contentVersion: 1 } },
     ]);
     expect(JSON.stringify(audits)).not.toContain(f.quote);
 
@@ -618,7 +628,7 @@ describe("reviewed source brief to new Survey", () => {
     expect(expired.statusCode, expired.body).toBe(410);
     const replay = await f.create();
     expect(replay.statusCode, replay.body).toBe(200);
-    expect(replay.json()).toEqual({ survey: saved });
+    expect(replay.json()).toEqual({ survey: { ...saved, provenance } });
     expect(f.provider).toHaveBeenCalledOnce();
 
     await surveys.publish(f.workspaceId, survey.id, 1, randomUUID(), null);
@@ -638,9 +648,10 @@ describe("reviewed source brief to new Survey", () => {
     expect(joined.statusCode, joined.body).toBe(200);
     expect(joined.body).toContain(f.questions[0]!.prompt);
     expect(joined.body).not.toMatch(
-      /provenance|sourceDigest|Private document page 1|ollama|qwen3/u,
+      /provenance|briefDigest|sourceDigest|Private document page 1|ollama|qwen3/u,
     );
     expect(joined.body).not.toContain(f.quote);
+    expect(joined.body).not.toContain(f.proposal.sourceDigest);
   });
 
   it("checks the original session and review, including an exact replay during a generation pause", async () => {

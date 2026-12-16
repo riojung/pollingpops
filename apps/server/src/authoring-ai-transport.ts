@@ -68,7 +68,7 @@ export type AuthoringAiUsageContext = {
   observeUsage: (usage: AuthoringAiUsageObservation) => void;
 };
 
-type AuthoringAiResponseSchema = { name: string; schema: Record<string, unknown> };
+export type AuthoringAiResponseSchema = { name: string; schema: Record<string, unknown> };
 
 export class AuthoringAiProviderError extends Error {
   constructor(

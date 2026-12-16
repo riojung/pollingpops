@@ -437,7 +437,7 @@ export class IdeaBoardRepository {
             createdAt: now,
             // Retain origin and approval in the audit without changing the stored Board reader shape.
             metadata: {
-              source: "source_brief",
+              source: proposal.basis === "reviewed-brief" ? "reviewed_brief" : "source_brief",
               contentLocale: brief.language,
               contentVersion: 1,
               proposalRevision: input.proposalRevision,

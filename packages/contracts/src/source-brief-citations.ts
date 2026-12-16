@@ -18,3 +18,12 @@ export const SourceBriefCitationSchema = SourceBriefModelCitationSchema.extend({
     (locator) => locator === locator.trim() && sourceBriefTextIsSafe(locator),
   ),
 });
+
+export function sourceBriefCitationsMatchBasis(
+  items: readonly { citations: readonly unknown[] }[],
+  basis: "reviewed-brief" | undefined,
+) {
+  return items.every(({ citations }) =>
+    basis === "reviewed-brief" ? citations.length === 0 : citations.length > 0,
+  );
+}

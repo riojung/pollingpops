@@ -5,10 +5,13 @@ import {
   CanvasBoardCreateSchema,
   LegacyReportSchema,
   RoundBriefGenerationSchema,
+  reviewedBriefInputDigest,
   sourcePresentationBriefSourceDigest,
+  surveyBriefProposalRevision,
   type AuthoringAiOperation,
   type RoundBriefGeneration,
   type RoundBriefInputs,
+  type SourceSurveyBriefProposal,
 } from "@openround/contracts";
 import {
   assertRestrictedRuntimeDatabasePrincipal,
@@ -19,6 +22,7 @@ import {
   createPlatformRepository,
   createRoundBriefJobRepository,
   createRoundSummaryApprovalRepository,
+  createSurveyRepository,
   MemoryRepository,
   PostgresRepository,
   roundQuestionProposalRevision,
@@ -1084,6 +1088,86 @@ for (const backend of ["memory", "postgres"] as const) {
           output: null,
         });
         expect(await attempts.getMonthlyAttemptUsage(f.input.workspaceId, f.now)).toBe(1);
+      });
+
+      it("keeps a brief-only Survey on the reviewed proposal path through creation and replay", async () => {
+        const f = await briefFixture();
+        const brief = { ...f.output.brief, assumptions: ["Participants joined the workshop"] };
+        const payload = { ...f.input.payload, prompt: brief.objective, briefOnly: true as const };
+        await expect(f.jobs.admit({ ...f.input, payload }, f.since, null)).rejects.toBeInstanceOf(
+          AuthoringJobRequestConflictError,
+        );
+        const input = { ...f.input, payload: { ...payload, surveyBrief: brief } };
+        expect(await f.jobs.admit(input, f.since, null)).toMatchObject({ created: true });
+        const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        expect(claim.payload).toEqual(input.payload);
+        expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
+        const proposal: SourceSurveyBriefProposal = {
+          basis: "reviewed-brief",
+          sourceDigest: reviewedBriefInputDigest(brief),
+          provider: "test-provider",
+          model: "test-model",
+          questions: [
+            {
+              question: {
+                type: "poll",
+                prompt: "What helped you get started?",
+                choices: ["Examples", "Instructions"],
+              },
+              required: false,
+              citations: [],
+            },
+          ],
+        };
+        const output: RoundBriefGeneration = { brief, summary: [], surveyProposal: proposal };
+        const { featurePolicyRevision } = f.approval;
+        expect(
+          await f.peerJobs.complete(claim, output, f.at(3), undefined, featurePolicyRevision),
+        ).toBe(true);
+        expect(await f.jobs.get(input, f.at(4))).toMatchObject({
+          status: "ready",
+          payload: null,
+          output,
+        });
+        const surveys = createSurveyRepository(repository);
+        const approval = {
+          id: randomUUID(),
+          actorId: input.actorId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          now: f.at(4),
+          requestId: randomUUID(),
+          creationRequestId: randomUUID(),
+          jobId: input.id,
+          proposalRevision: surveyBriefProposalRevision(proposal),
+          selection: [{ index: 0, required: true }],
+          featurePolicyRevision,
+        };
+        const created = await surveys.createSourceBrief(approval, true, () => undefined);
+        expect(created.survey.provenance).toEqual({
+          source: "reviewed_brief_ai",
+          version: 1,
+          language: brief.language,
+          provider: proposal.provider,
+          model: proposal.model,
+          briefDigest: reviewedBriefInputDigest(brief),
+        });
+        expect(await repository.listAuditEvents(input.workspaceId, null, 100)).toContainEqual(
+          expect.objectContaining({
+            action: "survey.created",
+            targetId: created.survey.id,
+            metadata: {
+              source: "reviewed_brief_ai",
+              contentLocale: brief.language,
+              contentVersion: 1,
+            },
+          }),
+        );
+        await f.jobs.expire(f.at(11 * 60_000));
+        expect(await surveys.createSourceBrief(approval, false, () => undefined)).toEqual({
+          status: "replayed",
+          survey: created.survey,
+        });
       });
 
       it("fences Round brief dispatch on live session, workspace settings, and history", async () => {

@@ -19,6 +19,7 @@ import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 import { reviewedPresentationInsertionCopy } from "../../../lib/i18n/reviewed-presentation-insertion-copy";
+import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
@@ -119,6 +120,7 @@ type SaveAttempt = { body: string; presentationId?: string };
 export type SourcePresentationSlideReview = {
   jobId: string;
   proposalRevision: string;
+  basis?: "reviewed-brief";
   slides: NonNullable<RoundBriefGenerationResponse["presentationProposal"]>["slides"];
 };
 
@@ -349,7 +351,13 @@ export function ReviewedBriefPresentation({
           {copy.review}
         </h2>
         <p id="reviewed-presentation-guide">{copy.guide}</p>
-        {source ? <p>{sourceCopy.checkClaims}</p> : null}
+        {source ? (
+          <p>
+            {source.basis === "reviewed-brief"
+              ? reviewedBriefGenerationCopy(locale).review
+              : sourceCopy.checkClaims}
+          </p>
+        ) : null}
       </header>
       <dl className={styles.metadata}>
         <div>

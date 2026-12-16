@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   RoundBriefCatalogRefsSchema,
-  RoundBriefGenerationRequestSchema,
+  RoundBriefGenerationRequestFieldsSchema,
   RoundBriefGenerationSchema,
   RoundBriefHistorySchema,
   RoundBriefInputsSchema,
@@ -224,7 +224,7 @@ export interface RoundBriefJobRepository {
 }
 
 const ttlMs = 10 * 60_000;
-const payloadSchema = RoundBriefGenerationRequestSchema.omit({ history: true }).extend({
+const payloadSchema = RoundBriefGenerationRequestFieldsSchema.omit({ history: true }).extend({
   history: RoundBriefHistorySchema.optional(),
 });
 
@@ -238,6 +238,7 @@ function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
     !/^[a-f0-9]{64}$/u.test(turnDigest) ||
     !Number.isFinite(createdAt.getTime()) ||
     Boolean(historyExpiresAt) !== Boolean(history || questionRewrite) ||
+    (payload.briefOnly && !presentationBrief && !surveyBrief && !boardBrief) ||
     (payload.presentationInteractions && !presentationBrief) ||
     (presentationBrief && !isSourcePresentationBriefTurn(payload)) ||
     (surveyBrief && !isSourceSurveyBriefTurn(payload)) ||
@@ -1597,7 +1598,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
 
         const parsed = validateResult(job.payload, output, catalog);
         const review = proposalReview(parsed, job.payload);
-        // Keep cited suggestions and quotes private during mixed-version polling.
+        // Keep Survey and Board proposal content private during mixed-version polling.
         const { surveyProposal, boardProposal, ...legacyOutput } = parsed;
         // Sample time and session access after the lock waits.
         const { rowCount } = await client.query(

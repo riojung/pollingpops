@@ -19,8 +19,11 @@ async function previewBoardBrief(page: Page, title: string) {
   await signInBeta(page, undefined, { returnTo: "/create/ai" });
   await specialistLocale(page, "en-CA");
   await page.reload();
-  const prompt = page.getByRole("textbox", { name: "Describe your Round", exact: true });
-  const preview = page.getByRole("button", { name: "Preview Round brief", exact: true });
+  const prompt = page.getByRole("textbox", {
+    name: "Describe what you want to create",
+    exact: true,
+  });
+  const preview = page.getByRole("button", { name: "Preview brief", exact: true });
   await expect(async () => {
     await prompt.fill(objective);
     await expect(preview).toBeEnabled({ timeout: 1_000 });

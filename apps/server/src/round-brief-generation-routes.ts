@@ -118,6 +118,7 @@ function turnDigest({
   presentationInteractions,
   surveyBrief,
   boardBrief,
+  briefOnly,
 }: Pick<
   RoundBriefGenerationRequest,
   | "prompt"
@@ -128,7 +129,13 @@ function turnDigest({
   | "presentationInteractions"
   | "surveyBrief"
   | "boardBrief"
+  | "briefOnly"
 >) {
+  if (briefOnly)
+    return digest([
+      "reviewed-artifact-brief-proposal:v1",
+      { boardBrief, surveyBrief, presentationBrief, presentationInteractions },
+    ]);
   if (boardBrief)
     return digest(["source-idea-board-brief-proposal:v1", boardBrief, excerpts, catalog]);
   if (surveyBrief)
@@ -332,6 +339,9 @@ export function registerRoundBriefGenerationRoutes(
             : "round";
       if (
         (turn.presentationInteractions && !sourcePresentation) ||
+        (turn.briefOnly &&
+          sourcePresentation &&
+          request.headers.accept !== sourcePresentationBriefProposalReviewAccept) ||
         (sourcePresentation && !isSourcePresentationBriefTurn(input.data)) ||
         sourceSurvey !== (request.headers.accept === sourceSurveyBriefProposalReviewAccept) ||
         (sourceSurvey && !isSourceSurveyBriefTurn(input.data)) ||

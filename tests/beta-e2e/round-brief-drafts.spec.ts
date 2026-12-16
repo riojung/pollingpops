@@ -28,11 +28,13 @@ async function prepareComposer(page: Page) {
     }
   });
   await page.goto("/create/ai");
-  await page.getByRole("textbox", { name: "Describe your Round", exact: true }).fill(prompt);
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill(prompt);
   return {
     creator,
     writes,
-    preview: page.getByRole("button", { name: "Preview Round brief", exact: true }),
+    preview: page.getByRole("button", { name: "Preview brief", exact: true }),
     title: page.getByRole("textbox", { name: "Title", exact: true }),
     objective: page.getByRole("textbox", { name: "Learning objective", exact: true }),
     create: page.getByRole("button", { name: "Create Round draft", exact: true }),

@@ -6,6 +6,7 @@ import { CreateReviewedBriefIdeaBoardSchema, IdeaBoardFacilitatorNotesSchema } f
 import {
   SourceBriefCitationSchema,
   SourceBriefModelCitationSchema,
+  sourceBriefCitationsMatchBasis,
   sourceBriefTextIsSafe,
 } from "./source-brief-citations";
 
@@ -18,26 +19,21 @@ const textSchemas = {
   starter: IdeaBoardFacilitatorNotesSchema.shape.starterIdeas.element,
 };
 
-function citedSuggestions<Citation extends typeof SourceBriefModelCitationSchema>(
-  citation: Citation,
-) {
-  const citations = z.array(citation).min(1).max(2);
-  const suggestion = <Kind extends keyof typeof kindLimits>(kind: Kind) =>
-    z.strictObject({
-      kind: z.literal(kind),
-      text: textSchemas[kind].refine(sourceBriefTextIsSafe),
-      citations,
-    });
+const suggestion = <Kind extends keyof typeof kindLimits>(kind: Kind) =>
+  z.strictObject({
+    kind: z.literal(kind),
+    text: textSchemas[kind].refine(sourceBriefTextIsSafe),
+  });
+const promptSuggestion = suggestion("prompt");
+const agendaSuggestion = suggestion("agenda");
+const groupSuggestion = suggestion("group");
+const starterSuggestion = suggestion("starter");
 
+function boundedSuggestions<Schema extends z.ZodType<{ kind: keyof typeof kindLimits }>>(
+  schema: Schema,
+) {
   return z
-    .array(
-      z.discriminatedUnion("kind", [
-        suggestion("prompt"),
-        suggestion("agenda"),
-        suggestion("group"),
-        suggestion("starter"),
-      ]),
-    )
+    .array(schema)
     .min(1)
     .max(suggestionLimit)
     .refine((suggestions) => {
@@ -46,18 +42,45 @@ function citedSuggestions<Citation extends typeof SourceBriefModelCitationSchema
     }, "Use at most one prompt, one agenda, three groups, and three starter ideas");
 }
 
+function citedSuggestions<Citation extends typeof SourceBriefModelCitationSchema>(
+  citations: z.ZodArray<Citation>,
+) {
+  return boundedSuggestions(
+    z.discriminatedUnion("kind", [
+      promptSuggestion.extend({ citations }),
+      agendaSuggestion.extend({ citations }),
+      groupSuggestion.extend({ citations }),
+      starterSuggestion.extend({ citations }),
+    ]),
+  );
+}
+
 export const SourceIdeaBoardBriefModelOutputSchema = z.strictObject({
-  suggestions: citedSuggestions(SourceBriefModelCitationSchema),
+  suggestions: citedSuggestions(z.array(SourceBriefModelCitationSchema).min(1).max(2)),
+});
+
+export const PromptIdeaBoardBriefModelOutputSchema = z.strictObject({
+  suggestions: boundedSuggestions(
+    z.discriminatedUnion("kind", [
+      promptSuggestion,
+      agendaSuggestion,
+      groupSuggestion,
+      starterSuggestion,
+    ]),
+  ),
 });
 
 const metadataText = z.string().trim().min(1).max(120).refine(sourceBriefTextIsSafe);
 
-export const SourceIdeaBoardBriefProposalSchema = z.strictObject({
-  sourceDigest: AuthoringContentHashSchema,
-  provider: metadataText,
-  model: metadataText,
-  suggestions: citedSuggestions(SourceBriefCitationSchema),
-});
+export const SourceIdeaBoardBriefProposalSchema = z
+  .strictObject({
+    sourceDigest: AuthoringContentHashSchema,
+    provider: metadataText,
+    model: metadataText,
+    suggestions: citedSuggestions(z.array(SourceBriefCitationSchema).max(2)),
+    basis: z.literal("reviewed-brief").optional(),
+  })
+  .refine(({ suggestions, basis }) => sourceBriefCitationsMatchBasis(suggestions, basis));
 export type SourceIdeaBoardBriefProposal = z.infer<typeof SourceIdeaBoardBriefProposalSchema>;
 
 export function ideaBoardBriefProposalRevision(proposal: SourceIdeaBoardBriefProposal) {

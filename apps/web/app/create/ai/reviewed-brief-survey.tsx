@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
+import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
@@ -31,6 +32,7 @@ type ReviewItem = SurveyItem & {
 export interface SourceSurveyQuestionReview {
   jobId: string;
   proposalRevision: string;
+  basis?: "reviewed-brief";
   questions: CitedSurveyItem[];
 }
 type DraftError =
@@ -285,7 +287,13 @@ export function ReviewedBriefSurvey({
           {copy.review}
         </h2>
         <p>{copy.guide}</p>
-        {source ? <p>{copy.checkWording}</p> : null}
+        {source ? (
+          <p>
+            {source.basis === "reviewed-brief"
+              ? reviewedBriefGenerationCopy(locale).review
+              : copy.checkWording}
+          </p>
+        ) : null}
       </header>
       <dl className={styles.metadata}>
         <div>

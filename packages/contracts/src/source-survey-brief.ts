@@ -5,6 +5,7 @@ import { AuthoringContentHashSchema } from "./authoring-ai";
 import {
   SourceBriefCitationSchema,
   SourceBriefModelCitationSchema,
+  sourceBriefCitationsMatchBasis,
   sourceBriefTextIsSafe,
 } from "./source-brief-citations";
 import {
@@ -12,13 +13,15 @@ import {
   ReviewedBriefSurveyQuestionSchema,
 } from "./reviewed-survey-question";
 
-const SurveyModelItemSchema = z.strictObject({
+const PromptSurveyModelItemSchema = z.strictObject({
   question: ReviewedBriefSurveyQuestionSchema,
   required: z.boolean(),
+});
+const SurveyModelItemSchema = PromptSurveyModelItemSchema.extend({
   citations: z.array(SourceBriefModelCitationSchema).min(1).max(2),
 });
-const SurveyCitedItemSchema = SurveyModelItemSchema.extend({
-  citations: z.array(SourceBriefCitationSchema).min(1).max(2),
+const SurveyProposalItemSchema = PromptSurveyModelItemSchema.extend({
+  citations: z.array(SourceBriefCitationSchema).max(2),
 });
 const distinctPrompts = (items: readonly { question: { prompt: string } }[]) =>
   distinctSurveyLabels(items.map(({ question }) => question.prompt));
@@ -28,12 +31,19 @@ export const SourceSurveyBriefModelOutputSchema = z.strictObject({
   questions: z.array(SurveyModelItemSchema).min(1).max(3).refine(distinctPrompts),
 });
 
-export const SourceSurveyBriefProposalSchema = z.strictObject({
-  sourceDigest: AuthoringContentHashSchema,
-  provider: metadataText,
-  model: metadataText,
-  questions: z.array(SurveyCitedItemSchema).min(1).max(3).refine(distinctPrompts),
+export const PromptSurveyBriefModelOutputSchema = z.strictObject({
+  questions: z.array(PromptSurveyModelItemSchema).min(1).max(3).refine(distinctPrompts),
 });
+
+export const SourceSurveyBriefProposalSchema = z
+  .strictObject({
+    sourceDigest: AuthoringContentHashSchema,
+    provider: metadataText,
+    model: metadataText,
+    questions: z.array(SurveyProposalItemSchema).min(1).max(3).refine(distinctPrompts),
+    basis: z.literal("reviewed-brief").optional(),
+  })
+  .refine(({ questions, basis }) => sourceBriefCitationsMatchBasis(questions, basis));
 export type SourceSurveyBriefProposal = z.infer<typeof SourceSurveyBriefProposalSchema>;
 
 export function surveyBriefProposalRevision(proposal: SourceSurveyBriefProposal) {

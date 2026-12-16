@@ -205,7 +205,9 @@ test("a source-backed Survey groups only approved questions into editable pages 
   const rating = review.getByRole("group", { name: ratingPrompt, exact: true });
   const include = { name: "Include question", exact: true };
   const save = review.getByRole("button", { name: "Create Survey draft", exact: true });
+  const openPreview = review.getByRole("button", { name: "Preview Survey", exact: true });
   await expect(save).toBeDisabled();
+  await expect(openPreview).toBeDisabled();
   for (const question of [poll, omitted, rating]) {
     await expect(question).toHaveAttribute("lang", "fr-FR");
     await expect(question.getByRole("checkbox", include)).not.toBeChecked();
@@ -238,6 +240,35 @@ test("a source-backed Survey groups only approved questions into editable pages 
     ).violations,
   ).toEqual([]);
   expect(savings).toEqual([]);
+
+  await openPreview.press("Enter");
+  const preview = page.getByRole("region", { name: "Survey preview", exact: true });
+  await expect(preview.getByRole("heading", { name: "Survey preview", exact: true })).toBeFocused();
+  await expect(preview.getByText(pageCopy.reviewOnly, { exact: true })).toBeVisible();
+  await expect(preview.getByRole("heading", { name: "Page 1", exact: true })).toBeVisible();
+  await expect(
+    preview.getByRole("group", { name: `${pollPrompt} (required)`, exact: true }),
+  ).toBeVisible();
+  await expect(preview.getByText(pollPrompt, { exact: true })).toHaveAttribute("lang", "fr-FR");
+  await expect(preview.getByRole("radio", { name: "Avant 9 h", exact: true })).toBeDisabled();
+  await expect(preview.getByText("9 a.m. on Saturdays", { exact: true })).toHaveCount(0);
+  await expect(preview.getByText(omittedPrompt, { exact: true })).toHaveCount(0);
+  await expect(preview.getByText(ratingPrompt, { exact: true })).toHaveCount(0);
+  await preview.getByRole("button", { name: pageCopy.next, exact: true }).click();
+  await expect(preview.getByRole("heading", { name: "Page 2", exact: true })).toBeVisible();
+  await expect(
+    preview.getByRole("group", { name: `${ratingPrompt} (optional)`, exact: true }),
+  ).toBeVisible();
+  await expect(preview.getByText(pollPrompt, { exact: true })).toHaveCount(0);
+  await expect(preview.getByRole("button", { name: pageCopy.submit, exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+  await preview
+    .getByRole("button", { name: "Back to question review", exact: true })
+    .press("Enter");
+  await expect(openPreview).toBeFocused();
+  await expect(pageBreak).toBeChecked();
+  expect(savings).toEqual([]);
+  expect(providerInputs).toHaveLength(providerBefore + 1);
 
   await save.click();
   const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });

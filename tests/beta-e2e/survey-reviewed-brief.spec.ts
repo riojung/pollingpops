@@ -154,6 +154,27 @@ for (const mobile of [false, true]) {
       .analyze();
     expect(accessibility.violations).toEqual([]);
     expect(writes).toEqual([]);
+
+    const openRespondentPreview = page.getByRole("button", { name: "Preview Survey", exact: true });
+    await openRespondentPreview.press("Enter");
+    const respondentPreview = page.getByRole("region", { name: "Survey preview", exact: true });
+    await expect(
+      respondentPreview.getByRole("heading", { name: title, exact: true }),
+    ).toBeVisible();
+    await expect(
+      respondentPreview.getByRole("radio", {
+        name: mobile ? "5 — Extrêmement important" : "5 — Extremely important",
+        exact: true,
+      }),
+    ).toBeDisabled();
+    await expect(respondentPreview.getByRole("button", { name: "Next", exact: true })).toHaveCount(
+      0,
+    );
+    await expect(respondentPreview.getByRole("group")).toHaveCount(mobile ? 1 : 2);
+    await respondentPreview.getByRole("button", { name: "Back to question review" }).press("Enter");
+    await expect(openRespondentPreview).toBeFocused();
+    expect(writes).toEqual([]);
+
     await create.click();
     const retry = page.getByRole("button", { name: "Retry draft creation", exact: true });
     await expect(retry).toBeEnabled();

@@ -36,6 +36,13 @@ export function newSurveyQuestion(
     : { ...common, type, min: 1, max: 5, minLabel: copy("notAtAll"), maxLabel: copy("veryMuch") };
 }
 
+export type SurveyResponseText = {
+  language: SupportedLocale;
+  locale: SupportedLocale;
+  required: string;
+  optional: string;
+};
+
 /** Shared opinion-response renderer: surveys have no timer, score or correctness projection. */
 export function SurveyResponseControl({
   question,
@@ -44,6 +51,7 @@ export function SurveyResponseControl({
   disabled = false,
   required = false,
   error,
+  text,
 }: {
   question: SurveyQuestionDraft;
   response?: SurveyResponse;
@@ -51,6 +59,7 @@ export function SurveyResponseControl({
   disabled?: boolean;
   required?: boolean;
   error?: string;
+  text?: SurveyResponseText;
 }) {
   if (question.type !== "poll" && question.type !== "rating") return null;
   const maxSelections = question.type === "poll" ? (question.maxSelections ?? 1) : 1;
@@ -79,8 +88,12 @@ export function SurveyResponseControl({
       data-survey-question={question.id}
     >
       <legend>
-        <span lang="">{question.prompt || <span lang="en-CA">Untitled question</span>}</span>{" "}
-        <span lang="en-CA">{required ? "(required)" : "(optional)"}</span>
+        <span lang={text?.language ?? ""}>
+          {question.prompt || <span lang="en-CA">Untitled question</span>}
+        </span>{" "}
+        <span lang={text?.locale ?? "en-CA"}>
+          {required ? `(${text?.required ?? "required"})` : `(${text?.optional ?? "optional"})`}
+        </span>
       </legend>
       {error ? (
         <p className="error" id={`survey-error-${question.id}`}>
@@ -115,7 +128,7 @@ export function SurveyResponseControl({
               onChange?.(choiceIds.length ? { kind: "poll", choiceIds } : undefined);
             }}
           />
-          <span lang="">{option.label}</span>
+          <span lang={text?.language ?? ""}>{option.label}</span>
         </label>
       ))}
       {!required && response && onChange ? (

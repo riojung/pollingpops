@@ -778,6 +778,11 @@ on any included question after the first. The review shows which page each quest
 appear on. This works for both prompt-only and cited questions. You can rename, reorder, or
 edit the pages in the Survey editor.
 
+Choose **Preview Survey** to check the title, question order, response choices, and required
+settings as a respondent would see them. Use **Next** and **Back** to check any page breaks.
+Choose **Back to question review** to make changes. The preview is read-only and keeps your
+review selections.
+
 Select **Create Survey draft** to open an unpublished Survey in the normal editor. You can
 edit its questions, options, order, and descriptions before publishing. The draft appears in
 **Library → My workspace → Surveys**. If the save confirmation is interrupted, use
@@ -810,6 +815,10 @@ a prompt-only brief. Review its title, objective, and language, then choose
 contribution prompt, agenda, group suggestions, and
 starter ideas you want to keep. The contribution prompt is participant-facing. The remaining
 suggestions are private facilitator notes.
+
+Use **Workshop preview** to see the selected contribution prompt in the participant starting
+view and the selected agenda, suggested groups, and starter ideas in the private facilitator
+view. The preview updates as you change your selections.
 
 Select **Create Idea Board draft**. Before you open collection, you can edit the title,
 contribution prompt, and notes in the Board setup. Save or discard any pending setup edits

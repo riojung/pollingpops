@@ -10,7 +10,7 @@ import {
 import type { SupportedLocale } from "@openround/contracts";
 import { surveyPagesCopy } from "../lib/i18n/survey-pages-copy";
 import { formatNumber } from "../lib/i18n/format";
-import { SurveyResponseControl } from "./survey-controls";
+import { SurveyResponseControl, type SurveyResponseText } from "./survey-controls";
 import styles from "./survey-paged-reader.module.css";
 
 export function SurveyPagedReader({
@@ -21,6 +21,7 @@ export function SurveyPagedReader({
   locked = false,
   closed = false,
   preview = false,
+  responseText,
   inspectAllPages = false,
   validation = {},
   validationRevision = 0,
@@ -38,6 +39,7 @@ export function SurveyPagedReader({
   locked?: boolean;
   closed?: boolean;
   preview?: boolean;
+  responseText?: SurveyResponseText;
   /** Retained creator inspection only; participant eligibility always uses saved/local responses. */
   inspectAllPages?: boolean;
   validation?: Record<string, "required" | "invalid">;
@@ -112,6 +114,7 @@ export function SurveyPagedReader({
           <SurveyResponseControl
             question={item.question}
             required={item.required}
+            text={responseText}
             response={responses[item.question.id]}
             disabled={preview || closed || locked}
             onChange={onChange ? (response) => onChange(item.question.id, response) : undefined}

@@ -1,10 +1,12 @@
 import type { RoundBrief, SourceSurveyBriefProposal, SupportedLocale } from "@openround/contracts";
 import {
+  createReviewedBriefSurveyDraft,
   CreateReviewedBriefSurveyResponseSchema,
   CreateReviewedBriefSurveySchema,
   CreateSourceSurveyBriefDraftSchema,
   reviewedBriefSurveyRatingRange,
   type CreateReviewedBriefSurvey,
+  type SurveyDraft,
 } from "@openround/contracts/surveys";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,9 +18,11 @@ import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-ge
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { surveyPageAuthoringCopy } from "../../../lib/i18n/survey-page-authoring-copy";
 import { surveyPagesCopy } from "../../../lib/i18n/survey-pages-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { clientUuid } from "../../../lib/uuid";
+import { ReviewedBriefSurveyPreview } from "./reviewed-brief-survey-preview";
 import styles from "./reviewed-brief-survey.module.css";
 import briefStyles from "./round-brief.module.css";
 
@@ -76,6 +80,23 @@ export function reviewedSurveyPageLayout(
   return { pageBreaks, questionPages };
 }
 
+export function reviewedSurveyPlan(brief: RoundBrief, items: readonly ReviewItem[]) {
+  const selected = items.flatMap(({ included, question, required }, index) =>
+    included ? [{ index, question, required }] : [],
+  );
+  const { pageBreaks, questionPages } = reviewedSurveyPageLayout(items);
+  return {
+    draftInput: {
+      title: brief.title,
+      description: brief.objective,
+      items: selected.map(({ required, question }) => ({ required, question })),
+      ...(pageBreaks.length ? { pageBreaks } : {}),
+    },
+    selection: selected.map(({ index, required }) => ({ index, required })),
+    questionPages,
+  };
+}
+
 export function ReviewedBriefSurvey({
   actorId,
   workspaceId,
@@ -112,20 +133,22 @@ export function ReviewedBriefSurvey({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<DraftError | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  const [previewDraft, setPreviewDraft] = useState<SurveyDraft | null>(null);
   const creationRequestId = useRef<string | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const returningFromPreview = useRef(false);
   const availability = useRef(available);
   availability.current = available;
-  const selected = items.flatMap(({ included, question, required }, index) =>
-    included ? [{ index, question, required }] : [],
-  );
-  const { pageBreaks, questionPages } = reviewedSurveyPageLayout(items);
-  const grouped = pageBreaks.length > 0;
+  const { draftInput, selection, questionPages } = reviewedSurveyPlan(brief, items);
+  const { pageBreaks } = draftInput;
+  const grouped = Boolean(pageBreaks);
   const pagesBlocked = grouped && !pagesEnabled && !attempt && !savedId;
-  const canSave = available && selected.length > 0 && error !== "stale" && !pagesBlocked;
+  const hasSelection = selection.length > 0;
+  const canSave = available && hasSelection && error !== "stale" && !pagesBlocked;
   const locked = Boolean(attempt || savedId);
   const displayError = !available
     ? "unavailable"
@@ -137,7 +160,15 @@ export function ReviewedBriefSurvey({
         ? roundBriefGenerationCopy(locale).resultPaused
         : displayError && copy[displayError];
 
-  useEffect(() => heading.current?.focus(), []);
+  useEffect(() => {
+    if (previewDraft) return;
+    const button = previewButton.current;
+    (returningFromPreview.current && button && !button.disabled
+      ? button
+      : heading.current
+    )?.focus();
+    returningFromPreview.current = false;
+  }, [previewDraft]);
   useEffect(() => {
     if (error && !saving && available)
       (error === "stale" || !canSave ? backButton.current : saveButton.current)?.focus();
@@ -173,31 +204,45 @@ export function ReviewedBriefSurvey({
     if (error === "pagesUnavailable") setError(null);
   }
 
+  function parseReviewedBriefRequest(creationRequestId: string) {
+    return CreateReviewedBriefSurveySchema.safeParse({
+      creationRequestId,
+      creationContext: { actorId, workspaceId },
+      reviewed: true,
+      ...draftInput,
+      language: brief.language,
+    });
+  }
+
+  function openPreview() {
+    try {
+      const input = source ? draftInput : parseReviewedBriefRequest(clientUuid()).data;
+      if (!input) {
+        setError("invalid");
+        return;
+      }
+      setPreviewDraft(createReviewedBriefSurveyDraft(input, clientUuid));
+    } catch {
+      setError("invalid");
+    }
+  }
+
   async function saveDraft() {
     if (!availability.current || !canSave || requestRef.current || savedId) return;
     let body = attempt;
     if (!body) {
       const id = creationRequestId.current ?? clientUuid();
-      const review = {
-        creationRequestId: id,
-        creationContext: { actorId, workspaceId },
-        reviewed: true,
-        ...(grouped ? { pageBreaks } : {}),
-      };
       const input = source
         ? CreateSourceSurveyBriefDraftSchema.safeParse({
-            ...review,
+            creationRequestId: id,
+            creationContext: { actorId, workspaceId },
+            reviewed: true,
+            ...(grouped ? { pageBreaks } : {}),
             jobId: source.jobId,
             proposalRevision: source.proposalRevision,
-            selection: selected.map(({ index, required }) => ({ index, required })),
+            selection,
           })
-        : CreateReviewedBriefSurveySchema.safeParse({
-            ...review,
-            title: brief.title,
-            description: brief.objective,
-            language: brief.language,
-            items: selected.map(({ required, question }) => ({ required, question })),
-          });
+        : parseReviewedBriefRequest(id);
       if (!input.success) {
         setError("invalid");
         return;
@@ -274,6 +319,20 @@ export function ReviewedBriefSurvey({
         setSaving(false);
       }
     }
+  }
+
+  if (previewDraft) {
+    return (
+      <ReviewedBriefSurveyPreview
+        draft={previewDraft}
+        language={brief.language}
+        locale={locale}
+        onBack={() => {
+          returningFromPreview.current = true;
+          setPreviewDraft(null);
+        }}
+      />
+    );
   }
 
   return (
@@ -389,7 +448,7 @@ export function ReviewedBriefSurvey({
                       formatNumber(locale, questionPages[index]!),
                     )}
                   </strong>
-                  {index !== selected[0]?.index && (pagesEnabled || startsPage) ? (
+                  {index !== selection[0]?.index && (pagesEnabled || startsPage) ? (
                     <label className={styles.check}>
                       <input
                         type="checkbox"
@@ -408,7 +467,7 @@ export function ReviewedBriefSurvey({
         ))}
       </ol>
       <div role="status">
-        {selected.length > 0 ? (
+        {hasSelection ? (
           <dl className={styles.metadata}>
             <div>
               <dt>{copy.estimatedLength}</dt>
@@ -437,6 +496,15 @@ export function ReviewedBriefSurvey({
               ref={backButton}
             >
               {roundQuestionProposalCopy(locale).back}
+            </button>
+            <button
+              className="button-quiet"
+              type="button"
+              disabled={!available || !hasSelection || error === "stale" || locked}
+              onClick={openPreview}
+              ref={previewButton}
+            >
+              {surveyPageAuthoringCopy(locale).preview}
             </button>
             <button
               className="button"

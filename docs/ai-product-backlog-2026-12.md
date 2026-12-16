@@ -476,8 +476,9 @@ reviewed brief or approved sources for generated drafts. Quotes stay in the priv
 [Generate cited Survey questions](quick-start.md#generate-cited-survey-questions)
 
 When Survey pages are enabled, creators can place page breaks between approved questions in
-either review. They see each question's page before saving, and the draft opens in the regular
-page editor. This uses the existing ordered pages and keeps the approved question order.
+either review. **Preview Survey** uses the respondent controls to show the exact selected
+questions, response requirements, and page order before saving. The preview is read-only.
+The draft opens in the regular editor with the reviewed questions and page breaks.
 
 **Pending.** Evaluate question neutrality, source relevance, and language quality across
 representative briefs. Validate page grouping and respondent completion with facilitators and
@@ -515,6 +516,10 @@ stay in the private review. Generation uses one shared authoring job and saving 
 
 A Qwen3 8B smoke run returned seven suggestions with exact citations from one synthetic
 source. The Chromium and WebKit checks exercised selection, private review, and save recovery.
+
+**Workshop preview** shows the selected contribution prompt as participants will see it, and
+the selected agenda, groups, and starter ideas in a separate facilitator view. Changing the
+suggestion approvals immediately updates the preview of what will be saved.
 
 **Pending.** Qualify source relevance, suggestion quality across supported languages, and
 moderation and voting outcomes with facilitators before broader rollout.
@@ -712,9 +717,14 @@ One local Qwen3 8B run selected a reviewed two-row comparison and produced an ed
 with the exact values, 8.5 and 12. Representative data and languages still need evaluation.
 [Prepare and review a chart](quick-start.md#generate-cited-presentation-slides-from-reviewed-sources)
 
-**Pending.** Qualify chart usefulness and text fit on representative sources, languages and
-screens. Add editable diagrams, then adapt supported patterns to Surveys and Boards. Compare
-visual usefulness and rework with existing templates.
+Survey review can now rehearse the selected questions and page breaks with the respondent
+controls before saving. Idea Board review previews the participant starting view and the
+private facilitator setup from the same selections used for draft creation.
+[Survey and Idea Board previews](quick-start.md#create-a-survey-from-a-reviewed-brief)
+
+**Pending.** Qualify chart usefulness, Survey previews, and Board setup on representative
+tasks, languages, and screens. Add editable Presentation diagrams and Board canvas layouts.
+Compare visual usefulness and rework with existing templates.
 
 ### AI-19 Save and remix AI-assisted templates
 
@@ -780,21 +790,23 @@ slides, opinion polls, and a source-backed bar chart individually when creating 
 inserting into an existing one at a reviewed position. Citation quality and facilitator and
 participant qualification remain pending.
 AI-08 supports editable Survey creation with local provider generation from a reviewed brief
-alone or with approved sources. Creators approve questions individually and can group them into pages
-when the workspace has page authoring enabled. Multilingual question quality, facilitator and
-respondent validation, and rollout qualification remain open.
+alone or with approved sources. Creators approve questions individually, group them when page
+authoring is enabled, and preview the selected Survey using the respondent controls.
+Multilingual question quality, facilitator and respondent validation, and rollout qualification
+remain open.
 AI-09 supports creation from a reviewed brief alone or with cited sources using the local
-provider, with individually approved suggestions and editable private facilitator notes. Facilitator qualification remains open.
+provider, with individually approved suggestions, a workshop preview, and editable private
+facilitator notes. Facilitator qualification remains open.
 AI-10 has cited contextual Help and workspace availability guidance. Contextual editing and
 facilitator usability validation remain open. AI-11 has a synthetic summary evaluator, private
 Round evidence approvals, cited draft review, versioned provider approval controls, and shared
 metering. The pilot is restricted to one exact evidence revision and deployment. Real report
 qualification, processing approval, facilitator validation, and production provider
 qualification remain pending. Sharing and export have separate approval work.
-AI-18 has Round preset selection and scanned question images with editable alt text in review,
-rehearsal, and Apply. A Presentation can take one approved editable bar chart from a complete
-comparison excerpt. Representative chart qualification, editable Presentation diagrams,
-Survey page hierarchy preview, and editable Board layouts remain open.
+AI-18 has Round presets and scanned question images, an editable Presentation chart from an
+approved excerpt, a Survey respondent preview, and an Idea Board workshop preview.
+Representative visual qualification, editable Presentation diagrams, and editable Board canvas
+layouts remain open.
 AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
 templates, and rollout.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

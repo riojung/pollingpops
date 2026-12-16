@@ -25,6 +25,8 @@ import { buildApp } from "../src/app.js";
 import { AUTHORING_AI_PAUSE_RETRY_MS } from "../src/authoring-ai-policy.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
+import { presentationParticipantBlock } from "../src/presentation-session-projections.js";
+import { projectPresentationReview } from "../src/presentation-sharing-projection.js";
 import { previewRoundBriefCatalog } from "../src/round-brief-catalog.js";
 import { hashToken } from "../src/security.js";
 import { signInFromVerificationResponse } from "./support/email-auth.js";
@@ -930,6 +932,168 @@ describe("reviewed sources to a Presentation", () => {
     expect(replayAfterPurge.json()).toEqual(created.json());
     expect(await presentations.listPresentations(f.owner.workspaceId)).toHaveLength(1);
     expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  const chartExcerpt = {
+    id: "approved-comparison",
+    locator: "Private workshop table",
+    text: "Task | Time (minutes)\nMatching | 3.5\nExplaining | 6",
+  };
+  const otherComparisonExcerpt = {
+    ...chartExcerpt,
+    id: "comparison-for-text-only",
+    text: "Task | Votes\nMatching | 2\nExplaining | 4",
+  };
+
+  it("uses exact approved chart data and writes it only for a separately approved chart", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const offered = modelOutput();
+    const proposal = {
+      slides: offered.slides.map((slide, index) => ({
+        ...slide,
+        chartSourceId: index === 0 ? chartExcerpt.id : null,
+      })),
+    };
+    f.provider.mockResolvedValueOnce(providerResponse(proposal));
+    const approvedExcerpts = [...excerpts, chartExcerpt, otherComparisonExcerpt];
+    const response = await f.submit(
+      { ...input, excerpts: approvedExcerpts, presentationChartSourceIds: [chartExcerpt.id] },
+      f.owner,
+      presentationAccept,
+    );
+    expect(response.statusCode, response.body).toBe(202);
+    const jobId = response.json<RoundBriefJob>().id;
+    expect(await f.runOnce()).toBe("completed");
+    const request = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(request.messages[0].content).toContain(
+      "Write each slide's title, body, speaker notes, and any poll prompt and choices so they make sense without the chart, even when chartSourceId is non-null.",
+    );
+    expect(JSON.parse(request.messages[1].content)).toEqual({
+      presentationBrief,
+      excerpts: approvedExcerpts,
+      comparisonChartSourceIds: [chartExcerpt.id],
+    });
+    expect(request.format.properties.slides.items.properties).toHaveProperty("chartSourceId");
+    expect(request.format.properties.slides.items.required).toContain("chartSourceId");
+    const ready = await f.job(jobId, f.owner, false, presentationAccept);
+    const { result } = ready.json();
+    expect(result.presentationProposal.slides[0].chart).toEqual({
+      sourceId: chartExcerpt.id,
+      locator: chartExcerpt.locator,
+      quote: chartExcerpt.text,
+    });
+    expect(result.presentationProposal.slides[0]).not.toHaveProperty("chartSourceId");
+
+    const confirmation = {
+      creationRequestId: randomUUID(),
+      creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+      jobId,
+      proposalRevision: result.presentationProposalRevision,
+      slideIndices: [0],
+      reviewed: true,
+    };
+    const save = (payload: typeof confirmation & { chartSlideIndex?: number }) =>
+      f.server.inject({
+        method: "POST",
+        url: "/v1/presentations/source-brief-drafts",
+        headers: f.owner.headers,
+        payload,
+      });
+    const withoutChart = await save({ ...confirmation, creationRequestId: randomUUID() });
+    expect(withoutChart.statusCode, withoutChart.body).toBe(201);
+    const read = (id: string) =>
+      f.server.inject({ url: `/v1/presentations/${id}`, headers: f.owner.headers });
+    const plain = await read(withoutChart.json().presentation.id);
+    expect(
+      plain
+        .json()
+        .presentation.draft.blocks[0].scene.nodes.map(({ type }: { type: string }) => type),
+    ).toEqual(["text", "text"]);
+    expect(plain.body).not.toContain(chartExcerpt.locator);
+
+    const approved = { ...confirmation, chartSlideIndex: 0 };
+    const saved = await save(approved);
+    expect(saved.statusCode, saved.body).toBe(201);
+    const id = saved.json().presentation.id;
+    const chartBlock = (await read(id)).json().presentation.draft.blocks[0];
+    const chart = {
+      type: "chart",
+      chartType: "bar",
+      categories: ["Matching", "Explaining"],
+      series: [{ name: "Time (minutes)", values: [3.5, 6] }],
+      summary: "Task · Matching: 3.5 · Explaining: 6",
+    };
+    expect(chartBlock.scene.nodes).toContainEqual(expect.objectContaining(chart));
+    expect(chartBlock.citations).toContainEqual({
+      locator: chartExcerpt.locator,
+      excerpt: chartExcerpt.text,
+    });
+    expect((await save(confirmation)).statusCode).toBe(409);
+    expect((await f.job(jobId, f.owner, true, presentationAccept)).json().status).toBe("canceled");
+    const replay = await save(approved);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+
+    const published = await f.server.inject({
+      method: "POST",
+      url: `/v1/presentations/${id}/publish`,
+      headers: f.owner.headers,
+      payload: { expectedDraftRevision: 0 },
+    });
+    expect(published.statusCode, published.body).toBe(200);
+    const workspace = createPresentationRepository(f.repository);
+    const record = await workspace.getPresentation(f.owner.workspaceId, id);
+    const version = await workspace.getPresentationVersion(
+      f.owner.workspaceId,
+      record!.currentVersionId!,
+    );
+    const participant = presentationParticipantBlock(version!.content.blocks[0]!);
+    const shared = projectPresentationReview(version!, {
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    for (const delivered of [participant, shared.blocks[0]]) {
+      expect(delivered).toMatchObject({
+        scene: { nodes: expect.arrayContaining([expect.objectContaining(chart)]) },
+      });
+      const publicView = JSON.stringify(delivered);
+      expect(publicView).not.toContain(chartExcerpt.locator);
+      expect(publicView).not.toContain(chartExcerpt.id);
+      expect(delivered).not.toHaveProperty("citations");
+      expect(delivered).not.toHaveProperty("sourceDisclosure");
+    }
+  });
+
+  it.each([
+    ["chart without approval", false, { chartSourceId: chartExcerpt.id }],
+    ["chart from unapproved ID", true, { chartSourceId: "unapproved" }],
+    ["chart from a text-only comparison", true, { chartSourceId: otherComparisonExcerpt.id }],
+    ["chart from a prose excerpt", true, { chartSourceId: excerpts[0]!.id }],
+    ["chart with model-supplied data", true, { chartSourceId: chartExcerpt.id, values: [2, 4] }],
+  ] as const)("rejects a %s in Presentation model output", async (_title, approve, suggestion) => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const [slide] = modelOutput().slides;
+    f.provider.mockResolvedValueOnce(providerResponse({ slides: [{ ...slide, ...suggestion }] }));
+    const generation = await f.submit(
+      {
+        ...input,
+        excerpts: [...excerpts, chartExcerpt, otherComparisonExcerpt],
+        ...(approve ? { presentationChartSourceIds: [chartExcerpt.id] } : {}),
+      },
+      f.owner,
+      presentationAccept,
+    );
+    expect(generation.statusCode, generation.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+    const result = await f.job(
+      generation.json<RoundBriefJob>().id,
+      f.owner,
+      false,
+      presentationAccept,
+    );
+    expect(result.json()).toMatchObject({
+      status: "failed",
+      errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+    });
   });
 
   it("offers polls only for an opted-in turn and delivers only separately approved polls", async () => {

@@ -4,15 +4,18 @@ import {
   CreateReviewedBriefPresentationSchema,
   CreateSourcePresentationBriefDraftSchema,
   InsertSourcePresentationBriefSlidesSchema,
+  createReviewedBriefPresentationChartNode,
   createReviewedBriefPresentationScene,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
   type RoundBriefGenerationResponse,
+  type SourcePresentationBriefChart,
   type SupportedLocale,
 } from "@openround/contracts";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { NativeSceneDataView } from "../../../components/presentation/native-scene-data-view";
 import { NativeSceneFitFeedback } from "../../../components/presentation/native-scene-fit-feedback";
 import { NativeSceneView } from "../../../components/presentation/native-scene-view";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
@@ -62,10 +65,12 @@ export function reviewedBriefSlides(brief: RoundBrief): ReviewedBriefPresentatio
 
 function SlidePreview({
   slide,
+  chart,
   locale,
   language,
 }: {
   slide: ReviewedBriefPresentationSlide;
+  chart?: SourcePresentationBriefChart;
   locale: SupportedLocale;
   language: SupportedLocale;
 }) {
@@ -73,8 +78,15 @@ function SlidePreview({
   const viewport = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.25);
   const scene = useMemo(
-    () => createReviewedBriefPresentationScene(slide, "title", "body", language),
-    [language, slide],
+    () =>
+      createReviewedBriefPresentationScene(
+        slide,
+        "title",
+        "body",
+        language,
+        chart ? { chart, chartId: "chart" } : undefined,
+      ),
+    [chart, language, slide],
   );
   useEffect(() => {
     const node = viewport.current;
@@ -151,6 +163,7 @@ export function ReviewedBriefPresentation({
   const slides = useMemo(() => source?.slides ?? reviewedBriefSlides(brief), [brief, source]);
   const [selection, setSelection] = useState<number[]>([]);
   const [pollSelection, setPollSelection] = useState<number[]>([]);
+  const [chartSelection, setChartSelection] = useState<number | null>(null);
   const [attempt, setAttempt] = useState<SaveAttempt | null>(null);
   const [insertionOpen, setInsertionOpen] = useState(false);
   const [refreshDestination, setRefreshDestination] = useState(0);
@@ -216,6 +229,11 @@ export function ReviewedBriefPresentation({
         proposalRevision: source.proposalRevision,
         slideIndices,
         ...(interactionIndices.length ? { interactionIndices } : {}),
+        ...(chartSelection !== null &&
+        slideIndices.includes(chartSelection) &&
+        source.slides[chartSelection]?.chart
+          ? { chartSlideIndex: chartSelection }
+          : {}),
       };
       if (destination && !sourceSelection) return;
       const input = destination
@@ -379,8 +397,10 @@ export function ReviewedBriefPresentation({
           const number = formatNumber(locale, index + 1);
           const label = copy.includeSlide.replace("{number}", number);
           const [before, after] = label.split("{title}");
-          const { citations, interaction } = source?.slides[index] ?? {};
+          const { chart, citations, interaction } = source?.slides[index] ?? {};
           const slideSelected = selection.includes(index);
+          const chartSelected = chartSelection === index;
+          const chartGuideId = `reviewed-presentation-chart-${index}-guide`;
           const pollGuideId = `reviewed-presentation-poll-${index}-guide`;
           return (
             <div className={styles.slide} key={index}>
@@ -393,8 +413,10 @@ export function ReviewedBriefPresentation({
                     setSelection((current) =>
                       include ? [...current, index] : current.filter((item) => item !== index),
                     );
-                    if (!include)
+                    if (!include) {
                       setPollSelection((current) => current.filter((item) => item !== index));
+                      if (chartSelected) setChartSelection(null);
+                    }
                   }}
                 />
                 <span>
@@ -403,10 +425,43 @@ export function ReviewedBriefPresentation({
                   {after}
                 </span>
               </label>
-              <SlidePreview slide={slide} locale={locale} language={brief.language} />
+              <SlidePreview
+                slide={slide}
+                chart={chartSelected ? chart : undefined}
+                locale={locale}
+                language={brief.language}
+              />
               <p className={styles.text} lang={brief.language}>
                 {slide.body}
               </p>
+              {chart ? (
+                <div className={styles.chart}>
+                  <h3>{sourceCopy.sourceChart}</h3>
+                  <NativeSceneDataView
+                    node={createReviewedBriefPresentationChartNode(chart, "chart")}
+                    locale={locale}
+                  />
+                  <div className={styles.chartSource}>
+                    <strong lang="en-CA">{chart.locator}</strong>
+                    <blockquote className={styles.text} dir="auto" lang="">
+                      {chart.quote}
+                    </blockquote>
+                  </div>
+                  <p id={chartGuideId} className="muted">
+                    {sourceCopy.chartGuide}
+                  </p>
+                  <label className={styles.check}>
+                    <input
+                      type="checkbox"
+                      aria-describedby={chartGuideId}
+                      checked={chartSelected}
+                      disabled={!slideSelected}
+                      onChange={(event) => setChartSelection(event.target.checked ? index : null)}
+                    />
+                    <span>{sourceCopy.includeChart.replace("{number}", number)}</span>
+                  </label>
+                </div>
+              ) : null}
               {interaction ? (
                 <div className={styles.poll}>
                   <h3>{sourceCopy.participantPoll}</h3>

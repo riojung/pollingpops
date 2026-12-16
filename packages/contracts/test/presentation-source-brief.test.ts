@@ -1,14 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  CreateRoundBriefJobSchema,
   CreateSourcePresentationBriefDraftSchema,
   InsertSourcePresentationBriefSlidesSchema,
   PresentationContentSchema,
+  RoundBriefGenerationRequestSchema,
+  SourcePresentationBriefChartModelOutputSchema,
+  SourcePresentationBriefChartSlidesOnlyModelOutputSchema,
   SourcePresentationBriefModelOutputSchema,
   SourcePresentationBriefProposalSchema,
+  createReviewedBriefPresentationScene,
   createSourcePresentationBriefDraft,
   isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
+  parseSourcePresentationChart,
   presentationBriefProposalRevision,
   preparePresentationPublication,
   roundBriefCatalogRefs,
@@ -61,6 +67,24 @@ const proposal = () =>
     model: "qwen3:8b",
     provider: "ollama",
   });
+
+const comparisonText = "Type | Visits (thousands)\nNorth | -2.5\nSouth | 0\nEast | 12.50";
+const comparison = { id: "comparison", locator: "Third paragraph", text: comparisonText };
+const comparisonCitation = {
+  sourceId: comparison.id,
+  locator: comparison.locator,
+  quote: comparison.text,
+};
+const chartInput = {
+  ...input,
+  excerpts: [...excerpts, comparison],
+  presentationChartSourceIds: [comparison.id],
+};
+const withChart = () => ({
+  ...proposal(),
+  sourceDigest: sourcePresentationBriefExcerptsDigest(chartInput.excerpts),
+  slides: [{ ...slides[0]!, chart: comparisonCitation }, slides[1]!],
+});
 
 describe("source-backed Presentation brief", () => {
   it("requires a single reviewed operation with exact bounded excerpts", () => {
@@ -377,5 +401,318 @@ describe("source-backed Presentation brief", () => {
     expect(() =>
       createSourcePresentationBriefDraft(brief, proposal(), [0], randomUUID, [0]),
     ).toThrow();
+  });
+});
+
+describe("source-backed Presentation comparison chart", () => {
+  it("projects the exact two-column excerpt with source labels and values in order", () => {
+    expect(parseSourcePresentationChart(comparisonText)).toEqual({
+      categoryHeader: "Type",
+      measure: "Visits (thousands)",
+      rows: [
+        { label: "North", value: -2.5 },
+        { label: "South", value: 0 },
+        { label: "East", value: 12.5 },
+      ],
+    });
+    expect(parseSourcePresentationChart("地区 | 票数\r\n北 | 10\r\n南 | 20")).toEqual({
+      categoryHeader: "地区",
+      measure: "票数",
+      rows: [
+        { label: "北", value: 10 },
+        { label: "南", value: 20 },
+      ],
+    });
+    for (const text of [
+      "",
+      "Type | Value\nA | 1",
+      "North | 10\nSouth | 20\nWest | 30",
+      "Type | Value\nA | 1\nB | 2\nC | 3\nD | 4\nE | 5",
+      "Type | Value\nA | 1\n a | 2",
+      "Type | Value\nA | 1\nＡ | 2",
+      "Type | Value\nA | 1\nB | 2 | 3",
+      "Type | Value\nA | 1\nB | 2\nSource note",
+      "Type | Value\nA | 1\nB | 2\n",
+      "Type | Value\nA | 1,000\nB | 2",
+      "Type | Value\nA | 10%\nB | 2",
+      "Type | Value\nA | 1e2\nB | 2",
+      "Type | Value\nA | 1/2\nB | 2",
+      "Type | Value\nA | 1000000000001\nB | 2",
+      "Type | Value\nA | 999999999999.999999\nB | 2",
+      "Type | Value\nA | 1\nB\u0000 | 2",
+      `Type | Value\n${"A".repeat(241)} | 1\nB | 2`,
+    ]) {
+      expect(parseSourcePresentationChart(text), text).toBeNull();
+    }
+  });
+
+  it("accepts chart opt-in only for a sourced Presentation and model source references only", () => {
+    const turn = { ...chartInput, prompt: brief.objective };
+    expect(RoundBriefGenerationRequestSchema.safeParse(turn).success).toBe(true);
+    expect(CreateRoundBriefJobSchema.safeParse({ ...turn, requestId: randomUUID() }).success).toBe(
+      true,
+    );
+    for (const invalid of [
+      { ...turn, presentationBrief: undefined },
+      { ...turn, presentationBrief: undefined, surveyBrief: brief },
+      { ...turn, presentationBrief: undefined, boardBrief: brief },
+      { ...turn, briefOnly: true, excerpts: [] },
+      { ...turn, excerpts },
+      { ...turn, excerpts: [], catalog: roundBriefCatalogRefs(catalog) },
+      { ...turn, presentationChartSourceIds: [] },
+      { ...turn, presentationChartSourceIds: [comparison.id, comparison.id] },
+      { ...turn, presentationChartSourceIds: [comparison.id, excerpts[0]!.id] },
+      { ...turn, presentationChartSourceIds: [comparison.id, "unselected"] },
+      { ...turn, presentationChartSourceIds: ["catalog:starter:duration"] },
+    ]) {
+      expect(RoundBriefGenerationRequestSchema.safeParse(invalid).success).toBe(false);
+      expect(
+        CreateRoundBriefJobSchema.safeParse({ ...invalid, requestId: randomUUID() }).success,
+      ).toBe(false);
+    }
+    const { citations, ...slide } = slides[0]!;
+    const standardSlide = {
+      ...slide,
+      citations: citations.map(({ sourceId, quote }) => ({ sourceId, quote })),
+    };
+    const modelSlide = { ...standardSlide, chartSourceId: comparison.id };
+    const poll = { prompt: "Which first?", choices: ["North", "South"] };
+    expect(
+      SourcePresentationBriefChartModelOutputSchema.safeParse({
+        slides: [{ ...modelSlide, interaction: poll }],
+      }).success,
+    ).toBe(true);
+    expect(
+      SourcePresentationBriefChartSlidesOnlyModelOutputSchema.safeParse({
+        slides: [{ ...modelSlide, interaction: poll }],
+      }).success,
+    ).toBe(false);
+    for (const output of [
+      { slides: [modelSlide] },
+      { slides: [modelSlide, { ...standardSlide, chartSourceId: null }] },
+      { slides: [{ ...standardSlide, chartSourceId: null }] },
+    ]) {
+      expect(
+        SourcePresentationBriefChartSlidesOnlyModelOutputSchema.safeParse(output).success,
+      ).toBe(true);
+      expect(SourcePresentationBriefChartModelOutputSchema.safeParse(output).success).toBe(true);
+    }
+    expect(
+      SourcePresentationBriefModelOutputSchema.safeParse({ slides: [standardSlide] }).success,
+    ).toBe(true);
+    expect(
+      SourcePresentationBriefModelOutputSchema.safeParse({ slides: [modelSlide] }).success,
+    ).toBe(false);
+    for (const invalid of [
+      [modelSlide, modelSlide],
+      [standardSlide],
+      [{ ...standardSlide, chartSourceId: undefined }],
+      [{ ...modelSlide, chart: comparisonCitation }],
+      [{ ...modelSlide, chartSourceId: "catalog:starter:duration" }],
+      [{ ...modelSlide, chartSourceId: { sourceId: comparison.id, rows: [1, 2] } }],
+    ]) {
+      expect(
+        SourcePresentationBriefChartModelOutputSchema.safeParse({ slides: invalid }).success,
+      ).toBe(false);
+      expect(
+        SourcePresentationBriefChartSlidesOnlyModelOutputSchema.safeParse({ slides: invalid })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("binds the only chart to an exact whole approved excerpt and the proposal revision", () => {
+    const offered = withChart();
+    const output = { brief, summary: [], presentationProposal: offered };
+    expect(SourcePresentationBriefProposalSchema.safeParse(offered).success).toBe(true);
+    expect(roundBriefGenerationMatchesInput(output, chartInput)).toBe(true);
+    expect(
+      roundBriefGenerationMatchesInput(output, {
+        ...chartInput,
+        presentationChartSourceIds: undefined,
+      }),
+    ).toBe(false);
+    for (const changed of [
+      { sourceId: "not-approved" },
+      { sourceId: "catalog:starter:duration" },
+      { locator: "Another paragraph" },
+      { quote: comparisonText.replace("12.50", "12.5") },
+      { quote: comparisonText.slice(0, comparisonText.lastIndexOf("\n")) },
+    ]) {
+      const tampered = {
+        ...offered,
+        slides: [
+          { ...offered.slides[0]!, chart: { ...comparisonCitation, ...changed } },
+          slides[1]!,
+        ],
+      };
+      expect(
+        roundBriefGenerationMatchesInput({ ...output, presentationProposal: tampered }, chartInput),
+      ).toBe(false);
+    }
+    const duplicate = {
+      ...offered,
+      slides: [offered.slides[0]!, { ...slides[1]!, chart: comparisonCitation }],
+    };
+    expect(SourcePresentationBriefProposalSchema.safeParse(duplicate).success).toBe(false);
+    expect(
+      roundBriefGenerationMatchesInput({ ...output, presentationProposal: duplicate }, chartInput),
+    ).toBe(false);
+    expect(
+      SourcePresentationBriefProposalSchema.safeParse({
+        ...offered,
+        basis: "reviewed-brief",
+        slides: [{ ...offered.slides[0]!, citations: [] }],
+      }).success,
+    ).toBe(false);
+    expect(presentationBriefProposalRevision(offered)).not.toBe(
+      presentationBriefProposalRevision({ ...offered, slides }),
+    );
+    const original = {
+      sourceDigest: sourcePresentationBriefExcerptsDigest(excerpts),
+      provider: "ollama",
+      model: "qwen3:8b",
+      slides: slides.map(({ citations, ...slide }) => ({
+        ...slide,
+        citations: citations.map(({ sourceId, quote, locator }) => ({ sourceId, quote, locator })),
+      })),
+    };
+    expect(presentationBriefProposalRevision(original)).toBe(
+      createHash("sha256").update(JSON.stringify(original)).digest("hex"),
+    );
+  });
+
+  it("allows ordinary citations to a comparison excerpt outside the approved chart sources", () => {
+    const other = {
+      id: "other",
+      locator: "Page four",
+      text: "Group | Calls\nEast | 10\nWest | 20",
+    };
+    const mixed = { ...chartInput, excerpts: [...chartInput.excerpts, other] };
+    const citation = { sourceId: other.id, locator: other.locator, quote: other.text };
+    const slide = { ...slides[0]!, citations: [citation] };
+    const presentationProposal = {
+      ...proposal(),
+      sourceDigest: sourcePresentationBriefExcerptsDigest(mixed.excerpts),
+      slides: [slide],
+    };
+    expect(
+      roundBriefGenerationMatchesInput({ brief, summary: [], presentationProposal }, mixed),
+    ).toBe(true);
+    const attemptedChart = {
+      brief,
+      summary: [],
+      presentationProposal: { ...presentationProposal, slides: [{ ...slide, chart: citation }] },
+    };
+    expect(roundBriefGenerationMatchesInput(attemptedChart, mixed)).toBe(false);
+    expect(
+      roundBriefGenerationMatchesInput(attemptedChart, {
+        ...mixed,
+        presentationChartSourceIds: [comparison.id, other.id],
+      }),
+    ).toBe(true);
+  });
+
+  it("saves only a separately approved chart with the reviewed scene, poll, and private citation", () => {
+    const original = withChart();
+    const offered = {
+      ...original,
+      slides: [
+        {
+          ...original.slides[0]!,
+          interaction: { prompt: "Which first?", choices: ["North", "South"] },
+        },
+        slides[1]!,
+      ],
+    };
+    const base = {
+      creationContext: { actorId: randomUUID(), workspaceId: randomUUID() },
+      jobId: randomUUID(),
+      proposalRevision: presentationBriefProposalRevision(offered),
+      reviewed: true,
+      slideIndices: [0],
+    };
+    for (const chartSlideIndex of [1, -1, 0.5]) {
+      expect(
+        CreateSourcePresentationBriefDraftSchema.safeParse({
+          ...base,
+          chartSlideIndex,
+          creationRequestId: randomUUID(),
+        }).success,
+      ).toBe(false);
+      expect(
+        InsertSourcePresentationBriefSlidesSchema.safeParse({
+          ...base,
+          chartSlideIndex,
+          mutationId: randomUUID(),
+          afterBlockId: null,
+          expectedRevision: 0,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...base,
+        chartSlideIndex: 0,
+        creationRequestId: randomUUID(),
+      }).chartSlideIndex,
+    ).toBe(0);
+    const omitted = createSourcePresentationBriefDraft(brief, offered, [0], randomUUID, [0]);
+    expect(omitted.blocks.map(({ kind }) => kind)).toEqual(["content", "question"]);
+    expect(JSON.stringify(omitted)).not.toContain(comparisonText);
+
+    const included = createSourcePresentationBriefDraft(brief, offered, [0], randomUUID, [0], 0);
+    const [block] = included.blocks;
+    expect(included.blocks.map(({ kind }) => kind)).toEqual(["content", "question"]);
+    expect(block).toMatchObject({
+      kind: "content",
+      speakerNotes: slides[0]!.speakerNotes,
+      citations: [
+        { locator: excerpts[0]!.locator, excerpt: excerpts[0]!.text },
+        { locator: comparison.locator, excerpt: comparison.text },
+      ],
+      scene: {
+        nodes: [
+          { type: "text", role: "title", text: slides[0]!.title },
+          { type: "text", role: "body", text: slides[0]!.body },
+          {
+            type: "chart",
+            chartType: "bar",
+            title: "Visits (thousands)",
+            summary: "Type · North: -2.5 · South: 0 · East: 12.5",
+            categories: ["North", "South", "East"],
+            series: [{ name: "Visits (thousands)", values: [-2.5, 0, 12.5] }],
+          },
+        ],
+      },
+    });
+    if (block?.kind !== "content" || !block.scene) throw new Error("Missing native content");
+    const [title, body, chart] = block.scene.nodes;
+    expect(block.scene).toEqual(
+      createReviewedBriefPresentationScene(slides[0]!, title!.id, body!.id, brief.language, {
+        chart: comparisonCitation,
+        chartId: chart!.id,
+      }),
+    );
+    expect(block.scene.readingOrder).toEqual([title!.id, body!.id, chart!.id]);
+    expect(() =>
+      PresentationContentSchema.parse(preparePresentationPublication(included)),
+    ).not.toThrow();
+    expect(JSON.stringify(block.scene)).not.toContain(comparison.locator);
+    expect(JSON.stringify(block.scene)).not.toContain(comparisonText);
+    expect(() =>
+      createSourcePresentationBriefDraft(brief, offered, [1], randomUUID, [], 1),
+    ).toThrow();
+    expect(() =>
+      createSourcePresentationBriefDraft(brief, offered, [1], randomUUID, [], 0),
+    ).toThrow();
+
+    const alreadyCited = {
+      ...original,
+      slides: [{ ...original.slides[0]!, citations: [comparisonCitation] }],
+    };
+    expect(
+      createSourcePresentationBriefDraft(brief, alreadyCited, [0], randomUUID, [], 0).blocks[0],
+    ).toMatchObject({ citations: [{ locator: comparison.locator, excerpt: comparison.text }] });
   });
 });

@@ -1,4 +1,5 @@
 import {
+  parseSourcePresentationChart,
   PromptIdeaBoardBriefModelOutputSchema,
   PromptPresentationBriefModelOutputSchema,
   PromptPresentationBriefSlidesOnlyModelOutputSchema,
@@ -7,6 +8,8 @@ import {
   RoundBriefGenerationSchema,
   roundBriefGenerationMatchesInput,
   SourceIdeaBoardBriefModelOutputSchema,
+  SourcePresentationBriefChartModelOutputSchema,
+  SourcePresentationBriefChartSlidesOnlyModelOutputSchema,
   SourcePresentationBriefModelOutputSchema,
   SourcePresentationBriefSlidesOnlyModelOutputSchema,
   SourceSurveyBriefModelOutputSchema,
@@ -76,13 +79,29 @@ const briefResponseSchema = {
   name: "round_brief_generation",
   schema: z.toJSONSchema(briefOutputSchema),
 };
-const presentationResponseSchema = {
-  name: "source_presentation_brief_proposal",
-  schema: z.toJSONSchema(SourcePresentationBriefSlidesOnlyModelOutputSchema),
+function presentationFormat<Schema extends z.ZodType>(name: string, output: Schema) {
+  return { output, response: { name, schema: z.toJSONSchema(output) } };
+}
+
+const sourcedSlideFormats = {
+  standard: presentationFormat(
+    "source_presentation_brief_proposal",
+    SourcePresentationBriefSlidesOnlyModelOutputSchema,
+  ),
+  comparison: presentationFormat(
+    "source_presentation_brief_proposal_with_chart",
+    SourcePresentationBriefChartSlidesOnlyModelOutputSchema,
+  ),
 };
-const presentationPollResponseSchema = {
-  name: "source_presentation_brief_proposal_with_polls",
-  schema: z.toJSONSchema(SourcePresentationBriefModelOutputSchema),
+const sourcedPollFormats = {
+  standard: presentationFormat(
+    "source_presentation_brief_proposal_with_polls",
+    SourcePresentationBriefModelOutputSchema,
+  ),
+  comparison: presentationFormat(
+    "source_presentation_brief_proposal_with_chart_and_polls",
+    SourcePresentationBriefChartModelOutputSchema,
+  ),
 };
 const surveyResponseSchema = {
   name: "source_survey_brief_proposal",
@@ -182,6 +201,13 @@ const presentationPollInstructions = [
   "Use a neutral audience opinion poll relevant to the slide. Avoid new factual claims, personal details, scoring, and correct answers. Omit interaction if no poll is useful.",
 ].join(" ");
 
+const presentationChartInstructions = [
+  "Each slide must include chartSourceId. Set it to one exact ID from comparisonChartSourceIds when a bar chart of that source's values supports the brief. Use a non-null ID on at most one slide. Set chartSourceId to null on all other slides.",
+  "Polling Pops builds the chart from the selected source. Do not generate chart labels or values. Keep the slide body to a short introduction.",
+  "The creator can decline the chart. Write each slide's title, body, speaker notes, and any poll prompt and choices so they make sense without the chart, even when chartSourceId is non-null. Do not refer to a chart in those fields.",
+  "When the comparison determines the answer to a question, leave that question out of the opinion poll. Ask about audience preferences or omit the poll.",
+].join(" ");
+
 const draftInstruction = "Draft an editable planning brief for a Polling Pops Round.";
 
 const briefInstructions = [
@@ -228,6 +254,7 @@ export function roundBriefProviderInput(
     questionRewrite,
     presentationBrief,
     presentationInteractions,
+    presentationChartSourceIds,
     surveyBrief,
     boardBrief,
     briefOnly,
@@ -244,6 +271,7 @@ export function roundBriefProviderInput(
     questionRewrite,
     presentationBrief,
     presentationInteractions,
+    presentationChartSourceIds,
     surveyBrief,
     boardBrief,
     briefOnly,
@@ -264,6 +292,19 @@ function artifactRequest(
     ],
     responseSchema,
   };
+}
+
+function sourcedPresentationFormat(input: RoundBriefProviderInput) {
+  const chartSources = input.presentationChartSourceIds
+    ? input.excerpts.filter(
+        ({ id, text }) =>
+          input.presentationChartSourceIds?.includes(id) &&
+          parseSourcePresentationChart(text) !== null,
+      )
+    : [];
+  const formats = input.presentationInteractions ? sourcedPollFormats : sourcedSlideFormats;
+  const format = chartSources.length ? formats.comparison : formats.standard;
+  return { chartSources, ...format };
 }
 
 function providerRequest(input: RoundBriefProviderInput) {
@@ -306,13 +347,20 @@ function providerRequest(input: RoundBriefProviderInput) {
           ? promptPresentationPollResponseSchema
           : promptPresentationResponseSchema,
       );
+    const { chartSources, response } = sourcedPresentationFormat(input);
+    const instructions = presentationInteractions
+      ? presentationPollInstructions
+      : presentationInstructions;
     return artifactRequest(
       {
         presentationBrief,
         excerpts: sourcePresentationBriefSources(input.excerpts, resolvedCatalog),
+        ...(chartSources.length
+          ? { comparisonChartSourceIds: chartSources.map(({ id }) => id) }
+          : {}),
       },
-      presentationInteractions ? presentationPollInstructions : presentationInstructions,
-      presentationInteractions ? presentationPollResponseSchema : presentationResponseSchema,
+      chartSources.length ? `${instructions} ${presentationChartInstructions}` : instructions,
+      response,
     );
   }
   const excerpts = input.excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
@@ -422,22 +470,13 @@ function validateReviewedSourceBriefOutput(
   input: RoundBriefProviderInput,
   provider?: AuthoringAiProviderConfig,
 ): RoundBriefGeneration {
-  const {
-    boardBrief,
-    surveyBrief,
-    presentationBrief,
-    presentationInteractions,
-    excerpts,
-    resolvedCatalog,
-  } = input;
-  const presentationOutputSchema = presentationInteractions
-    ? SourcePresentationBriefModelOutputSchema
-    : SourcePresentationBriefSlidesOnlyModelOutputSchema;
+  const { boardBrief, surveyBrief, presentationBrief, excerpts, resolvedCatalog } = input;
+  const { chartSources, output: presentationOutput } = sourcedPresentationFormat(input);
   const outputSchema = boardBrief
     ? SourceIdeaBoardBriefModelOutputSchema
     : surveyBrief
       ? SourceSurveyBriefModelOutputSchema
-      : presentationOutputSchema;
+      : presentationOutput;
   const { data, success } = outputSchema.safeParse(raw);
   if (!success || !provider) throw new AuthoringAiProviderError("invalid_response");
 
@@ -463,7 +502,24 @@ function validateReviewedSourceBriefOutput(
       ? { boardProposal: { ...metadata, suggestions: withLocators(data.suggestions) } }
       : "questions" in data
         ? { surveyProposal: { ...metadata, questions: withLocators(data.questions) } }
-        : { presentationProposal: { ...metadata, slides: withLocators(data.slides) } };
+        : {
+            presentationProposal: {
+              ...metadata,
+              slides: withLocators(
+                data.slides.map((slide) => {
+                  if (!("chartSourceId" in slide)) return slide;
+                  const { chartSourceId, ...content } = slide;
+                  if (chartSourceId === null) return content;
+                  const source = chartSources.find(({ id }) => id === chartSourceId);
+                  if (!source) throw new AuthoringAiProviderError("invalid_response");
+                  return {
+                    ...content,
+                    chart: { sourceId: source.id, locator: source.locator, quote: source.text },
+                  };
+                }),
+              ),
+            },
+          };
   const result = RoundBriefGenerationSchema.safeParse({
     brief: boardBrief ?? surveyBrief ?? presentationBrief,
     summary: [],

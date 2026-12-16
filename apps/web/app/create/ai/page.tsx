@@ -15,6 +15,7 @@ import {
   isSourcePresentationBriefTurn,
   isSourceSurveyBriefCatalogSafe,
   isSourceSurveyBriefTurn,
+  parseSourcePresentationChart,
   presentationBriefProposalRevision,
   reviseRoundQuestionProposal,
   roundBriefCatalogRefs,
@@ -107,6 +108,7 @@ type TurnReview = {
   questionBrief?: RoundBrief;
   questionRewrite?: RoundBriefGenerationRequest["questionRewrite"];
   presentationBrief?: RoundBrief;
+  presentationChartSourceIds?: string[];
   surveyBrief?: RoundBrief;
   boardBrief?: RoundBrief;
   briefOnly?: true;
@@ -1025,6 +1027,7 @@ function RoundBriefPreview({
     questionBrief,
     questionRewrite,
     presentationBrief,
+    presentationChartSourceIds,
     surveyBrief,
     boardBrief,
   }: TurnReview) {
@@ -1048,6 +1051,7 @@ function RoundBriefPreview({
         ...(briefOnly ? { briefOnly } : {}),
         ...(catalog ? { catalog } : {}),
         ...(presentationBrief ? { presentationBrief, presentationInteractions: true } : {}),
+        ...(presentationChartSourceIds ? { presentationChartSourceIds } : {}),
         ...(surveyBrief ? { surveyBrief } : {}),
         ...(boardBrief ? { boardBrief } : {}),
         ...(questionBrief ? { questionBrief } : {}),
@@ -1252,6 +1256,9 @@ function RoundBriefPreview({
 
     setError(null);
     const approvedExcerpts = selectedExcerpts(approvedExcerptSource, presentationExcerptIds);
+    const presentationChartSourceIds = approvedExcerpts?.sections.flatMap(
+      ({ id, text, truncated }) => (!truncated && parseSourcePresentationChart(text) ? [id] : []),
+    );
     function reviewPresentationTurn(inputs?: RoundBriefInputs) {
       setReview({
         turn: {
@@ -1262,6 +1269,7 @@ function RoundBriefPreview({
           generate: true,
         },
         presentationBrief: brief,
+        ...(presentationChartSourceIds?.length ? { presentationChartSourceIds } : {}),
         briefOnly: presentationHasSources ? undefined : true,
       });
     }
@@ -1981,6 +1989,7 @@ function RoundBriefPreview({
             inputs={displayedReview.inputs}
             locale={locale}
             presentationBrief={presentationBrief}
+            hasPresentationChartSources={Boolean(review?.presentationChartSourceIds?.length)}
             prompt={displayedReview.prompt}
             questionBrief={questionBrief}
             rewriteQuestion={

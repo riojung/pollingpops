@@ -734,13 +734,28 @@ and use matching web, API, and worker versions.
 Review the exact quote and source locator on each slide. Check whether every claim follows from
 the quoted text, then select the slides you want in the draft. A slide may also suggest an
 unscored opinion poll. Review the question and answer choices, then approve the poll separately
-to place it directly after its slide. You can keep the slide on its own. **Create Presentation
+to place it directly after its slide. **Create Presentation
 draft** saves your selections as editable content and keeps citations and facilitator cues in
 staff-only draft fields. If the save response is lost, **Retry draft creation** checks for the
 original draft before attempting to save again. If the proposal expired or was canceled before
 the draft was saved, choose **Back to brief** to keep your edits and generate another proposal.
 
-To reuse a Presentation, choose to insert the selected slides and any approved polls into an
+To offer an editable bar chart, select a complete excerpt of up to 240 characters that contains
+two columns separated by a vertical bar, a header naming the measure, and two to four rows with
+distinct labels and numbers. For decimal values, use a point. For example, paste these lines
+together as one excerpt.
+
+```text
+Task | Time (minutes)
+Matching | 3.5
+Explaining | 6
+```
+
+Polling Pops can propose one chart using the exact labels and values from an eligible excerpt.
+Check the source and the chart data table, then select **Include chart for slide** to add it to
+an approved slide. The chart opens in the regular Presentation editor and can be edited there.
+
+To reuse a Presentation, choose to insert the selected slides and any approved polls or chart into an
 existing draft. Select a Presentation in **My workspace** and choose the beginning of the deck or
 the block the new slides should follow. Confirm the insertion to open the saved draft in the
 editor. If the draft changed during review, check the refreshed order and choose the position

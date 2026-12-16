@@ -319,7 +319,7 @@ export async function expectReviewedBriefPresentationCreation(repository: Reposi
 
 export async function sourcePresentationBriefFixture(
   repository: Repository,
-  withInteractions = false,
+  { withInteractions = false, withChart = false } = {},
 ) {
   const f = await presentationCreationFixture(repository);
   const now = new Date();
@@ -352,11 +352,27 @@ export async function sourcePresentationBriefFixture(
     locator: "Visitor guide",
     text: "Morning visitors enter on Pine Street. The information desk is next to the door. Notices are on the east wall.",
   };
+  const chartExcerpt = {
+    id: "visitor-guide-2",
+    locator: "Visitor guide wait times",
+    text: "Category | Wait (minutes)\nNorth | 8.5\nSouth | 12",
+  };
+  const unlistedChartExcerpt = {
+    id: "visitor-guide-3",
+    locator: "Visitor guide older wait times",
+    text: "Category | Wait (minutes)\nEast | 9\nWest | 14",
+  };
+  const chartEvidence = ({ id, locator, text }: typeof chartExcerpt) => ({
+    sourceId: id,
+    locator,
+    quote: text,
+  });
+  const excerpts = withChart ? [excerpt, chartExcerpt, unlistedChartExcerpt] : [excerpt];
   const output: RoundBriefGeneration = {
     brief,
     summary: [],
     presentationProposal: {
-      sourceDigest: sourcePresentationBriefExcerptsDigest([excerpt]),
+      sourceDigest: sourcePresentationBriefExcerptsDigest(excerpts),
       provider: "ollama",
       model: "local-fixture",
       slides: [
@@ -377,11 +393,12 @@ export async function sourcePresentationBriefFixture(
             choices: ["Events", "New books"],
           },
         },
-      ].map(({ title, body, interaction }) => ({
+      ].map(({ title, body, interaction }, index) => ({
         title,
         body,
         speakerNotes: `Private cue for ${title}`,
         citations: [{ sourceId: excerpt.id, locator: excerpt.locator, quote: body }],
+        ...(withChart && index === 0 ? { chart: chartEvidence(chartExcerpt) } : {}),
         ...(withInteractions && interaction ? { interaction } : {}),
       })),
     },
@@ -398,7 +415,8 @@ export async function sourcePresentationBriefFixture(
       language: brief.language,
       presentationBrief: brief,
       ...(withInteractions ? { presentationInteractions: true as const } : {}),
-      excerpts: [excerpt],
+      ...(withChart ? { presentationChartSourceIds: [chartExcerpt.id] } : {}),
+      excerpts,
     },
     historyExpiresAt: null,
     createdAt: now,
@@ -411,7 +429,7 @@ export async function sourcePresentationBriefFixture(
     workspaceId,
     now,
     proposalRevision: presentationBriefProposalRevision(output.presentationProposal!),
-    slideIndices: [2, 1],
+    slideIndices: withChart ? [1, 0] : [2, 1],
     allowNewCreation: true,
   };
   const intent = { ...review, creationRequestId: randomUUID() };
@@ -419,12 +437,25 @@ export async function sourcePresentationBriefFixture(
   async function complete() {
     const claim = await jobs.claim(new Date(), new Date(Date.now() + 60_000));
     expect(claim?.id).toBe(jobId);
+    expect(claim?.payload).toEqual(job.payload);
     const policy = await createPlatformRepository(repository).getFeaturePolicy();
     expect(
       await jobs.beginDispatch(claim!, () => new Date(), {
         featurePolicyRevision: policy?.revision ?? 0,
       }),
     ).toBeTruthy();
+    if (withChart) {
+      const altered = structuredClone(output);
+      for (const chart of [
+        { ...chartEvidence(chartExcerpt), quote: chartExcerpt.text.replace("8.5", "8.6") },
+        chartEvidence(unlistedChartExcerpt),
+      ]) {
+        altered.presentationProposal!.slides[0]!.chart = chart;
+        await expect(jobs.complete(claim!, altered, new Date())).rejects.toMatchObject({
+          name: "AuthoringJobRequestConflictError",
+        });
+      }
+    }
     expect(await jobs.complete(claim!, output, new Date())).toBe(true);
     expect(await jobs.get(job, new Date())).toMatchObject({ status: "ready", payload: null });
   }
@@ -739,7 +770,7 @@ export async function expectSourcePresentationBriefInsertion(repository: Reposit
 }
 
 export async function expectSourcePresentationBriefInteractionApproval(repository: Repository) {
-  const f = await sourcePresentationBriefFixture(repository, true);
+  const f = await sourcePresentationBriefFixture(repository, { withInteractions: true });
   await f.complete();
   const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
     f.presentations.createPresentationFromBriefProposal({ ...f.intent, ...overrides });
@@ -857,6 +888,95 @@ export async function expectSourcePresentationBriefInteractionApproval(repositor
   await expect(insert({ interactionIndices: [1, 2], allowNewCreation: false })).resolves.toEqual(
     inserted,
   );
+}
+
+export async function expectSourcePresentationBriefChartApproval(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, {
+    withChart: true,
+    withInteractions: true,
+  });
+  for (const invalid of [
+    { presentationBrief: undefined },
+    { briefOnly: true as const, excerpts: [] },
+    { excerpts: f.job.payload.excerpts.slice(0, 1) },
+    { presentationChartSourceIds: [f.job.payload.excerpts[0]!.id] },
+  ]) {
+    await expect(
+      f.jobs.admit(
+        {
+          ...f.job,
+          id: randomUUID(),
+          payload: { ...f.job.payload, presentationInteractions: undefined, ...invalid },
+        },
+        f.job.createdAt,
+        null,
+      ),
+    ).rejects.toMatchObject({ name: "AuthoringJobRequestConflictError" });
+  }
+  await f.complete();
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...f.intent, ...overrides });
+  const target = await f.presentations.createPresentation(f.record());
+  const intent: PresentationBriefInsertion = {
+    ...f.review,
+    presentationId: target.id,
+    mutationId: randomUUID(),
+    expectedRevision: 0,
+    afterBlockId: target.draft.blocks[0]!.id,
+  };
+  const insert = (overrides: Partial<PresentationBriefInsertion> = {}) =>
+    f.presentations.insertPresentationBriefProposal({ ...intent, ...overrides });
+
+  for (const invalid of [{ chartSlideIndex: 0, slideIndices: [1] }, { chartSlideIndex: 1 }]) {
+    await expect(save(invalid)).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+    await expect(insert(invalid)).rejects.toMatchObject({ code: "SOURCE_CONFLICT" });
+  }
+
+  const chartNodes = (presentation: PresentationRecord | null) =>
+    presentation?.draft.blocks.flatMap((block) =>
+      block.kind === "content"
+        ? (block.scene?.nodes.filter(({ type }) => type === "chart") ?? [])
+        : [],
+    );
+  const omitted = await save({ creationRequestId: randomUUID(), interactionIndices: [1] });
+  expect(chartNodes(omitted.presentation)).toEqual([]);
+  const chartlessInsertion = await insert({ mutationId: randomUUID(), interactionIndices: [1] });
+  expect(chartlessInsertion?.draftRevision).toBe(1);
+  expect(chartNodes(chartlessInsertion)).toEqual([]);
+
+  const approval = { chartSlideIndex: 0, interactionIndices: [1] };
+  const created = await save(approval);
+  expect(created.status).toBe("created");
+  const insertion = { ...approval, expectedRevision: 1 };
+  const inserted = await insert(insertion);
+  expect(inserted?.draftRevision).toBe(2);
+  const chart = expect.objectContaining({
+    chartType: "bar",
+    categories: ["North", "South"],
+    series: [{ name: "Wait (minutes)", values: [8.5, 12] }],
+  });
+  expect(chartNodes(created.presentation)).toEqual([chart]);
+  expect(chartNodes(inserted)).toEqual([chart]);
+  expect(created.presentation.draft.blocks.map(({ kind }) => kind)).toEqual([
+    "content",
+    "content",
+    "question",
+  ]);
+
+  await f.jobs.cancel(f.job, new Date());
+  await expect(
+    save({ ...approval, slideIndices: [0, 1], allowNewCreation: false }),
+  ).resolves.toMatchObject({
+    status: "duplicate",
+    presentation: { id: created.presentation.id, draft: created.presentation.draft },
+  });
+  await expect(
+    insert({ ...insertion, slideIndices: [0, 1], allowNewCreation: false }),
+  ).resolves.toEqual(inserted);
+  await expect(save({ interactionIndices: [1] })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(insert({ ...insertion, chartSlideIndex: undefined })).rejects.toMatchObject({
+    name: "PresentationMutationConflictError",
+  });
 }
 
 export async function expectPresentationCreationAuthority(repository: Repository) {

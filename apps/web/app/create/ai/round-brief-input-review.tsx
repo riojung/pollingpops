@@ -51,7 +51,9 @@ export function RoundBriefExcerptReview({
                 · <code>{id}</code>
               </span>
             ) : null}
-            <p dir="auto">{text}</p>
+            <p className={providerInputs ? styles.providerExcerpt : undefined} dir="auto">
+              {text}
+            </p>
             {!providerInputs && truncated ? <p className="muted">{copy.sectionLimited}</p> : null}
           </li>
         ))}
@@ -71,6 +73,7 @@ export function RoundBriefInputReview({
   generate,
   boardBrief,
   briefOnly,
+  hasPresentationChartSources,
   presentationBrief,
   questionBrief,
   surveyBrief,
@@ -88,6 +91,7 @@ export function RoundBriefInputReview({
   generate: boolean;
   boardBrief?: RoundBrief;
   briefOnly?: true;
+  hasPresentationChartSources?: boolean;
   presentationBrief?: RoundBrief;
   questionBrief?: RoundBrief;
   surveyBrief?: RoundBrief;
@@ -253,7 +257,9 @@ export function RoundBriefInputReview({
           excerpts={excerpts}
           locale={locale}
           providerInputs={Boolean(rewriteQuestion || presentationBrief)}
-        />
+        >
+          {hasPresentationChartSources ? <p className="muted">{slideCopy.chartConsent}</p> : null}
+        </RoundBriefExcerptReview>
       ) : revision || questionBrief ? (
         <p className="muted">{revisionCopy.noExcerpts}</p>
       ) : null}

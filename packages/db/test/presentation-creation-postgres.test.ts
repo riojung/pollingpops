@@ -35,6 +35,7 @@ import {
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
+  expectSourcePresentationBriefChartApproval,
   expectSourcePresentationBriefCreation,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
@@ -260,6 +261,9 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
   });
   it("saves only approved source polls alongside their slides", async () => {
     await expectSourcePresentationBriefInteractionApproval(repository);
+  });
+  it("saves a chart only after explicit approval and recovers exact saves", async () => {
+    await expectSourcePresentationBriefChartApproval(repository);
   });
   it.each([
     {

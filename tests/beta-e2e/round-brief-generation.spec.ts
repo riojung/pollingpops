@@ -4,6 +4,7 @@ import {
   ideaBoardBriefProposalRevision,
   presentationBriefProposalRevision,
   reviewedBriefInputDigest,
+  roundBriefExcerptLimits,
   RoundBriefInputsSchema,
   RoundQuestionProposalSchema,
   sourcePresentationBriefExcerptsDigest,
@@ -2929,6 +2930,168 @@ for (const { name, mobile, expired } of [
       proposalRevision,
       slideIndices: [1],
       ...(mobile ? { interactionIndices: [1] } : {}),
+      reviewed: true,
+    });
+  });
+}
+
+for (const tag of ["", " @mobile"]) {
+  test(`an author checks exact source values before approving an editable Presentation chart${tag}`, async ({
+    page,
+  }) => {
+    if (tag) await page.setViewportSize({ width: 320, height: 740 });
+    const excerpt = {
+      id: "paragraph-1",
+      locator: "paragraph 1",
+      text: "Task | Time (minutes)\nMatching | 3.5\nExplaining | 6",
+    };
+    const clippedExcerpt = {
+      id: "paragraph-2",
+      locator: "paragraph 2",
+      text: "Task | Votes\nMatching | 2\nExplaining | 4",
+    };
+    const excerpts = [excerpt, clippedExcerpt];
+    const comparisonBrief = {
+      ...brief,
+      title: "Comparing practice tasks",
+      objective: "Compare the time needed for matching and explaining.",
+    };
+    const source = { sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text };
+    const proposal: SourcePresentationBriefProposal = {
+      provider: "ollama",
+      model: "qwen3:8b",
+      sourceDigest: sourcePresentationBriefExcerptsDigest(excerpts),
+      slides: [
+        {
+          title: "Compare time to complete each task",
+          body: "Review the times recorded for both tasks.",
+          speakerNotes: "Ask participants what could explain the difference.",
+          citations: [source],
+          chart: source,
+        },
+      ],
+    };
+    const proposalRevision = presentationBriefProposalRevision(proposal);
+    const { posts, requestIds } = await stubGeneration(
+      page,
+      {
+        brief: comparisonBrief,
+        summary: [
+          {
+            text: "The two tasks took different amounts of time.",
+            citations: [{ sourceId: excerpt.id, quote: "Matching | 3.5\nExplaining | 6" }],
+          },
+        ],
+      },
+      {
+        brief: comparisonBrief,
+        summary: [],
+        presentationProposal: proposal,
+        presentationProposalRevision: proposalRevision,
+      },
+    );
+
+    await signInBeta(page, undefined, { returnTo: "/create" });
+    await specialistLocale(page, "en-CA");
+    await page.goto("/create/ai");
+    await page
+      .getByRole("textbox", { name: "Describe what you want to create" })
+      .fill(comparisonBrief.objective);
+    await page.getByRole("button", { name: "Add text or document", exact: true }).click();
+    await page.getByRole("button", { name: "Pasted text", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Paste source text", exact: true })
+      .fill(
+        `${excerpt.text}\n\n${clippedExcerpt.text.padEnd(roundBriefExcerptLimits.sectionCharacters)}Additional comparison notes.`,
+      );
+    await page.getByRole("button", { name: "Inspect text", exact: true }).click();
+    await page.getByRole("checkbox", { name: excerpt.locator, exact: true }).check();
+    await page.getByRole("checkbox", { name: clippedExcerpt.locator, exact: true }).check();
+    await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+    await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      comparisonBrief.title,
+    );
+    await page.getByRole("button", { name: "Review Presentation inputs", exact: true }).click();
+    const inputs = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+    await expect(
+      inputs.getByText("The selected excerpts include numeric rows.", { exact: false }),
+    ).toBeVisible();
+    await expect(inputs.getByText(excerpt.text, { exact: true })).toBeVisible();
+    await expect(inputs.getByText(clippedExcerpt.text, { exact: true })).toBeVisible();
+    expect(posts).toHaveLength(1);
+    await inputs.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
+
+    const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+    const table = review.getByRole("table", { name: "Time (minutes) · chart data", exact: true });
+    await expect(
+      table
+        .getByRole("row", { name: /Matching/u })
+        .getByRole("cell")
+        .filter({ hasText: /^3\.5$/u }),
+    ).toBeVisible();
+    await expect(
+      table
+        .getByRole("row", { name: /Explaining/u })
+        .getByRole("cell")
+        .filter({ hasText: /^6$/u }),
+    ).toBeVisible();
+    const chart = review.getByRole("checkbox", { name: "Include chart for slide 1", exact: true });
+    const slide = review.getByRole("checkbox", { name: /Include slide 1:/u });
+    await expect(chart).not.toBeChecked();
+    await expect(chart).toBeDisabled();
+    await slide.check();
+    await chart.check();
+    await slide.uncheck();
+    await expect(chart).toBeDisabled();
+    await expect(chart).not.toBeChecked();
+    await slide.check();
+    await chart.focus();
+    await chart.press("Space");
+    await expect(chart).toBeChecked();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+      .toBeLessThanOrEqual(1);
+    expect(posts[1]?.body).toEqual({
+      prompt: comparisonBrief.objective,
+      language: comparisonBrief.language,
+      excerpts,
+      presentationBrief: comparisonBrief,
+      presentationChartSourceIds: [excerpt.id],
+      presentationInteractions: true,
+    });
+
+    const writes: string[] = [];
+    await page.route(`${api}/v1/presentations/source-brief-drafts`, async (route) => {
+      if (route.request().method() === "OPTIONS") {
+        await route.fulfill({
+          status: 204,
+          headers: {
+            "access-control-allow-origin": new URL(page.url()).origin,
+            "access-control-allow-credentials": "true",
+            "access-control-allow-methods": "POST, OPTIONS",
+            "access-control-allow-headers": "content-type",
+          },
+        });
+        return;
+      }
+      writes.push(route.request().postData() ?? "");
+      await route.abort("failed");
+    });
+    await review.getByRole("button", { name: "Create Presentation draft", exact: true }).click();
+    await expect(chart).toBeDisabled();
+    await review.getByRole("button", { name: "Retry draft creation", exact: true }).click();
+    await expect.poll(() => writes).toEqual([writes[0], writes[0]]);
+    expect(JSON.parse(writes[0]!)).toEqual({
+      creationRequestId: expect.any(String),
+      creationContext: {
+        actorId: posts[1]!.query.expectedActorId,
+        workspaceId: posts[1]!.query.expectedWorkspaceId,
+      },
+      jobId: requestIds[1],
+      proposalRevision,
+      slideIndices: [0],
+      chartSlideIndex: 0,
       reviewed: true,
     });
   });

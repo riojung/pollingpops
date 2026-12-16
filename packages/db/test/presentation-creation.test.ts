@@ -5,6 +5,7 @@ import {
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
+  expectSourcePresentationBriefChartApproval,
   expectSourcePresentationBriefCreation,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
@@ -44,6 +45,9 @@ describe("Presentation creation persistence", () => {
   });
   it("saves only approved source polls alongside their slides", async () => {
     await expectSourcePresentationBriefInteractionApproval(new MemoryRepository());
+  });
+  it("saves a chart only after explicit approval and recovers exact saves", async () => {
+    await expectSourcePresentationBriefChartApproval(new MemoryRepository());
   });
   it("binds account/workspace and current editor authority before creation or recovery", async () => {
     await expectPresentationCreationAuthority(new MemoryRepository());

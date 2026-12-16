@@ -11,6 +11,10 @@ import {
   type SourcePresentationSlideReview,
 } from "./reviewed-brief-presentation";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
+import {
+  ReviewedPresentationInsertionPicker,
+  type ReviewedPresentationInsertionTarget,
+} from "./reviewed-presentation-insertion-picker";
 
 const fixture = vi.hoisted(() => ({
   hooks: null as { cursor: number; slots: unknown[] } | null,
@@ -100,6 +104,16 @@ const sourceProposal: SourcePresentationSlideReview = {
   ],
 };
 
+const sourceChart = {
+  sourceId: "page-3",
+  locator: "page 3",
+  quote: "Region | Wait (minutes)\nNorth | -1.25\nSouth | 0\nWest | 13",
+};
+const sourceWithChart = {
+  ...sourceProposal,
+  slides: [{ ...sourceProposal.slides[0]!, chart: sourceChart }, sourceProposal.slides[1]!],
+};
+
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
   if (!isValidElement<Record<string, unknown>>(tree)) return [];
@@ -129,16 +143,34 @@ function reviewControls(source?: SourcePresentationSlideReview) {
     if (!match) throw new Error(`Missing button ${name}`);
     return match.props;
   };
+  const checkbox = (index: number) => {
+    const match = render().filter(({ type }) => type === "input")[index];
+    if (!match) throw new Error(`Missing checkbox ${index}`);
+    return match.props;
+  };
+  function setCheckbox(index: number, checked: boolean) {
+    (checkbox(index).onChange as (event: { target: { checked: boolean } }) => void)({
+      target: { checked },
+    });
+  }
   return {
     button,
+    checkbox,
+    setCheckbox,
     includeSlide(index: number) {
-      const slide = render().filter(({ type }) => type === "input")[index];
-      (slide?.props.onChange as (event: { target: { checked: boolean } }) => void)({
-        target: { checked: true },
-      });
+      setCheckbox(index, true);
     },
     async save(name: string) {
       (button(name).onClick as () => void)();
+      await Promise.resolve();
+    },
+    async insert(destination: ReviewedPresentationInsertionTarget) {
+      (button("Insert into an existing Presentation").onClick as () => void)();
+      const picker = render().find(({ type }) => type === ReviewedPresentationInsertionPicker);
+      if (!picker) throw new Error("Missing insertion picker");
+      (picker.props.onConfirm as (target: ReviewedPresentationInsertionTarget) => void)(
+        destination,
+      );
       await Promise.resolve();
     },
     locked: () => render().find(({ type }) => type === "fieldset")?.props.disabled,
@@ -243,6 +275,80 @@ describe("Presentation review from an edited brief", () => {
 });
 
 describe("Presentation review from a source-backed proposal", () => {
+  it("shows the source and an unscaled native chart with exact signed, zero and decimal values", () => {
+    const markup = renderToStaticMarkup(
+      <ReviewedBriefPresentation {...reviewProps} source={sourceWithChart} />,
+    );
+    expect(markup).toContain("Include chart for slide 1");
+    expect(markup).toContain('<strong lang="en-CA">page 3</strong>');
+    expect(markup).toContain(sourceChart.quote);
+    expect(markup).toMatch(/<figure[^>]*data-chart-type="bar"[^>]*>[\s\S]*<figcaption[^>]*>/u);
+    expect(markup).toContain("Region · North: -1.25 · South: 0 · West: 13");
+    expect(markup).toContain("Wait (minutes)</span> · chart data");
+    for (const [label, value] of [
+      ["North", "-1.25"],
+      ["South", "0"],
+      ["West", "13"],
+    ]) {
+      expect(markup).toMatch(
+        new RegExp(`<th[^>]+scope="row"[^>]*>\\d\\. ${label}</th><td[^>]*>${value}</td>`, "u"),
+      );
+    }
+    expect(markup.match(/<input[^>]+disabled=""[^>]*>/g)).toHaveLength(1);
+    expect(markup).not.toContain('checked=""');
+  });
+
+  it("omits the chart until approved and clears that approval if its slide is deselected", async () => {
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithChart);
+    expect(controls.checkbox(1)).toMatchObject({ checked: false, disabled: true });
+    controls.includeSlide(0);
+    expect(controls.checkbox(1)).toMatchObject({ checked: false, disabled: false });
+    controls.setCheckbox(1, true);
+    expect(controls.checkbox(1).checked).toBe(true);
+    controls.setCheckbox(0, false);
+    expect(controls.checkbox(1)).toMatchObject({ checked: false, disabled: true });
+    controls.includeSlide(0);
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[0]?.[1].body);
+    expect(body.slideIndices).toEqual([0]);
+    expect(body).not.toHaveProperty("chartSlideIndex");
+  });
+
+  it("keeps the chart approval for slide zero in an unconfirmed create retry", async () => {
+    fixture.request
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithChart);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    await controls.save("Create Presentation draft");
+    expect(controls.locked()).toBe(true);
+    await controls.save("Retry draft creation");
+    const bodies = fixture.request.mock.calls.map(([, request]) => request.body);
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(JSON.parse(bodies[0])).toMatchObject({ slideIndices: [0], chartSlideIndex: 0 });
+  });
+
+  it("includes the same optional chart approval in the insertion payload", async () => {
+    const id = reviewProps.workspaceId;
+    fixture.request.mockResolvedValueOnce({ presentation: { id } });
+    const controls = reviewControls(sourceWithChart);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    const destination = { id, expectedRevision: 4, afterBlockId: null };
+    await controls.insert(destination);
+    expect(fixture.request.mock.calls[0]?.[0]).toBe(
+      `/v1/presentations/${id}/blocks/source-brief-proposals`,
+    );
+    expect(JSON.parse(fixture.request.mock.calls[0]?.[1].body)).toMatchObject({
+      slideIndices: [0],
+      chartSlideIndex: 0,
+      expectedRevision: destination.expectedRevision,
+      afterBlockId: destination.afterBlockId,
+    });
+  });
+
   it("renders poll content as text in the brief language and requires separate approval", () => {
     const slide = sourceProposal.slides[0]!;
     const slides = [

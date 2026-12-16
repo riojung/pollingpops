@@ -426,6 +426,11 @@ question and choices, then approves it separately from the slide. Approved polls
 approved slides as native editable interaction blocks in both new drafts and saved-deck
 insertions. Older slide-only proposals remain usable.
 
+If the reviewed excerpts include a complete two-column comparison, the local model can nominate
+one eligible excerpt for a slide. Polling Pops builds an editable native bar chart directly from
+the excerpt's labels and values. The creator reviews the source and accessible data table, then
+approves the chart separately when creating a draft or inserting a slide.
+
 From the cited slide review, an editor can also choose a saved Presentation in **My workspace**
 and insert selected slides before the first block or after a specific block. Confirmation binds
 the destination revision and position. If the draft has changed, the editor reviews the updated
@@ -700,8 +705,16 @@ text, and review it in rehearsal. Apply saves those images and descriptions with
 The shared media scan and access checks run outside the AI generation path.
 [Review and rehearse proposed questions](quick-start.md#try-local-round-brief-generation)
 
-**Pending.** Qualify native Presentation charts and diagrams on approved source data, then adapt supported patterns to
-Surveys and Boards. Compare visual usefulness and rework with existing templates.
+For Presentations, a selected complete comparison excerpt can supply an editable native bar
+chart. Review shows the exact data and source. Separate approval saves the chart in a new draft or
+inserts it into a saved draft alongside its slide. The original source reference remains private.
+One local Qwen3 8B run selected a reviewed two-row comparison and produced an editable bar chart
+with the exact values, 8.5 and 12. Representative data and languages still need evaluation.
+[Prepare and review a chart](quick-start.md#generate-cited-presentation-slides-from-reviewed-sources)
+
+**Pending.** Qualify chart usefulness and text fit on representative sources, languages and
+screens. Add editable diagrams, then adapt supported patterns to Surveys and Boards. Compare
+visual usefulness and rework with existing templates.
 
 ### AI-19 Save and remix AI-assisted templates
 
@@ -762,9 +775,10 @@ AI-06 has local review, manual editing and per-turn AI rewriting of individual q
 undo, rehearsal of the selected questions, and Apply into a new Library draft. Rewrite
 quality and full Recovery Loop delivery and reporting qualification remain open.
 AI-07 supports local provider generation for Presentations from a reviewed brief alone or with
-cited Library Round and starter metadata or selected excerpts. Creators can approve cited slides and optional opinion
-polls individually when creating a draft or inserting into an existing one at a reviewed
-position. Citation quality and facilitator and participant qualification remain pending.
+cited Library Round and starter metadata or selected excerpts. Creators can approve cited
+slides, opinion polls, and a source-backed bar chart individually when creating a draft or
+inserting into an existing one at a reviewed position. Citation quality and facilitator and
+participant qualification remain pending.
 AI-08 supports editable Survey creation with local provider generation from a reviewed brief
 alone or with approved sources. Creators approve questions individually and can group them into pages
 when the workspace has page authoring enabled. Multilingual question quality, facilitator and
@@ -777,9 +791,10 @@ Round evidence approvals, cited draft review, versioned provider approval contro
 metering. The pilot is restricted to one exact evidence revision and deployment. Real report
 qualification, processing approval, facilitator validation, and production provider
 qualification remain pending. Sharing and export have separate approval work.
-AI-18 has Round preset selection and scanned question images with editable alt text in
-review, rehearsal, and Apply. Source-backed editable Presentation charts and diagrams, Survey
-page hierarchy preview, and editable Board layouts remain open.
+AI-18 has Round preset selection and scanned question images with editable alt text in review,
+rehearsal, and Apply. A Presentation can take one approved editable bar chart from a complete
+comparison excerpt. Representative chart qualification, editable Presentation diagrams,
+Survey page hierarchy preview, and editable Board layouts remain open.
 AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
 templates, and rollout.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

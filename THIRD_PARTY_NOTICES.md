@@ -145,7 +145,7 @@ This file is not legal advice.
 | pg-int8          | 1.0.1   | [Project page](https://github.com/charmander/pg-int8#readme)           |
 | picocolors       | 1.1.1   | [Project page](https://github.com/alexeyraspopov/picocolors#readme)    |
 | qrcode.react     | 4.2.0   | [Project page](http://zpao.github.io/qrcode.react)                     |
-| semver           | 7.8.5   | [Project page](https://github.com/npm/node-semver#readme)              |
+| semver           | 7.8.6   | [Project page](https://github.com/npm/node-semver#readme)              |
 | setprototypeof   | 1.2.0   | [Project page](https://github.com/wesleytodd/setprototypeof)           |
 | split2           | 4.2.0   | [Project page](https://github.com/mcollina/split2#readme)              |
 | y18n             | 5.0.8   | [Project page](https://github.com/yargs/y18n)                          |

@@ -33,6 +33,7 @@ const keys = [
   "stale",
   "startPage",
   "pagesUnavailable",
+  "backToReview",
 ] as const;
 
 type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
@@ -70,6 +71,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "This proposal can no longer be saved. Go back to the brief to review the sources and generate new questions.",
     "Start a new page before this question",
     "Survey pages are unavailable. To keep this layout, try again when page editing is available.",
+    "Back to question review",
   ],
   "fr-FR": [
     "Vérifier les questions du sondage",
@@ -104,6 +106,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Cette proposition ne peut plus être enregistrée. Revenez au plan pour vérifier les sources et générer de nouvelles questions.",
     "Commencer une nouvelle page avant cette question",
     "Les pages du sondage sont indisponibles. Pour conserver cette structure, réessayez lorsque les pages seront modifiables.",
+    "Revenir à la vérification des questions",
   ],
   "de-DE": [
     "Umfragefragen prüfen",
@@ -138,6 +141,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Dieser Vorschlag kann nicht mehr gespeichert werden. Kehre zum Plan zurück, um die Quellen zu prüfen und neue Fragen zu generieren.",
     "Vor dieser Frage eine neue Seite beginnen",
     "Umfrageseiten sind nicht verfügbar. Versuche es erneut, sobald du Seiten bearbeiten kannst, um diese Aufteilung zu behalten.",
+    "Zurück zur Fragenprüfung",
   ],
   "es-ES": [
     "Revisar las preguntas de la encuesta",
@@ -172,6 +176,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Ya no se puede guardar esta propuesta. Vuelve al plan para revisar las fuentes y generar nuevas preguntas.",
     "Empezar una página nueva antes de esta pregunta",
     "Las páginas de la encuesta no están disponibles. Para mantener esta estructura, vuelve a intentarlo cuando puedas editar las páginas.",
+    "Volver a la revisión de preguntas",
   ],
   "it-IT": [
     "Rivedi le domande del sondaggio",
@@ -206,6 +211,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Non è più possibile salvare questa proposta. Torna al piano per rivedere le fonti e generare nuove domande.",
     "Inizia una nuova pagina prima di questa domanda",
     "Le pagine del sondaggio non sono disponibili. Per mantenere questa struttura, riprova quando potrai modificare le pagine.",
+    "Torna alla revisione delle domande",
   ],
   "pt-PT": [
     "Rever as perguntas do inquérito",
@@ -240,6 +246,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Já não é possível guardar esta proposta. Volta ao plano para rever as fontes e gerar novas perguntas.",
     "Iniciar uma nova página antes desta pergunta",
     "As páginas do inquérito estão indisponíveis. Para manter esta estrutura, tenta novamente quando for possível editar as páginas.",
+    "Voltar à revisão das perguntas",
   ],
   "ja-JP": [
     "アンケートの質問を確認",
@@ -274,6 +281,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "この提案は保存できなくなりました。計画に戻り、資料を確認して質問を生成し直してください。",
     "この質問の前で新しいページを開始",
     "アンケートのページ機能は利用できません。この構成を保持するには、ページ編集が再開してからお試しください。",
+    "質問の確認に戻る",
   ],
   "ko-KR": [
     "설문조사 질문 검토",
@@ -308,6 +316,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "이 제안은 더 이상 저장할 수 없습니다. 계획으로 돌아가 자료를 검토하고 새 질문을 생성하세요.",
     "이 질문 앞에서 새 페이지 시작",
     "설문 페이지를 사용할 수 없습니다. 이 구성을 유지하려면 페이지를 다시 편집할 수 있을 때 시도하세요.",
+    "질문 검토로 돌아가기",
   ],
   "zh-CN": [
     "审阅调查问题",
@@ -342,6 +351,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "此提案已无法保存。请返回方案，检查来源并重新生成问题。",
     "在此题前开启新页面",
     "问卷页面暂不可用。若要保留这种分组，请在页面可编辑时重试。",
+    "返回题目审阅",
   ],
   "zh-TW": [
     "檢閱問卷問題",
@@ -376,6 +386,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "此提案已無法儲存。請返回計畫，檢閱來源並重新產生問題。",
     "在這一題前新增頁面",
     "問卷頁面暫時無法使用。若要保留這個分組，請在頁面可編輯時再試一次。",
+    "返回問題檢閱",
   ],
 };
 

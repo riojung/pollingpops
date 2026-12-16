@@ -112,9 +112,10 @@ describe("localized message catalogs", () => {
       "report-round",
       "idea-boards",
     ]);
-    expect(localeDomainsForPath("/create/ai")).toEqual(
-      localeDomainsForPath("/quiz/example/preview"),
-    );
+    expect(localeDomainsForPath("/create/ai")).toEqual([
+      ...localeDomainsForPath("/quiz/example/preview"),
+      "idea-boards",
+    ]);
     expect(localeDomainsForPath("/create/presentation")).toEqual([
       "delivery-authoring",
       "live-delivery",

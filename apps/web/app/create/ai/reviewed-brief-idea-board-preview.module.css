@@ -1,0 +1,91 @@
+.preview {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.preview :is(h3, h4, h5, p, ul) {
+  margin: 0;
+}
+
+.preview h3 {
+  font-size: 1rem;
+}
+
+.views {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+}
+
+.view {
+  display: grid;
+  align-content: start;
+  gap: 0.85rem;
+  min-inline-size: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-small);
+  background: var(--ui-surface);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.view h4 {
+  font-size: 0.9rem;
+}
+
+.view h5 {
+  font-size: 0.875rem;
+}
+
+.participantHeader {
+  display: grid;
+  gap: 0.25rem;
+  padding-block-end: 0.65rem;
+  border-block-end: 1px solid var(--ui-border-subtle);
+}
+
+.boardTitle {
+  color: var(--ui-text-strong);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.draft {
+  color: var(--ui-accent-ink);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.view .prompt {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0;
+}
+
+.view .status {
+  padding: 0.7rem 0.8rem;
+  color: var(--ui-text-subtle);
+}
+
+.facilitator {
+  background: var(--ui-surface-soft);
+}
+
+.field,
+.details {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.details {
+  padding: 0;
+  list-style: none;
+}
+
+.details li {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-small);
+  background: var(--ui-surface);
+}

@@ -18,6 +18,7 @@ import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-ge
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { clientUuid } from "../../../lib/uuid";
+import { ReviewedBriefIdeaBoardPreview } from "./reviewed-brief-idea-board-preview";
 import styles from "./round-brief.module.css";
 
 type CitedSuggestion = SourceIdeaBoardBriefProposal["suggestions"][number];
@@ -52,7 +53,7 @@ export function selectedIdeaBoardSetup(
 ) {
   const approved = suggestions.filter(({ id }) => selected.has(id));
   const texts = (kind: Suggestion["kind"]) =>
-    approved.filter((item) => item.kind === kind).map(({ text }) => text);
+    approved.filter((item) => item.kind === kind).map(({ text }) => text.normalize("NFC").trim());
   return {
     description: texts("prompt")[0] ?? "",
     notes: {
@@ -354,6 +355,12 @@ export function ReviewedBriefIdeaBoard({
           );
         })}
       </ul>
+      <ReviewedBriefIdeaBoardPreview
+        locale={locale}
+        language={brief.language}
+        title={brief.title.normalize("NFC").trim()}
+        {...selectedIdeaBoardSetup(suggestions, selected)}
+      />
       {draftError ? (
         <p className="error" role="alert">
           {draftError === "draftUnconfirmed" ? briefCopy.draftUnconfirmed : copy[draftError]}

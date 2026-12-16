@@ -196,6 +196,15 @@ test("cited Idea Board review applies only selected setup and recovers the same 
 
   const create = review.getByRole("button", { name: "Create Idea Board draft", exact: true });
   const checks = review.getByRole("checkbox");
+  const preview = review.getByRole("region", { name: "Workshop preview", exact: true });
+  const participantPreview = preview.getByRole("region", {
+    name: "Participant starting view",
+    exact: true,
+  });
+  const facilitatorPreview = preview.getByRole("region", {
+    name: "Facilitator setup",
+    exact: true,
+  });
   await expect(checks).toHaveCount(suggestions.length);
   await expect(create).toBeDisabled();
   for (const [index, suggestion] of suggestions.entries()) {
@@ -205,8 +214,16 @@ test("cited Idea Board review applies only selected setup and recovers the same 
     await expect(card.getByText(quote, { exact: true })).toBeVisible();
   }
   // Select out of order to verify that the write keeps the original suggestion order.
-  await review.getByRole("checkbox", { name: "Include starter idea" }).check();
-  await review.getByRole("checkbox", { name: "Include contribution prompt" }).check();
+  await review.getByRole("checkbox", { name: "Include starter idea", exact: true }).check();
+  await expect(facilitatorPreview.getByText(suggestions[3]!.text, { exact: true })).toBeVisible();
+  await expect(participantPreview.getByText(suggestions[3]!.text, { exact: true })).toHaveCount(0);
+  await expect(participantPreview.getByText(suggestions[0]!.text, { exact: true })).toHaveCount(0);
+  await review.getByRole("checkbox", { name: "Include contribution prompt", exact: true }).check();
+  await expect(participantPreview.getByText(suggestions[0]!.text, { exact: true })).toBeVisible();
+  await expect(facilitatorPreview.getByText(suggestions[1]!.text, { exact: true })).toHaveCount(0);
+  await expect(facilitatorPreview.getByText(suggestions[2]!.text, { exact: true })).toHaveCount(0);
+  await expect(participantPreview.getByText(quote, { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
   expect(saves).toHaveLength(0);
   await create.click();
   const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });

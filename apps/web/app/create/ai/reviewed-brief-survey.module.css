@@ -15,6 +15,19 @@
   font-size: 0.875rem;
 }
 
+.previewIntro {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.previewIntro > * {
+  margin: 0;
+}
+
+.previewIntro p {
+  white-space: pre-wrap;
+}
+
 .items {
   display: grid;
   gap: 0.875rem;

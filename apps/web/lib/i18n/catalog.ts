@@ -188,7 +188,8 @@ export function localeDomainsForPath(pathname: string): LocaleDomain[] {
   if (path === "/create" || path === "/create/") {
     return ["delivery-authoring", "report-round", "idea-boards"];
   }
-  if (path === "/create/ai" || path === "/create/ai/") return [...roundEditorDomains];
+  if (path === "/create/ai" || path === "/create/ai/")
+    return [...roundEditorDomains, "idea-boards"];
   if (path === "/recovery-packs" || path === "/recovery-packs/") {
     return ["delivery-authoring"];
   }

@@ -120,6 +120,14 @@ for (const mobile of [false, true]) {
     await agenda.check();
     await groups.nth(1).check();
     await starters.nth(0).check();
+    const preview = review.getByRole("region", { name: "Workshop preview", exact: true });
+    const participantPreview = preview.getByRole("region", { name: "Participant starting view" });
+    const facilitatorPreview = preview.getByRole("region", { name: "Facilitator setup" });
+    await expect(participantPreview.getByText(objective, { exact: true })).toBeVisible();
+    for (const note of [selectedAgenda, selectedGroup, selectedStarter]) {
+      await expect(facilitatorPreview.getByText(note!, { exact: true })).toBeVisible();
+      await expect(participantPreview.getByText(note!, { exact: true })).toHaveCount(0);
+    }
     expect(writes).toEqual([]);
 
     await create.click();

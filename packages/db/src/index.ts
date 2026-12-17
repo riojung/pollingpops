@@ -1,6 +1,13 @@
 export * from "./types.js";
 export * from "./round-imports.js";
 export * from "./starter-copies.js";
+export {
+  PrivateRoundTemplateError,
+  type PrivateRoundTemplateScope,
+  type PrivateRoundTemplateSummary,
+  type PrivateRoundTemplateRecord,
+  type SavePrivateRoundTemplateInput,
+} from "./private-round-templates.js";
 export * from "./memory.js";
 export * from "./postgres.js";
 export * from "./migrations.js";

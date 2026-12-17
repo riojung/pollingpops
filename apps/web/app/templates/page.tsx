@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useRef, useSyncExternalStore } from "react";
 import { useLocale } from "../../components/locale-provider";
+import { PrivateRoundTemplateGallery } from "../../components/workspace/private-round-template-gallery";
 import { StarterGallery } from "../../components/workspace/starter-gallery";
 import { PresentationDesignGallery } from "../../components/workspace/presentation-design-gallery";
 import { presentationDesignCopy } from "../../lib/i18n/presentation-design-copy";
@@ -19,6 +20,10 @@ import {
   type TemplateCollectionId,
 } from "../../lib/template-collections";
 import { templateCollectionCopy } from "../../lib/i18n/template-collection-copy";
+import {
+  privateRoundTemplateCopy,
+  privateRoundTemplatesHref,
+} from "../../lib/i18n/private-round-template-copy";
 import { workspaceBlankCreationHref } from "../../components/workspace/workspace-creation-model";
 import { publicTemplateContext } from "../../lib/public-examples";
 
@@ -101,6 +106,25 @@ function TemplatesWorkspace() {
     type === "rounds" ? "round" : type === "surveys" ? "survey" : "presentation",
     { canEdit, productFeatures },
   );
+  const privateCopy = privateRoundTemplateCopy(locale);
+  if (type === "rounds" && searchParams.get("scope") === "private") {
+    return (
+      <WorkspaceShell
+        actions={
+          <Link className="button-quiet" href="/templates?type=rounds">
+            {privateCopy.back}
+          </Link>
+        }
+        eyebrow={t("templateLibrary.eyebrow")}
+        title={t("templateLibrary.title")}
+        translationLevel="full"
+      >
+        <div className={styles.panel}>
+          <PrivateRoundTemplateGallery />
+        </div>
+      </WorkspaceShell>
+    );
+  }
 
   return (
     <WorkspaceShell
@@ -230,6 +254,11 @@ function TemplatesWorkspace() {
                         : t(`templateLibrary.${value}Description`)}
                     </p>
                   </div>
+                  {value === "rounds" && canEdit ? (
+                    <Link className="button-quiet" href={privateRoundTemplatesHref}>
+                      {privateCopy.title}
+                    </Link>
+                  ) : null}
                 </div>
                 {!enabled && value !== "rounds" ? (
                   <p className="notice">

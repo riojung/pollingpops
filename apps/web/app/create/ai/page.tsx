@@ -49,6 +49,10 @@ import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { toggleLinkedQuestionSelection } from "../../../lib/authoring-proposals";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
+import {
+  privateRoundTemplateCopy,
+  privateRoundTemplatesHref,
+} from "../../../lib/i18n/private-round-template-copy";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
@@ -2177,6 +2181,11 @@ function RoundBriefPreview({
                 }}
                 selection={composerSelection}
               />
+              {!revisionDraft ? (
+                <Link className="button-quiet" href={privateRoundTemplatesHref}>
+                  {privateRoundTemplateCopy(locale).browse}
+                </Link>
+              ) : null}
               {retainedExcerpts ? (
                 <RoundBriefExcerptReview excerpts={retainedExcerpts} locale={locale}>
                   <div className={styles.actions}>

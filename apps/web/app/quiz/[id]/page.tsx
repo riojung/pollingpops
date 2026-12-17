@@ -41,6 +41,7 @@ import { packUpdateFeedback } from "../../../lib/i18n/pack-update-copy";
 import { packInsertionCopy } from "../../../lib/i18n/pack-insertion-copy";
 import { creatorWorkflowCopy } from "../../../components/editor/creator-workflow-copy";
 import { ParticipantPreview } from "../../../components/editor/participant-preview";
+import { PrivateRoundTemplateSave } from "../../../components/editor/private-round-template-save";
 import {
   QuestionInspector,
   type InspectorTab,
@@ -125,6 +126,12 @@ interface EditorProductFeatures {
   wordCloudPolls?: boolean;
 }
 
+interface EditorCreator {
+  userId: string;
+  workspaceId: string;
+  role: RehearsalWorkspaceRole;
+}
+
 function newChoices(type: ChoiceQuestionDraft["type"], locale: SupportedLocale): ChoiceDraft[] {
   if (type === "true_false") {
     return [
@@ -196,7 +203,8 @@ export default function QuizEditorPage() {
   const [publishedQuizCount, setPublishedQuizCount] = useState(0);
   const [questionReuseSources, setQuestionReuseSources] = useState<QuestionReuseSource[]>([]);
   const [questionReuseOpen, setQuestionReuseOpen] = useState(false);
-  const [workspaceRole, setWorkspaceRole] = useState<RehearsalWorkspaceRole | null>(null);
+  const [editorCreator, setEditorCreator] = useState<EditorCreator | null>(null);
+  const workspaceRole = editorCreator?.role ?? null;
   const canEdit = workspaceRole === "owner" || workspaceRole === "editor";
   const {
     draft,
@@ -731,7 +739,7 @@ export default function QuizEditorPage() {
     Promise.all([
       apiFetch<{ quiz: QuizRecord }>(`/v1/quizzes/${id}`),
       apiFetch<{
-        creator: { workspaceId: string; role: RehearsalWorkspaceRole };
+        creator: EditorCreator;
         entitlements: Entitlements;
         brandTheme: BrandTheme | null;
         businessManagementEnabled: boolean;
@@ -758,7 +766,7 @@ export default function QuizEditorPage() {
             : undefined,
         });
         const editable = account.creator.role === "owner" || account.creator.role === "editor";
-        setWorkspaceRole(account.creator.role);
+        setEditorCreator(account.creator);
         setProductFeatures(account.productFeatures);
         setRoundExperiencesAvailable(account.productFeatures.roundExperiences);
         setUxBeta(account.productFeatures.uxBeta && account.productFeatures.builderV2);
@@ -1463,6 +1471,33 @@ export default function QuizEditorPage() {
     });
   const draftSaved =
     saveState === "saved" && !saveConflict && JSON.stringify(draft) === lastSavedJson.current;
+  const savedDraftRevision = quiz?.draftRevision ?? 0;
+  const templateSave =
+    canEdit &&
+    editorCreator?.userId &&
+    editorCreator.workspaceId &&
+    quiz?.id === id &&
+    quiz.status !== "archived" ? (
+      <PrivateRoundTemplateSave
+        key={`${id}:${editorCreator.userId}:${editorCreator.workspaceId}`}
+        source={{
+          id,
+          actorId: editorCreator.userId,
+          workspaceId: editorCreator.workspaceId,
+          revision: savedDraftRevision,
+        }}
+        available={Boolean(
+          draftSaved &&
+          draft?.title.trim() &&
+          draft.questions.length &&
+          !draftMutationBusy &&
+          !recoverySnapshot &&
+          mediaState === "idle" &&
+          saveQueue.current.pending === 0 &&
+          savedDraftRevision === serverRevision.current,
+        )}
+      />
+    ) : null;
   const rehearsalDisabled = !draftSaved || draftMutationBusy || mediaState !== "idle";
   const openRehearsal = canRehearse
     ? () => {
@@ -1558,6 +1593,7 @@ export default function QuizEditorPage() {
                 {t("reportRound.rehearsal.eyebrow")}
               </button>
             ) : null}
+            {templateSave}
             {practiceAssignmentsAvailable &&
             quiz?.status === "published" &&
             quiz.currentVersionId ? (
@@ -2179,6 +2215,7 @@ export default function QuizEditorPage() {
                     >
                       {workspaceCopy("Review Round")}
                     </button>
+                    {templateSave}
                   </div>
                 </div>
                 {!canEdit ? (

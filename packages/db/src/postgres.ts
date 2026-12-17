@@ -36,6 +36,17 @@ import {
   assertStarterCopyFresh,
   type StarterCopyIdentity,
 } from "./starter-copies.js";
+import {
+  PRIVATE_ROUND_TEMPLATE_LIMIT,
+  PrivateRoundTemplateError,
+  privateRoundTemplateAuthorityError,
+  privateRoundTemplateRecord,
+  privateRoundTemplateSaveHash,
+  privateRoundTemplateSnapshot,
+  type PrivateRoundTemplateScope,
+  type PrivateRoundTemplateSummary,
+  type SavePrivateRoundTemplateInput,
+} from "./private-round-templates.js";
 import { upgradeGameState, type EngineAnswer, type GameState } from "@openround/game-engine";
 import { roundAnswerExportAllowed, roundStateForExport } from "./response-export.js";
 import { reportHistoryInitialAccuracyPercent } from "./report-history.js";
@@ -2699,7 +2710,7 @@ export class PostgresRepository implements Repository {
 
   private async assertRoundImportActor(
     client: PoolClient,
-    identity: RoundImportIdentity,
+    identity: Pick<RoundImportIdentity, "workspaceId" | "actorId">,
     write = false,
   ) {
     // Identity rows have system-only RLS. Restore the workspace scope before touching content.
@@ -2753,7 +2764,7 @@ export class PostgresRepository implements Repository {
 
   private async assertRoundImportAuthority(
     client: PoolClient,
-    identity: RoundImportIdentity,
+    identity: Pick<RoundImportIdentity, "workspaceId" | "actorId">,
     requireActiveOrganization: boolean,
   ) {
     await this.assertRoundImportActor(client, identity, requireActiveOrganization);
@@ -2902,9 +2913,15 @@ export class PostgresRepository implements Repository {
   async createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
-    { requireActiveOrganization = false, audit, roundBriefProposal }: RoundImportOptions = {},
+    {
+      requireActiveOrganization = false,
+      audit,
+      roundBriefProposal,
+      privateRoundTemplateId,
+    }: RoundImportOptions = {},
   ) {
-    const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
+    const activeOrganization =
+      requireActiveOrganization || Boolean(roundBriefProposal || privateRoundTemplateId);
     const result = await this.transaction(
       async (client) => {
         await this.lockRoundImport(client, identity);
@@ -2920,6 +2937,15 @@ export class PostgresRepository implements Repository {
           (input.draftRevision ?? 0) !== 0
         )
           throw new RoundImportError("IDEMPOTENCY_CONFLICT");
+        if (privateRoundTemplateId) {
+          await client.query("SELECT set_config('app.user_id', $1, true)", [identity.actorId]);
+          const template = await this.privateRoundTemplateForTransaction(
+            client,
+            identity,
+            privateRoundTemplateId,
+          );
+          if (!template?.draft) throw new PrivateRoundTemplateError("TEMPLATE_UNAVAILABLE");
+        }
         if (
           roundBriefProposal &&
           !(await this.assertRoundBriefProposalForImport(
@@ -2948,7 +2974,10 @@ export class PostgresRepository implements Repository {
           });
         return { status: "created" as const, quiz };
       },
-      { workspaceId: identity.workspaceId, readCommitted: Boolean(roundBriefProposal) },
+      {
+        workspaceId: identity.workspaceId,
+        readCommitted: Boolean(roundBriefProposal || privateRoundTemplateId),
+      },
     );
     if (!result) throw new RoundImportError("ROUND_QUESTION_IMAGE_UNAVAILABLE");
     return result;
@@ -3049,6 +3078,118 @@ export class PostgresRepository implements Repository {
       },
       { workspaceId: identity.workspaceId },
     );
+  }
+
+  private async privateRoundTemplateForTransaction(
+    client: PoolClient,
+    { workspaceId, actorId }: PrivateRoundTemplateScope,
+    id: string,
+  ) {
+    const { rows } = await client.query<{
+      id: string;
+      requestHash: string;
+      draft: QuizDraft | null;
+      createdAt: Date;
+    }>(
+      `SELECT id, request_hash AS "requestHash", draft, created_at AS "createdAt"
+       FROM private_round_templates WHERE workspace_id = $1 AND actor_id = $2 AND id = $3
+       FOR SHARE`,
+      [workspaceId, actorId, id],
+    );
+    return rows[0];
+  }
+
+  private withPrivateRoundTemplateAuthority<T>(
+    scope: PrivateRoundTemplateScope,
+    work: (client: PoolClient) => Promise<T>,
+  ) {
+    return this.transaction(
+      async (client) => {
+        await this.assertRoundImportAuthority(client, scope, true);
+        await client.query("SELECT set_config('app.user_id', $1, true)", [scope.actorId]);
+        return work(client);
+      },
+      { workspaceId: scope.workspaceId, readCommitted: true },
+    ).catch(privateRoundTemplateAuthorityError);
+  }
+
+  async savePrivateRoundTemplate(input: SavePrivateRoundTemplateInput) {
+    return this.withPrivateRoundTemplateAuthority(input, async (client) => {
+      const { id, workspaceId, actorId, sourceRoundId, sourceDraftRevision } = input;
+      // Serialize concurrent saves by owner and workspace so the collection cap is atomic.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        `private-round-template-save:${workspaceId}:${actorId}`,
+      ]);
+      const requestHash = privateRoundTemplateSaveHash(input);
+      const prior = await this.privateRoundTemplateForTransaction(client, input, id);
+      if (prior) {
+        if (prior.requestHash !== requestHash)
+          throw new PrivateRoundTemplateError("IDEMPOTENCY_CONFLICT");
+        if (!prior.draft) throw new PrivateRoundTemplateError("TEMPLATE_UNAVAILABLE");
+        return {
+          status: "duplicate" as const,
+          template: privateRoundTemplateRecord(prior.id, prior.draft, prior.createdAt),
+        };
+      }
+      const { rows } = await client.query(
+        `SELECT * FROM quizzes WHERE workspace_id = $1 AND id = $2
+           AND status IN ('draft', 'published') AND archived_at IS NULL FOR SHARE`,
+        [workspaceId, sourceRoundId],
+      );
+      if (!rows[0]) throw new PrivateRoundTemplateError("SOURCE_UNAVAILABLE");
+      const source = mapQuiz(rows[0]);
+      if ((source.draftRevision ?? 0) !== sourceDraftRevision)
+        throw new PrivateRoundTemplateError("SOURCE_CHANGED");
+      const draft = privateRoundTemplateSnapshot(source.draft);
+      const count = await client.query<{ count: number }>(
+        `SELECT count(*)::int FROM private_round_templates
+         WHERE workspace_id = $1 AND actor_id = $2 AND draft IS NOT NULL`,
+        [workspaceId, actorId],
+      );
+      if (count.rows[0]!.count >= PRIVATE_ROUND_TEMPLATE_LIMIT)
+        throw new PrivateRoundTemplateError("TEMPLATE_LIMIT");
+      const created = await client.query<{ id: string; createdAt: Date }>(
+        `INSERT INTO private_round_templates (workspace_id, actor_id, id, request_hash, draft, created_at)
+         VALUES ($1, $2, $3, $4, $5, clock_timestamp()) RETURNING id, created_at AS "createdAt"`,
+        [workspaceId, actorId, id, requestHash, JSON.stringify(draft)],
+      );
+      const row = created.rows[0]!;
+      return {
+        status: "created" as const,
+        template: privateRoundTemplateRecord(row.id, draft, row.createdAt),
+      };
+    });
+  }
+
+  async listPrivateRoundTemplates(scope: PrivateRoundTemplateScope) {
+    return this.withPrivateRoundTemplateAuthority(scope, async (client) => {
+      const { rows } = await client.query<PrivateRoundTemplateSummary>(
+        `SELECT id, draft->>'title' AS title, draft->>'description' AS description,
+           jsonb_array_length(draft->'questions') AS "questionCount", created_at AS "createdAt"
+         FROM private_round_templates WHERE workspace_id = $1 AND actor_id = $2 AND draft IS NOT NULL
+         ORDER BY created_at DESC, id DESC LIMIT $3`,
+        [scope.workspaceId, scope.actorId, PRIVATE_ROUND_TEMPLATE_LIMIT],
+      );
+      return rows;
+    });
+  }
+
+  async getPrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string) {
+    return this.withPrivateRoundTemplateAuthority(scope, async (client) => {
+      const row = await this.privateRoundTemplateForTransaction(client, scope, id);
+      return row?.draft ? privateRoundTemplateRecord(row.id, row.draft, row.createdAt) : null;
+    });
+  }
+
+  async deletePrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string) {
+    return this.withPrivateRoundTemplateAuthority(scope, async (client) => {
+      const result = await client.query(
+        `UPDATE private_round_templates SET draft = NULL
+         WHERE workspace_id = $1 AND actor_id = $2 AND id = $3 AND draft IS NOT NULL`,
+        [scope.workspaceId, scope.actorId, id],
+      );
+      return result.rowCount === 1;
+    });
   }
 
   async getQuiz(workspaceId: string, quizId: string) {
@@ -9772,6 +9913,7 @@ export class PostgresRepository implements Repository {
   }
 
   private async eraseAuthoringIdentity(client: PoolClient, userId: string) {
+    await client.query("DELETE FROM private_round_templates WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM authoring_jobs WHERE created_by = $1", [userId]);
     await client.query("DELETE FROM round_brief_jobs WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM round_brief_cancellations WHERE actor_id = $1", [userId]);

@@ -525,6 +525,10 @@ source. The Chromium and WebKit checks exercised selection, private review, and 
 the selected agenda, groups, and starter ideas in a separate facilitator view. Changing the
 suggestion approvals immediately updates the preview of what will be saved.
 
+From the saved Board, creators with Canvas Boards enabled can preview a built-in workshop
+layout and attach it as an editable Canvas. Retries recover the same attachment. The template
+provides the starting layout, while the approved facilitator notes stay in the Board setup.
+
 **Pending.** Qualify source relevance, suggestion quality across supported languages, and
 moderation and voting outcomes with facilitators before broader rollout.
 
@@ -733,9 +737,13 @@ controls before saving. Idea Board review previews the participant starting view
 private facilitator setup from the same selections used for draft creation.
 [Survey and Idea Board previews](quick-start.md#create-a-survey-from-a-reviewed-brief)
 
+Saved Idea Boards can open the native canvas template library to preview and attach a built-in
+editable workshop layout. This completes the initial Board layout workflow for both
+prompt-only and source-backed drafts.
+
 **Pending.** Qualify Presentation charts and sequence diagrams, Survey previews, and Board
-setup on representative tasks, languages, and screens. Add editable Board canvas layouts.
-Compare visual usefulness and rework with existing templates.
+setup and canvas layouts on representative tasks, languages, and screens. Compare visual
+usefulness and rework with existing templates.
 
 ### AI-19 Save and remix AI-assisted templates
 
@@ -816,7 +824,8 @@ qualification, processing approval, facilitator validation, and production provi
 qualification remain pending. Sharing and export have separate approval work.
 AI-18 has Round presets and scanned question images, editable Presentation charts and sequence
 diagrams from approved excerpts, a Survey respondent preview, and an Idea Board workshop
-preview. Representative visual qualification and editable Board canvas layouts remain open.
+preview with editable canvas templates from the saved Board. Representative visual qualification
+remains open.
 AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
 templates, and rollout.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

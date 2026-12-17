@@ -54,6 +54,7 @@ import {
   canvasObjectBounds,
   canvasSelectionBounds,
   canvasSelectionPeers,
+  fitInitialWorkshopViewport,
 } from "./canvas-hierarchy";
 import {
   newCanvasPen,
@@ -219,7 +220,9 @@ function CanvasEditorContent({ id }: { id: string }) {
   >([]);
   const [connectorFrom, setConnectorFrom] = useState<string | null>(null);
   const stage = useRef<HTMLDivElement>(null);
+  const initialViewportResolved = useRef(false);
   const stopFollowing = useCallback(() => {
+    initialViewportResolved.current = true;
     followedRegion.current = null;
     setNavigation((value) => value + 1);
   }, []);
@@ -238,6 +241,14 @@ function CanvasEditorContent({ id }: { id: string }) {
   useLayoutEffect(() => {
     const element = stage.current;
     if (!element || !board) return;
+    const initializeViewport = () => {
+      const { clientWidth, clientHeight } = element;
+      if (initialViewportResolved.current || clientWidth <= 0 || clientHeight <= 0) return;
+      initialViewportResolved.current = true;
+      if (followedRegion.current) return;
+      const next = fitInitialWorkshopViewport(board, clientWidth, clientHeight);
+      if (next) setViewport((current) => (current === INITIAL_VIEWPORT ? next : current));
+    };
     const update = () => {
       const region = canvasVisibleRegion(viewport, element.clientWidth, element.clientHeight);
       setVisibleRegion((previous) =>
@@ -246,11 +257,18 @@ function CanvasEditorContent({ id }: { id: string }) {
       if (followedRegion.current) followRegion(followedRegion.current);
     };
     update();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
+    if (typeof ResizeObserver === "undefined") {
+      initializeViewport();
+      return;
+    }
+    // The observer measures the stage after the workshop inspector has opened.
+    const observer = new ResizeObserver(() => {
+      initializeViewport();
+      update();
+    });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [board?.id, viewport, followRegion]);
+  }, [board, viewport, followRegion]);
   const cursor = useRef<CanvasPoint | null>(null);
   const restoredTool = useRef<CanvasTool | null>(null);
   const {
@@ -332,7 +350,6 @@ function CanvasEditorContent({ id }: { id: string }) {
     setFacilitationMounted(false);
     setQuickTimerOpen(false);
     setSharing(false);
-    setViewport(INITIAL_VIEWPORT);
   }, [id]);
   useEffect(() => {
     function closeTools() {

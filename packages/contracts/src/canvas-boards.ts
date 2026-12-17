@@ -366,6 +366,12 @@ export const CanvasBoardGuestViewSchema = z.union([
   ),
 ]);
 export type CanvasBoardGuestView = z.infer<typeof CanvasBoardGuestViewV4Schema>;
+export const CanvasBoardCreationOutcomeSchema = z.enum(["created", "replayed", "existing"]);
+export type CanvasBoardCreationOutcome = z.infer<typeof CanvasBoardCreationOutcomeSchema>;
+export const CanvasBoardCreationResponseSchema = z.object({
+  board: CanvasBoardViewSchema,
+  outcome: CanvasBoardCreationOutcomeSchema,
+});
 export const CanvasBoardReceiptSchema = z
   .object({ operationId: id, canvasSeq: z.number().int().nonnegative(), type: z.string().max(40) })
   .strict();

@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { api, fits, organization } from "./support";
+import type { CreateReviewedBriefIdeaBoard } from "@openround/contracts";
+import { account, api, fits, openInspector, organization, saveText, snapshot } from "./support";
 
 async function prepareOrganization(page: Page, testInfo: TestInfo) {
   // Keep authentication's discarded landing-page prefetches outside the board document
@@ -497,4 +499,224 @@ test("@mobile Template library remains usable at narrow widths before explicit c
   await expect(library).toHaveCount(0);
   await expect(opener).toBeFocused();
   unchanged();
+});
+
+test("a reviewed Idea Board draft can attach and edit a Canvas template after a lost receipt", async ({
+  page,
+  browser,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await prepareOrganization(page, testInfo);
+  const title = `Shared garden workshop ${randomUUID().slice(0, 8)}`;
+  const objective = "Discuss how to improve the shared garden with neighbourhood volunteers.";
+  const canvasPath = `${api}/v1/canvas-boards`;
+  const attempts: string[] = [];
+  const acceptedCanvasIds: string[] = [];
+
+  await page.route(canvasPath, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    attempts.push(route.request().postData()!);
+    const response = await route.fetch({ maxRetries: 0 });
+    expect(response.status(), await response.text()).toBe(201);
+    acceptedCanvasIds.push((await response.json()).board.id);
+    // Drop the first acknowledgement after the real server has committed the canvas.
+    if (attempts.length === 1) return route.abort("failed");
+    return route.fulfill({ response });
+  });
+
+  await page.goto("/create/ai");
+  const prompt = page.getByRole("textbox", {
+    name: "Describe what you want to create",
+    exact: true,
+  });
+  const preview = page.getByRole("button", { name: "Preview brief", exact: true });
+  await expect(async () => {
+    await prompt.fill(objective);
+    await expect(preview).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+  await preview.click();
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill(title);
+  await page.getByRole("textbox", { name: "Learning objective", exact: true }).fill(objective);
+  await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("en-CA");
+
+  const reviewName = "Review Idea Board setup";
+  await page.getByRole("button", { name: reviewName, exact: true }).click();
+  const review = page.getByRole("region", { name: reviewName, exact: true });
+  await review.getByRole("checkbox", { name: "Include contribution prompt", exact: true }).check();
+  await review.getByRole("checkbox", { name: "Include agenda", exact: true }).check();
+  await review
+    .getByRole("checkbox", { name: "Include suggested group", exact: true })
+    .first()
+    .check();
+  await review.getByRole("checkbox", { name: "Include starter idea", exact: true }).first().check();
+  const [draftResponse] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === `${api}/v1/idea-boards/reviewed-brief-drafts` &&
+        response.request().method() === "POST",
+    ),
+    review.getByRole("button", { name: "Create Idea Board draft", exact: true }).click(),
+  ]);
+  expect(draftResponse.status()).toBe(201);
+  const { notes } = draftResponse.request().postDataJSON() as CreateReviewedBriefIdeaBoard;
+  expect(notes).toEqual({
+    agenda: expect.stringMatching(/\S/u),
+    suggestedGroups: [expect.stringMatching(/\S/u)],
+    starterIdeas: [expect.stringMatching(/\S/u)],
+  });
+  await expect(page).toHaveURL(/\/boards\/[0-9a-f-]{36}$/u);
+  const boardPage = new URL(page.url());
+  const sourceBoardId = boardPage.pathname.split("/").at(-1)!;
+  const sourcePath = `${api}/v1/idea-boards/${sourceBoardId}`;
+  expect((await page.request.get(`${canvasPath}/workshop/${sourceBoardId}`)).status()).toBe(404);
+
+  const blank = page.getByRole("button", { name: "Add canvas view", exact: true });
+  const explore = page.getByRole("button", { name: "Explore templates", exact: true });
+  const library = page.getByRole("dialog", { name: "Template library", exact: true });
+  const kickoff = library.getByRole("button", { name: "Project kickoff", exact: true });
+  await page.setViewportSize({ width: 320, height: 844 });
+  await expect(blank).toBeEnabled();
+  await explore.click();
+  await templateLibraryFits(library);
+  await library.getByRole("searchbox", { name: "Search templates", exact: true }).fill("kickoff");
+  await kickoff.click();
+  await expect(kickoff).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(library).toHaveCount(0);
+  await expect(explore).toBeFocused();
+  expect(attempts).toHaveLength(0);
+
+  await explore.press("Enter");
+  await kickoff.click();
+  expect(attempts).toHaveLength(0);
+  await library.getByRole("button", { name: "Use template", exact: true }).click();
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeEnabled();
+  await expect(page).toHaveURL(boardPage.href);
+  expect(acceptedCanvasIds).toHaveLength(1);
+  const canvasId = acceptedCanvasIds[0]!;
+  await retry.click();
+  await expect(page).toHaveURL(new URL(`/canvas/${canvasId}`, boardPage).href);
+  expect(attempts).toEqual([attempts[0], attempts[0]]);
+  expect(JSON.parse(attempts[0]!)).toMatchObject({
+    title,
+    boardType: "workshop",
+    sourceBoardId,
+    templateId: "project-kickoff",
+  });
+  expect(acceptedCanvasIds).toEqual([canvasId, canvasId]);
+
+  await expect(page.getByTestId("canvas-surface")).toBeVisible();
+  const canvas = await snapshot(page, canvasId);
+  expect(canvas).toMatchObject({ sourceBoardId, title, capabilities: { edit: true } });
+  const templateTitle = canvas.objects.find(
+    (object) => object.type === "text" && object.text === "Project kickoff",
+  );
+  expect(templateTitle).toBeDefined();
+  await expect(page.locator(`[data-canvas-object="${templateTitle!.id}"]`)).toBeInViewport();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const frameTitles = ["Purpose", "People and roles", "Unknowns", "First milestone"];
+  expect(
+    canvas.objects
+      .filter((object) => object.type === "frame")
+      .map((object) => object.text)
+      .sort(),
+  ).toEqual([...frameTitles].sort());
+  const nativeScene = JSON.stringify(canvas.objects);
+  for (const note of [notes.agenda, ...notes.suggestedGroups, ...notes.starterIdeas])
+    expect(nativeScene).not.toContain(note);
+  const outline = await openInspector(page, "Objects");
+  for (const name of frameTitles)
+    await expect(outline.getByRole("button", { name, exact: true })).toBeVisible();
+  await outline.getByRole("button", { name: "Purpose", exact: true }).click();
+  const editedTitle = "Make the garden easier to share";
+  await saveText(page, editedTitle);
+
+  await page.goto(boardPage.href);
+  const attached = page.getByRole("link", { name: "Open workshop canvas", exact: true });
+  await expect(attached).toHaveAttribute("href", `/canvas/${canvasId}`);
+  await expect(explore).toHaveCount(0);
+  await expect(blank).toHaveCount(0);
+  const setup = page.getByRole("region", { name: "Draft setup", exact: true });
+  await expect(setup.getByRole("textbox", { name: "Facilitator agenda", exact: true })).toHaveValue(
+    notes.agenda,
+  );
+  const source = await page.request.get(sourcePath);
+  expect(source.ok()).toBe(true);
+  expect(await source.json()).toMatchObject({
+    board: { title, description: objective, status: "draft", facilitatorSetup: notes },
+  });
+
+  const guest = await browser.newContext();
+  try {
+    const publicRead = await guest.request.get(`${sourcePath}/public`);
+    expect(publicRead.ok()).toBe(true);
+    const publicState = await publicRead.json();
+    expect(publicState.board).toMatchObject({ status: "draft", description: objective });
+    expect(publicState.board).not.toHaveProperty("facilitatorSetup");
+  } finally {
+    await guest.close();
+  }
+
+  await attached.click();
+  await expect(page).toHaveURL(new URL(`/canvas/${canvasId}`, boardPage).href);
+  await expect(page.getByTestId("canvas-surface")).toBeVisible();
+  const reopened = await snapshot(page, canvasId);
+  expect(reopened.objects).toContainEqual(
+    expect.objectContaining({ type: "frame", text: editedTitle }),
+  );
+  const listed = await page.request.get(`${canvasPath}?search=${encodeURIComponent(title)}`);
+  expect(listed.ok()).toBe(true);
+  expect(await listed.json()).toMatchObject({
+    boards: [{ id: canvasId, title, sourceBoardId }],
+    nextCursor: null,
+  });
+  expect(attempts).toHaveLength(2);
+});
+
+test("template confirmation explains a canvas attached in another tab", async ({
+  page,
+}, testInfo) => {
+  await prepareOrganization(page, testInfo);
+  const { creator } = await account(page);
+  const title = `Workshop attachment ${randomUUID().slice(0, 8)}`;
+  const source = await page.request.post(`${api}/v1/idea-boards`, {
+    data: { title, idempotencyKey: randomUUID() },
+  });
+  expect(source.status(), await source.text()).toBe(201);
+  const { id: sourceBoardId } = (await source.json()).board;
+  await page.goto(`/boards/${sourceBoardId}`);
+  const boardUrl = page.url();
+  await page.getByRole("button", { name: "Explore templates", exact: true }).click();
+  const library = page.getByRole("dialog", { name: "Template library", exact: true });
+  await library.getByRole("button", { name: "Project kickoff", exact: true }).click();
+
+  const otherTab = await page.context().newPage();
+  let canvasId: string;
+  try {
+    const attached = await otherTab.request.post(`${api}/v1/canvas-boards`, {
+      data: {
+        workspaceId: creator.workspaceId,
+        title,
+        boardType: "workshop",
+        sourceBoardId,
+        operationId: randomUUID(),
+      },
+    });
+    expect(attached.status(), await attached.text()).toBe(201);
+    canvasId = (await attached.json()).board.id;
+  } finally {
+    await otherTab.close();
+  }
+
+  await library.getByRole("button", { name: "Use template", exact: true }).click();
+  await expect(
+    page.getByText("Another action already attached a canvas to this Idea Board.", { exact: true }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(boardUrl);
+  const link = page.getByRole("link", { name: "Open workshop canvas", exact: true });
+  await expect(link).toHaveAttribute("href", `/canvas/${canvasId}`);
+  await link.click();
+  await expect(page).toHaveURL(new URL(`/canvas/${canvasId}`, boardUrl).href);
+  expect((await snapshot(page, canvasId)).objects).toEqual([]);
 });

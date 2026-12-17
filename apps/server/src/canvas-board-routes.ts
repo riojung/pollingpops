@@ -395,9 +395,10 @@ export async function registerCanvasBoardRoutes(
           );
         const previous = await deps.canvases.getCreation(actor, input, clock);
         if (previous)
-          return reply
-            .code(201)
-            .send({ board: await freshBoard(request, actor.userId, previous.id) });
+          return reply.code(201).send({
+            board: await freshBoard(request, actor.userId, previous.id),
+            outcome: "replayed",
+          });
         await requireFeature(input.workspaceId, "canvasBoards");
         if (!(await deps.repository.getOperationalFeatures()).sessionCreation) {
           const message = "New canvas creation is temporarily paused";
@@ -406,8 +407,8 @@ export async function registerCanvasBoardRoutes(
           throw new CanvasBoardError("FORBIDDEN", message);
         }
         const current = await sameUser(request, actor.userId);
-        const created = await deps.canvases
-          .create(current, input, clock)
+        const { board, outcome } = await deps.canvases
+          .createWithOutcome(current, input, clock)
           .catch(async (error: unknown) => {
             if (
               error instanceof CanvasBoardOrganizationRestrictedError &&
@@ -420,16 +421,19 @@ export async function registerCanvasBoardRoutes(
               );
             throw error;
           });
-        await deps.repository.recordAudit({
-          workspaceId: created.workspaceId,
-          actorId: actor.userId,
-          action: "canvas_board.created",
-          targetType: "canvas_board",
-          targetId: created.id,
-          requestId: request.id,
-          metadata: { boardType: created.boardType },
-        });
-        return reply.code(201).send({ board: await freshBoard(request, actor.userId, created.id) });
+        if (outcome === "created")
+          await deps.repository.recordAudit({
+            workspaceId: board.workspaceId,
+            actorId: actor.userId,
+            action: "canvas_board.created",
+            targetType: "canvas_board",
+            targetId: board.id,
+            requestId: request.id,
+            metadata: { boardType: board.boardType },
+          });
+        return reply
+          .code(201)
+          .send({ board: await freshBoard(request, actor.userId, board.id), outcome });
       },
     );
     routes.get("/v1/canvas-boards/:id", routeOptions, async (request) => {

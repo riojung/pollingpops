@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import type {
-  CanvasBoardCreate,
-  CanvasBoardGuestView,
-  IdeaBoardView,
-  CanvasExportRegion,
+import {
+  CANVAS_SCHEMA_VERSION,
+  type CanvasBoardCreate,
+  type CanvasBoardGuestView,
+  type CanvasExportRegion,
+  type CanvasTemplateId,
+  type IdeaBoardView,
 } from "@openround/contracts";
 import { ApiClientError } from "../../lib/api";
 import {
@@ -15,10 +17,12 @@ import {
   boardLaunchUnavailableKey,
   type BoardLaunchNoticeKey,
 } from "../../lib/board-launch-availability";
+import { canvasTemplateBrowserMessages } from "../../lib/i18n/canvas-template-browser-messages";
 import { clientUuid } from "../../lib/uuid";
+import { CanvasTemplateBrowserDialog } from "../idea-boards/canvas-template-library";
 import { useLocale } from "../locale-provider";
 import { useWorkspace } from "../workspace/workspace-provider";
-import { createCanvas } from "./canvas-client";
+import { createCanvasWithOutcome } from "./canvas-client";
 import { CanvasReadOnlySurface } from "./canvas-surface";
 import { CanvasGuestFacilitation } from "./canvas-guest-facilitation";
 import {
@@ -29,6 +33,11 @@ import {
 import guestStyles from "./workshop-canvas-guest.module.css";
 
 export type WorkshopCanvasAttempt = { actorId: string; input: CanvasBoardCreate };
+
+type WorkshopCanvasLookup =
+  | { status: "missing" | "failed" }
+  | { status: "found"; canvasId: string; alreadyAttached?: boolean };
+type WorkshopCanvasScope = { key: string };
 
 export function WorkshopCanvasLauncher({
   board,
@@ -43,39 +52,53 @@ export function WorkshopCanvasLauncher({
   launchDenial: BoardLaunchNoticeKey | undefined;
   onLaunchDenialChange: (key: BoardLaunchNoticeKey | undefined) => void;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const { creator, canEdit, productFeatures } = useWorkspace();
   const router = useRouter();
-  const [existing, setExisting] = useState<{ sourceId: string; canvasId: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<false | "lookup" | "create">(false);
+  const [lookup, setLookup] = useState<
+    (WorkshopCanvasLookup & { scope: WorkshopCanvasScope }) | null
+  >(null);
+  const [creating, setCreating] = useState<WorkshopCanvasScope | null>(null);
+  const [createFailure, setCreateFailure] = useState<WorkshopCanvasScope | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const inFlight = useRef(false);
-  const active = useRef<AbortController | null>(null);
+  const [browser, setBrowser] = useState<{
+    scope: WorkshopCanvasScope;
+    opener: HTMLButtonElement;
+  } | null>(null);
+  const active = useRef<{
+    scope: WorkshopCanvasScope;
+    controller: AbortController;
+    inFlight: boolean;
+  } | null>(null);
+  const launchButton = useRef<HTMLButtonElement>(null);
+  const attachedCanvasLink = useRef<HTMLAnchorElement>(null);
+  const focusAfterLaunch = useRef<WorkshopCanvasScope | null>(null);
   const launchNoticeId = useId();
-  useEffect(() => {
-    const controller = new AbortController();
-    active.current = controller;
-    setFailed(false);
-    void readWorkshopCanvas(board.id, controller.signal)
-      .then((canvas) => {
-        if (!controller.signal.aborted) setExisting({ sourceId: board.id, canvasId: canvas.id });
-      })
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        setExisting(null);
-        if (!(error instanceof ApiClientError && error.status === 404)) setFailed("lookup");
-      });
-    return () => controller.abort();
-  }, [board.id, creator?.workspaceId, refresh]);
-  const current = existing?.sourceId === board.id ? existing : null;
-  const previousAttempt =
-    creator &&
-    attempt.current?.actorId === creator.userId &&
-    attempt.current.input.workspaceId === creator.workspaceId &&
-    attempt.current.input.sourceBoardId === board.id
-      ? attempt.current
+  const attachmentStatusId = `${launchNoticeId}-attachment`;
+  const scopeKey = JSON.stringify([
+    board.id,
+    creator?.userId,
+    creator?.workspaceId,
+    canEdit,
+    refresh,
+  ]);
+  const activeScope = useRef<WorkshopCanvasScope>({ key: scopeKey });
+  if (activeScope.current.key !== scopeKey) activeScope.current = { key: scopeKey };
+  const scope = activeScope.current;
+  const current = lookup?.scope === scope ? lookup : null;
+  const found = current?.status === "found" ? current : null;
+  const alreadyAttached = found?.alreadyAttached;
+  const busy = creating === scope;
+  function matchingAttempt() {
+    const retained = attempt.current;
+    return retained &&
+      retained.actorId === creator?.userId &&
+      retained.input.workspaceId === creator.workspaceId &&
+      retained.input.sourceBoardId === board.id
+      ? retained
       : null;
+  }
+  const previousAttempt = matchingAttempt();
   const launchUnavailable = boardLaunchUnavailableKey(
     productFeatures?.canvasBoardsLaunchUnavailableReason,
   );
@@ -83,85 +106,188 @@ export function WorkshopCanvasLauncher({
   const canLaunch =
     (productFeatures?.canvasBoards || launchUnavailable) &&
     (board.status === "draft" || board.status === "collecting");
-  async function open() {
-    if (inFlight.current || !creator || !canEdit || disabled) return;
-    if (!previousAttempt && (!canLaunch || launchUnavailable)) return;
-    inFlight.current = true;
-    setBusy(true);
-    setFailed(false);
+  const canStart = Boolean(
+    creator &&
+    canEdit &&
+    !disabled &&
+    !busy &&
+    !found &&
+    (previousAttempt || (canLaunch && !launchUnavailable)),
+  );
+  const canBrowse = canStart && !previousAttempt && current?.status === "missing";
+  const openBrowser = canBrowse && browser?.scope === scope ? browser : null;
+  const view = useRef({ canStart, canBrowse, openBrowser });
+  view.current = { canStart, canBrowse, openBrowser };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    active.current = { scope, controller, inFlight: false };
+    function resolveLookup(result: WorkshopCanvasLookup) {
+      if (controller.signal.aborted || activeScope.current !== scope) return;
+      setLookup((previous) =>
+        previous?.scope === scope && previous.status === "found" ? previous : { ...result, scope },
+      );
+    }
+    void readWorkshopCanvas(board.id, controller.signal)
+      .then((canvas) => resolveLookup({ status: "found", canvasId: canvas.id }))
+      .catch((error) => {
+        resolveLookup({
+          status: error instanceof ApiClientError && error.status === 404 ? "missing" : "failed",
+        });
+      });
+    return () => controller.abort();
+  }, [board.id, scope]);
+
+  useEffect(() => {
+    if (browser && !openBrowser) setBrowser(null);
+  }, [browser, openBrowser]);
+
+  useEffect(() => {
+    if (focusAfterLaunch.current !== scope || busy) return;
+    const target = alreadyAttached ? attachedCanvasLink.current : launchButton.current;
+    if (!target) return;
+    focusAfterLaunch.current = null;
+    if (document.activeElement === document.body) target.focus();
+  }, [alreadyAttached, busy, createFailure, launchDenial, scope]);
+
+  function closeBrowser() {
+    if (view.current.openBrowser !== openBrowser) return;
+    view.current.openBrowser = null;
+    setBrowser(null);
+  }
+
+  async function open(templateId?: CanvasTemplateId | null) {
+    const request = active.current;
+    if (
+      !creator ||
+      request?.scope !== scope ||
+      activeScope.current !== scope ||
+      !view.current.canStart ||
+      request.controller.signal.aborted ||
+      request.inFlight
+    )
+      return;
+    const retained = matchingAttempt();
+    if (templateId !== undefined && (!view.current.canBrowse || retained)) return;
+    const { controller } = request;
+    const isCurrent = () => !controller.signal.aborted && activeScope.current === scope;
+    request.inFlight = true;
+    setCreating(scope);
+    setCreateFailure(null);
+    if (current?.status === "failed") setLookup(null);
     onLaunchDenialChange(undefined);
-    const controller = active.current;
     try {
       const input =
-        previousAttempt?.input ??
+        retained?.input ??
         ({
-          schemaVersion: 1,
+          schemaVersion: CANVAS_SCHEMA_VERSION,
           workspaceId: creator.workspaceId,
           title: board.title,
           boardType: "workshop",
           sourceBoardId: board.id,
           operationId: clientUuid(),
+          ...(templateId ? { templateId } : {}),
         } satisfies CanvasBoardCreate);
       attempt.current = { actorId: creator.userId, input };
-      const canvas = await createCanvas(input, controller?.signal, {
+      const { board: canvas, outcome } = await createCanvasWithOutcome(input, controller.signal, {
         userId: creator.userId,
         workspaceId: input.workspaceId,
       });
-      if (!controller?.signal.aborted) {
+      if (isCurrent()) {
+        const existing = outcome === "existing";
         attempt.current = null;
-        setExisting({ sourceId: board.id, canvasId: canvas.id });
-        router.push(`/canvas/${canvas.id}`);
+        focusAfterLaunch.current = existing ? scope : null;
+        setLookup({ status: "found", scope, canvasId: canvas.id, alreadyAttached: existing });
+        if (!existing) router.push(`/canvas/${canvas.id}`);
       }
     } catch (error) {
-      if (controller?.signal.aborted) return;
+      if (!isCurrent()) return;
       if (error instanceof ApiClientError && error.status < 500 && error.status !== 429)
         attempt.current = null;
       const launchError = boardLaunchErrorKey(error);
       if (launchError) onLaunchDenialChange(launchError);
-      else setFailed("create");
+      else setCreateFailure(scope);
     } finally {
-      inFlight.current = false;
-      setBusy(false);
+      request.inFlight = false;
+      if (isCurrent()) setCreating(null);
     }
   }
-  if (current)
-    return (
-      <Link className="button-quiet" href={`/canvas/${current.canvasId}`}>
-        {t("canvas.workshop.open")}
-      </Link>
-    );
-  if (!canEdit || (!canLaunch && !previousAttempt)) return null;
+  if (!found && (!canEdit || (!canLaunch && !previousAttempt))) return null;
   return (
     <div>
-      <button
-        className="button-quiet"
-        type="button"
-        disabled={disabled || busy || (Boolean(launchUnavailable) && !previousAttempt)}
-        aria-describedby={launchNotice ? launchNoticeId : undefined}
-        onClick={() => void open()}
-      >
-        {t(previousAttempt ? "boards.retry" : "canvas.workshop.add")}
-      </button>
-      {launchNotice ? (
-        <p id={launchNoticeId} role={launchDenial ? "alert" : undefined}>
-          {t(launchNotice)}
-        </p>
-      ) : null}
-      {failed === "lookup" || failed === "create" ? (
-        <p className="error" role="alert">
-          {t("canvas.workshop.loadError")}
-          {failed === "lookup" ? (
+      {found ? (
+        <Link
+          ref={attachedCanvasLink}
+          className="button-quiet"
+          href={`/canvas/${found.canvasId}`}
+          aria-describedby={alreadyAttached ? attachmentStatusId : undefined}
+        >
+          {t("canvas.workshop.open")}
+        </Link>
+      ) : (
+        <>
+          <div className="button-row">
             <button
-              type="button"
+              ref={launchButton}
               className="button-quiet"
-              disabled={busy}
-              onClick={() => setRefresh((value) => value + 1)}
+              type="button"
+              disabled={!canStart}
+              aria-describedby={launchNotice ? launchNoticeId : undefined}
+              onClick={() => void open()}
             >
-              {t("boards.retry")}
+              {t(previousAttempt ? "boards.retry" : "canvas.workshop.add")}
             </button>
+            {canBrowse ? (
+              <button
+                className="button-quiet"
+                type="button"
+                aria-haspopup="dialog"
+                onClick={(event) => {
+                  if (activeScope.current === scope && view.current.canBrowse)
+                    setBrowser({ scope, opener: event.currentTarget });
+                }}
+              >
+                {canvasTemplateBrowserMessages(locale).explore}
+              </button>
+            ) : null}
+          </div>
+          {launchNotice ? (
+            <p id={launchNoticeId} role={launchDenial ? "alert" : undefined}>
+              {t(launchNotice)}
+            </p>
           ) : null}
-        </p>
-      ) : null}
+          {current?.status === "failed" || createFailure === scope ? (
+            <p className="error" role="alert">
+              {t("canvas.workshop.loadError")}
+              {current?.status === "failed" ? (
+                <button
+                  type="button"
+                  className="button-quiet"
+                  disabled={busy}
+                  onClick={() => setRefresh((value) => value + 1)}
+                >
+                  {t("boards.retry")}
+                </button>
+              ) : null}
+            </p>
+          ) : null}
+          {openBrowser ? (
+            <CanvasTemplateBrowserDialog
+              returnFocus={openBrowser.opener}
+              onClose={closeBrowser}
+              onUse={(templateId) => {
+                if (view.current.openBrowser !== openBrowser) return;
+                closeBrowser();
+                focusAfterLaunch.current = scope;
+                void open(templateId);
+              }}
+            />
+          ) : null}
+        </>
+      )}
+      <div id={attachmentStatusId} role="status">
+        {alreadyAttached ? t("canvas.workshop.alreadyAttached") : null}
+      </div>
     </div>
   );
 }

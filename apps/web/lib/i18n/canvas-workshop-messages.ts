@@ -9,6 +9,7 @@ const english = {
   "canvas.workshop.rename": "Rename group",
   "canvas.invitation.revoke": "Revoke invitation",
   "canvas.workshop.switchOriginal": "Switch workspace and open workshop",
+  "canvas.workshop.alreadyAttached": "Another action already attached a canvas to this Idea Board.",
 } as const;
 
 const translations: Record<SupportedLocale, readonly string[]> = {
@@ -22,6 +23,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "Renommer le groupe",
     "Révoquer l’invitation",
     "Changer d’espace et ouvrir l’atelier",
+    "Une autre action a déjà rattaché un canevas à ce tableau d’idées.",
   ],
   "de-DE": [
     "Workshop-Canvas öffnen",
@@ -32,6 +34,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "Gruppe umbenennen",
     "Einladung widerrufen",
     "Arbeitsbereich wechseln und Workshop öffnen",
+    "Durch eine andere Aktion wurde diesem Ideenboard bereits ein Canvas hinzugefügt.",
   ],
   "es-ES": [
     "Abrir lienzo del taller",
@@ -42,6 +45,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "Cambiar nombre del grupo",
     "Revocar invitación",
     "Cambiar espacio y abrir taller",
+    "Otra acción ya vinculó un lienzo a este tablero de ideas.",
   ],
   "it-IT": [
     "Apri la lavagna del workshop",
@@ -52,6 +56,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "Rinomina gruppo",
     "Revoca invito",
     "Cambia spazio e apri workshop",
+    "Un’altra azione ha già collegato una lavagna a questa bacheca delle idee.",
   ],
   "pt-PT": [
     "Abrir tela da sessão",
@@ -62,6 +67,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "Mudar o nome do grupo",
     "Revogar convite",
     "Mudar de espaço e abrir sessão",
+    "Outra ação já associou uma tela a este quadro de ideias.",
   ],
   "ja-JP": [
     "ワークショップのキャンバスを開く",
@@ -72,6 +78,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "グループ名を変更",
     "招待を取り消す",
     "ワークスペースを切り替えてワークショップを開く",
+    "別の操作で、このアイデアボードにはすでにキャンバスが追加されています。",
   ],
   "ko-KR": [
     "워크숍 캔버스 열기",
@@ -82,6 +89,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "그룹 이름 변경",
     "초대 취소",
     "워크스페이스를 전환하고 워크숍 열기",
+    "다른 작업에서 이미 이 아이디어 보드에 캔버스를 연결했습니다.",
   ],
   "zh-CN": [
     "打开工作坊画布",
@@ -92,6 +100,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "重命名分组",
     "撤销邀请",
     "切换工作区并打开工作坊",
+    "另一个操作已为此创意看板关联了画布。",
   ],
   "zh-TW": [
     "開啟工作坊畫布",
@@ -102,6 +111,7 @@ const translations: Record<SupportedLocale, readonly string[]> = {
     "重新命名群組",
     "撤銷邀請",
     "切換工作區並開啟工作坊",
+    "另一項操作已為此創意看板連結畫布。",
   ],
 };
 

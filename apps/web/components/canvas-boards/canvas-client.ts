@@ -1,6 +1,7 @@
 import {
   CANVAS_SCHEMA_VERSION,
   CanvasBoardCreateSchema,
+  CanvasBoardCreationResponseSchema,
   CanvasBoardInviteSchema,
   CanvasBoardMutationResponseSchema,
   CanvasBoardMutationSchema,
@@ -73,12 +74,14 @@ export async function listCanvases(
   if (nextCursor) canvasPath(nextCursor);
   return { boards: result.boards.map((board) => CanvasBoardViewSchema.parse(board)), nextCursor };
 }
-export async function createCanvas(
+type CanvasSetupContext = { userId: string; workspaceId: string };
+
+function requestCanvasCreation(
   input: CanvasBoardCreate,
   signal?: AbortSignal,
-  setupContext?: { userId: string; workspaceId: string },
+  setupContext?: CanvasSetupContext,
 ) {
-  const result = await apiFetch<{ board: unknown }>("/v1/canvas-boards", {
+  return apiFetch<{ board: unknown }>("/v1/canvas-boards", {
     method: "POST",
     signal,
     body: JSON.stringify({
@@ -86,7 +89,23 @@ export async function createCanvas(
       ...(setupContext ? { setupContext } : {}),
     }),
   });
-  return CanvasBoardViewSchema.parse(result.board);
+}
+export async function createCanvas(
+  input: CanvasBoardCreate,
+  signal?: AbortSignal,
+  setupContext?: CanvasSetupContext,
+) {
+  const { board } = await requestCanvasCreation(input, signal, setupContext);
+  return CanvasBoardViewSchema.parse(board);
+}
+export async function createCanvasWithOutcome(
+  input: CanvasBoardCreate,
+  signal?: AbortSignal,
+  setupContext?: CanvasSetupContext,
+) {
+  return CanvasBoardCreationResponseSchema.parse(
+    await requestCanvasCreation(input, signal, setupContext),
+  );
 }
 export async function inviteCanvas(
   id: string,

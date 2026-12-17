@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canvasIntent,
+  createCanvas,
+  createCanvasWithOutcome,
   deleteCanvas,
   listCanvases,
   readCanvas,
@@ -21,6 +23,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("canvas client boundaries", () => {
+  it("exposes the creation outcome while preserving the board-only client response", async () => {
+    const input = {
+      schemaVersion: canvasBoard.schemaVersion,
+      workspaceId: canvasBoard.workspaceId,
+      title: canvasBoard.title,
+      boardType: "team" as const,
+      operationId: canvasId,
+    };
+    const reply = { board: canvasBoard, outcome: "replayed" };
+    api.fetch
+      .mockResolvedValueOnce({ board: canvasBoard })
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce(reply);
+
+    await expect(createCanvas(input)).resolves.toEqual(canvasBoard);
+    await expect(createCanvas(input)).resolves.toEqual(canvasBoard);
+    await expect(createCanvasWithOutcome(input)).resolves.toEqual(reply);
+  });
+
   it("retains the canvas cursor so later owned/shared pages remain discoverable", async () => {
     const laterId = "00000000-0000-4000-8000-000000000099";
     api.fetch

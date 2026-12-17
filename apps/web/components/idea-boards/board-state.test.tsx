@@ -4,7 +4,11 @@ import type * as IdeaBoardClientModule from "../../lib/idea-board-client";
 import type * as CanvasClientModule from "../canvas-boards/canvas-client";
 import type * as WorkshopCanvasClientModule from "../canvas-boards/workshop-canvas-client";
 import type { BoardLaunchUnavailableReason, IdeaBoardGuestView } from "@openround/contracts";
-import { CanvasBoardGuestViewSchema, IdeaBoardCanvasSchema } from "@openround/contracts";
+import {
+  CANVAS_SCHEMA_VERSION,
+  CanvasBoardGuestViewSchema,
+  IdeaBoardCanvasSchema,
+} from "@openround/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "../../lib/api";
@@ -13,6 +17,7 @@ import english from "../../lib/i18n/domains/idea-boards/en-CA";
 import { BoardHost } from "./board-host";
 import { IdeaBoardSetupEditor } from "./idea-board-setup-editor";
 import { BoardGuest } from "./board-guest";
+import { CanvasTemplateBrowserDialog } from "./canvas-template-library";
 import { emptyIdeaDraft, IdeaComposer, type IdeaDraft } from "./idea-composer";
 import { IdeaBoardIdeas } from "./idea-list";
 import {
@@ -43,6 +48,7 @@ const fixtures = vi.hoisted(() => ({
   uploadImage: vi.fn(),
   readAttachedCanvas: vi.fn(),
   createAttachedCanvas: vi.fn(),
+  navigate: vi.fn(),
   canvasLaunchUnavailable: undefined as BoardLaunchUnavailableReason | undefined,
 }));
 vi.mock("react", async (importOriginal) => {
@@ -80,7 +86,7 @@ vi.mock("react", async (importOriginal) => {
     },
   };
 });
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: fixtures.navigate }) }));
 vi.mock("../locale-provider", () => ({
   useLocale: () => ({
     locale: "en-CA",
@@ -122,7 +128,7 @@ vi.mock("../canvas-boards/workshop-canvas-client", async (importOriginal) => ({
 }));
 vi.mock("../canvas-boards/canvas-client", async (importOriginal) => ({
   ...(await importOriginal<typeof CanvasClientModule>()),
-  createCanvas: fixtures.createAttachedCanvas,
+  createCanvasWithOutcome: fixtures.createAttachedCanvas,
 }));
 
 function harness(render: () => ReactNode) {
@@ -1381,11 +1387,144 @@ describe("idea board async state", () => {
     host.unmount();
   });
 
-  it("retries the original Canvas attachment across a refresh that pauses new launches", async () => {
+  it("offers native templates only after confirming that the board has no linked Canvas", async () => {
+    let rejectLookup = (_error: Error) => {};
+    fixtures.readAttachedCanvas.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectLookup = reject;
+      }),
+    );
+    fixtures.readAttachedCanvas.mockResolvedValueOnce({ id: "existing-canvas" });
+    const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
+    const view = harness(() =>
+      WorkshopCanvasLauncher({
+        board: plannedBoard,
+        attempt,
+        launchDenial: undefined,
+        onLaunchDenialChange: vi.fn(),
+      }),
+    );
+    expect(view.render()).toContain(english["canvas.workshop.add"]);
+    view.mount();
+    expect(view.render()).not.toContain("Explore templates");
+
+    rejectLookup(new ApiClientError("Unavailable", "UNAVAILABLE", 503));
+    await settle();
+    const failed = view.render();
+    expect(failed).toContain(english["canvas.workshop.loadError"]);
+    expect(failed).toContain(english["canvas.workshop.add"]);
+    expect(failed).not.toContain("Explore templates");
+    const retry = view.find(
+      (element) => element.type === "button" && element.props.children === english["boards.retry"],
+    );
+    (retry.props.onClick as () => void)();
+    view.render();
+    view.mount();
+    await settle();
+    const found = view.render();
+    expect(found).toContain('href="/canvas/existing-canvas"');
+    expect(found).not.toContain("Explore templates");
+    expect(found).not.toContain(english["canvas.workshop.add"]);
+    expect(fixtures.createAttachedCanvas).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("creates a blank Canvas while the attachment lookup is still pending", async () => {
+    let rejectLookup = (_error: Error) => {};
+    fixtures.readAttachedCanvas.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectLookup = reject;
+      }),
+    );
+    fixtures.createAttachedCanvas.mockResolvedValueOnce({
+      board: { id: "blank-canvas" },
+      outcome: "created",
+    });
+    const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
+    const view = harness(() =>
+      WorkshopCanvasLauncher({
+        board: plannedBoard,
+        attempt,
+        launchDenial: undefined,
+        onLaunchDenialChange: vi.fn(),
+      }),
+    );
+    view.render();
+    view.mount();
+    const add = view.find(
+      (element) =>
+        element.type === "button" && element.props.children === english["canvas.workshop.add"],
+    );
+    (add.props.onClick as () => void)();
+    await settle();
+    const input = fixtures.createAttachedCanvas.mock.calls[0]![0];
+    expect(input).toMatchObject({
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      sourceBoardId: plannedBoard.id,
+      boardType: "workshop",
+    });
+    expect(input).not.toHaveProperty("templateId");
+    rejectLookup(new ApiClientError("Missing", "NOT_FOUND", 404));
+    await settle();
+    const found = view.render();
+    expect(found).toContain('href="/canvas/blank-canvas"');
+    expect(found).not.toContain("Explore templates");
+    expect(fixtures.navigate).toHaveBeenCalledExactlyOnceWith("/canvas/blank-canvas");
+    expect(attempt.current).toBeNull();
+    view.unmount();
+  });
+
+  it("offers to open a competing Canvas attachment without leaving the board", async () => {
+    fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
+    fixtures.createAttachedCanvas.mockResolvedValueOnce({
+      board: { id: "existing-canvas" },
+      outcome: "existing",
+    });
+    const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
+    const view = harness(() =>
+      WorkshopCanvasLauncher({
+        board: plannedBoard,
+        attempt,
+        launchDenial: undefined,
+        onLaunchDenialChange: vi.fn(),
+      }),
+    );
+    view.render();
+    view.mount();
+    await settle();
+    view.render();
+    const explore = view.find(
+      (element) => element.type === "button" && element.props.children === "Explore templates",
+    );
+    (explore.props.onClick as (event: { currentTarget: HTMLButtonElement }) => void)({
+      currentTarget: {} as HTMLButtonElement,
+    });
+    view.render();
+    const browser = view.find((element) => element.type === CanvasTemplateBrowserDialog)
+      .props as unknown as Parameters<typeof CanvasTemplateBrowserDialog>[0];
+    browser.onUse("flow-to-action");
+    await settle();
+
+    expect(fixtures.navigate).not.toHaveBeenCalled();
+    expect(attempt.current).toBeNull();
+    const found = view.render();
+    expect(found).toContain('href="/canvas/existing-canvas"');
+    expect(found).toContain(english["canvas.workshop.open"]);
+    expect(found).not.toContain("Template library");
+    const status = view.find((element) => element.props.role === "status");
+    expect(status.props.children).toBe(
+      "Another action already attached a canvas to this Idea Board.",
+    );
+    const link = view.find((element) => element.props.href === "/canvas/existing-canvas");
+    expect(link.props["aria-describedby"]).toBe(status.props.id);
+    view.unmount();
+  });
+
+  it("retries the original Canvas template attachment across a refresh that pauses new launches", async () => {
     fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
     fixtures.createAttachedCanvas
       .mockRejectedValueOnce(new TypeError("Connection lost"))
-      .mockResolvedValueOnce({ id: "canvas" });
+      .mockResolvedValueOnce({ board: { id: "canvas" }, outcome: "replayed" });
     const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
     let board = boardFixture;
     const onLaunchDenialChange = vi.fn();
@@ -1400,13 +1539,52 @@ describe("idea board async state", () => {
     await settle();
     expect(launch.render()).toContain(english["boards.launch.operationalPause"]);
     expect(button(launch, english["canvas.workshop.add"]).props.disabled).toBe(true);
+    expect(launch.render()).not.toContain("Explore templates");
 
     fixtures.canvasLaunchUnavailable = undefined;
     launch.render();
-    (button(launch, english["canvas.workshop.add"]).props.onClick as () => void)();
+    const opener = {} as HTMLButtonElement;
+    (
+      button(launch, "Explore templates").props.onClick as (event: {
+        currentTarget: HTMLButtonElement;
+      }) => void
+    )({ currentTarget: opener });
+    const browserMarkup = launch.render();
+    expect(browserMarkup).toContain("Template library");
+    expect(browserMarkup).toContain("Search templates");
+    expect(browserMarkup).toContain("Flow to action");
+    const browser = () =>
+      launch.find((element) => element.type === CanvasTemplateBrowserDialog)
+        .props as unknown as Parameters<typeof CanvasTemplateBrowserDialog>[0];
+    expect(browser().returnFocus).toBe(opener);
+    browser().onClose();
+    expect(launch.render()).not.toContain("Template library");
+    expect(fixtures.createAttachedCanvas).not.toHaveBeenCalled();
+    (
+      button(launch, "Explore templates").props.onClick as (event: {
+        currentTarget: HTMLButtonElement;
+      }) => void
+    )({ currentTarget: opener });
+    launch.render();
+    browser().onUse("flow-to-action");
     await settle();
     const original = fixtures.createAttachedCanvas.mock.calls[0]![0];
+    expect(original).toEqual({
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      workspaceId: fixtures.hostWorkspace,
+      title: board.title,
+      boardType: "workshop",
+      sourceBoardId: board.id,
+      operationId: expect.any(String),
+      templateId: "flow-to-action",
+    });
+    expect(fixtures.createAttachedCanvas.mock.calls[0]![2]).toEqual({
+      userId: fixtures.hostActor,
+      workspaceId: fixtures.hostWorkspace,
+    });
     expect(attempt.current?.input).toEqual(original);
+    expect(launch.render()).not.toContain("Explore templates");
+    expect(launch.render()).not.toContain("Template library");
     launch.unmount();
 
     fixtures.canvasLaunchUnavailable = "operational_pause";
@@ -1416,6 +1594,7 @@ describe("idea board async state", () => {
     refreshed.mount();
     await settle();
     expect(refreshed.render()).toContain(english["boards.launch.operationalPause"]);
+    expect(refreshed.render()).not.toContain("Explore templates");
     const retry = button(refreshed, english["boards.retry"]);
     expect(retry.props.disabled).toBe(false);
     (retry.props.onClick as () => void)();
@@ -1423,7 +1602,48 @@ describe("idea board async state", () => {
     expect(fixtures.createAttachedCanvas.mock.calls[1]![0]).toEqual(original);
     expect(attempt.current).toBeNull();
     expect(refreshed.render()).toContain('href="/canvas/canvas"');
+    expect(fixtures.navigate).toHaveBeenCalledExactlyOnceWith("/canvas/canvas");
     refreshed.unmount();
+  });
+
+  it("discards a template dialog from a previous actor in the same workspace", async () => {
+    fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
+    const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
+    const view = harness(() =>
+      WorkshopCanvasLauncher({
+        board: plannedBoard,
+        attempt,
+        launchDenial: undefined,
+        onLaunchDenialChange: vi.fn(),
+      }),
+    );
+    view.render();
+    view.mount();
+    await settle();
+    view.render();
+    const explore = view.find(
+      (element) => element.type === "button" && element.props.children === "Explore templates",
+    );
+    (explore.props.onClick as (event: { currentTarget: HTMLButtonElement }) => void)({
+      currentTarget: {} as HTMLButtonElement,
+    });
+    view.render();
+    const browser = view.find((element) => element.type === CanvasTemplateBrowserDialog)
+      .props as unknown as Parameters<typeof CanvasTemplateBrowserDialog>[0];
+
+    fixtures.hostActor = "00000000-0000-4000-8000-000000000033";
+    const changed = view.render();
+    expect(changed).not.toContain("Template library");
+    expect(changed).not.toContain("Explore templates");
+    fixtures.hostActor = "00000000-0000-4000-8000-000000000032";
+    const restored = view.render();
+    expect(restored).not.toContain("Template library");
+    expect(restored).not.toContain("Explore templates");
+    browser.onUse("flow-to-action");
+    await settle();
+    expect(fixtures.createAttachedCanvas).not.toHaveBeenCalled();
+    expect(attempt.current).toBeNull();
+    view.unmount();
   });
 
   it.each(["host", "guest"] as const)(

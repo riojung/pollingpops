@@ -19,9 +19,11 @@ import {
   CanvasFacilitationViewSchema,
   CanvasVersionViewSchema,
   CanvasGuestFacilitationViewSchema,
+  canvasContentCoordinateV4Schema,
   ideaBoardProjection,
   instantiateCanvasTemplate,
   type CanvasBoardCreate,
+  type CanvasBoardCreationOutcome,
   type CanvasBoardEvent,
   type CanvasBoardGuestView,
   type CanvasBoardInvitation,
@@ -30,6 +32,7 @@ import {
   type CanvasBoardRole,
   type CanvasBoardView,
   type CanvasObject,
+  type CanvasObjectCreate,
   type IdeaBoardStored,
   type CanvasFacilitationMutation,
   type CanvasFacilitationResponse,
@@ -126,6 +129,58 @@ function currentSeat(access: CanvasAccessContext, userId: string, now: Date) {
     .slice(0, access.subscription.licenseQuantity)
     .some((assignment) => assignment.userId === userId);
 }
+const ideaColumns = 4;
+const ideaColumnStride = 280;
+
+function placeWorkshopTemplate(objects: CanvasObjectCreate[], source: IdeaBoardStored) {
+  const rightOfIdeas = ideaColumns * ideaColumnStride;
+  const gap = 40;
+  const width = Math.max(...objects.map((object) => object.x + object.width));
+  const height = Math.max(...objects.map((object) => object.y + object.height));
+  const leftOfIdeas = -width - gap;
+  const explicitPositions = source.ideas.flatMap(({ status, canvas }) =>
+    status === "approved" && canvas && canvas.y < height + gap && canvas.y + canvas.height > -gap
+      ? [canvas]
+      : [],
+  );
+  const spatialEdges = explicitPositions
+    .flatMap(({ x, width: ideaWidth }) => [x + ideaWidth + gap, x - width - gap])
+    .sort((a, b) => Math.abs(a) - Math.abs(b) || b - a);
+  // Keep starters beside the automatic idea grid so later approvals have space.
+  // Search along approved submission edges if both sides of the grid are occupied.
+  const offset =
+    [rightOfIdeas, leftOfIdeas, ...spatialEdges].find(
+      (x) =>
+        (x >= rightOfIdeas || x <= leftOfIdeas) &&
+        canvasContentCoordinateV4Schema.safeParse(x).success &&
+        canvasContentCoordinateV4Schema.safeParse(x + width).success &&
+        explicitPositions.every(
+          (canvas) => x >= canvas.x + canvas.width + gap || x <= canvas.x - width - gap,
+        ),
+    ) ?? rightOfIdeas;
+  return objects.map((object) => {
+    const x = object.x + offset;
+    if (object.type === "connector") {
+      return {
+        ...object,
+        x,
+        from: { ...object.from, x: object.from.x + offset },
+        to: { ...object.to, x: object.to.x + offset },
+      };
+    }
+    if (object.type === "pen")
+      return {
+        ...object,
+        x,
+        points: object.points.map(([pointX, pointY]): [number, number] => [
+          pointX + offset,
+          pointY,
+        ]),
+      };
+    return { ...object, x };
+  });
+}
+
 function sourceObjects(objects: CanvasObject[], source: IdeaBoardStored | null): CanvasObject[] {
   if (!source) return objects;
   const approved = source.ideas.filter((idea) => idea.status === "approved");
@@ -141,8 +196,8 @@ function sourceObjects(objects: CanvasObject[], source: IdeaBoardStored | null):
           id: idea.id,
           type: "idea_ref",
           ideaId: idea.id,
-          x: idea.canvas?.x ?? (index % 4) * 280,
-          y: idea.canvas?.y ?? Math.floor(index / 4) * 220,
+          x: idea.canvas?.x ?? (index % ideaColumns) * ideaColumnStride,
+          y: idea.canvas?.y ?? Math.floor(index / ideaColumns) * 220,
           width: idea.canvas?.width ?? 250,
           height: idea.canvas?.height ?? 190,
           color: "yellow",
@@ -455,6 +510,13 @@ export class CanvasBoardRepository {
     });
   }
   create(actor: CanvasActor, input: CanvasBoardCreate, clock: CanvasClock = () => new Date()) {
+    return this.createWithOutcome(actor, input, clock).then(({ board }) => board);
+  }
+  createWithOutcome(
+    actor: CanvasActor,
+    input: CanvasBoardCreate,
+    clock: CanvasClock = () => new Date(),
+  ): Promise<{ board: CanvasBoardView; outcome: CanvasBoardCreationOutcome }> {
     const parsed = CanvasBoardCreateSchema.parse(input),
       id = randomUUID();
     return this.run(actor, { workspaceId: parsed.workspaceId, boardId: id }, async (tx) => {
@@ -481,15 +543,16 @@ export class CanvasBoardRepository {
             )
           : null);
       if (previous) {
-        if (
-          previous.creationKey === parsed.operationId &&
-          previous.creationHash !== fingerprint(parsed)
-        )
+        const replayed = previous.creationKey === parsed.operationId;
+        if (replayed && previous.creationHash !== fingerprint(parsed))
           throw new CanvasBoardError(
             "IDEMPOTENCY_CONFLICT",
             "This creation identifier was used for different content",
           );
-        return this.view(await this.checked(tx, actor, previous.id, clock), actor, clock);
+        return {
+          board: this.view(await this.checked(tx, actor, previous.id, clock), actor, clock),
+          outcome: replayed ? "replayed" : "existing",
+        };
       }
       if ((await tx.countWorkspace(parsed.workspaceId, instant(clock))) >= 100)
         throw new CanvasBoardError(
@@ -516,6 +579,12 @@ export class CanvasBoardRepository {
         : access.workspaceLicensed
           ? (access.subscription?.offerSnapshot?.entitlements.reportRetentionDays ?? 365)
           : 30;
+      const template =
+        "templateId" in parsed && parsed.templateId
+          ? instantiateCanvasTemplate(parsed.templateId, randomUUID)
+          : [];
+      const starters =
+        source && template.length ? placeWorkshopTemplate(template, source) : template;
       const state: CanvasState = {
         board: {
           schemaVersion: CANVAS_SCHEMA_VERSION,
@@ -538,11 +607,7 @@ export class CanvasBoardRepository {
           uploadBytes: 0,
         },
         objects: sourceObjects(
-          "templateId" in parsed && parsed.templateId
-            ? instantiateCanvasTemplate(parsed.templateId, randomUUID).map((object) =>
-                CanvasObjectSchema.parse({ ...object, version: 1 }),
-              )
-            : [],
+          starters.map((object) => CanvasObjectSchema.parse({ ...object, version: 1 })),
           source,
         ),
         grants: [],
@@ -552,7 +617,10 @@ export class CanvasBoardRepository {
       validateObjects(state.objects);
       await tx.put(state, true);
       await this.emit(tx, state, "canvas.changed", now);
-      return this.view(await this.checked(tx, actor, id, clock), actor, clock);
+      return {
+        board: this.view(await this.checked(tx, actor, id, clock), actor, clock),
+        outcome: "created",
+      };
     });
   }
   get(actor: CanvasActor, id: string, clock: CanvasClock = () => new Date()) {

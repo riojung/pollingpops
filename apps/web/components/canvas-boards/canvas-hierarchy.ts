@@ -1,5 +1,9 @@
-import { canvasConnectorGeometry, type CanvasObject } from "@openround/contracts";
-import type { CanvasBounds } from "./canvas-geometry";
+import {
+  canvasConnectorGeometry,
+  type CanvasBoardView,
+  type CanvasObject,
+} from "@openround/contracts";
+import { fitViewport, INITIAL_VIEWPORT, worldPoint, type CanvasBounds } from "./canvas-geometry";
 
 export function canvasAncestors(objects: readonly CanvasObject[], object: CanvasObject) {
   const found: CanvasObject[] = [],
@@ -100,6 +104,28 @@ export function canvasObjectBounds(
     height,
   };
 }
+
+export function fitInitialWorkshopViewport(
+  board: Pick<CanvasBoardView, "boardType" | "objects">,
+  width: number,
+  height: number,
+) {
+  if (board.boardType !== "workshop" || width <= 0 || height <= 0) return null;
+  const bounds = board.objects
+    .filter((object) => object.type !== "idea_ref" && object.type !== "connector")
+    .map((object) => canvasObjectBounds(object, board.objects));
+  const start = worldPoint({ x: 0, y: 0 }, INITIAL_VIEWPORT);
+  const end = worldPoint({ x: width, y: height }, INITIAL_VIEWPORT);
+  const visible = bounds.some(
+    (item) =>
+      item.x < end.x &&
+      item.y < end.y &&
+      item.x + item.width > start.x &&
+      item.y + item.height > start.y,
+  );
+  return bounds.length && !visible ? fitViewport(bounds, width, height) : null;
+}
+
 export function canvasSelectionBounds(
   objects: readonly CanvasObject[],
   ids: readonly string[],

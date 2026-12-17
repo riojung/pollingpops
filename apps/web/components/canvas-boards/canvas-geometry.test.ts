@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CanvasObjectSchema } from "@openround/contracts";
 import {
   connectorPoint,
   fitViewport,
@@ -7,6 +8,8 @@ import {
   worldPoint,
   zoomAt,
 } from "./canvas-geometry";
+import { fitInitialWorkshopViewport } from "./canvas-hierarchy";
+import { canvasBoard, canvasObject } from "./canvas-test-fixtures";
 
 describe("canvas navigation geometry", () => {
   it("reveals an offscreen fractional insertion without changing its world coordinates or unnecessary zoom", () => {
@@ -62,5 +65,50 @@ describe("canvas navigation geometry", () => {
       connectorPoint(anchor, [{ id: "note", x: 100, y: 200, width: 200, height: 100 }]),
     ).toEqual({ x: 200, y: 250 });
     expect(connectorPoint(anchor, [])).toEqual({ x: 10, y: 20 });
+  });
+});
+
+describe("initial workshop navigation", () => {
+  const idea = CanvasObjectSchema.parse({
+    ...canvasObject,
+    type: "idea_ref",
+    ideaId: canvasObject.id,
+    text: "",
+  });
+  const connector = CanvasObjectSchema.parse({
+    ...canvasObject,
+    id: "00000000-0000-4000-8000-000000000096",
+    type: "connector",
+    from: { objectId: null, x: 20, y: 30 },
+    to: { objectId: null, x: 220, y: 190 },
+  });
+  const heading = CanvasObjectSchema.parse({
+    ...canvasObject,
+    id: "00000000-0000-4000-8000-000000000097",
+    type: "text",
+    x: 1160,
+    width: 1600,
+    height: 80,
+  });
+
+  it("fits workshop content when only an approved idea and a connector start onscreen", () => {
+    const board = { boardType: "workshop" as const, objects: [idea, connector, heading] };
+    expect(fitInitialWorkshopViewport(board, 0, 600)).toBeNull();
+    const view = fitInitialWorkshopViewport(board, 320, 600)!;
+    expect(heading.x * view.zoom + view.x).toBeGreaterThan(0);
+    expect((heading.x + heading.width) * view.zoom + view.x).toBeLessThan(320);
+  });
+
+  it("keeps the starting view when any workshop content is partly visible", () => {
+    const visible = { ...canvasObject, x: 230 };
+    const board = { boardType: "workshop" as const, objects: [heading, visible] };
+    expect(fitInitialWorkshopViewport(board, 320, 600)).toBeNull();
+  });
+
+  it("keeps the starting view for team canvases and workshops with no authored shapes", () => {
+    expect(fitInitialWorkshopViewport({ ...canvasBoard, objects: [heading] }, 320, 600)).toBeNull();
+    expect(
+      fitInitialWorkshopViewport({ boardType: "workshop", objects: [idea, connector] }, 320, 600),
+    ).toBeNull();
   });
 });

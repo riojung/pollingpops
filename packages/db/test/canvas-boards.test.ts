@@ -2163,6 +2163,157 @@ for (const backend of ["memory", "postgres"] as const)
         );
         expect((await canvases.get(owner, board.id)).status).toBe("closed");
       });
+      it.each([
+        { templateId: "possibility-map", occupiedX: [], side: "right" },
+        { templateId: "flow-to-action", occupiedX: [1300], side: "left" },
+        { templateId: "flow-to-action", occupiedX: [1300, -450], side: "right" },
+      ] as const)(
+        "keeps approved ideas clear of the $templateId workshop template with placements at $occupiedX",
+        async ({ templateId, occupiedX, side }) => {
+          const ideas = createIdeaBoardRepository(repository);
+          const now = new Date();
+          const source = await ideas.create(
+            workspaceId,
+            randomUUID(),
+            IdeaBoardCreateSchema.parse({
+              title: "Workshop with submissions",
+              moderationEnabled: false,
+              ideasVisible: true,
+            }),
+            randomUUID(),
+            {
+              participantLimit: 10,
+              closesAt: new Date(now.getTime() + 86400000).toISOString(),
+              expiresAt: new Date(now.getTime() + 2 * 86400000).toISOString(),
+            },
+            now,
+          );
+          await ideas.hostCommand(
+            workspaceId,
+            source.id,
+            { type: "collect" },
+            0,
+            randomUUID(),
+            now,
+          );
+          const token = createHash("sha256").update(randomUUID()).digest("hex");
+          await ideas.join(source.id, token, null, now);
+          const first = await ideas.submitIdea(
+            source.id,
+            token,
+            "An idea approved before attachment",
+            randomUUID(),
+            now,
+          );
+          const firstId = first.ownIdeas[0]!.id;
+          const spatialPositions: Array<{ id: string; x: number }> = [];
+          for (const x of occupiedX) {
+            const spatial = await ideas.submitIdea(
+              source.id,
+              token,
+              "Spatial idea already placed beside the grid",
+              randomUUID(),
+              now,
+              {
+                canvas: IdeaBoardCanvasSchema.parse({
+                  schemaVersion: 1,
+                  x,
+                  y: 40,
+                  width: 400,
+                  height: 240,
+                  objects: [
+                    {
+                      id: randomUUID(),
+                      type: "sticky",
+                      x: 10,
+                      y: 20,
+                      width: 240,
+                      height: 160,
+                      text: "Keep this idea at its original position",
+                    },
+                  ],
+                }),
+              },
+            );
+            spatialPositions.push({ id: spatial.ownIdeas.at(-1)!.id, x });
+          }
+          const input = {
+            schemaVersion: CANVAS_SCHEMA_VERSION,
+            workspaceId,
+            title: source.title,
+            boardType: "workshop",
+            sourceBoardId: source.id,
+            operationId: randomUUID(),
+            templateId,
+          } as const;
+          const { board, outcome } = await canvases.createWithOutcome(owner, input);
+          expect(outcome).toBe("created");
+          expect(await canvases.createWithOutcome(owner, input)).toEqual({
+            board,
+            outcome: "replayed",
+          });
+          expect(
+            await canvases.createWithOutcome(owner, {
+              ...input,
+              operationId: randomUUID(),
+              templateId: "experience-retro",
+            }),
+          ).toEqual({ board, outcome: "existing" });
+          const reference = board.objects.find((object) => object.id === firstId)!;
+          const template = board.objects.filter((object) => object.type !== "idea_ref");
+          const templateLeft = Math.min(...template.map((object) => object.x));
+          const templateRight = Math.max(...template.map((object) => object.x + object.width));
+          const expectClear = ({ x, y, width, height }: typeof reference) => {
+            expect(
+              template.every(
+                (object) =>
+                  x + width <= object.x ||
+                  object.x + object.width <= x ||
+                  y + height <= object.y ||
+                  object.y + object.height <= y,
+              ),
+            ).toBe(true);
+          };
+          expect(reference).toMatchObject({ x: 0, y: 0, width: 250, height: 190 });
+          expectClear(reference);
+          for (const { id, x } of spatialPositions) {
+            const spatialReference = board.objects.find((object) => object.id === id)!;
+            expect(spatialReference).toMatchObject({ x, y: 40, width: 400, height: 240 });
+            expectClear(spatialReference);
+          }
+          if (side === "left") expect(templateRight).toBeLessThan(0);
+          else expect(templateLeft).toBeGreaterThan(3 * 280 + 250);
+          const moved = await change(owner, board.id, {
+            type: "batch",
+            operations: [
+              {
+                type: "update",
+                id: firstId,
+                expectedVersion: reference.version,
+                patch: { y: -300 },
+              },
+            ],
+          });
+          const later = await ideas.submitIdea(
+            source.id,
+            token,
+            "An idea approved after attachment",
+            randomUUID(),
+            now,
+          );
+          const laterId = later.ownIdeas.at(-1)!.id;
+          const current = await canvases.get(owner, board.id);
+          const laterReference = current.objects.find((object) => object.id === laterId)!;
+          expect(laterReference).toMatchObject({ x: (occupiedX.length + 1) * 280, y: 0 });
+          expectClear(laterReference);
+          expect(current.objects.find((object) => object.id === firstId)).toEqual(
+            moved.board.objects.find((object) => object.id === firstId),
+          );
+          expect((await canvases.getGuest(source.id, token))?.objects).toContainEqual(
+            laterReference,
+          );
+        },
+      );
       it.each(["autoapproved", "legacy-approved"] as const)(
         "atomically persists %s references before closing directly from collection",
         async (approval) => {

@@ -846,6 +846,14 @@ If confirmation is interrupted, use **Retry draft creation** in the same tab to 
 the saved Board. Recovery stays available for that account and workspace if new Board
 creation is paused. Previewing and saving the setup uses zero additional AI jobs.
 
+With Canvas Boards enabled, open the saved Idea Board and choose **Explore templates**.
+Preview a layout in the template library, then choose **Use template** to open its editable
+canvas. The canvas attaches to the same Idea Board, and private facilitator notes stay in the
+Board setup. The new template sits beside the default area for approved ideas. If the canvas
+confirmation is interrupted, use **Retry** on the Board to recover that attachment. If another
+tab attaches a canvas first, choose **Open workshop canvas** in the message on the Board.
+For a blank layout, choose **Add canvas view**.
+
 ### Generate Idea Board setup with citations
 
 In the local AI pilot, select pasted or scanned excerpts, a Library Round, or a built-in
@@ -859,6 +867,8 @@ prompt is suitable for participants. Select each suggestion you want to use, the
 **Create Idea Board draft**. Saving uses zero additional AI jobs. Citation excerpts and
 source locators stay in the private review. Approved agenda, groups, and starter ideas
 are facilitator notes and stay outside participant contributions and voting.
+
+The saved draft can also use an editable canvas layout from **Explore templates**.
 
 If a source changes or the proposal expires, return to the brief and review the inputs
 again. **Retry draft creation** recovers an interrupted confirmation for the same account

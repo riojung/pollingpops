@@ -658,6 +658,55 @@ describe("board-scoped canvas HTTP boundaries", () => {
     expect(readRestricted.json().error).not.toHaveProperty("details");
   });
 
+  it("distinguishes a competing workshop attachment from creation and exact retries", async () => {
+    const f = await fixture();
+    const selected = await f.app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${f.workspaceId}/select`,
+      headers: f.owner.headers,
+    });
+    expect(selected.statusCode, selected.body).toBe(200);
+    const source = await f.app.inject({
+      method: "POST",
+      url: "/v1/idea-boards",
+      headers: f.owner.headers,
+      payload: { title: "Shared workshop", idempotencyKey: randomUUID() },
+    });
+    expect(source.statusCode, source.body).toBe(201);
+    const blank = {
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      workspaceId: f.workspaceId,
+      title: "Shared workshop",
+      boardType: "workshop",
+      sourceBoardId: source.json().board.id as string,
+      operationId: randomUUID(),
+    };
+    const attach = (payload: typeof blank & { templateId?: string }) =>
+      f.app.inject({
+        method: "POST",
+        url: "/v1/canvas-boards",
+        headers: f.owner.headers,
+        payload,
+      });
+    const first = await attach(blank);
+    expect(first.statusCode, first.body).toBe(201);
+    const board = first.json().board;
+    expect(first.json().outcome).toBe("created");
+
+    const alternate = { ...blank, operationId: randomUUID(), templateId: "project-kickoff" };
+    for (const input of [alternate, alternate]) {
+      const existing = await attach(input);
+      expect(existing.statusCode, existing.body).toBe(201);
+      expect(existing.json()).toMatchObject({
+        outcome: "existing",
+        board: { id: board.id, objects: [] },
+      });
+    }
+    const replay = await attach(blank);
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toMatchObject({ outcome: "replayed", board: { id: board.id } });
+  });
+
   it("explains a fresh Canvas collection pause to facilitators and replays accepted launches", async () => {
     const f = await fixture();
     const selected = await f.app.inject({

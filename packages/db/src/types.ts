@@ -1,3 +1,9 @@
+import type {
+  PrivateRoundTemplateRecord,
+  PrivateRoundTemplateScope,
+  PrivateRoundTemplateSummary,
+  SavePrivateRoundTemplateInput,
+} from "./private-round-templates.js";
 import type { RoundImportIdentity, RoundImportOptions } from "./round-imports.js";
 import type { StarterCopyIdentity } from "./starter-copies.js";
 import type {
@@ -1328,6 +1334,17 @@ export interface Repository {
     input: QuizRecord,
     identity: StarterCopyIdentity,
   ): Promise<{ status: "created" | "duplicate"; quiz: QuizRecord }>;
+  savePrivateRoundTemplate(
+    input: SavePrivateRoundTemplateInput,
+  ): Promise<{ status: "created" | "duplicate"; template: PrivateRoundTemplateRecord }>;
+  listPrivateRoundTemplates(
+    scope: PrivateRoundTemplateScope,
+  ): Promise<PrivateRoundTemplateSummary[]>;
+  getPrivateRoundTemplate(
+    scope: PrivateRoundTemplateScope,
+    id: string,
+  ): Promise<PrivateRoundTemplateRecord | null>;
+  deletePrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string): Promise<boolean>;
   getQuiz(workspaceId: string, quizId: string): Promise<QuizRecord | null>;
   updateQuiz(
     workspaceId: string,

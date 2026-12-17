@@ -155,6 +155,25 @@ afterEach(() => {
 });
 
 describe("Template library sections", () => {
+  it("opens the personal Round template catalog separately from the built-in collections", () => {
+    mocked.search = "?type=rounds&scope=private";
+    const view = harness();
+    view.render();
+    expect(view.markup()).toContain("My Round templates");
+    expect(view.markup()).not.toContain("Round content gallery");
+    expect(view.markup()).toContain('href="/templates?type=rounds"');
+  });
+
+  it("offers personal templates from the Round catalog when the creator can edit", () => {
+    mocked.search = "?type=rounds";
+    const view = harness();
+    view.render();
+    expect(view.markup()).toContain('href="/templates?type=rounds&amp;scope=private"');
+    mocked.canEdit = false;
+    view.render();
+    expect(view.markup()).not.toContain("scope=private");
+  });
+
   it.each(["rounds", "surveys", "presentations"])(
     "preserves the %s gallery identity across collection navigation",
     (type) => {

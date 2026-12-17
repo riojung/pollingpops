@@ -42,6 +42,17 @@ import {
 } from "./round-imports.js";
 import { roundBriefJobExtension } from "./round-brief-proposal.js";
 import {
+  PRIVATE_ROUND_TEMPLATE_LIMIT,
+  PrivateRoundTemplateError,
+  privateRoundTemplateAuthorityError,
+  privateRoundTemplateKey,
+  privateRoundTemplateRecord,
+  privateRoundTemplateSaveHash,
+  privateRoundTemplateSnapshot,
+  type PrivateRoundTemplateScope,
+  type SavePrivateRoundTemplateInput,
+} from "./private-round-templates.js";
+import {
   StarterCopyError,
   starterCopyKey,
   assertStarterCopyFresh,
@@ -400,6 +411,15 @@ export class MemoryRepository implements Repository {
       requestHash: string;
       createdAt: Date;
       denialCode?: "ROUND_QUESTION_IMAGE_UNAVAILABLE";
+    }
+  >();
+  private readonly privateRoundTemplates = new Map<
+    string,
+    PrivateRoundTemplateScope & {
+      id: string;
+      requestHash: string;
+      draft: QuizDraft | null;
+      createdAt: Date;
     }
   >();
   private readonly starterCopyReceipts = new Map<
@@ -1672,7 +1692,10 @@ export class MemoryRepository implements Repository {
     return this.insertQuiz(input);
   }
 
-  private assertRoundImportActor(identity: RoundImportIdentity, write = false) {
+  private assertRoundImportActor(
+    identity: Pick<RoundImportIdentity, "workspaceId" | "actorId">,
+    write = false,
+  ) {
     const actor = this.users.get(identity.actorId);
     const member = this.workspaceMembers.get(`${identity.workspaceId}:${identity.actorId}`);
     if (
@@ -1700,7 +1723,7 @@ export class MemoryRepository implements Repository {
   }
 
   private async withRoundImportAuthority<T>(
-    identity: RoundImportIdentity,
+    identity: Pick<RoundImportIdentity, "workspaceId" | "actorId">,
     requireActiveOrganization: boolean,
     work: () => T,
   ) {
@@ -1749,9 +1772,15 @@ export class MemoryRepository implements Repository {
   async createImportedQuiz(
     input: QuizRecord,
     identity: RoundImportIdentity,
-    { requireActiveOrganization = false, audit, roundBriefProposal }: RoundImportOptions = {},
+    {
+      requireActiveOrganization = false,
+      audit,
+      roundBriefProposal,
+      privateRoundTemplateId,
+    }: RoundImportOptions = {},
   ) {
-    const activeOrganization = requireActiveOrganization || Boolean(roundBriefProposal);
+    const activeOrganization =
+      requireActiveOrganization || Boolean(roundBriefProposal || privateRoundTemplateId);
     const result = await this.withPublicationLock(identity.workspaceId, async () => {
       const stagedAudit: AuditEventRecord[] = [];
       if (audit) {
@@ -1765,6 +1794,11 @@ export class MemoryRepository implements Repository {
       return this.withRoundImportAuthority(identity, activeOrganization, () => {
         const prior = this.checkRoundImportCreation(input, identity);
         if (prior) return { status: "duplicate" as const, quiz: prior };
+        if (
+          privateRoundTemplateId &&
+          !this.findPrivateRoundTemplate(identity, privateRoundTemplateId)?.draft
+        )
+          throw new PrivateRoundTemplateError("TEMPLATE_UNAVAILABLE");
         if (roundBriefProposal) {
           const jobs = this.lifecycleExtensions.get(roundBriefJobExtension)?.lifecycle;
           if (!jobs?.assertRoundBriefProposal)
@@ -1939,6 +1973,108 @@ export class MemoryRepository implements Repository {
         }
         throw error;
       }
+    });
+  }
+
+  private withPrivateRoundTemplateAuthority<T>(scope: PrivateRoundTemplateScope, work: () => T) {
+    return this.withRoundImportAuthority(scope, true, work).catch(
+      privateRoundTemplateAuthorityError,
+    );
+  }
+
+  private findPrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string) {
+    return this.privateRoundTemplates.get(privateRoundTemplateKey(scope, id));
+  }
+
+  private activePrivateRoundTemplates({ workspaceId, actorId }: PrivateRoundTemplateScope) {
+    return [...this.privateRoundTemplates.values()].flatMap((record) =>
+      record.workspaceId === workspaceId && record.actorId === actorId && record.draft
+        ? [{ id: record.id, draft: record.draft, createdAt: record.createdAt }]
+        : [],
+    );
+  }
+
+  async savePrivateRoundTemplate(input: SavePrivateRoundTemplateInput) {
+    return this.withPrivateRoundTemplateAuthority(input, () => {
+      const { id: requestedId, workspaceId, actorId, sourceRoundId, sourceDraftRevision } = input;
+      const id = requestedId.toLowerCase();
+      const requestHash = privateRoundTemplateSaveHash(input);
+      const prior = this.findPrivateRoundTemplate(input, id);
+      if (prior) {
+        if (prior.requestHash !== requestHash)
+          throw new PrivateRoundTemplateError("IDEMPOTENCY_CONFLICT");
+        if (!prior.draft) throw new PrivateRoundTemplateError("TEMPLATE_UNAVAILABLE");
+        return {
+          status: "duplicate" as const,
+          template: privateRoundTemplateRecord(
+            id,
+            structuredClone(prior.draft),
+            new Date(prior.createdAt),
+          ),
+        };
+      }
+      const source = this.quizzes.get(sourceRoundId.toLowerCase());
+      if (!source || source.workspaceId !== workspaceId || source.status === "archived")
+        throw new PrivateRoundTemplateError("SOURCE_UNAVAILABLE");
+      if ((source.draftRevision ?? 0) !== sourceDraftRevision)
+        throw new PrivateRoundTemplateError("SOURCE_CHANGED");
+      const draft = privateRoundTemplateSnapshot(normalizeQuizRecord(source).draft);
+      if (this.activePrivateRoundTemplates(input).length >= PRIVATE_ROUND_TEMPLATE_LIMIT)
+        throw new PrivateRoundTemplateError("TEMPLATE_LIMIT");
+
+      const createdAt = new Date();
+      this.privateRoundTemplates.set(privateRoundTemplateKey(input, id), {
+        id,
+        workspaceId,
+        actorId,
+        requestHash,
+        draft,
+        createdAt,
+      });
+      return {
+        status: "created" as const,
+        template: privateRoundTemplateRecord(id, structuredClone(draft), new Date(createdAt)),
+      };
+    });
+  }
+
+  async listPrivateRoundTemplates(scope: PrivateRoundTemplateScope) {
+    return this.withPrivateRoundTemplateAuthority(scope, () =>
+      this.activePrivateRoundTemplates(scope)
+        .sort(
+          (left, right) =>
+            right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id),
+        )
+        .slice(0, PRIVATE_ROUND_TEMPLATE_LIMIT)
+        .map(({ id, draft, createdAt }) => ({
+          id,
+          title: draft.title,
+          description: draft.description,
+          questionCount: draft.questions.length,
+          createdAt: new Date(createdAt),
+        })),
+    );
+  }
+
+  async getPrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string) {
+    return this.withPrivateRoundTemplateAuthority(scope, () => {
+      const record = this.findPrivateRoundTemplate(scope, id);
+      return record?.draft
+        ? privateRoundTemplateRecord(
+            record.id,
+            structuredClone(record.draft),
+            new Date(record.createdAt),
+          )
+        : null;
+    });
+  }
+
+  async deletePrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string) {
+    return this.withPrivateRoundTemplateAuthority(scope, () => {
+      const record = this.findPrivateRoundTemplate(scope, id);
+      if (!record?.draft) return false;
+      record.draft = null;
+      return true;
     });
   }
 
@@ -6818,6 +6954,9 @@ export class MemoryRepository implements Repository {
   }
 
   private eraseAuthoringIdentity(userId: string, workspaceIds: ReadonlySet<string>) {
+    for (const [key, template] of this.privateRoundTemplates)
+      if (template.actorId === userId || workspaceIds.has(template.workspaceId))
+        this.privateRoundTemplates.delete(key);
     for (const [id, job] of this.authoringJobs)
       if (job.createdBy === userId || workspaceIds.has(job.workspaceId))
         this.authoringJobs.delete(id);

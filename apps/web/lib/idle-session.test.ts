@@ -151,6 +151,7 @@ describe("private session boundary", () => {
       ["openround:host:round", "owner-control"],
       ["openround:presentation-host:session", "owner-control"],
       ["openround_lti_link_token", "identity-link"],
+      ["pollingpops:private-round-template:v1:actor:workspace:use:template", "pending-copy"],
       ["openround:participant:round", "audience"],
       ["openround:presentation-stage:session", "display"],
       ["openround:presentation-companion:session", "notes"],

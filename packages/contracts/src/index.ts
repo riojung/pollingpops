@@ -2017,6 +2017,100 @@ export type QuizDraft = Omit<ParsedQuizDraft, "category" | "experiencePreset"> &
   experiencePreset?: ExperiencePresetRef;
 };
 
+const PrivateRoundTemplateSummarySchema = z.object({
+  id: z.uuid(),
+  title: z.string(),
+  description: z.string(),
+  questionCount: z.number().int().min(1).max(200),
+  createdAt: z.iso.datetime(),
+});
+export const PrivateRoundTemplateSourceResponseSchema = z.object({
+  draft: QuizDraftSchema,
+  sourceRevision: z.number().int().nonnegative(),
+});
+export const PrivateRoundTemplateSaveSchema = z.strictObject({
+  id: z.uuid().toLowerCase(),
+  sourceId: z.uuid().toLowerCase(),
+  sourceRevision: z.number().int().nonnegative(),
+});
+export const PrivateRoundTemplateSaveResponseSchema = z.object({
+  template: PrivateRoundTemplateSummarySchema,
+});
+export const PrivateRoundTemplateListResponseSchema = z.object({
+  templates: z.array(PrivateRoundTemplateSummarySchema).max(100),
+});
+export const PrivateRoundTemplateDetailResponseSchema = z.object({
+  template: z.object({
+    id: z.uuid(),
+    draft: QuizDraftSchema,
+    createdAt: z.iso.datetime(),
+  }),
+});
+export const PrivateRoundTemplateUseSchema = z.strictObject({
+  requestId: z.uuid().toLowerCase(),
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(1_000),
+});
+export const PrivateRoundTemplateUseResponseSchema = z.object({
+  quiz: z.object({ id: z.uuid() }),
+});
+
+/** A private starter retains authored design, with no source evidence or media references. */
+export function privateRoundTemplateDraft(draft: QuizDraft): QuizDraft {
+  return QuizDraftSchema.parse({
+    title: draft.title,
+    description: draft.description,
+    category: draft.category,
+    experiencePreset: draft.experiencePreset,
+    questions: draft.questions.map((question) => {
+      const design = {
+        id: question.id,
+        type: question.type,
+        prompt: question.prompt,
+        purpose: question.purpose,
+        confidence: question.confidence,
+        delivery: question.delivery,
+        conceptKeys: question.conceptKeys,
+        linkedRecheckQuestionId: question.linkedRecheckQuestionId,
+        timeLimitSeconds: question.timeLimitSeconds,
+        basePoints: question.basePoints,
+        explanation: question.explanation,
+        mediaId: null,
+        mediaAlt: null,
+      };
+      if ("choices" in question)
+        return {
+          ...design,
+          choices: question.choices.map(({ id, label, isCorrect, feedback, misconceptionKey }) => ({
+            id,
+            label,
+            isCorrect,
+            feedback,
+            misconceptionKey,
+          })),
+          maxSelections: question.maxSelections,
+          rankCount: question.rankCount,
+        };
+      if (question.type === "numeric")
+        return {
+          ...design,
+          correctValue: question.correctValue,
+          tolerance: question.tolerance,
+          unit: question.unit,
+        };
+      if (question.type === "rating")
+        return {
+          ...design,
+          min: question.min,
+          max: question.max,
+          minLabel: question.minLabel,
+          maxLabel: question.maxLabel,
+        };
+      return design;
+    }),
+  });
+}
+
 export const QuizContentSchema = z
   .object({
     title: z.string().trim().min(1, "Enter a quiz title").max(160),

@@ -138,6 +138,7 @@ import { identityOnlyAuthReturnPath } from "./auth-return-path.js";
 import type { EmailAuthBudget, RateLimitBudget } from "./cache.js";
 import { cleanPlainText, hashToken } from "./security.js";
 import { blankRoundDraft } from "./blank-round-draft.js";
+import { registerPrivateRoundTemplateRoutes } from "./private-round-template-routes.js";
 import type { SessionService } from "./session-service.js";
 import { SessionError } from "./session-service.js";
 import type { RetentionService } from "./retention.js";
@@ -2259,6 +2260,8 @@ export async function registerRoutes(
       );
     }
   });
+
+  registerPrivateRoundTemplateRoutes(app, { auth, config, repository, requireRoundResponseWrite });
 
   app.post("/v1/quizzes", async (request, reply) => {
     const creator = await auth.requireCreator(request, reply);

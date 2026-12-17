@@ -19,6 +19,7 @@ export interface RoundImportOptions {
   requireActiveOrganization?: boolean;
   audit?: AuditInput;
   roundBriefProposal?: RoundBriefProposalImport;
+  privateRoundTemplateId?: string;
 }
 
 const roundImportErrorMessages = {

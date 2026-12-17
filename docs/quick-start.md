@@ -325,6 +325,25 @@ dismissals, and preview/apply/undo actions use the saved draft revision; publish
 and aggregate post-use observations are separate. This is optional and absent from the default
 classic walkthrough. See [Question Health](user-guide.md#review-question-health).
 
+### Save and reuse a private Round template
+
+After saving a Round with a title and questions, choose **Save as private template**
+in the editor. Review the saved questions and the Round experience, then confirm.
+The template keeps authored questions, answer keys, linked rechecks, and the current
+experience. The original Round retains its source citations, uploads, and session
+history. Add any images you need to the new draft in the editor.
+
+Open **My Round templates** from Templates, or choose **Use a saved Round template**
+in Create with AI. Select a template, review its questions, and edit the title and
+description for the new Round. **Create Round draft** opens a separate editable
+Library draft. This workflow uses zero AI jobs. Templates are available to the
+author in the workspace where they were saved, while the author has editing access.
+Removing a template leaves any Rounds created from it in the Library.
+If a save or draft creation could not be confirmed, reopen the review in the same
+browser tab and retry. You can reload the page before retrying.
+
+The saved template store is available with migration `150_private_round_templates.sql`.
+
 ## 4. Host and join a round
 
 1. On the published Round card, select **Host**.

@@ -755,10 +755,25 @@ Polling Pops can propose one chart using the exact labels and values from an eli
 Check the source and the chart data table, then select **Include chart for slide** to add it to
 an approved slide. The chart opens in the regular Presentation editor and can be edited there.
 
-To reuse a Presentation, choose to insert the selected slides and any approved polls or chart into an
-existing draft. Select a Presentation in **My workspace** and choose the beginning of the deck or
-the block the new slides should follow. Confirm the insertion to open the saved draft in the
-editor. If the draft changed during review, check the refreshed order and choose the position
+For a sequence diagram, select one complete excerpt of up to 240 characters with two to four
+numbered lines. Start at `1.` and number the lines consecutively. Follow each number and period
+with a space and up to 40 characters of step text. For example, paste these lines together as
+one excerpt.
+
+```text
+1. Review the request
+2. Confirm the evidence
+3. Record the decision
+```
+
+When a slide cites an eligible excerpt, Polling Pops can offer its exact steps as a sequence
+diagram. Check the source and the step order, then select **Include diagram for slide** to
+approve it separately. The saved steps and connections are editable in the Presentation editor.
+
+To reuse a Presentation, choose to insert the selected slides and any approved polls, chart, or
+diagram into an existing draft. Select a Presentation in **My workspace** and choose the
+beginning of the deck or the block the new slides should follow. Confirm the insertion to open
+the saved draft in the editor. If the draft changed during review, check the refreshed order and choose the position
 again. If you lose the save response, retry the same insertion from the review. Saving the
 selections uses zero additional AI jobs. Any published version stays available until you publish
 the edited draft.

@@ -37,6 +37,7 @@ import {
   expectReviewedBriefPresentationCreation,
   expectSourcePresentationBriefChartApproval,
   expectSourcePresentationBriefCreation,
+  expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
   legacySourceProposalImportHash,
@@ -264,6 +265,36 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
   });
   it("saves a chart only after explicit approval and recovers exact saves", async () => {
     await expectSourcePresentationBriefChartApproval(repository);
+  });
+  it("binds sequence approval to private receipts while preserving chart-only hashes", async () => {
+    const { chartOnlyCreation, chartOnlyInsertion, diagramCreation, diagramInsertion } =
+      await expectSourcePresentationBriefDiagramApproval(repository);
+    for (const [creation, insertion, approvals] of [
+      [chartOnlyCreation, chartOnlyInsertion, [{ chartSlideIndex: 1 }]],
+      [diagramCreation, diagramInsertion, [{ chartSlideIndex: 1 }, { diagramSlideIndex: 0 }]],
+    ] as const) {
+      const context = { actorId: creation.actorId, workspaceId: creation.workspaceId };
+      const proposal = [context, creation.jobId, creation.proposalRevision, [0, 1]];
+      const creationIntent = ["presentation-source-brief-creation-v1", ...proposal, ...approvals];
+      const insertionIntent = [
+        "presentation-source-brief-insert-v1",
+        ...proposal,
+        insertion.afterBlockId,
+        ...approvals,
+      ];
+      const hash = (intent: unknown[]) =>
+        createHash("sha256").update(JSON.stringify(intent)).digest("hex");
+      const creationReceipt = await administrator.pool.query(
+        "SELECT intent_hash FROM presentation_creation_receipts WHERE workspace_id = $1 AND request_id = $2",
+        [creation.workspaceId, creation.creationRequestId],
+      );
+      expect(creationReceipt.rows).toEqual([{ intent_hash: hash(creationIntent) }]);
+      const insertionReceipt = await administrator.pool.query(
+        "SELECT draft_hash FROM presentation_draft_mutations WHERE workspace_id = $1 AND mutation_id = $2",
+        [insertion.workspaceId, insertion.mutationId],
+      );
+      expect(insertionReceipt.rows).toEqual([{ draft_hash: hash(insertionIntent) }]);
+    }
   });
   it.each([
     {

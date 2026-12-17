@@ -11,6 +11,7 @@ import {
   type SourcePresentationSlideReview,
 } from "./reviewed-brief-presentation";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
+import { RoundBriefInputReview } from "./round-brief-input-review";
 import {
   ReviewedPresentationInsertionPicker,
   type ReviewedPresentationInsertionTarget,
@@ -113,6 +114,18 @@ const sourceWithChart = {
   ...sourceProposal,
   slides: [{ ...sourceProposal.slides[0]!, chart: sourceChart }, sourceProposal.slides[1]!],
 };
+const sourceDiagram = {
+  sourceId: "page-2",
+  locator: "page 2",
+  quote: "1. Choose <beds>\n2. Set the water schedule\n3. Share the plan",
+};
+const sourceWithDiagram = {
+  ...sourceProposal,
+  slides: [
+    { ...sourceProposal.slides[0]!, citations: [sourceDiagram], diagram: sourceDiagram },
+    sourceProposal.slides[1]!,
+  ],
+};
 
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
@@ -123,21 +136,20 @@ function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
 function reviewControls(source?: SourcePresentationSlideReview) {
   vi.stubGlobal("window", { setTimeout, clearTimeout });
   const hooks = { cursor: 0, slots: [] };
-  function render() {
+  function renderReview() {
     hooks.cursor = 0;
     fixture.hooks = hooks;
     try {
-      return elements(
-        ReviewedBriefPresentation({
-          ...reviewProps,
-          brief: { ...brief, language: "fr-FR" },
-          source,
-        }),
-      );
+      return ReviewedBriefPresentation({
+        ...reviewProps,
+        brief: { ...brief, language: "fr-FR" },
+        source,
+      });
     } finally {
       fixture.hooks = null;
     }
   }
+  const render = () => elements(renderReview());
   const button = (name: string) => {
     const match = render().find(({ type, props }) => type === "button" && props.children === name);
     if (!match) throw new Error(`Missing button ${name}`);
@@ -157,6 +169,7 @@ function reviewControls(source?: SourcePresentationSlideReview) {
     button,
     checkbox,
     setCheckbox,
+    markup: () => renderToStaticMarkup(renderReview()),
     includeSlide(index: number) {
       setCheckbox(index, true);
     },
@@ -171,6 +184,12 @@ function reviewControls(source?: SourcePresentationSlideReview) {
       (picker.props.onConfirm as (target: ReviewedPresentationInsertionTarget) => void)(
         destination,
       );
+      await Promise.resolve();
+    },
+    async retryInsertion() {
+      const picker = render().find(({ type }) => type === ReviewedPresentationInsertionPicker);
+      if (!picker) throw new Error("Missing insertion picker");
+      (picker.props.onConfirm as () => void)();
       await Promise.resolve();
     },
     locked: () => render().find(({ type }) => type === "fieldset")?.props.disabled,
@@ -275,6 +294,143 @@ describe("Presentation review from an edited brief", () => {
 });
 
 describe("Presentation review from a source-backed proposal", () => {
+  it("explains diagram availability when the selected excerpts include eligible steps", () => {
+    const props = {
+      approved: false,
+      briefLocale: brief.language,
+      excerpts: {
+        sourceType: "pasted_text" as const,
+        sourceName: "Garden plan",
+        sections: [
+          {
+            id: sourceDiagram.sourceId,
+            locator: sourceDiagram.locator,
+            text: sourceDiagram.quote,
+            truncated: false,
+          },
+        ],
+        truncated: false,
+      },
+      generate: true,
+      locale: reviewProps.locale,
+      presentationBrief: brief,
+      prompt: brief.objective,
+      revision: false,
+    };
+    const notice =
+      "The selected excerpts include numbered steps. Polling Pops can propose one editable sequence diagram from those steps for you to review.";
+    expect(renderToStaticMarkup(<RoundBriefInputReview {...props} />)).not.toContain(notice);
+    expect(
+      renderToStaticMarkup(<RoundBriefInputReview {...props} hasPresentationDiagramSources />),
+    ).toContain(notice);
+  });
+
+  it("shows the exact source and an accessible ordered list for an unapproved diagram", () => {
+    const markup = renderToStaticMarkup(
+      <ReviewedBriefPresentation {...reviewProps} source={sourceWithDiagram} />,
+    );
+    expect(markup).toContain("Sequence diagram from source");
+    expect(markup).toContain("Include diagram for slide 1");
+    const diagramMarkup = markup.slice(
+      markup.indexOf("Sequence diagram from source"),
+      markup.indexOf("Include diagram for slide 1"),
+    );
+    expect(diagramMarkup).toContain('<strong lang="en-CA">page 2</strong>');
+    expect(diagramMarkup).toContain(
+      "1. Choose &lt;beds&gt;\n2. Set the water schedule\n3. Share the plan",
+    );
+    expect(diagramMarkup).toMatch(
+      /<ol[^>]*aria-labelledby="[^"]+"[^>]*><li[^>]*>Choose &lt;beds&gt;<\/li><li[^>]*>Set the water schedule<\/li><li[^>]*>Share the plan<\/li><\/ol>/u,
+    );
+    expect(markup.match(/<input[^>]+disabled=""[^>]*>/g)).toHaveLength(1);
+    expect(markup).not.toContain('checked=""');
+  });
+
+  it("clears diagram approval when its slide is deselected", async () => {
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithDiagram);
+    expect(controls.checkbox(1)).toMatchObject({ checked: false, disabled: true });
+    controls.includeSlide(0);
+    expect(controls.checkbox(1)).toMatchObject({ checked: false, disabled: false });
+    expect(controls.markup()).not.toContain('data-node-type="shape"');
+    controls.setCheckbox(1, true);
+    expect(controls.checkbox(1).checked).toBe(true);
+    const preview = controls.markup();
+    expect(preview.match(/data-node-type="shape"[^>]*><div[^>]*role="img"[^>]*>/g)).toEqual([
+      expect.stringContaining('aria-label="Choose &lt;beds&gt;"'),
+      expect.stringContaining('aria-label="Set the water schedule"'),
+      expect.stringContaining('aria-label="Share the plan"'),
+    ]);
+    expect(preview.match(/marker-end=/g)).toHaveLength(2);
+    controls.setCheckbox(0, false);
+    expect(controls.checkbox(1)).toMatchObject({ checked: false, disabled: true });
+    expect(controls.markup()).not.toContain('data-node-type="shape"');
+    controls.includeSlide(0);
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[0]?.[1].body);
+    expect(body.slideIndices).toEqual([0]);
+    expect(body).not.toHaveProperty("diagramSlideIndex");
+  });
+
+  it("freezes the diagram on slide zero with a chart and poll on the other slide", async () => {
+    fixture.request
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls({
+      ...sourceWithDiagram,
+      slides: [
+        sourceWithDiagram.slides[0]!,
+        {
+          ...sourceProposal.slides[1]!,
+          citations: [sourceChart],
+          chart: sourceChart,
+          interaction: { prompt: "Where should we start?", choices: ["Water", "Soil"] },
+        },
+      ],
+    });
+    controls.includeSlide(2);
+    controls.setCheckbox(3, true);
+    controls.setCheckbox(4, true);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    await controls.save("Create Presentation draft");
+    expect(controls.locked()).toBe(true);
+    await controls.save("Retry draft creation");
+    const bodies = fixture.request.mock.calls.map(([, request]) => request.body);
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(JSON.parse(bodies[0])).toMatchObject({
+      slideIndices: [0, 1],
+      diagramSlideIndex: 0,
+      chartSlideIndex: 1,
+      interactionIndices: [1],
+    });
+  });
+
+  it("keeps exactly the same diagram approval, deck and position on insertion retry", async () => {
+    const id = reviewProps.workspaceId;
+    fixture.request
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockResolvedValueOnce({ presentation: { id } });
+    const controls = reviewControls(sourceWithDiagram);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    const destination = { id, expectedRevision: 4, afterBlockId: null };
+    await controls.insert(destination);
+    expect(controls.locked()).toBe(true);
+    await controls.retryInsertion();
+    const bodies = fixture.request.mock.calls.map(([path, request]) => {
+      expect(path).toBe(`/v1/presentations/${id}/blocks/source-brief-proposals`);
+      return request.body;
+    });
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(JSON.parse(bodies[0])).toMatchObject({
+      slideIndices: [0],
+      diagramSlideIndex: 0,
+      expectedRevision: destination.expectedRevision,
+      afterBlockId: destination.afterBlockId,
+    });
+  });
+
   it("shows the source and an unscaled native chart with exact signed, zero and decimal values", () => {
     const markup = renderToStaticMarkup(
       <ReviewedBriefPresentation {...reviewProps} source={sourceWithChart} />,

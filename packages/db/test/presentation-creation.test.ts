@@ -7,6 +7,7 @@ import {
   expectReviewedBriefPresentationCreation,
   expectSourcePresentationBriefChartApproval,
   expectSourcePresentationBriefCreation,
+  expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
   presentationCreationFixture,
@@ -48,6 +49,9 @@ describe("Presentation creation persistence", () => {
   });
   it("saves a chart only after explicit approval and recovers exact saves", async () => {
     await expectSourcePresentationBriefChartApproval(new MemoryRepository());
+  });
+  it("saves an editable sequence only after explicit approval and recovers exact saves", async () => {
+    await expectSourcePresentationBriefDiagramApproval(new MemoryRepository());
   });
   it("binds account/workspace and current editor authority before creation or recovery", async () => {
     await expectPresentationCreationAuthority(new MemoryRepository());

@@ -431,6 +431,10 @@ one eligible excerpt for a slide. Polling Pops builds an editable native bar cha
 the excerpt's labels and values. The creator reviews the source and accessible data table, then
 approves the chart separately when creating a draft or inserting a slide.
 
+When a slide cites a reviewed excerpt of two to four consecutively numbered steps, Polling Pops
+can offer one editable sequence diagram using the exact source order and labels. The creator
+checks the ordered steps and the source, then approves the diagram separately.
+
 From the cited slide review, an editor can also choose a saved Presentation in **My workspace**
 and insert selected slides before the first block or after a specific block. Confirmation binds
 the destination revision and position. If the draft has changed, the editor reviews the updated
@@ -717,13 +721,20 @@ One local Qwen3 8B run selected a reviewed two-row comparison and produced an ed
 with the exact values, 8.5 and 12. Representative data and languages still need evaluation.
 [Prepare and review a chart](quick-start.md#generate-cited-presentation-slides-from-reviewed-sources)
 
+Presentation review also offers an editable sequence diagram from an eligible numbered excerpt
+cited by the slide. The preview shows the full excerpt and ordered steps. Saving copies those
+steps and connections into the native slide and keeps the citation in private draft fields.
+One local Qwen3 8B run cited an approved synthetic procedure and produced a publishable slide
+with all three exact steps in order.
+[Prepare and review a sequence diagram](quick-start.md#generate-cited-presentation-slides-from-reviewed-sources)
+
 Survey review can now rehearse the selected questions and page breaks with the respondent
 controls before saving. Idea Board review previews the participant starting view and the
 private facilitator setup from the same selections used for draft creation.
 [Survey and Idea Board previews](quick-start.md#create-a-survey-from-a-reviewed-brief)
 
-**Pending.** Qualify chart usefulness, Survey previews, and Board setup on representative
-tasks, languages, and screens. Add editable Presentation diagrams and Board canvas layouts.
+**Pending.** Qualify Presentation charts and sequence diagrams, Survey previews, and Board
+setup on representative tasks, languages, and screens. Add editable Board canvas layouts.
 Compare visual usefulness and rework with existing templates.
 
 ### AI-19 Save and remix AI-assisted templates
@@ -786,9 +797,9 @@ undo, rehearsal of the selected questions, and Apply into a new Library draft. R
 quality and full Recovery Loop delivery and reporting qualification remain open.
 AI-07 supports local provider generation for Presentations from a reviewed brief alone or with
 cited Library Round and starter metadata or selected excerpts. Creators can approve cited
-slides, opinion polls, and a source-backed bar chart individually when creating a draft or
-inserting into an existing one at a reviewed position. Citation quality and facilitator and
-participant qualification remain pending.
+slides, opinion polls, a source-backed bar chart, and an editable sequence diagram individually
+when creating a draft or inserting into an existing one at a reviewed position. Citation
+quality and facilitator and participant qualification remain pending.
 AI-08 supports editable Survey creation with local provider generation from a reviewed brief
 alone or with approved sources. Creators approve questions individually, group them when page
 authoring is enabled, and preview the selected Survey using the respondent controls.
@@ -803,10 +814,9 @@ Round evidence approvals, cited draft review, versioned provider approval contro
 metering. The pilot is restricted to one exact evidence revision and deployment. Real report
 qualification, processing approval, facilitator validation, and production provider
 qualification remain pending. Sharing and export have separate approval work.
-AI-18 has Round presets and scanned question images, an editable Presentation chart from an
-approved excerpt, a Survey respondent preview, and an Idea Board workshop preview.
-Representative visual qualification, editable Presentation diagrams, and editable Board canvas
-layouts remain open.
+AI-18 has Round presets and scanned question images, editable Presentation charts and sequence
+diagrams from approved excerpts, a Survey respondent preview, and an Idea Board workshop
+preview. Representative visual qualification and editable Board canvas layouts remain open.
 AI-12–AI-17 and AI-19–AI-20 cover evidence follow-up, expanded assistance, reusable
 templates, and rollout.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

@@ -46,6 +46,7 @@ import {
 export * from "./round-brief-document";
 import {
   SourceBriefCitationSchema,
+  SourceBriefExcerptIdSchema,
   SourceBriefModelCitationSchema,
   sourceBriefCitationsMatchBasis,
   sourceBriefTextIsSafe as roundBriefDraftText,
@@ -57,6 +58,17 @@ import {
   SourcePresentationBriefChartSourceIdSchema,
   type SourcePresentationBriefChart,
 } from "./source-presentation-brief-chart";
+import {
+  createReviewedBriefPresentationDiagramNodes,
+  parseSourcePresentationDiagram,
+  SourcePresentationBriefDiagramSchema,
+  type SourcePresentationBriefDiagram,
+} from "./source-presentation-brief-diagram";
+export {
+  parseSourcePresentationDiagram,
+  SourcePresentationBriefDiagramSchema,
+  type SourcePresentationBriefDiagram,
+} from "./source-presentation-brief-diagram";
 export {
   createReviewedBriefPresentationChartNode,
   parseSourcePresentationChart,
@@ -374,6 +386,12 @@ export const RoundBriefGenerationRequestFieldsSchema = z.strictObject({
     .max(roundBriefExcerptLimits.selectedSections)
     .refine((ids) => new Set(ids).size === ids.length, "Approve each chart source once")
     .optional(),
+  presentationDiagramSourceIds: z
+    .array(SourceBriefExcerptIdSchema)
+    .min(1)
+    .max(roundBriefExcerptLimits.selectedSections)
+    .refine((ids) => new Set(ids).size === ids.length, "Approve each diagram source once")
+    .optional(),
   surveyBrief: RoundBriefSchema.optional(),
   boardBrief: RoundBriefSchema.optional(),
   briefOnly: z.literal(true).optional(),
@@ -382,17 +400,24 @@ export type RoundBriefGenerationRequest = z.infer<typeof RoundBriefGenerationReq
 
 type SourceBriefTurn = Omit<RoundBriefGenerationRequest, "history"> & { history?: unknown };
 
-function approvedChartSourcesMatchExcerpts({
+function approvedPresentationVisualSourcesMatchExcerpts({
   presentationChartSourceIds,
+  presentationDiagramSourceIds,
   briefOnly,
   excerpts,
-}: Pick<SourceBriefTurn, "presentationChartSourceIds" | "briefOnly" | "excerpts">) {
-  return (
-    !presentationChartSourceIds ||
+}: Pick<
+  SourceBriefTurn,
+  "presentationChartSourceIds" | "presentationDiagramSourceIds" | "briefOnly" | "excerpts"
+>) {
+  const matches = (sourceIds: string[] | undefined, parse: (text: string) => unknown) =>
+    !sourceIds ||
     (!briefOnly &&
-      presentationChartSourceIds.every((sourceId) =>
-        excerpts.some(({ id, text }) => id === sourceId && parseSourcePresentationChart(text)),
-      ))
+      sourceIds.every((sourceId) =>
+        excerpts.some(({ id, text }) => id === sourceId && parse(text)),
+      ));
+  return (
+    matches(presentationChartSourceIds, parseSourcePresentationChart) &&
+    matches(presentationDiagramSourceIds, parseSourcePresentationDiagram)
   );
 }
 
@@ -433,7 +458,7 @@ export function isSourcePresentationBriefTurn(input: SourceBriefTurn) {
   return (
     !input.surveyBrief &&
     !input.boardBrief &&
-    approvedChartSourcesMatchExcerpts(input) &&
+    approvedPresentationVisualSourcesMatchExcerpts(input) &&
     isReviewedSourceBriefTurn(input, input.presentationBrief)
   );
 }
@@ -443,6 +468,7 @@ export function isSourceSurveyBriefTurn(input: SourceBriefTurn) {
     !input.presentationBrief &&
     !input.presentationInteractions &&
     !input.presentationChartSourceIds &&
+    !input.presentationDiagramSourceIds &&
     !input.boardBrief &&
     isReviewedSourceBriefTurn(input, input.surveyBrief)
   );
@@ -453,6 +479,7 @@ export function isSourceIdeaBoardBriefTurn(input: SourceBriefTurn) {
     !input.presentationBrief &&
     !input.presentationInteractions &&
     !input.presentationChartSourceIds &&
+    !input.presentationDiagramSourceIds &&
     !input.surveyBrief &&
     isReviewedSourceBriefTurn(input, input.boardBrief) &&
     CreateReviewedBriefIdeaBoardSchema.shape.title.safeParse(input.boardBrief?.title).success
@@ -480,16 +507,26 @@ const presentationChartTurnIssue = {
   message: "Choose chart sources from the approved comparison excerpts for this Presentation",
 };
 
+const validPresentationDiagramTurn = (turn: SourceBriefTurn) =>
+  !turn.presentationDiagramSourceIds || isSourcePresentationBriefTurn(turn);
+const presentationDiagramTurnIssue = {
+  path: ["presentationDiagramSourceIds"],
+  message: "Choose diagram sources from the approved numbered excerpts for this Presentation",
+};
+
 export const RoundBriefGenerationRequestSchema = RoundBriefGenerationRequestFieldsSchema.refine(
   hasValidBriefOnlyBasis,
   briefOnlyBasisIssue,
-).refine(validPresentationChartTurn, presentationChartTurnIssue);
+)
+  .refine(validPresentationChartTurn, presentationChartTurnIssue)
+  .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue);
 
 export const CreateRoundBriefJobSchema = RoundBriefGenerationRequestFieldsSchema.extend({
   requestId: AuthoringRequestIdSchema,
 })
   .refine(hasValidBriefOnlyBasis, briefOnlyBasisIssue)
-  .refine(validPresentationChartTurn, presentationChartTurnIssue);
+  .refine(validPresentationChartTurn, presentationChartTurnIssue)
+  .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue);
 export type CreateRoundBriefJob = z.infer<typeof CreateRoundBriefJobSchema>;
 
 export const roundBriefSummaryLimits = {
@@ -600,18 +637,23 @@ export function roundBriefGenerationMatchesInput(
     | "presentationBrief"
     | "presentationInteractions"
     | "presentationChartSourceIds"
+    | "presentationDiagramSourceIds"
     | "surveyBrief"
     | "boardBrief"
   >,
   sourceCatalog?: RoundBriefInputs,
 ): boolean {
-  if (result.brief.language !== input.language || !approvedChartSourcesMatchExcerpts(input))
+  if (
+    result.brief.language !== input.language ||
+    !approvedPresentationVisualSourcesMatchExcerpts(input)
+  )
     return false;
   const survey = Boolean(input.surveyBrief || result.surveyProposal);
   const presentation = Boolean(
     input.presentationBrief ||
     input.presentationInteractions ||
     input.presentationChartSourceIds ||
+    input.presentationDiagramSourceIds ||
     result.presentationProposal,
   );
   const board = Boolean(input.boardBrief || result.boardProposal);
@@ -642,6 +684,17 @@ export function roundBriefGenerationMatchesInput(
           : proposal.suggestions;
     if (!sourceBriefCitationsMatchBasis(items, proposal.basis)) return false;
     if ("slides" in proposal) {
+      if (!sourcePresentationBriefDiagramsMatchBasis(proposal)) return false;
+      const diagram = proposal.slides.find(({ diagram }) => diagram)?.diagram;
+      if (
+        diagram &&
+        (!input.presentationDiagramSourceIds?.includes(diagram.sourceId) ||
+          !input.excerpts.some(
+            ({ id, locator, text }) =>
+              diagram.sourceId === id && diagram.locator === locator && diagram.quote === text,
+          ))
+      )
+        return false;
       const charts = proposal.slides.flatMap(({ chart }) => (chart ? [chart] : []));
       const [chart] = charts;
       if (
@@ -6758,11 +6811,17 @@ export function createReviewedBriefPresentationScene(
   titleId: string,
   bodyId: string,
   language: SupportedLocale,
-  comparison?: { chart: SourcePresentationBriefChart; chartId: string },
+  visual?:
+    | { chart: SourcePresentationBriefChart; chartId: string }
+    | { diagram: SourcePresentationBriefDiagram; diagramId: () => string },
 ) {
   const scene = createPresentationDesignScene(titleId, bodyId);
-  const chart =
-    comparison && createReviewedBriefPresentationChartNode(comparison.chart, comparison.chartId);
+  const visualNodes = !visual
+    ? []
+    : "chart" in visual
+      ? [createReviewedBriefPresentationChartNode(visual.chart, visual.chartId)]
+      : createReviewedBriefPresentationDiagramNodes(visual.diagram, visual.diagramId);
+  const bodyWidth = visual && "diagram" in visual ? 37 : 31;
   const textNodes = scene.nodes.map((node) => {
     if (node.type !== "text") return node;
     const titleNode = node.role === "title";
@@ -6770,14 +6829,14 @@ export function createReviewedBriefPresentationScene(
       ...node,
       text: titleNode ? title : body,
       lang: reviewedBriefLanguages[language],
-      ...(chart && !titleNode ? { frame: { x: 7, y: 31, width: 31, height: 62 } } : {}),
+      ...(visual && !titleNode ? { frame: { x: 7, y: 31, width: bodyWidth, height: 62 } } : {}),
     };
   });
   return {
     ...scene,
     schemaVersion: PRESENTATION_LANGUAGE_SCENE_SCHEMA_VERSION,
-    nodes: chart ? [...textNodes, chart] : textNodes,
-    readingOrder: chart ? [...scene.readingOrder, chart.id] : scene.readingOrder,
+    nodes: [...textNodes, ...visualNodes],
+    readingOrder: [...scene.readingOrder, ...visualNodes.map(({ id }) => id)],
   };
 }
 
@@ -6800,10 +6859,12 @@ const SourcePresentationBriefSlideSchema = ReviewedBriefPresentationSlideSchema.
   citations: z.array(SourceBriefCitationSchema).max(2),
   interaction: SourcePresentationBriefInteractionSchema.optional(),
   chart: SourcePresentationBriefChartSchema.optional(),
+  diagram: SourcePresentationBriefDiagramSchema.optional(),
 });
 
 const SourcePresentationBriefModelSlideSchema = SourcePresentationBriefSlideSchema.omit({
   chart: true,
+  diagram: true,
 }).extend({
   citations: z.array(SourceBriefModelCitationSchema).min(1).max(2),
 });
@@ -6854,6 +6915,31 @@ export const PromptPresentationBriefSlidesOnlyModelOutputSchema = z.strictObject
     .max(3),
 });
 
+function sourcePresentationBriefDiagramsMatchBasis({
+  slides,
+  basis,
+}: {
+  slides: z.infer<typeof SourcePresentationBriefSlideSchema>[];
+  basis?: "reviewed-brief";
+}) {
+  const diagramSlides = slides.filter(({ diagram }) => diagram);
+  return (
+    diagramSlides.length <= (basis ? 0 : 1) &&
+    diagramSlides.every(
+      ({ chart, diagram, citations }) =>
+        !chart &&
+        diagram &&
+        SourcePresentationBriefDiagramSchema.safeParse(diagram).success &&
+        citations.some(
+          ({ sourceId, locator, quote }) =>
+            sourceId === diagram.sourceId &&
+            locator === diagram.locator &&
+            diagram.quote.includes(quote),
+        ),
+    )
+  );
+}
+
 export const SourcePresentationBriefProposalSchema = z
   .strictObject({
     sourceDigest: AuthoringContentHashSchema,
@@ -6866,6 +6952,10 @@ export const SourcePresentationBriefProposalSchema = z
   .refine(({ slides, basis }) => slides.filter(({ chart }) => chart).length <= (basis ? 0 : 1), {
     path: ["slides"],
     message: "Offer at most one chart from reviewed sources",
+  })
+  .refine(sourcePresentationBriefDiagramsMatchBasis, {
+    path: ["slides"],
+    message: "Offer at most one diagram and cite its reviewed source. Use one visual per slide.",
   });
 export type SourcePresentationBriefProposal = z.infer<typeof SourcePresentationBriefProposalSchema>;
 
@@ -6945,6 +7035,7 @@ const SourcePresentationBriefReviewSchema = z.strictObject({
     .refine((indices) => new Set(indices).size === indices.length, "Approve each poll once")
     .optional(),
   chartSlideIndex: sourcePresentationBriefIndex.optional(),
+  diagramSlideIndex: sourcePresentationBriefIndex.optional(),
 });
 
 function requireSourcePresentationBriefApprovals(
@@ -6952,6 +7043,7 @@ function requireSourcePresentationBriefApprovals(
     slideIndices,
     interactionIndices,
     chartSlideIndex,
+    diagramSlideIndex,
   }: z.infer<typeof SourcePresentationBriefReviewSchema>,
   context: z.RefinementCtx,
 ) {
@@ -6966,6 +7058,15 @@ function requireSourcePresentationBriefApprovals(
       code: "custom",
       path: ["chartSlideIndex"],
       message: "Approve the slide before including its chart",
+    });
+  if (
+    diagramSlideIndex !== undefined &&
+    (!slideIndices.includes(diagramSlideIndex) || diagramSlideIndex === chartSlideIndex)
+  )
+    context.addIssue({
+      code: "custom",
+      path: ["diagramSlideIndex"],
+      message: "Select the diagram’s slide and approve one visual on that slide",
     });
 }
 const SourcePresentationBriefSelectionSchema = SourcePresentationBriefReviewSchema.superRefine(
@@ -7017,20 +7118,24 @@ export function createSourcePresentationBriefDraft(
   id: () => string,
   interactionIndices: readonly number[] = [],
   chartSlideIndex?: number,
+  diagramSlideIndex?: number,
 ): PresentationDraft {
   const review = SourcePresentationBriefSelectionSchema.parse({
     slideIndices,
     interactionIndices,
     chartSlideIndex,
+    diagramSlideIndex,
   });
   const selectedSlides = new Set(review.slideIndices);
   const selectedInteractions = new Set(review.interactionIndices);
   if (
     slideIndices.some((index) => !proposal.slides[index]) ||
     interactionIndices.some((index) => !proposal.slides[index]?.interaction) ||
-    (chartSlideIndex !== undefined && !proposal.slides[chartSlideIndex]?.chart)
+    (chartSlideIndex !== undefined && !proposal.slides[chartSlideIndex]?.chart) ||
+    (diagramSlideIndex !== undefined && !proposal.slides[diagramSlideIndex]?.diagram) ||
+    !sourcePresentationBriefDiagramsMatchBasis(proposal)
   )
-    throw new Error("Select slides, polls, and charts from the reviewed proposal");
+    throw new Error("Select slides, polls, charts, and diagrams from the reviewed proposal");
   const sourceDisclosure = {
     sourceName: proposal.basis === "reviewed-brief" ? "Reviewed brief" : "Reviewed brief sources",
     sourceDigest: proposal.sourceDigest,
@@ -7045,14 +7150,16 @@ export function createSourcePresentationBriefDraft(
     blocks: proposal.slides.flatMap<PresentationBlockDraft>((slide, index) => {
       if (!selectedSlides.has(index)) return [];
       const chart = index === chartSlideIndex ? slide.chart : undefined;
+      const diagram = index === diagramSlideIndex ? slide.diagram : undefined;
+      const visual = chart ?? diagram;
       const citations = slide.citations.map(({ locator, quote }) => ({ locator, excerpt: quote }));
       if (
-        chart &&
+        visual &&
         !citations.some(
-          ({ locator, excerpt }) => locator === chart.locator && excerpt === chart.quote,
+          ({ locator, excerpt }) => locator === visual.locator && excerpt === visual.quote,
         )
       )
-        citations.push({ locator: chart.locator, excerpt: chart.quote });
+        citations.push({ locator: visual.locator, excerpt: visual.quote });
       const content: PresentationBlockDraft = {
         id: id(),
         kind: "content",
@@ -7068,7 +7175,7 @@ export function createSourcePresentationBriefDraft(
           id(),
           id(),
           brief.language,
-          chart && { chart, chartId: id() },
+          chart ? { chart, chartId: id() } : diagram ? { diagram, diagramId: id } : undefined,
         ),
       };
       const interaction = slide.interaction;

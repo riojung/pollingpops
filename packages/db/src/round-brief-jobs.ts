@@ -239,7 +239,9 @@ function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
     !Number.isFinite(createdAt.getTime()) ||
     Boolean(historyExpiresAt) !== Boolean(history || questionRewrite) ||
     (payload.briefOnly && !presentationBrief && !surveyBrief && !boardBrief) ||
-    ((payload.presentationInteractions || payload.presentationChartSourceIds) &&
+    ((payload.presentationInteractions ||
+      payload.presentationChartSourceIds ||
+      payload.presentationDiagramSourceIds) &&
       !presentationBrief) ||
     (presentationBrief && !isSourcePresentationBriefTurn(payload)) ||
     (surveyBrief && !isSourceSurveyBriefTurn(payload)) ||
@@ -374,7 +376,7 @@ function reviewedPresentationBrief(
 ) {
   if (job.status === "expired" || job.status === "canceled")
     throw new PresentationCreationError("BRIEF_PROPOSAL_UNAVAILABLE");
-  const { chartSlideIndex } = input;
+  const { chartSlideIndex, diagramSlideIndex } = input;
   const parsed = RoundBriefGenerationSchema.safeParse(job.output);
   const proposal = parsed.success ? parsed.data.presentationProposal : undefined;
   if (
@@ -388,7 +390,11 @@ function reviewedPresentationBrief(
     input.slideIndices.some((index) => !proposal.slides[index]) ||
     input.interactionIndices?.some((index) => !proposal.slides[index]?.interaction) ||
     (chartSlideIndex !== undefined &&
-      (!input.slideIndices.includes(chartSlideIndex) || !proposal.slides[chartSlideIndex]?.chart))
+      (!input.slideIndices.includes(chartSlideIndex) ||
+        !proposal.slides[chartSlideIndex]?.chart)) ||
+    (diagramSlideIndex !== undefined &&
+      (!input.slideIndices.includes(diagramSlideIndex) ||
+        !proposal.slides[diagramSlideIndex]?.diagram))
   )
     throw new PresentationCreationError("SOURCE_CONFLICT");
   return { brief: parsed.data.brief, proposal };

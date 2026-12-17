@@ -1,6 +1,10 @@
 import type { z } from "zod";
 import { PresentationSceneChartNodeSchema } from "./presentation-scene";
-import { SourceBriefCitationSchema, sourceBriefTextIsSafe } from "./source-brief-citations";
+import {
+  SourceBriefCitationSchema,
+  SourceBriefExcerptIdSchema,
+  sourceBriefTextIsSafe,
+} from "./source-brief-citations";
 
 const maxChartExcerptCharacters = 240;
 const maxChartLabelCharacters = 40;
@@ -56,10 +60,7 @@ export function parseSourcePresentationChart(text: string): SourcePresentationCh
   return { categoryHeader: header.label, measure: header.cell, rows };
 }
 
-export const SourcePresentationBriefChartSourceIdSchema =
-  SourceBriefCitationSchema.shape.sourceId.refine(
-    (id) => !id.startsWith("catalog:") && sourceBriefTextIsSafe(id),
-  );
+export const SourcePresentationBriefChartSourceIdSchema = SourceBriefExcerptIdSchema;
 
 export const SourcePresentationBriefChartSchema = SourceBriefCitationSchema.extend({
   sourceId: SourcePresentationBriefChartSourceIdSchema,

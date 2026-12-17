@@ -136,18 +136,25 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     slideIndices: input.slideIndices,
     interactionIndices: input.interactionIndices,
     chartSlideIndex: input.chartSlideIndex,
+    diagramSlideIndex: input.diagramSlideIndex,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
     throw new PresentationCreationError("SOURCE_CONFLICT");
-  const { creationContext, creationRequestId, jobId, proposalRevision, chartSlideIndex } =
-    parsed.data;
+  const {
+    creationContext,
+    creationRequestId,
+    jobId,
+    proposalRevision,
+    chartSlideIndex,
+    diagramSlideIndex,
+  } = parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
     (left, right) => left - right,
   );
   return {
-    input: { ...input, slideIndices, interactionIndices, chartSlideIndex },
+    input: { ...input, slideIndices, interactionIndices, chartSlideIndex, diagramSlideIndex },
     identity: {
       requestId: creationRequestId,
       intentHash: createHash("sha256")
@@ -161,6 +168,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             // Keep existing receipts valid for slide-only approvals.
             ...(interactionIndices.length ? [interactionIndices] : []),
             ...(chartSlideIndex === undefined ? [] : [{ chartSlideIndex }]),
+            ...(diagramSlideIndex === undefined ? [] : [{ diagramSlideIndex }]),
           ]),
         )
         .digest("hex"),
@@ -179,6 +187,7 @@ function briefProposalPresentationRecord(
     randomUUID,
     input.interactionIndices,
     input.chartSlideIndex,
+    input.diagramSlideIndex,
   );
   return {
     id: randomUUID(),
@@ -230,6 +239,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
     slideIndices: input.slideIndices,
     interactionIndices: input.interactionIndices,
     chartSlideIndex: input.chartSlideIndex,
+    diagramSlideIndex: input.diagramSlideIndex,
     reviewed: true,
     expectedRevision: input.expectedRevision,
     afterBlockId: input.afterBlockId,
@@ -252,6 +262,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
     expectedRevision,
     afterBlockId,
     chartSlideIndex,
+    diagramSlideIndex,
   } = parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
@@ -276,6 +287,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
           afterBlockId,
           ...(interactionIndices.length ? [interactionIndices] : []),
           ...(chartSlideIndex === undefined ? [] : [{ chartSlideIndex }]),
+          ...(diagramSlideIndex === undefined ? [] : [{ diagramSlideIndex }]),
         ]),
       )
       .digest("hex"),
@@ -291,6 +303,7 @@ function briefProposalDraftUpdate(input: PresentationBriefInsertion): BriefDraft
       slideIndices,
       interactionIndices,
       chartSlideIndex,
+      diagramSlideIndex,
       expectedRevision,
       afterBlockId,
     },
@@ -315,6 +328,7 @@ function insertBriefProposalBlocks(
     randomUUID,
     input.interactionIndices,
     input.chartSlideIndex,
+    input.diagramSlideIndex,
   );
   if (blocks.length + inserted.blocks.length > 200)
     throw new PresentationCreationError("INSERTION_LIMIT");

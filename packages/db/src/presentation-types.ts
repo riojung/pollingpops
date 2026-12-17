@@ -230,6 +230,7 @@ export interface PresentationBriefProposalAccess {
   slideIndices: number[];
   interactionIndices?: number[];
   chartSlideIndex?: number;
+  diagramSlideIndex?: number;
   allowNewCreation: boolean;
   now: Date;
   auditRequestId?: string;

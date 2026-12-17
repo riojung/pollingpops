@@ -1,5 +1,6 @@
 import {
   parseSourcePresentationChart,
+  parseSourcePresentationDiagram,
   PromptIdeaBoardBriefModelOutputSchema,
   PromptPresentationBriefModelOutputSchema,
   PromptPresentationBriefSlidesOnlyModelOutputSchema,
@@ -208,6 +209,9 @@ const presentationChartInstructions = [
   "When the comparison determines the answer to a question, leave that question out of the opinion poll. Ask about audience preferences or omit the poll.",
 ].join(" ");
 
+const presentationDiagramInstructions =
+  "When a procedure in sequenceDiagramSourceIds supports a slide, cite an exact passage from that excerpt. Polling Pops can offer a diagram from the numbered source steps. Keep the title, body, speaker notes and any poll usable on their own. Do not describe or promise a diagram.";
+
 const draftInstruction = "Draft an editable planning brief for a Polling Pops Round.";
 
 const briefInstructions = [
@@ -255,6 +259,7 @@ export function roundBriefProviderInput(
     presentationBrief,
     presentationInteractions,
     presentationChartSourceIds,
+    presentationDiagramSourceIds,
     surveyBrief,
     boardBrief,
     briefOnly,
@@ -272,6 +277,7 @@ export function roundBriefProviderInput(
     presentationBrief,
     presentationInteractions,
     presentationChartSourceIds,
+    presentationDiagramSourceIds,
     surveyBrief,
     boardBrief,
     briefOnly,
@@ -295,16 +301,19 @@ function artifactRequest(
 }
 
 function sourcedPresentationFormat(input: RoundBriefProviderInput) {
-  const chartSources = input.presentationChartSourceIds
-    ? input.excerpts.filter(
-        ({ id, text }) =>
-          input.presentationChartSourceIds?.includes(id) &&
-          parseSourcePresentationChart(text) !== null,
-      )
-    : [];
+  const selectSources = (ids: string[] | undefined, parse: (text: string) => unknown) =>
+    ids ? input.excerpts.filter(({ id, text }) => ids.includes(id) && parse(text) !== null) : [];
+  const chartSources = selectSources(
+    input.presentationChartSourceIds,
+    parseSourcePresentationChart,
+  );
+  const diagramSources = selectSources(
+    input.presentationDiagramSourceIds,
+    parseSourcePresentationDiagram,
+  );
   const formats = input.presentationInteractions ? sourcedPollFormats : sourcedSlideFormats;
   const format = chartSources.length ? formats.comparison : formats.standard;
-  return { chartSources, ...format };
+  return { chartSources, diagramSources, ...format };
 }
 
 function providerRequest(input: RoundBriefProviderInput) {
@@ -347,10 +356,7 @@ function providerRequest(input: RoundBriefProviderInput) {
           ? promptPresentationPollResponseSchema
           : promptPresentationResponseSchema,
       );
-    const { chartSources, response } = sourcedPresentationFormat(input);
-    const instructions = presentationInteractions
-      ? presentationPollInstructions
-      : presentationInstructions;
+    const { chartSources, diagramSources, response } = sourcedPresentationFormat(input);
     return artifactRequest(
       {
         presentationBrief,
@@ -358,8 +364,15 @@ function providerRequest(input: RoundBriefProviderInput) {
         ...(chartSources.length
           ? { comparisonChartSourceIds: chartSources.map(({ id }) => id) }
           : {}),
+        ...(diagramSources.length
+          ? { sequenceDiagramSourceIds: diagramSources.map(({ id }) => id) }
+          : {}),
       },
-      chartSources.length ? `${instructions} ${presentationChartInstructions}` : instructions,
+      [
+        presentationInteractions ? presentationPollInstructions : presentationInstructions,
+        ...(chartSources.length ? [presentationChartInstructions] : []),
+        ...(diagramSources.length ? [presentationDiagramInstructions] : []),
+      ].join(" "),
       response,
     );
   }
@@ -471,7 +484,11 @@ function validateReviewedSourceBriefOutput(
   provider?: AuthoringAiProviderConfig,
 ): RoundBriefGeneration {
   const { boardBrief, surveyBrief, presentationBrief, excerpts, resolvedCatalog } = input;
-  const { chartSources, output: presentationOutput } = sourcedPresentationFormat(input);
+  const {
+    chartSources,
+    diagramSources,
+    output: presentationOutput,
+  } = sourcedPresentationFormat(input);
   const outputSchema = boardBrief
     ? SourceIdeaBoardBriefModelOutputSchema
     : surveyBrief
@@ -497,6 +514,7 @@ function validateReviewedSourceBriefOutput(
         locator: locators.get(citation.sourceId),
       })),
     }));
+  let offeredDiagram = false;
   const proposal =
     "suggestions" in data
       ? { boardProposal: { ...metadata, suggestions: withLocators(data.suggestions) } }
@@ -507,14 +525,31 @@ function validateReviewedSourceBriefOutput(
               ...metadata,
               slides: withLocators(
                 data.slides.map((slide) => {
-                  if (!("chartSourceId" in slide)) return slide;
-                  const { chartSourceId, ...content } = slide;
-                  if (chartSourceId === null) return content;
-                  const source = chartSources.find(({ id }) => id === chartSourceId);
-                  if (!source) throw new AuthoringAiProviderError("invalid_response");
+                  const { chartSourceId, ...content } =
+                    "chartSourceId" in slide ? slide : { ...slide, chartSourceId: null };
+                  if (chartSourceId !== null) {
+                    const source = chartSources.find(({ id }) => id === chartSourceId);
+                    if (!source) throw new AuthoringAiProviderError("invalid_response");
+                    return {
+                      ...content,
+                      chart: { sourceId: source.id, locator: source.locator, quote: source.text },
+                    };
+                  }
+                  // A diagram follows the source already cited by this slide.
+                  const sequence = offeredDiagram
+                    ? undefined
+                    : diagramSources.find(({ id }) =>
+                        content.citations.some(({ sourceId }) => sourceId === id),
+                      );
+                  if (!sequence) return content;
+                  offeredDiagram = true;
                   return {
                     ...content,
-                    chart: { sourceId: source.id, locator: source.locator, quote: source.text },
+                    diagram: {
+                      sourceId: sequence.id,
+                      locator: sequence.locator,
+                      quote: sequence.text,
+                    },
                   };
                 }),
               ),

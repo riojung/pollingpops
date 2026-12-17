@@ -19,6 +19,10 @@ export const SourceBriefCitationSchema = SourceBriefModelCitationSchema.extend({
   ),
 });
 
+export const SourceBriefExcerptIdSchema = SourceBriefCitationSchema.shape.sourceId.refine(
+  (id) => !id.startsWith("catalog:") && sourceBriefTextIsSafe(id),
+);
+
 export function sourceBriefCitationsMatchBasis(
   items: readonly { citations: readonly unknown[] }[],
   basis: "reviewed-brief" | undefined,

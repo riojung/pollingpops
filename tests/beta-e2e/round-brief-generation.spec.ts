@@ -2936,7 +2936,7 @@ for (const { name, mobile, expired } of [
 }
 
 for (const tag of ["", " @mobile"]) {
-  test(`an author checks exact source values before approving an editable Presentation chart${tag}`, async ({
+  test(`an author checks exact source values and steps before approving Presentation visuals${tag}`, async ({
     page,
   }) => {
     if (tag) await page.setViewportSize({ width: 320, height: 740 });
@@ -2950,13 +2950,23 @@ for (const tag of ["", " @mobile"]) {
       locator: "paragraph 2",
       text: "Task | Votes\nMatching | 2\nExplaining | 4",
     };
-    const excerpts = [excerpt, clippedExcerpt];
+    const sequence = {
+      id: "paragraph-3",
+      locator: "paragraph 3",
+      text: "1. Sort the examples\n2. Explain a match",
+    };
+    const excerpts = [excerpt, clippedExcerpt, sequence];
     const comparisonBrief = {
       ...brief,
       title: "Comparing practice tasks",
-      objective: "Compare the time needed for matching and explaining.",
+      objective: "Compare the time needed for matching and explaining, then review the steps.",
     };
     const source = { sourceId: excerpt.id, locator: excerpt.locator, quote: excerpt.text };
+    const diagramSource = {
+      sourceId: sequence.id,
+      locator: sequence.locator,
+      quote: sequence.text,
+    };
     const proposal: SourcePresentationBriefProposal = {
       provider: "ollama",
       model: "qwen3:8b",
@@ -2968,6 +2978,13 @@ for (const tag of ["", " @mobile"]) {
           speakerNotes: "Ask participants what could explain the difference.",
           citations: [source],
           chart: source,
+        },
+        {
+          title: "Practice the matching task",
+          body: "Review what to do before sharing a match.",
+          speakerNotes: "Let participants compare their examples.",
+          citations: [diagramSource],
+          diagram: diagramSource,
         },
       ],
     };
@@ -3002,11 +3019,11 @@ for (const tag of ["", " @mobile"]) {
     await page
       .getByRole("textbox", { name: "Paste source text", exact: true })
       .fill(
-        `${excerpt.text}\n\n${clippedExcerpt.text.padEnd(roundBriefExcerptLimits.sectionCharacters)}Additional comparison notes.`,
+        `${excerpt.text}\n\n${clippedExcerpt.text.padEnd(roundBriefExcerptLimits.sectionCharacters)}Additional comparison notes.\n\n${sequence.text}`,
       );
     await page.getByRole("button", { name: "Inspect text", exact: true }).click();
-    await page.getByRole("checkbox", { name: excerpt.locator, exact: true }).check();
-    await page.getByRole("checkbox", { name: clippedExcerpt.locator, exact: true }).check();
+    for (const { locator } of excerpts)
+      await page.getByRole("checkbox", { name: locator, exact: true }).check();
     await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
     await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
@@ -3016,6 +3033,9 @@ for (const tag of ["", " @mobile"]) {
     const inputs = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
     await expect(
       inputs.getByText("The selected excerpts include numeric rows.", { exact: false }),
+    ).toBeVisible();
+    await expect(
+      inputs.getByText("The selected excerpts include numbered steps.", { exact: false }),
     ).toBeVisible();
     await expect(inputs.getByText(excerpt.text, { exact: true })).toBeVisible();
     await expect(inputs.getByText(clippedExcerpt.text, { exact: true })).toBeVisible();
@@ -3049,6 +3069,30 @@ for (const tag of ["", " @mobile"]) {
     await chart.focus();
     await chart.press("Space");
     await expect(chart).toBeChecked();
+    const sequencePreview = review.getByRole("list", {
+      name: "Sequence diagram from source",
+      exact: true,
+    });
+    await expect(sequencePreview.getByRole("listitem")).toHaveText([
+      "Sort the examples",
+      "Explain a match",
+    ]);
+    const diagramSlide = review.getByRole("checkbox", { name: /Include slide 2:/u });
+    const diagram = review.getByRole("checkbox", {
+      name: "Include diagram for slide 2",
+      exact: true,
+    });
+    await expect(diagram).toBeDisabled();
+    await diagramSlide.check();
+    await expect(diagram).not.toBeChecked();
+    await diagram.check();
+    await diagramSlide.uncheck();
+    await expect(diagram).not.toBeChecked();
+    await diagramSlide.check();
+    await diagram.press("Space");
+    await expect(diagram).toBeChecked();
+    await expect(chart).toBeChecked();
+    await expect(review.locator('[data-node-type="shape"]')).toHaveCount(2);
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
       .toBeLessThanOrEqual(1);
@@ -3058,6 +3102,7 @@ for (const tag of ["", " @mobile"]) {
       excerpts,
       presentationBrief: comparisonBrief,
       presentationChartSourceIds: [excerpt.id],
+      presentationDiagramSourceIds: [sequence.id],
       presentationInteractions: true,
     });
 
@@ -3080,6 +3125,7 @@ for (const tag of ["", " @mobile"]) {
     });
     await review.getByRole("button", { name: "Create Presentation draft", exact: true }).click();
     await expect(chart).toBeDisabled();
+    await expect(diagram).toBeDisabled();
     await review.getByRole("button", { name: "Retry draft creation", exact: true }).click();
     await expect.poll(() => writes).toEqual([writes[0], writes[0]]);
     expect(JSON.parse(writes[0]!)).toEqual({
@@ -3090,8 +3136,9 @@ for (const tag of ["", " @mobile"]) {
       },
       jobId: requestIds[1],
       proposalRevision,
-      slideIndices: [0],
+      slideIndices: [0, 1],
       chartSlideIndex: 0,
+      diagramSlideIndex: 1,
       reviewed: true,
     });
   });

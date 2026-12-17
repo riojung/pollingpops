@@ -74,6 +74,7 @@ export function RoundBriefInputReview({
   boardBrief,
   briefOnly,
   hasPresentationChartSources,
+  hasPresentationDiagramSources,
   presentationBrief,
   questionBrief,
   surveyBrief,
@@ -92,6 +93,7 @@ export function RoundBriefInputReview({
   boardBrief?: RoundBrief;
   briefOnly?: true;
   hasPresentationChartSources?: boolean;
+  hasPresentationDiagramSources?: boolean;
   presentationBrief?: RoundBrief;
   questionBrief?: RoundBrief;
   surveyBrief?: RoundBrief;
@@ -259,6 +261,9 @@ export function RoundBriefInputReview({
           providerInputs={Boolean(rewriteQuestion || presentationBrief)}
         >
           {hasPresentationChartSources ? <p className="muted">{slideCopy.chartConsent}</p> : null}
+          {hasPresentationDiagramSources ? (
+            <p className="muted">{slideCopy.diagramConsent}</p>
+          ) : null}
         </RoundBriefExcerptReview>
       ) : revision || questionBrief ? (
         <p className="muted">{revisionCopy.noExcerpts}</p>

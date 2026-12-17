@@ -16,6 +16,7 @@ import {
   isSourceSurveyBriefCatalogSafe,
   isSourceSurveyBriefTurn,
   parseSourcePresentationChart,
+  parseSourcePresentationDiagram,
   presentationBriefProposalRevision,
   reviseRoundQuestionProposal,
   roundBriefCatalogRefs,
@@ -109,6 +110,7 @@ type TurnReview = {
   questionRewrite?: RoundBriefGenerationRequest["questionRewrite"];
   presentationBrief?: RoundBrief;
   presentationChartSourceIds?: string[];
+  presentationDiagramSourceIds?: string[];
   surveyBrief?: RoundBrief;
   boardBrief?: RoundBrief;
   briefOnly?: true;
@@ -1028,6 +1030,7 @@ function RoundBriefPreview({
     questionRewrite,
     presentationBrief,
     presentationChartSourceIds,
+    presentationDiagramSourceIds,
     surveyBrief,
     boardBrief,
   }: TurnReview) {
@@ -1052,6 +1055,7 @@ function RoundBriefPreview({
         ...(catalog ? { catalog } : {}),
         ...(presentationBrief ? { presentationBrief, presentationInteractions: true } : {}),
         ...(presentationChartSourceIds ? { presentationChartSourceIds } : {}),
+        ...(presentationDiagramSourceIds ? { presentationDiagramSourceIds } : {}),
         ...(surveyBrief ? { surveyBrief } : {}),
         ...(boardBrief ? { boardBrief } : {}),
         ...(questionBrief ? { questionBrief } : {}),
@@ -1259,6 +1263,9 @@ function RoundBriefPreview({
     const presentationChartSourceIds = approvedExcerpts?.sections.flatMap(
       ({ id, text, truncated }) => (!truncated && parseSourcePresentationChart(text) ? [id] : []),
     );
+    const presentationDiagramSourceIds = approvedExcerpts?.sections.flatMap(
+      ({ id, text, truncated }) => (!truncated && parseSourcePresentationDiagram(text) ? [id] : []),
+    );
     function reviewPresentationTurn(inputs?: RoundBriefInputs) {
       setReview({
         turn: {
@@ -1270,6 +1277,7 @@ function RoundBriefPreview({
         },
         presentationBrief: brief,
         ...(presentationChartSourceIds?.length ? { presentationChartSourceIds } : {}),
+        ...(presentationDiagramSourceIds?.length ? { presentationDiagramSourceIds } : {}),
         briefOnly: presentationHasSources ? undefined : true,
       });
     }
@@ -1990,6 +1998,7 @@ function RoundBriefPreview({
             locale={locale}
             presentationBrief={presentationBrief}
             hasPresentationChartSources={Boolean(review?.presentationChartSourceIds?.length)}
+            hasPresentationDiagramSources={Boolean(review?.presentationDiagramSourceIds?.length)}
             prompt={displayedReview.prompt}
             questionBrief={questionBrief}
             rewriteQuestion={

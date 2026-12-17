@@ -6,10 +6,12 @@ import {
   InsertSourcePresentationBriefSlidesSchema,
   createReviewedBriefPresentationChartNode,
   createReviewedBriefPresentationScene,
+  parseSourcePresentationDiagram,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
   type RoundBriefGenerationResponse,
   type SourcePresentationBriefChart,
+  type SourcePresentationBriefDiagram,
   type SupportedLocale,
 } from "@openround/contracts";
 import Link from "next/link";
@@ -66,28 +68,28 @@ export function reviewedBriefSlides(brief: RoundBrief): ReviewedBriefPresentatio
 function SlidePreview({
   slide,
   chart,
+  diagram,
   locale,
   language,
 }: {
   slide: ReviewedBriefPresentationSlide;
   chart?: SourcePresentationBriefChart;
+  diagram?: SourcePresentationBriefDiagram;
   locale: SupportedLocale;
   language: SupportedLocale;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.25);
-  const scene = useMemo(
-    () =>
-      createReviewedBriefPresentationScene(
-        slide,
-        "title",
-        "body",
-        language,
-        chart ? { chart, chartId: "chart" } : undefined,
-      ),
-    [chart, language, slide],
-  );
+  const scene = useMemo(() => {
+    let nextDiagramId = 0;
+    const visual = chart
+      ? { chart, chartId: "chart" }
+      : diagram
+        ? { diagram, diagramId: () => `diagram-${nextDiagramId++}` }
+        : undefined;
+    return createReviewedBriefPresentationScene(slide, "title", "body", language, visual);
+  }, [chart, diagram, language, slide]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -164,6 +166,7 @@ export function ReviewedBriefPresentation({
   const [selection, setSelection] = useState<number[]>([]);
   const [pollSelection, setPollSelection] = useState<number[]>([]);
   const [chartSelection, setChartSelection] = useState<number | null>(null);
+  const [diagramSelection, setDiagramSelection] = useState<number | null>(null);
   const [attempt, setAttempt] = useState<SaveAttempt | null>(null);
   const [insertionOpen, setInsertionOpen] = useState(false);
   const [refreshDestination, setRefreshDestination] = useState(0);
@@ -233,6 +236,11 @@ export function ReviewedBriefPresentation({
         slideIndices.includes(chartSelection) &&
         source.slides[chartSelection]?.chart
           ? { chartSlideIndex: chartSelection }
+          : {}),
+        ...(diagramSelection !== null &&
+        slideIndices.includes(diagramSelection) &&
+        source.slides[diagramSelection]?.diagram
+          ? { diagramSlideIndex: diagramSelection }
           : {}),
       };
       if (destination && !sourceSelection) return;
@@ -397,10 +405,14 @@ export function ReviewedBriefPresentation({
           const number = formatNumber(locale, index + 1);
           const label = copy.includeSlide.replace("{number}", number);
           const [before, after] = label.split("{title}");
-          const { chart, citations, interaction } = source?.slides[index] ?? {};
+          const { chart, citations, diagram, interaction } = source?.slides[index] ?? {};
           const slideSelected = selection.includes(index);
           const chartSelected = chartSelection === index;
+          const diagramSelected = diagramSelection === index;
+          const diagramSteps = diagram && parseSourcePresentationDiagram(diagram.quote);
           const chartGuideId = `reviewed-presentation-chart-${index}-guide`;
+          const diagramGuideId = `reviewed-presentation-diagram-${index}-guide`;
+          const diagramTitleId = `reviewed-presentation-diagram-${index}-title`;
           const pollGuideId = `reviewed-presentation-poll-${index}-guide`;
           return (
             <div className={styles.slide} key={index}>
@@ -416,6 +428,7 @@ export function ReviewedBriefPresentation({
                     if (!include) {
                       setPollSelection((current) => current.filter((item) => item !== index));
                       if (chartSelected) setChartSelection(null);
+                      if (diagramSelected) setDiagramSelection(null);
                     }
                   }}
                 />
@@ -428,6 +441,7 @@ export function ReviewedBriefPresentation({
               <SlidePreview
                 slide={slide}
                 chart={chartSelected ? chart : undefined}
+                diagram={diagramSelected ? diagram : undefined}
                 locale={locale}
                 language={brief.language}
               />
@@ -441,7 +455,7 @@ export function ReviewedBriefPresentation({
                     node={createReviewedBriefPresentationChartNode(chart, "chart")}
                     locale={locale}
                   />
-                  <div className={styles.chartSource}>
+                  <div className={styles.visualSource}>
                     <strong lang="en-CA">{chart.locator}</strong>
                     <blockquote className={styles.text} dir="auto" lang="">
                       {chart.quote}
@@ -459,6 +473,37 @@ export function ReviewedBriefPresentation({
                       onChange={(event) => setChartSelection(event.target.checked ? index : null)}
                     />
                     <span>{sourceCopy.includeChart.replace("{number}", number)}</span>
+                  </label>
+                </div>
+              ) : null}
+              {diagram && diagramSteps ? (
+                <div className={styles.diagram}>
+                  <h3 id={diagramTitleId}>{sourceCopy.sourceDiagram}</h3>
+                  <ol aria-labelledby={diagramTitleId} className={styles.text} lang="">
+                    {diagramSteps.map((step, stepIndex) => (
+                      <li key={stepIndex} dir="auto">
+                        {step}
+                      </li>
+                    ))}
+                  </ol>
+                  <div className={styles.visualSource}>
+                    <strong lang="en-CA">{diagram.locator}</strong>
+                    <blockquote className={styles.text} dir="auto" lang="">
+                      {diagram.quote}
+                    </blockquote>
+                  </div>
+                  <p id={diagramGuideId} className="muted">
+                    {sourceCopy.diagramGuide}
+                  </p>
+                  <label className={styles.check}>
+                    <input
+                      type="checkbox"
+                      aria-describedby={diagramGuideId}
+                      checked={diagramSelected}
+                      disabled={!slideSelected}
+                      onChange={(event) => setDiagramSelection(event.target.checked ? index : null)}
+                    />
+                    <span>{sourceCopy.includeDiagram.replace("{number}", number)}</span>
                   </label>
                 </div>
               ) : null}

@@ -117,6 +117,7 @@ function turnDigest({
   presentationBrief,
   presentationInteractions,
   presentationChartSourceIds,
+  presentationDiagramSourceIds,
   surveyBrief,
   boardBrief,
   briefOnly,
@@ -129,6 +130,7 @@ function turnDigest({
   | "presentationBrief"
   | "presentationInteractions"
   | "presentationChartSourceIds"
+  | "presentationDiagramSourceIds"
   | "surveyBrief"
   | "boardBrief"
   | "briefOnly"
@@ -152,9 +154,11 @@ function turnDigest({
           catalog,
         ]
       : [`source-presentation-brief-proposal:${version}`, presentationBrief, excerpts];
-    return digest(
-      presentationChartSourceIds ? [...approval, { presentationChartSourceIds }] : approval,
-    );
+    return digest([
+      ...approval,
+      ...(presentationChartSourceIds ? [{ presentationChartSourceIds }] : []),
+      ...(presentationDiagramSourceIds ? [{ presentationDiagramSourceIds }] : []),
+    ]);
   }
   if (questionBrief)
     return digest(["round-question-proposal:v1", questionBrief, excerpts, catalog]);
@@ -342,7 +346,7 @@ export function registerRoundBriefGenerationRoutes(
             : "round";
       if (
         (turn.presentationInteractions && !sourcePresentation) ||
-        (turn.presentationChartSourceIds &&
+        ((turn.presentationChartSourceIds || turn.presentationDiagramSourceIds) &&
           (!sourcePresentation ||
             request.headers.accept !== sourcePresentationBriefProposalReviewAccept)) ||
         (turn.briefOnly &&

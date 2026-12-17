@@ -1063,6 +1063,139 @@ describe("reviewed sources to a Presentation", () => {
     }
   });
 
+  const sequence = {
+    id: "approved-sequence",
+    locator: "Private workshop procedure",
+    text: "1. Review the request\n2. Confirm the evidence\n3. Record the decision",
+  };
+
+  it("offers one diagram from a cited approved sequence and delivers it only after separate approval", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const textOnly = {
+      id: "sequence-for-text-only",
+      locator: "Other procedure",
+      text: "1. Gather ideas\n2. Choose a priority",
+    };
+    const [slide] = modelOutput().slides;
+    const cited = { sourceId: sequence.id, quote: "Confirm the evidence" };
+    f.provider.mockResolvedValueOnce(
+      providerResponse({
+        slides: [
+          { ...slide, citations: [{ sourceId: textOnly.id, quote: "Gather ideas" }] },
+          { ...slide, title: "Check the evidence", citations: [cited] },
+          { ...slide, title: "Review the decision", citations: [cited] },
+        ],
+      }),
+    );
+    const selectedExcerpts = [textOnly, sequence];
+    const turn = {
+      ...input,
+      excerpts: selectedExcerpts,
+      presentationDiagramSourceIds: [sequence.id],
+    };
+    const response = await f.submit(turn, f.owner, presentationAccept);
+    expect(response.statusCode, response.body).toBe(202);
+    const jobId = response.json<RoundBriefJob>().id;
+    expect(await f.runOnce()).toBe("completed");
+    const request = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(request.messages[1].content)).toEqual({
+      presentationBrief,
+      excerpts: selectedExcerpts,
+      sequenceDiagramSourceIds: [sequence.id],
+    });
+    const ready = await f.job(jobId, f.owner, false, presentationAccept);
+    const { result } = ready.json();
+    expect(
+      result.presentationProposal.slides.map(({ diagram }: { diagram?: unknown }) => diagram),
+    ).toEqual([
+      undefined,
+      { sourceId: sequence.id, locator: sequence.locator, quote: sequence.text },
+      undefined,
+    ]);
+
+    const confirmation = {
+      creationRequestId: randomUUID(),
+      creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+      jobId,
+      proposalRevision: result.presentationProposalRevision,
+      slideIndices: [1],
+      reviewed: true,
+    };
+    const save = (payload: typeof confirmation & { diagramSlideIndex?: number }) =>
+      f.server.inject({
+        method: "POST",
+        url: "/v1/presentations/source-brief-drafts",
+        headers: f.owner.headers,
+        payload,
+      });
+    const plain = await save({ ...confirmation, creationRequestId: randomUUID() });
+    expect(plain.statusCode, plain.body).toBe(201);
+    const workspace = createPresentationRepository(f.repository);
+    const read = (id: string) => workspace.getPresentation(f.owner.workspaceId, id);
+    const plainSlide = (await read(plain.json().presentation.id))?.draft.blocks[0];
+    expect(plainSlide).toMatchObject({ scene: { nodes: [{ type: "text" }, { type: "text" }] } });
+
+    const approved = { ...confirmation, diagramSlideIndex: 1 };
+    const saved = await save(approved);
+    expect(saved.statusCode, saved.body).toBe(201);
+    const id = saved.json().presentation.id;
+    const draft = await read(id);
+    expect(draft?.draft.blocks[0]).toMatchObject({
+      citations: expect.arrayContaining([{ locator: sequence.locator, excerpt: sequence.text }]),
+    });
+    expect((await save(confirmation)).statusCode).toBe(409);
+    expect((await f.job(jobId, f.owner, true, presentationAccept)).json().status).toBe("canceled");
+    const replay = await save(approved);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+
+    const publish = await f.server.inject({
+      method: "POST",
+      url: `/v1/presentations/${id}/publish`,
+      headers: f.owner.headers,
+      payload: { expectedDraftRevision: 0 },
+    });
+    expect(publish.statusCode, publish.body).toBe(200);
+    const published = await read(id);
+    const version = await workspace.getPresentationVersion(
+      f.owner.workspaceId,
+      published!.currentVersionId!,
+    );
+    const shared = projectPresentationReview(version!, {
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const participant = presentationParticipantBlock(version!.content.blocks[0]!);
+    const labels = ["Review the request", "Confirm the evidence", "Record the decision"];
+    for (const delivered of [participant, shared.blocks[0]]) {
+      expect(delivered).toMatchObject({
+        scene: {
+          nodes: expect.arrayContaining(
+            labels.map((label) => expect.objectContaining({ type: "shape", label })),
+          ),
+        },
+      });
+      expect(JSON.stringify(delivered)).not.toContain(sequence.locator);
+      expect(JSON.stringify(delivered)).not.toContain(sequence.id);
+      expect(delivered).not.toHaveProperty("citations");
+      expect(delivered).not.toHaveProperty("sourceDisclosure");
+    }
+  });
+
+  it("rejects model-generated diagram data", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const [slide] = modelOutput().slides;
+    f.provider.mockResolvedValueOnce(
+      providerResponse({ slides: [{ ...slide, diagram: { steps: ["Invented step"] } }] }),
+    );
+    const admitted = await f.submit(
+      { ...input, excerpts: [...excerpts, sequence], presentationDiagramSourceIds: [sequence.id] },
+      f.owner,
+      presentationAccept,
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("failed");
+  });
+
   it.each([
     ["chart without approval", false, { chartSourceId: chartExcerpt.id }],
     ["chart from unapproved ID", true, { chartSourceId: "unapproved" }],

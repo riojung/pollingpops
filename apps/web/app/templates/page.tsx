@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useRef, useSyncExternalStore } from "react";
 import { useLocale } from "../../components/locale-provider";
-import { PrivateRoundTemplateGallery } from "../../components/workspace/private-round-template-gallery";
+import { PrivateTemplateGallery } from "../../components/workspace/private-template-gallery";
 import { StarterGallery } from "../../components/workspace/starter-gallery";
 import { PresentationDesignGallery } from "../../components/workspace/presentation-design-gallery";
 import { presentationDesignCopy } from "../../lib/i18n/presentation-design-copy";
@@ -24,6 +24,10 @@ import {
   privateRoundTemplateCopy,
   privateRoundTemplatesHref,
 } from "../../lib/i18n/private-round-template-copy";
+import {
+  privatePresentationTemplateCopy,
+  privatePresentationTemplatesHref,
+} from "../../lib/i18n/private-presentation-template-copy";
 import { workspaceBlankCreationHref } from "../../components/workspace/workspace-creation-model";
 import { publicTemplateContext } from "../../lib/public-examples";
 
@@ -106,12 +110,14 @@ function TemplatesWorkspace() {
     type === "rounds" ? "round" : type === "surveys" ? "survey" : "presentation",
     { canEdit, productFeatures },
   );
-  const privateCopy = privateRoundTemplateCopy(locale);
-  if (type === "rounds" && searchParams.get("scope") === "private") {
+  const privateRoundCopy = privateRoundTemplateCopy(locale);
+  const privatePresentationCopy = privatePresentationTemplateCopy(locale);
+  if ((type === "rounds" || type === "presentations") && searchParams.get("scope") === "private") {
+    const privateCopy = type === "rounds" ? privateRoundCopy : privatePresentationCopy;
     return (
       <WorkspaceShell
         actions={
-          <Link className="button-quiet" href="/templates?type=rounds">
+          <Link className="button-quiet" href={`/templates?type=${type}`}>
             {privateCopy.back}
           </Link>
         }
@@ -120,7 +126,7 @@ function TemplatesWorkspace() {
         translationLevel="full"
       >
         <div className={styles.panel}>
-          <PrivateRoundTemplateGallery />
+          <PrivateTemplateGallery kind={type === "rounds" ? "round" : "presentation"} />
         </div>
       </WorkspaceShell>
     );
@@ -256,7 +262,12 @@ function TemplatesWorkspace() {
                   </div>
                   {value === "rounds" && canEdit ? (
                     <Link className="button-quiet" href={privateRoundTemplatesHref}>
-                      {privateCopy.title}
+                      {privateRoundCopy.title}
+                    </Link>
+                  ) : null}
+                  {value === "presentations" && canEdit ? (
+                    <Link className="button-quiet" href={privatePresentationTemplatesHref}>
+                      {privatePresentationCopy.title}
                     </Link>
                   ) : null}
                 </div>

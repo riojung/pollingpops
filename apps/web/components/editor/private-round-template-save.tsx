@@ -19,11 +19,11 @@ import {
 import { privateRoundTemplateSaveCopy } from "../../lib/i18n/private-round-template-save-copy";
 import { roundToolsCopy } from "../../lib/i18n/round-tools-copy";
 import {
-  clearRoundTemplateIntent,
-  readRoundTemplateIntent,
-  roundTemplateIntentKey,
-  writeRoundTemplateIntent,
-} from "../../lib/private-round-template-intent";
+  clearPrivateTemplateIntent,
+  readPrivateTemplateIntent,
+  privateTemplateIntentKey,
+  writePrivateTemplateIntent,
+} from "../../lib/private-template-intent";
 import { clientUuid } from "../../lib/uuid";
 import { useLocale } from "../locale-provider";
 import { authoringWorkflowCopy } from "./authoring-workflow-copy";
@@ -54,7 +54,13 @@ export function PrivateRoundTemplateSave({
   const opener = useRef<HTMLButtonElement>(null);
   const pending = useRef<AbortController | null>(null);
   const blocked = useRef(false);
-  const intentKey = roundTemplateIntentKey("save", source.actorId, source.workspaceId, source.id);
+  const intentKey = privateTemplateIntentKey(
+    "round",
+    "save",
+    source.actorId,
+    source.workspaceId,
+    source.id,
+  );
   const scope = new URLSearchParams({
     expectedActorId: source.actorId,
     expectedWorkspaceId: source.workspaceId,
@@ -64,7 +70,7 @@ export function PrivateRoundTemplateSave({
     const invalidate = () => {
       pending.current?.abort();
       blocked.current = true;
-      clearRoundTemplateIntent(intentKey);
+      clearPrivateTemplateIntent(intentKey);
       setAccessChanged(true);
       setOpen(false);
       setReview(null);
@@ -112,12 +118,12 @@ export function PrivateRoundTemplateSave({
     setOpen(true);
     if (pending.current || review?.kind === "attempt") return;
     if (review?.kind === "saved" && review.revision === source.revision) return;
-    const intent = readRoundTemplateIntent(intentKey, PrivateRoundTemplateSaveSchema);
+    const intent = readPrivateTemplateIntent(intentKey, PrivateRoundTemplateSaveSchema);
     if (intent?.sourceId === source.id.toLowerCase()) {
       setReview({ kind: "attempt", intent, saving: false });
       return;
     }
-    if (intent) clearRoundTemplateIntent(intentKey);
+    if (intent) clearPrivateTemplateIntent(intentKey);
     void loadPreview();
   }
 
@@ -157,7 +163,7 @@ export function PrivateRoundTemplateSave({
       saving: true,
     } as const;
     setReview(attempt);
-    writeRoundTemplateIntent(intentKey, intent);
+    writePrivateTemplateIntent(intentKey, intent);
     try {
       const { template } = PrivateRoundTemplateSaveResponseSchema.parse(
         await apiFetch<unknown>(`/v1/round-templates?${scope}`, {
@@ -168,12 +174,12 @@ export function PrivateRoundTemplateSave({
       );
       if (request.signal.aborted) return;
       if (template.id !== intent.id) throw new Error("Unexpected template save receipt");
-      clearRoundTemplateIntent(intentKey);
+      clearPrivateTemplateIntent(intentKey);
       setReview({ kind: "saved", revision: intent.sourceRevision });
     } catch (error) {
       if (request.signal.aborted) return;
       const failure = terminalFailure(error);
-      if (failure) clearRoundTemplateIntent(intentKey);
+      if (failure) clearPrivateTemplateIntent(intentKey);
       setReview(failure ? { kind: failure } : { ...attempt, saving: false });
     } finally {
       if (pending.current === request) pending.current = null;

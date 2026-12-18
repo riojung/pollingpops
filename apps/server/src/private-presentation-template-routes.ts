@@ -1,0 +1,206 @@
+import {
+  PrivatePresentationTemplateDetailResponseSchema,
+  PrivatePresentationTemplateListResponseSchema,
+  PrivatePresentationTemplateSaveResponseSchema,
+  PrivatePresentationTemplateSaveSchema,
+  PrivatePresentationTemplateSourceResponseSchema,
+  PrivatePresentationTemplateUseResponseSchema,
+  PrivatePresentationTemplateUseSchema,
+  privatePresentationTemplateDraft,
+} from "@openround/contracts";
+import {
+  PrivatePresentationTemplateError,
+  type PresentationRepository,
+  type Repository,
+} from "@openround/db";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import type { AuthService } from "./auth.js";
+import { workspaceOrganizationRestricted } from "./workspace-access.js";
+
+const path = "/v1/presentation-templates";
+const idParams = z.object({ id: z.uuid().toLowerCase() });
+const scopeQuery = z.strictObject({
+  expectedActorId: z.uuid().toLowerCase(),
+  expectedWorkspaceId: z.uuid().toLowerCase(),
+});
+const mutationOptions = { bodyLimit: 8 * 1024 };
+
+const errors = {
+  UNAUTHORIZED: [
+    403,
+    "UNAUTHORIZED",
+    "Your current account or workspace cannot edit Presentations",
+  ],
+  AUTHORING_UNAVAILABLE: [
+    404,
+    "NOT_FOUND",
+    "Presentation templates are unavailable for this workspace",
+  ],
+  SOURCE_UNAVAILABLE: [
+    404,
+    "PRESENTATION_TEMPLATE_SOURCE_UNAVAILABLE",
+    "Save a titled Presentation with at least one item and no uploaded media before making a template",
+  ],
+  SOURCE_CHANGED: [
+    409,
+    "PRESENTATION_TEMPLATE_SOURCE_CHANGED",
+    "The source Presentation changed. Review the latest saved draft before saving a template.",
+  ],
+  TEMPLATE_UNAVAILABLE: [404, "PRESENTATION_TEMPLATE_NOT_FOUND", "Presentation template not found"],
+  TEMPLATE_LIMIT: [
+    409,
+    "PRESENTATION_TEMPLATE_LIMIT",
+    "Remove a private Presentation template before saving another",
+  ],
+  IDEMPOTENCY_CONFLICT: [
+    409,
+    "IDEMPOTENCY_CONFLICT",
+    "This request was already used for a different template or draft",
+  ],
+  IMPORT_TARGET_UNAVAILABLE: [
+    410,
+    "IMPORT_TARGET_UNAVAILABLE",
+    "The draft created by this request is unavailable",
+  ],
+  IDENTITY_CHANGED: [
+    409,
+    "PRESENTATION_TEMPLATE_IDENTITY_CHANGED",
+    "The signed-in account or active workspace changed",
+  ],
+} as const;
+
+function errorResponse(reply: FastifyReply, name: keyof typeof errors) {
+  const [status, code, message] = errors[name];
+  return reply.code(status).send({ error: { code, message, requestId: reply.request.id } });
+}
+
+export function registerPrivatePresentationTemplateRoutes(
+  app: FastifyInstance,
+  {
+    repository,
+    presentations,
+    auth,
+    workspaceEnabled,
+  }: {
+    repository: Repository;
+    presentations: PresentationRepository;
+    auth: AuthService;
+    workspaceEnabled: (workspaceId: string) => Promise<boolean>;
+  },
+) {
+  function scoped(
+    handler: (
+      request: FastifyRequest,
+      reply: FastifyReply,
+      scope: { workspaceId: string; actorId: string },
+    ) => Promise<unknown>,
+  ) {
+    return async (request: FastifyRequest, reply: FastifyReply) => {
+      reply.header("cache-control", "private, no-store");
+      const creator = await auth.requireCreator(request, reply);
+      if (!creator) return;
+      const query = scopeQuery.parse(request.query);
+      const { workspaceId, userId: actorId } = creator;
+      if (
+        query.expectedActorId !== actorId.toLowerCase() ||
+        query.expectedWorkspaceId !== workspaceId.toLowerCase()
+      )
+        return errorResponse(reply, "IDENTITY_CHANGED");
+      if (creator.role !== "owner" && creator.role !== "editor")
+        return errorResponse(reply, "UNAUTHORIZED");
+      try {
+        return await handler(request, reply, { workspaceId, actorId });
+      } catch (error) {
+        if (error instanceof PrivatePresentationTemplateError)
+          return errorResponse(reply, error.code);
+        throw error;
+      }
+    };
+  }
+
+  app.get(
+    path,
+    scoped(async (_request, _reply, scope) => {
+      const templates = await presentations.listPrivatePresentationTemplates(scope);
+      return PrivatePresentationTemplateListResponseSchema.parse({
+        templates: templates.map(({ createdAt, ...item }) => ({
+          ...item,
+          createdAt: createdAt.toISOString(),
+        })),
+      });
+    }),
+  );
+  app.get(
+    `${path}/source/:id`,
+    scoped(async (request, reply, { workspaceId }) => {
+      if (await workspaceOrganizationRestricted(repository, workspaceId))
+        return errorResponse(reply, "UNAUTHORIZED");
+      if (!(await workspaceEnabled(workspaceId)))
+        return errorResponse(reply, "AUTHORING_UNAVAILABLE");
+      const { id } = idParams.parse(request.params);
+      const source = await presentations.getPresentation(workspaceId, id);
+      if (!source || source.status === "archived")
+        return errorResponse(reply, "SOURCE_UNAVAILABLE");
+      const draft = privatePresentationTemplateDraft(source.draft);
+      if (!draft) return errorResponse(reply, "SOURCE_UNAVAILABLE");
+      return PrivatePresentationTemplateSourceResponseSchema.parse({
+        sourceRevision: source.draftRevision,
+        draft,
+      });
+    }),
+  );
+  app.post(
+    path,
+    mutationOptions,
+    scoped(async (request, reply, scope) => {
+      const input = PrivatePresentationTemplateSaveSchema.parse(request.body);
+      const { status, template } = await presentations.savePrivatePresentationTemplate(
+        { ...scope, ...input },
+        await workspaceEnabled(scope.workspaceId),
+      );
+      return reply.code(status === "created" ? 201 : 200).send(
+        PrivatePresentationTemplateSaveResponseSchema.parse({
+          template: { ...template, createdAt: template.createdAt.toISOString() },
+        }),
+      );
+    }),
+  );
+  app.get(
+    `${path}/:id`,
+    scoped(async (request, reply, scope) => {
+      const { id } = idParams.parse(request.params);
+      const template = await presentations.getPrivatePresentationTemplate(scope, id);
+      if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      return PrivatePresentationTemplateDetailResponseSchema.parse({
+        template: { ...template, createdAt: template.createdAt.toISOString() },
+      });
+    }),
+  );
+  app.delete(
+    `${path}/:id`,
+    scoped(async (request, reply, scope) => {
+      const { id } = idParams.parse(request.params);
+      if (!(await presentations.deletePrivatePresentationTemplate(scope, id)))
+        return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      return reply.code(204).send();
+    }),
+  );
+  app.post(
+    `${path}/:id/use`,
+    mutationOptions,
+    scoped(async (request, reply, scope) => {
+      const { id } = idParams.parse(request.params);
+      const input = PrivatePresentationTemplateUseSchema.parse(request.body);
+      const { status, presentationId } = await presentations.usePrivatePresentationTemplate(
+        { ...scope, ...input, id, auditRequestId: request.id },
+        await workspaceEnabled(scope.workspaceId),
+      );
+      return reply.code(status === "created" ? 201 : 200).send(
+        PrivatePresentationTemplateUseResponseSchema.parse({
+          presentation: { id: presentationId },
+        }),
+      );
+    }),
+  );
+}

@@ -105,6 +105,23 @@
   margin-block: 8px;
 }
 
+.branches {
+  margin-block-start: 12px;
+  overflow-wrap: anywhere;
+}
+
+.branches li + li {
+  margin-block-start: 8px;
+}
+
+.branchAction {
+  flex-wrap: wrap;
+  justify-content: start;
+  max-inline-size: 100%;
+  padding-block: 6px;
+  text-align: start;
+}
+
 @media (max-width: 700px) {
   .dialog {
     inline-size: calc(100% - 16px);

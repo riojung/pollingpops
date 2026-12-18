@@ -559,6 +559,25 @@ this with synthetic data. Existing slide documents are read as the v2 structured
 database migration; permanent Library deletion uses migration
 `048_library_artifact_deletion.sql`, applied through the normal database migration workflow.
 
+### Save and reuse a private Presentation template
+
+Save a Presentation with a title and at least one slide or activity. In the editor, open
+**More options → Save as private template** and review the saved version. Save again and
+reopen the review if the Presentation changes. Use a deck without placed images or other
+uploaded media. The template keeps editable slides, activities, branches, and the deck’s
+experience and transition. Speaker notes, source citations, and authoring provenance
+stay with the source deck.
+
+From **Templates → Presentations → My Presentation templates**, preview a template and
+review the title and description for the new deck. **Create Presentation draft** opens
+an independent draft in the editor and uses zero AI jobs. Removing a template leaves its
+copies in the Library. If a save or creation could not be confirmed, use the retry in the
+review. You can reopen it in the same tab after reloading.
+
+Private templates are available to their authors in the workspace where they saved them,
+while they have editing access. Apply migration `151_private_presentation_templates.sql`
+through the normal database migration workflow.
+
 ## Optional: enable visual Presentation import
 
 Use the current server image (Node 26), apply migration 093 and configure the existing private

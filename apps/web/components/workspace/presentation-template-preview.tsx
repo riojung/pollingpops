@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   ContentSlideDraft,
   PresentationDraft,
+  PresentationSceneDesign,
   SupportedLocale,
   StarterGuide,
 } from "@openround/contracts";
@@ -19,8 +20,13 @@ import {
 import { useLocale } from "../locale-provider";
 import { presentationTemplateCopy } from "../../lib/i18n/presentation-template-copy";
 import { formatNumber } from "../../lib/i18n/format";
+import { sectionsSpatialCopy } from "../../lib/i18n/sections-spatial-copy";
+import { resolvePresentationContentDesign } from "../../lib/presentation-activity-design";
+import { contentSlideTitle, presentationInteractionTargets } from "../../lib/presentation-builder";
 import { templateGuideCopy } from "../../lib/i18n/template-guide-copy";
+import { branchNavigationCopy } from "../presentation/branch-navigation-copy";
 import { ContentSlideView } from "../presentation/content-slide-view";
+import type { NativeSceneInteractionRuntime } from "../presentation/native-scene-interaction-view";
 import { handleModalKeyDown } from "../presentation/presentation-modal-focus";
 import styles from "./presentation-template-preview.module.css";
 import { TemplateGuide } from "./template-guide";
@@ -102,14 +108,26 @@ export function PresentationTemplateThumbnail({
 export function PresentationTemplateSlide({
   block,
   contentLocale = "en-CA",
+  design,
+  interactionRuntime,
 }: {
   block: PresentationDraft["blocks"][number];
   contentLocale?: SupportedLocale;
+  design?: PresentationSceneDesign;
+  interactionRuntime?: NativeSceneInteractionRuntime;
 }) {
   const { locale } = useLocale();
   const copy = presentationTemplateCopy(locale);
   if (block.kind === "content")
-    return <ContentSlideView block={block} contentLocale={contentLocale} variant="preview" />;
+    return (
+      <ContentSlideView
+        block={block}
+        contentLocale={contentLocale}
+        designOverride={design}
+        interactionRuntime={interactionRuntime}
+        variant="preview"
+      />
+    );
   return (
     <article className={styles.activity} lang={contentLocale}>
       <p lang={locale}>{copy("Audience activity")}</p>
@@ -128,6 +146,185 @@ export function PresentationTemplateSlide({
       ) : null}
     </article>
   );
+}
+
+function renderTemplateSlide({
+  draft,
+  index,
+  contentLocale,
+  locale,
+  onNavigate,
+  reviewStage,
+}: {
+  draft: PresentationDraft;
+  index: number;
+  contentLocale: SupportedLocale;
+  locale: SupportedLocale;
+  onNavigate: (index: number) => void;
+  reviewStage?: RefObject<HTMLDivElement | null>;
+}) {
+  const copy = presentationTemplateCopy(locale);
+  const branchCopy = branchNavigationCopy(locale);
+  const targetCopy = sectionsSpatialCopy(locale);
+  const block = draft.blocks[index];
+  if (!block) return null;
+  const position = copy("Slide {number} of {count}", {
+    number: formatNumber(locale, index + 1),
+    count: formatNumber(locale, draft.blocks.length),
+  });
+  const reviewTargets = reviewStage
+    ? presentationInteractionTargets(draft, block.id, block.kind === "question")
+    : undefined;
+  const branches = reviewStage && block.kind === "question" ? block.branches : undefined;
+
+  function targetIndex(targetId: string | null) {
+    const id = targetId?.toLowerCase();
+    return reviewTargets?.some((target) => target.id.toLowerCase() === id)
+      ? draft.blocks.findIndex((candidate) => candidate.id.toLowerCase() === id)
+      : -1;
+  }
+
+  function goToSlide(target: number) {
+    if (target < 0) return;
+    // Preserve focus when the activating control is removed with the source slide.
+    reviewStage?.current?.focus({ preventScroll: true });
+    reviewStage?.current?.scrollIntoView({
+      block: "start",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    onNavigate(target);
+  }
+
+  return (
+    <>
+      <div className={styles.controls}>
+        <button
+          type="button"
+          className="button-quiet"
+          disabled={index === 0}
+          onClick={() => onNavigate(index - 1)}
+        >
+          {copy("Previous slide")}
+        </button>
+        <p role="status">{position}</p>
+        <button
+          type="button"
+          className="button-quiet"
+          disabled={index >= draft.blocks.length - 1}
+          onClick={() => onNavigate(index + 1)}
+        >
+          {copy("Next slide")}
+        </button>
+      </div>
+      <div
+        ref={reviewStage}
+        className={styles.stage}
+        data-template-preview-slide={index + 1}
+        lang={reviewStage ? locale : contentLocale}
+        role={reviewStage ? "region" : undefined}
+        aria-label={reviewStage ? position : undefined}
+        tabIndex={reviewStage ? 0 : undefined}
+      >
+        <PresentationTemplateSlide
+          block={block}
+          contentLocale={contentLocale}
+          design={resolvePresentationContentDesign(draft.blocks, block.id)}
+          interactionRuntime={
+            reviewTargets && block.kind === "content"
+              ? {
+                  mode: "review",
+                  navigationTargets: reviewTargets.map(({ id }) => ({
+                    blockId: id,
+                    available: true,
+                    blockedReason: null,
+                  })),
+                  onNavigate: (_nodeId, id) => goToSlide(targetIndex(id)),
+                }
+              : undefined
+          }
+        />
+        {branches?.length ? (
+          <section className={styles.branches}>
+            <h2>{branchCopy("Answer branches")}</h2>
+            <ul>
+              {branches.map((branch, branchIndex) => {
+                const target = targetIndex(branch.targetBlockId);
+                const destination = draft.blocks[target];
+                const title = destination
+                  ? (destination.kind === "question"
+                      ? destination.question.prompt
+                      : contentSlideTitle(destination)
+                    ).trim()
+                  : "";
+                const label = branch.label.trim();
+                const branchName = (
+                  <bdi lang={label ? contentLocale : locale}>
+                    {label ||
+                      branchCopy("Branch {number}", {
+                        number: formatNumber(locale, branchIndex + 1),
+                      })}
+                  </bdi>
+                );
+                return (
+                  <li key={branch.id}>
+                    {destination ? (
+                      <button
+                        type="button"
+                        className={`button-quiet ${styles.branchAction}`}
+                        onClick={() => goToSlide(target)}
+                      >
+                        {branchName}
+                        <span aria-hidden="true">→</span>
+                        <span>
+                          {targetCopy(
+                            destination.kind === "question"
+                              ? "Activity {number}"
+                              : "Slide {number}",
+                            { number: formatNumber(locale, target + 1) },
+                          )}
+                          {title ? (
+                            <>
+                              {" "}
+                              · <bdi lang={contentLocale}>{title}</bdi>
+                            </>
+                          ) : null}
+                        </span>
+                      </button>
+                    ) : (
+                      <>
+                        {branchName} · {branchCopy("This branch target is unavailable.")}
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+export function PresentationTemplateSlides({
+  draft,
+  contentLocale,
+}: {
+  draft: PresentationDraft;
+  contentLocale: SupportedLocale;
+}) {
+  const { locale } = useLocale();
+  const [index, setIndex] = useState(0);
+  const reviewStage = useRef<HTMLDivElement>(null);
+  return renderTemplateSlide({
+    draft,
+    index,
+    contentLocale,
+    locale,
+    onNavigate: setIndex,
+    reviewStage,
+  });
 }
 
 export function PresentationTemplatePreview({
@@ -203,33 +400,7 @@ export function PresentationTemplatePreview({
           {copy("Close preview")}
         </button>
       </header>
-      <div className={styles.controls}>
-        <button
-          type="button"
-          className="button-quiet"
-          disabled={index === 0}
-          onClick={() => setIndex(index - 1)}
-        >
-          {copy("Previous slide")}
-        </button>
-        <p role="status">
-          {copy("Slide {number} of {count}", {
-            number: formatNumber(locale, index + 1),
-            count: formatNumber(locale, draft.blocks.length),
-          })}
-        </p>
-        <button
-          type="button"
-          className="button-quiet"
-          disabled={index >= draft.blocks.length - 1}
-          onClick={() => setIndex(index + 1)}
-        >
-          {copy("Next slide")}
-        </button>
-      </div>
-      <div className={styles.stage} data-template-preview-slide={index + 1} lang={contentLocale}>
-        {block ? <PresentationTemplateSlide block={block} contentLocale={contentLocale} /> : null}
-      </div>
+      {renderTemplateSlide({ draft, index, contentLocale, locale, onNavigate: setIndex })}
       {guide ? (
         <TemplateGuide guide={guide} contentLocale={contentLocale} uiLocale={locale} />
       ) : null}

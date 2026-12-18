@@ -155,6 +155,19 @@ afterEach(() => {
 });
 
 describe("Template library sections", () => {
+  it("links to a separate private Presentation gallery and back to built-in templates", () => {
+    mocked.search = "?type=presentations";
+    const view = harness();
+    view.render();
+    expect(view.markup()).toContain('href="/templates?type=presentations&amp;scope=private"');
+
+    mocked.search = "?type=presentations&scope=private";
+    view.render();
+    expect(view.markup()).toContain("My Presentation templates");
+    expect(view.markup()).not.toContain("Presentation content gallery");
+    expect(view.markup()).toContain('href="/templates?type=presentations"');
+  });
+
   it("opens the personal Round template catalog separately from the built-in collections", () => {
     mocked.search = "?type=rounds&scope=private";
     const view = harness();

@@ -1,62 +1,97 @@
 "use client";
 
 import {
+  PrivatePresentationTemplateDetailResponseSchema,
+  PrivatePresentationTemplateListResponseSchema,
+  PrivatePresentationTemplateUseResponseSchema,
+  PrivatePresentationTemplateUseSchema,
   PrivateRoundTemplateDetailResponseSchema,
   PrivateRoundTemplateListResponseSchema,
   PrivateRoundTemplateUseResponseSchema,
   PrivateRoundTemplateUseSchema,
+  type SupportedLocale,
 } from "@openround/contracts";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { pluralCategory } from "../../lib/i18n/format";
+import { privatePresentationTemplateCopy } from "../../lib/i18n/private-presentation-template-copy";
 import { privateRoundTemplateCopy } from "../../lib/i18n/private-round-template-copy";
 import { starterPreviewCopy } from "../../lib/i18n/starter-preview-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../lib/idle-session";
 import {
-  clearRoundTemplateIntent,
-  readRoundTemplateIntent,
-  roundTemplateIntentKey,
-  writeRoundTemplateIntent,
-} from "../../lib/private-round-template-intent";
+  clearPrivateTemplateIntent,
+  readPrivateTemplateIntent,
+  readPrivateTemplateUseIntents,
+  privateTemplateIntentKey,
+  writePrivateTemplateIntent,
+} from "../../lib/private-template-intent";
 import { clientUuid } from "../../lib/uuid";
 import { useLocale } from "../locale-provider";
 import { StarterTemplatePreview } from "./starter-template-preview";
 import styles from "./template-gallery.module.css";
 import { useWorkspace } from "./workspace-provider";
 
-type Summary = ReturnType<typeof PrivateRoundTemplateListResponseSchema.parse>["templates"][number];
-type Detail = ReturnType<typeof PrivateRoundTemplateDetailResponseSchema.parse>["template"];
-type DraftDefaults = Pick<Detail["draft"], "title" | "description">;
+const formats = {
+  round: {
+    copy: (locale: SupportedLocale) => {
+      const copy = privateRoundTemplateCopy(locale);
+      return { ...copy, removeConfirmed: copy.remove, preview: undefined };
+    },
+    listSchema: PrivateRoundTemplateListResponseSchema,
+    detailSchema: PrivateRoundTemplateDetailResponseSchema,
+    useSchema: PrivateRoundTemplateUseSchema,
+    draftHref: (result: unknown) =>
+      `/quiz/${encodeURIComponent(PrivateRoundTemplateUseResponseSchema.parse(result).quiz.id)}`,
+    identityChanged: "ROUND_TEMPLATE_IDENTITY_CHANGED",
+    notFound: "ROUND_TEMPLATE_NOT_FOUND",
+  },
+  presentation: {
+    copy: privatePresentationTemplateCopy,
+    listSchema: PrivatePresentationTemplateListResponseSchema,
+    detailSchema: PrivatePresentationTemplateDetailResponseSchema,
+    useSchema: PrivatePresentationTemplateUseSchema,
+    draftHref: (result: unknown) =>
+      `/presentation/${encodeURIComponent(PrivatePresentationTemplateUseResponseSchema.parse(result).presentation.id)}`,
+    identityChanged: "PRESENTATION_TEMPLATE_IDENTITY_CHANGED",
+    notFound: "PRESENTATION_TEMPLATE_NOT_FOUND",
+  },
+};
+type Format = keyof typeof formats;
+type Summary = ReturnType<(typeof formats)[Format]["listSchema"]["parse"]>["templates"][number];
+type Detail = ReturnType<(typeof formats)[Format]["detailSchema"]["parse"]>["template"];
+type Selection = Pick<Summary, "id" | "title" | "description">;
+type DraftDefaults = Pick<Selection, "title" | "description">;
 type CopyAttempt = ReturnType<typeof PrivateRoundTemplateUseSchema.parse>;
 
 const sessionEvents = [AUTH_CHANGE_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT];
 
-function denied(error: unknown) {
+function denied(error: unknown, identityChanged: string) {
   return (
     error instanceof ApiClientError &&
-    (error.status === 401 ||
-      error.code === "UNAUTHORIZED" ||
-      error.code === "ROUND_TEMPLATE_IDENTITY_CHANGED")
+    (error.status === 401 || error.code === "UNAUTHORIZED" || error.code === identityChanged)
   );
 }
 
-export function PrivateRoundTemplateGallery() {
+export function PrivateTemplateGallery({ kind }: { kind: Format }) {
   const { locale } = useLocale();
-  const { creator, canEdit, loading, error } = useWorkspace();
-  const copy = privateRoundTemplateCopy(locale);
+  const { creator, canEdit, loading, error, productFeatures } = useWorkspace();
+  const copy = formats[kind].copy(locale);
+  const heading = `my-${kind}-templates`;
   return (
-    <section aria-labelledby="my-round-templates">
-      <h2 id="my-round-templates" className={styles.sectionTitle}>
+    <section aria-labelledby={heading}>
+      <h2 id={heading} className={styles.sectionTitle}>
         {copy.title}
       </h2>
       {loading ? (
         <p role="status">{starterPreviewCopy(locale).loading}</p>
       ) : creator && canEdit && !error ? (
-        <PrivateRoundTemplateCatalog
-          key={JSON.stringify([creator.userId, creator.workspaceId])}
+        <PrivateTemplateCatalog
+          key={JSON.stringify([kind, creator.userId, creator.workspaceId])}
+          kind={kind}
           actorId={creator.userId}
           workspaceId={creator.workspaceId}
+          canCreate={kind === "round" || Boolean(productFeatures?.presentations)}
         />
       ) : (
         <p role="status">{copy.unavailable}</p>
@@ -65,22 +100,28 @@ export function PrivateRoundTemplateGallery() {
   );
 }
 
-function PrivateRoundTemplateCatalog({
+function PrivateTemplateCatalog({
+  kind,
   actorId,
   workspaceId,
+  canCreate,
 }: {
+  kind: Format;
   actorId: string;
   workspaceId: string;
+  canCreate: boolean;
 }) {
   const { locale, t } = useLocale();
-  const copy = privateRoundTemplateCopy(locale);
+  const format = formats[kind];
+  const copy = format.copy(locale);
   const previewCopy = starterPreviewCopy(locale);
   const router = useRouter();
   const query = new URLSearchParams({ expectedActorId: actorId, expectedWorkspaceId: workspaceId });
-  const listEndpoint = `/v1/round-templates?${query}`;
+  const endpoint = `/v1/${kind}-templates`;
+  const listEndpoint = `${endpoint}?${query}`;
   const [templates, setTemplates] = useState<Summary[] | "loading" | "error">("loading");
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [detail, setDetail] = useState<Detail | "loading" | "error">("loading");
+  const [summary, setSummary] = useState<Selection | null>(null);
+  const [detail, setDetail] = useState<Detail | "loading" | "error" | "missing">("loading");
   const [defaults, setDefaults] = useState<DraftDefaults>({ title: "", description: "" });
   const [busy, setBusy] = useState<"copy" | "remove" | null>(null);
   const [error, setError] = useState<"unconfirmed" | "copyUnavailable" | "removeFailed" | null>(
@@ -95,8 +136,8 @@ function PrivateRoundTemplateCatalog({
   const mutation = useRef<AbortController | null>(null);
   const attempts = useRef(new Map<string, CopyAttempt>());
   const intentKey = useCallback(
-    (id: string) => roundTemplateIntentKey("use", actorId, workspaceId, id),
-    [actorId, workspaceId],
+    (id: string) => privateTemplateIntentKey(kind, "use", actorId, workspaceId, id),
+    [kind, actorId, workspaceId],
   );
 
   function abortRequests() {
@@ -108,7 +149,7 @@ function PrivateRoundTemplateCatalog({
   const invalidate = useCallback(() => {
     access.current = false;
     abortRequests();
-    for (const id of attempts.current.keys()) clearRoundTemplateIntent(intentKey(id));
+    for (const id of attempts.current.keys()) clearPrivateTemplateIntent(intentKey(id));
     attempts.current.clear();
     setTemplates([]);
     setSummary(null);
@@ -119,13 +160,21 @@ function PrivateRoundTemplateCatalog({
 
   useLayoutEffect(() => {
     access.current = true;
+    if (kind === "presentation") {
+      attempts.current = readPrivateTemplateUseIntents(
+        kind,
+        actorId,
+        workspaceId,
+        format.useSchema,
+      );
+    }
     sessionEvents.forEach((event) => window.addEventListener(event, invalidate));
     return () => {
       access.current = false;
       abortRequests();
       sessionEvents.forEach((event) => window.removeEventListener(event, invalidate));
     };
-  }, [invalidate]);
+  }, [actorId, format, invalidate, kind, workspaceId]);
 
   const refresh = useCallback(async () => {
     if (!access.current) return;
@@ -134,30 +183,30 @@ function PrivateRoundTemplateCatalog({
     listRequest.current = request;
     setTemplates("loading");
     try {
-      const response = PrivateRoundTemplateListResponseSchema.parse(
+      const response = format.listSchema.parse(
         await apiFetch(listEndpoint, { cache: "no-store", signal: request.signal }),
       );
       if (access.current && !request.signal.aborted) setTemplates(response.templates);
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
-      if (denied(caught)) invalidate();
+      if (denied(caught, format.identityChanged)) invalidate();
       else setTemplates("error");
     }
-  }, [invalidate, listEndpoint]);
+  }, [format, invalidate, listEndpoint]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   function templateEndpoint(id: string, action = "") {
-    return `/v1/round-templates/${encodeURIComponent(id)}${action}?${query}`;
+    return `${endpoint}/${encodeURIComponent(id)}${action}?${query}`;
   }
 
-  async function preview(item: Summary) {
+  async function preview(item: Selection) {
     if (!access.current || mutation.current) return;
     const pending =
       attempts.current.get(item.id) ??
-      readRoundTemplateIntent(intentKey(item.id), PrivateRoundTemplateUseSchema);
+      readPrivateTemplateIntent(intentKey(item.id), format.useSchema);
     if (pending) attempts.current.set(item.id, pending);
     detailRequest.current?.abort();
     const request = new AbortController();
@@ -168,7 +217,7 @@ function PrivateRoundTemplateCatalog({
     setConfirmRemove(false);
     setRemoved(false);
     try {
-      const { template } = PrivateRoundTemplateDetailResponseSchema.parse(
+      const { template } = format.detailSchema.parse(
         await apiFetch(templateEndpoint(item.id), { cache: "no-store", signal: request.signal }),
       );
       if (!access.current || request.signal.aborted) return;
@@ -178,7 +227,7 @@ function PrivateRoundTemplateCatalog({
       setDetail(template);
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
-      if (denied(caught)) invalidate();
+      if (denied(caught, format.identityChanged)) invalidate();
       else setDetail("error");
     }
   }
@@ -192,19 +241,20 @@ function PrivateRoundTemplateCatalog({
   }
 
   async function createDraft() {
-    if (!access.current || !summary || mutation.current) return;
+    if (!access.current || !summary || mutation.current || confirmRemove) return;
     const { id } = summary;
     const previous = attempts.current.get(id);
-    if (!previous && (typeof detail === "string" || !defaults.title.trim())) return;
-    const attempt = previous ?? {
-      requestId: clientUuid(),
-      title: defaults.title.trim(),
-      description: defaults.description.trim(),
-    };
+    if (!previous && (!canCreate || typeof detail === "string" || !defaults.title.trim())) return;
+    const result = format.useSchema.safeParse(previous ?? { requestId: clientUuid(), ...defaults });
+    if (!result.success) {
+      setError("copyUnavailable");
+      return;
+    }
+    const attempt = result.data;
     attempts.current.set(id, attempt);
     // Only the remix defaults and request ID are needed to recover the same draft.
     const key = intentKey(id);
-    writeRoundTemplateIntent(key, attempt);
+    writePrivateTemplateIntent(key, attempt);
     const request = new AbortController();
     mutation.current = request;
     setBusy("copy");
@@ -218,29 +268,34 @@ function PrivateRoundTemplateCatalog({
     }, 15_000);
     let opening = false;
     try {
-      const { quiz } = PrivateRoundTemplateUseResponseSchema.parse(
-        await apiFetch(templateEndpoint(id, "/use"), {
-          method: "POST",
-          body: JSON.stringify(attempt),
-          cache: "no-store",
-          signal: request.signal,
-        }),
-      );
+      const receipt = await apiFetch(templateEndpoint(id, "/use"), {
+        method: "POST",
+        body: JSON.stringify(attempt),
+        cache: "no-store",
+        signal: request.signal,
+      });
       if (!access.current || request.signal.aborted) return;
+      const href = format.draftHref(receipt);
+      router.push(href);
       attempts.current.delete(id);
-      clearRoundTemplateIntent(key);
-      router.push(`/quiz/${encodeURIComponent(quiz.id)}`);
+      clearPrivateTemplateIntent(key);
       opening = true;
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
-      if (denied(caught)) {
+      if (denied(caught, format.identityChanged)) {
         invalidate();
       } else if (
         caught instanceof ApiClientError &&
         [400, 403, 404, 409, 410].includes(caught.status)
       ) {
         attempts.current.delete(id);
-        clearRoundTemplateIntent(key);
+        clearPrivateTemplateIntent(key);
+        if (kind === "presentation" && caught.code === format.notFound) {
+          setDetail("missing");
+          setTemplates((current) =>
+            Array.isArray(current) ? current.filter((item) => item.id !== id) : current,
+          );
+        }
         setError("copyUnavailable");
       } else {
         setError("unconfirmed");
@@ -257,6 +312,7 @@ function PrivateRoundTemplateCatalog({
   async function removeTemplate() {
     if (
       !access.current ||
+      !confirmRemove ||
       typeof detail === "string" ||
       mutation.current ||
       attempts.current.has(detail.id)
@@ -267,6 +323,13 @@ function PrivateRoundTemplateCatalog({
     mutation.current = request;
     setBusy("remove");
     setError(null);
+    const timeout = setTimeout(() => {
+      if (!access.current || request.signal.aborted || mutation.current !== request) return;
+      request.abort();
+      mutation.current = null;
+      setBusy(null);
+      setError("removeFailed");
+    }, 15_000);
     try {
       try {
         await apiFetch(templateEndpoint(id), {
@@ -275,7 +338,7 @@ function PrivateRoundTemplateCatalog({
           signal: request.signal,
         });
       } catch (caught) {
-        if (!(caught instanceof ApiClientError && caught.code === "ROUND_TEMPLATE_NOT_FOUND")) {
+        if (!(caught instanceof ApiClientError && caught.code === format.notFound)) {
           throw caught;
         }
       }
@@ -288,9 +351,10 @@ function PrivateRoundTemplateCatalog({
       setRemoved(true);
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
-      if (denied(caught)) invalidate();
+      if (denied(caught, format.identityChanged)) invalidate();
       else setError("removeFailed");
     } finally {
+      clearTimeout(timeout);
       if (access.current && !request.signal.aborted) {
         mutation.current = null;
         setBusy(null);
@@ -314,7 +378,11 @@ function PrivateRoundTemplateCatalog({
   const ready = typeof detail === "object";
   const attempt = summary ? attempts.current.get(summary.id) : undefined;
   const locked = Boolean(busy || attempt);
-  const presetId = ready ? (detail.draft.experiencePreset?.id ?? "focus") : "focus";
+  const draft = ready ? detail.draft : undefined;
+  const missingAttempts =
+    kind === "presentation"
+      ? [...attempts.current].filter(([id]) => !templates.some((item) => item.id === id))
+      : [];
   return (
     <>
       {removed ? (
@@ -322,7 +390,7 @@ function PrivateRoundTemplateCatalog({
           {copy.removed}
         </p>
       ) : null}
-      {templates.length ? (
+      {templates.length || missingAttempts.length ? (
         <div className={styles.starterGrid}>
           {templates.map((item) => (
             <article className={styles.templateCard} key={item.id}>
@@ -336,15 +404,41 @@ function PrivateRoundTemplateCatalog({
               ) : null}
               <p>
                 {t(
-                  pluralCategory(locale, item.questionCount) === "one"
-                    ? "pages.home.authoring.questionCount.one"
-                    : "pages.home.authoring.questionCount.other",
-                  { count: item.questionCount },
+                  "blockCount" in item
+                    ? "templateLibrary.blockCount"
+                    : `pages.home.authoring.questionCount.${
+                        pluralCategory(locale, item.questionCount) === "one" ? "one" : "other"
+                      }`,
+                  { count: "blockCount" in item ? item.blockCount : item.questionCount },
                 )}
               </p>
               <div className={styles.cardActions}>
                 <button className="button-quiet" type="button" onClick={() => void preview(item)}>
-                  {t("starter.preview")}
+                  {copy.preview ?? t("starter.preview")}
+                </button>
+              </div>
+            </article>
+          ))}
+          {missingAttempts.map(([id, { title, description }]) => (
+            <article className={styles.templateCard} key={id}>
+              <h3 lang="" dir="auto">
+                {title}
+              </h3>
+              <p>{copy.unconfirmed}</p>
+              <div className={styles.cardActions}>
+                <button
+                  className="button-quiet"
+                  type="button"
+                  onClick={() => {
+                    if (!access.current || mutation.current) return;
+                    setSummary({ id, title, description });
+                    setDetail("missing");
+                    setError("unconfirmed");
+                    setConfirmRemove(false);
+                    setRemoved(false);
+                  }}
+                >
+                  {copy.retryCopy}
                 </button>
               </div>
             </article>
@@ -358,21 +452,29 @@ function PrivateRoundTemplateCatalog({
           id={summary.id}
           title={summary.title}
           description={summary.description}
-          content={ready ? { kind: "round", draft: detail.draft } : undefined}
+          content={
+            draft
+              ? "blocks" in draft
+                ? { kind: "presentation", draft }
+                : { kind: "round", draft }
+              : undefined
+          }
           uiLocale={locale}
           contentLocale={locale}
-          closeLabel={t("delivery.common.close")}
+          closeLabel={t("pages.common.close")}
           onClose={closePreview}
           loading={detail === "loading"}
           error={detail === "error" ? previewCopy.loadError : undefined}
           onRetry={() => void preview(summary)}
           metadata={
-            ready ? (
+            ready && (canCreate || attempt) ? (
               <>
-                <p>
-                  {t("live.experience.presetLabel")} ·{" "}
-                  {t(`live.experience.preset.${presetId}.name`)}
-                </p>
+                {kind === "round" ? (
+                  <p>
+                    {t("live.experience.presetLabel")} ·{" "}
+                    {t(`live.experience.preset.${draft?.experiencePreset?.id ?? "focus"}.name`)}
+                  </p>
+                ) : null}
                 <label className="field">
                   <span>{copy.draftTitle}</span>
                   <input
@@ -401,10 +503,19 @@ function PrivateRoundTemplateCatalog({
               </>
             ) : undefined
           }
-          onUse={() => void createDraft()}
-          recoveryWithoutPreview={Boolean(attempt && detail === "error")}
+          onUse={canCreate || attempt ? () => void createDraft() : undefined}
+          useNote={canCreate || attempt ? undefined : t("templateLibrary.presentationUnavailable")}
+          recoveryWithoutPreview={Boolean(attempt && (detail === "error" || detail === "missing"))}
           useDisabled={Boolean(busy || confirmRemove || (!attempt && !defaults.title.trim()))}
-          useLabel={busy === "copy" ? copy.creating : attempt ? copy.retryCopy : copy.create}
+          useLabel={
+            busy === "copy"
+              ? kind === "presentation"
+                ? t("templateLibrary.creatingPresentation")
+                : copy.creating
+              : attempt
+                ? copy.retryCopy
+                : copy.create
+          }
           actionNotice={
             <>
               {error ? <p role="alert">{copy[error]}</p> : null}
@@ -419,7 +530,7 @@ function PrivateRoundTemplateCatalog({
                         type="button"
                         onClick={() => setConfirmRemove(false)}
                       >
-                        {t("delivery.common.cancel")}
+                        {t("pages.folders.cancel")}
                       </button>
                       <button
                         className="button-quiet"
@@ -427,7 +538,7 @@ function PrivateRoundTemplateCatalog({
                         type="button"
                         onClick={() => void removeTemplate()}
                       >
-                        {copy.remove}
+                        {copy.removeConfirmed}
                       </button>
                     </div>
                   </>

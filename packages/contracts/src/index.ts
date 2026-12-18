@@ -9804,6 +9804,7 @@ export * from "./recovery-pack-exports";
 export * from "./feedback";
 export * from "./idea-boards";
 
+export * from "./private-presentation-templates";
 export * from "./presentation-sharing";
 
 export * from "./presentation-static-export";

@@ -9944,6 +9944,7 @@ export class PostgresRepository implements Repository {
 
   private async eraseAuthoringIdentity(client: PoolClient, userId: string) {
     await client.query("DELETE FROM private_round_templates WHERE actor_id = $1", [userId]);
+    await client.query("DELETE FROM private_presentation_templates WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM authoring_jobs WHERE created_by = $1", [userId]);
     await client.query("DELETE FROM round_brief_jobs WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM round_brief_cancellations WHERE actor_id = $1", [userId]);

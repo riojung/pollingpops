@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ApiModule from "../../lib/api";
 import { ApiClientError, AUTH_CHANGE_EVENT } from "../../lib/api";
-import { PrivateRoundTemplateGallery } from "./private-round-template-gallery";
+import { PrivateTemplateGallery } from "./private-template-gallery";
 import { StarterTemplatePreview } from "./starter-template-preview";
 
 interface Hooks {
@@ -151,7 +151,9 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
 }
 
 function mount() {
-  const child = elements(PrivateRoundTemplateGallery()).find(({ props }) => "actorId" in props);
+  const child = elements(PrivateTemplateGallery({ kind: "round" })).find(
+    ({ props }) => "actorId" in props,
+  );
   if (!child) throw new Error("Expected the authorized catalog");
   const Catalog = child.type as (props: Record<string, unknown>) => ReactNode;
   const props = child.props;

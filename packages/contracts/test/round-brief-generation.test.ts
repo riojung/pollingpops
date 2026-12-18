@@ -620,8 +620,8 @@ describe("Round question revisions", () => {
       { ...revision, confidence: "optional" },
       { ...revision, prompt: "p".repeat(221) },
       { ...revision, explanation: "e".repeat(221) },
-      { ...revision, choices: revision.choices.slice(1) },
-      { ...revision, choices: [...revision.choices, revision.choices[0]!] },
+      { ...revision, choices: revision.choices.slice(0, 1) },
+      { ...revision, choices: [...revision.choices, ...revision.choices.slice(0, 2)] },
       ...[
         { id: jobId },
         { label: "l".repeat(101) },
@@ -636,6 +636,24 @@ describe("Round question revisions", () => {
     ]) {
       expect(RoundQuestionRevisionSchema.safeParse(candidate).success).toBe(false);
     }
+  });
+
+  it("uses two or four choices only when the current question has that count", () => {
+    const twoChoices = {
+      ...revision,
+      choices: [
+        { label: "Sunrise", isCorrect: true, feedback: "The manual specifies sunrise." },
+        { label: "Midday", isCorrect: false, feedback: "Midday is too late." },
+      ],
+    };
+    const fourChoices = {
+      ...revision,
+      choices: [...revision.choices, { label: "Dusk", isCorrect: false, feedback: "Too late." }],
+    };
+    expect(RoundQuestionRevisionSchema.safeParse(twoChoices).success).toBe(true);
+    expect(RoundQuestionRevisionSchema.safeParse(fourChoices).success).toBe(true);
+    expect(reviseRoundQuestionProposal(original, [twoChoices])).not.toBeNull();
+    expect(reviseRoundQuestionProposal(source, [fourChoices])).toBeNull();
   });
 
   it("revises one question in place while retaining original IDs, linkage and source evidence", () => {
@@ -669,10 +687,13 @@ describe("Round question revisions", () => {
   });
 
   it("retains exact private review evidence outside the saved Round content", () => {
+    const { intervention } = source;
+    if (!intervention) throw new Error("Expected a linked proposal with an intervention");
+
     const proposal = {
       ...source,
       citations: [{ ...source.citations[0]!, quote: "Private excerpt \uD800" }],
-      intervention: { ...source.intervention, body: "Private note \u0000" },
+      intervention: { ...intervention, body: "Private note \u0000" },
     };
     expect(reviseRoundQuestionProposal(proposal, [revision])).toMatchObject({
       citations: proposal.citations,

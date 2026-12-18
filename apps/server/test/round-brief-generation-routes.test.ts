@@ -2042,6 +2042,7 @@ function providerProposal(sources = excerpts) {
 async function reviewPrivateTemplate(
   f: Awaited<ReturnType<typeof fixture>>,
   mode: RoundTemplateSeedMode = "both",
+  choiceCounts: readonly [number, number] = [3, 3],
 ) {
   const scope = { actorId: f.owner.userId, workspaceId: f.owner.workspaceId };
   const title = "PRIVATE_TEMPLATE_TITLE";
@@ -2065,10 +2066,10 @@ async function reviewPrivateTemplate(
         confidence: "optional",
         prompt: `PRIVATE_TEMPLATE_QUESTION_${index}`,
         explanation: "PRIVATE_TEMPLATE_EXPLANATION",
-        choices: question.choices.map((choice, index) => ({
+        choices: Array.from({ length: choiceCounts[index]! }, (_, choiceIndex) => ({
           id: randomUUID(),
-          ...choice,
-          label: `PRIVATE_TEMPLATE_CHOICE_${index}`,
+          isCorrect: choiceIndex === question.choices.findIndex(({ isCorrect }) => isCorrect),
+          label: `PRIVATE_TEMPLATE_CHOICE_${choiceIndex}`,
           feedback: "PRIVATE_TEMPLATE_FEEDBACK",
         })),
         mediaId: null,
@@ -2108,6 +2109,81 @@ async function reviewPrivateTemplate(
 
 describe("Round question rewrites", () => {
   const direction = "Use a baking example with clearer feedback.";
+
+  it.each([
+    { index: 0, count: 2, prompt: "How many quarters cover half a cake?" },
+    { index: 1, count: 4, prompt: "What fraction of six pies is three pies?" },
+  ])(
+    "validates a rewrite against the target's approved $count choices",
+    async ({ index, count, prompt }) => {
+      const f = await fixture();
+      const { catalog } = await reviewPrivateTemplate(f, "structure", [2, 4]);
+      const model = providerProposal([]);
+      model.questions = model.questions.slice(-2);
+      model.questions[0]!.choices.pop();
+      model.questions[1]!.choices.push({
+        label: "5/6",
+        isCorrect: false,
+        feedback: "Five is more than half of six.",
+      });
+      f.provider.mockResolvedValueOnce(providerResponse(model));
+      const original = await f.generate({ ...proposalRequest, excerpts: [], catalog });
+      expect(original.statusCode, original.body).toBe(200);
+      const parent = original.json<RoundBriefJob>();
+      expect(parent.status, original.body).toBe("ready");
+      const target = parent.result!.proposal!.draft.questions[index]!;
+      const { explanation, choices } = model.questions[index]!;
+      const suggestion = { prompt, explanation, choices };
+      const approvedQuestion = {
+        prompt: target.prompt,
+        explanation: "Compare the number of selected parts with the whole.",
+        choices,
+      };
+      const wrongChoices = providerProposal([]).questions[index + 2]!.choices;
+      const request = {
+        ...proposalRequest,
+        prompt: direction,
+        excerpts: [],
+        catalog,
+        questionRewrite: {
+          parentJobId: parent.id,
+          proposalRevision: parent.result!.proposalRevision,
+          questionId: target.id,
+          currentRevision: { ...approvedQuestion, questionId: target.id },
+        },
+      };
+      expectStale(
+        await f.submit({
+          ...request,
+          questionRewrite: {
+            ...request.questionRewrite,
+            currentRevision: { ...approvedQuestion, questionId: target.id, choices: wrongChoices },
+          },
+        }),
+      );
+
+      f.provider.mockResolvedValueOnce(providerResponse({ ...suggestion, choices: wrongChoices }));
+      const wrong = await f.generate({ ...request, requestId: randomUUID() });
+      expect(wrong.json()).toMatchObject({
+        status: "failed",
+        errorCode: "ROUND_BRIEF_GENERATION_FAILED",
+      });
+      f.provider.mockResolvedValueOnce(providerResponse(suggestion));
+      const correct = await f.generate({ ...request, requestId: randomUUID() });
+      expect(correct.statusCode, correct.body).toBe(200);
+      expect(correct.json()).toMatchObject({
+        status: "ready",
+        result: { questionRewrite: { ...suggestion, questionId: target.id } },
+      });
+      const body = String(f.provider.mock.calls.at(-1)![1]?.body);
+      const sent = JSON.parse(body);
+      expect(sent.format.properties.choices).toMatchObject({ minItems: count, maxItems: count });
+      expect(sent.messages[0].content).toContain(`Give exactly ${count} distinct choices`);
+      expect(JSON.parse(sent.messages[1].content).question).toEqual(approvedQuestion);
+      expect(body).not.toContain("PRIVATE_TEMPLATE");
+      expect((await f.job(parent.id)).json()).toEqual(parent);
+    },
+  );
 
   it("retains the private template pin for rewrites and hides a ready rewrite after removal", async () => {
     const f = await fixture();

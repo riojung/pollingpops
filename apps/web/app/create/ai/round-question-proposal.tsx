@@ -1,12 +1,13 @@
 import { useId, useRef, type Ref } from "react";
 import Link from "next/link";
-import type {
-  ExperiencePresetId,
-  QuizContent,
-  RoundBriefInputs,
-  RoundQuestionProposal,
-  RoundQuestionRevision,
-  SupportedLocale,
+import {
+  roundQuestionProposalLimits,
+  type ExperiencePresetId,
+  type QuizContent,
+  type RoundBriefInputs,
+  type RoundQuestionProposal,
+  type RoundQuestionRevision,
+  type SupportedLocale,
 } from "@openround/contracts";
 import { experiencePresets, resolveExperienceTheme } from "@openround/experience";
 import { useLocale } from "../../../components/locale-provider";
@@ -99,6 +100,8 @@ export function RoundQuestionProposalPreview({
   const confidence = confidenceControlCopy[locale];
   const explanation = importPreviewCopy(locale).explanation;
   const linkedRecheck = packSourceDelivery(locale, "recheck");
+  const { intervention } = proposal;
+  const hasLinkedRecheck = proposal.draft.questions.some(({ delivery }) => delivery === "recheck");
   const locators = new Map(excerpts?.sections.map(({ id, locator }) => [id, locator]));
   const reviewLocked = applyLocked || Boolean(editingQuestionId);
   const questionActionsDisabled = pending || reviewLocked;
@@ -114,9 +117,13 @@ export function RoundQuestionProposalPreview({
           {copy.title}
         </h2>
         <p>{copy.verifyKeys}</p>
-        <p>{copy.verifyRecheck}</p>
-        <p id="round-question-selection-guide">{copy.selectionGuide}</p>
-        <p id="round-question-apply-guide">{copy.applyGuide}</p>
+        {hasLinkedRecheck ? <p>{copy.verifyRecheck}</p> : null}
+        <p id="round-question-selection-guide">
+          {hasLinkedRecheck ? copy.selectionGuide : copy.standaloneSelectionGuide}
+        </p>
+        <p id="round-question-apply-guide">
+          {intervention ? copy.applyGuide : copy.standaloneApplyGuide}
+        </p>
         {privateTemplate ? (
           <RoundTemplateSeedSummary
             experiencePresetId={experiencePresetId}
@@ -198,19 +205,22 @@ export function RoundQuestionProposalPreview({
         const citations = proposal.citations.filter(({ questionId }) => questionId === question.id);
         const editing = editingQuestionId === question.id;
         const edited = editedQuestionIds.includes(question.id);
+        const canEditChoices =
+          question.choices.length >= roundQuestionProposalLimits.minChoices &&
+          question.choices.length <= roundQuestionProposalLimits.maxChoices;
         const image = imageControls?.records?.[question.id];
         const selected = selectedQuestionIds.includes(question.id);
 
         return (
           <div className={styles.proposalGroup} key={question.id}>
-            {recheck ? (
+            {recheck && intervention ? (
               <article aria-labelledby="round-question-intervention" className={styles.inputCard}>
                 <h3 id="round-question-intervention">{copy.intervention}</h3>
                 <strong dir="auto" lang={language}>
-                  {proposal.intervention.title}
+                  {intervention.title}
                 </strong>
                 <p dir="auto" lang={language}>
-                  {proposal.intervention.body}
+                  {intervention.body}
                 </p>
               </article>
             ) : null}
@@ -251,7 +261,7 @@ export function RoundQuestionProposalPreview({
                 />
               ) : (
                 <>
-                  {question.choices.length === 3 ? (
+                  {canEditChoices ? (
                     <div className={styles.actions}>
                       <button
                         aria-describedby={promptId}

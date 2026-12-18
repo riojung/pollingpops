@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { QuizDraft } from "@openround/contracts";
 import {
   MemoryRepository,
   PostgresRepository,
   assertRestrictedRuntimeDatabasePrincipal,
+  projectPrivateRoundTemplateSeed,
   type Repository,
 } from "../src/index.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
@@ -13,6 +15,136 @@ import {
 } from "./support/postgres-test-runtime.js";
 import { starterCopyFixture } from "./support/starter-copy-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
+
+describe("Private Round template projections", () => {
+  const scope = {
+    workspaceId: "28eb93c2-ecd8-47f6-bc1e-a5f954aeaf14",
+    actorId: "01d2fe86-c25e-4f85-a484-b41c22a0dff9",
+  };
+  const id = "55b59030-7c59-4eff-a05b-62eea5a14480";
+  const draft = {
+    title: "Fraction strips",
+    description: "Private description",
+    experiencePreset: { id: "studio", version: 1 },
+  } as const;
+  const settings = { timeLimitSeconds: 30, basePoints: 100, confidence: "off" } as const;
+  const select = (choiceCount: number, purpose?: "practice" | "diagnostic") => ({
+    ...settings,
+    id: randomUUID(),
+    type: "single_select" as const,
+    purpose,
+    prompt: "Private question",
+    explanation: "Private rationale",
+    conceptKeys: ["private.concept"],
+    mediaId: randomUUID(),
+    mediaAlt: "Private imagery",
+    choices: Array.from({ length: choiceCount }, (_, index) => ({
+      id: randomUUID(),
+      label: `Private choice ${index}`,
+      isCorrect: index === 0,
+      feedback: "Private feedback",
+    })),
+  });
+  const project = (
+    questions: QuizDraft["questions"],
+    mode: "structure" | "style" | "both" = "both",
+  ) => projectPrivateRoundTemplateSeed(scope, { id, mode }, { ...draft, questions });
+  const recheck = { ...select(3), delivery: "recheck" } as const;
+  const diagnostic = { ...select(3, "diagnostic"), linkedRecheckQuestionId: recheck.id };
+
+  it("keeps existing three-choice linked and style-only pins", () => {
+    const questions = [diagnostic, recheck];
+    const structure = [
+      { ...settings, purpose: "diagnostic" },
+      { ...settings, purpose: "practice" },
+    ];
+    expect(project(questions, "structure")).toEqual({
+      ref: {
+        id,
+        mode: "structure",
+        digest: "cd5fb9e50d741ed1ffd8e4bfae161c59e5a27291c748df97302a84a634209fc9",
+      },
+      title: draft.title,
+      structure,
+    });
+    expect(project(questions, "style")).toEqual({
+      ref: {
+        id,
+        mode: "style",
+        digest: "d4f99654354217e8afa6d432d9e15a6ed54e978fc7eeae0db871c39d2e53a913",
+      },
+      title: draft.title,
+      experiencePreset: draft.experiencePreset,
+    });
+    expect(project(questions)).toEqual({
+      ref: {
+        id,
+        mode: "both",
+        digest: "0cc5d90fe05a0a54c810a304aec9af04d79579daad20300387c4ad8b90313504",
+      },
+      title: draft.title,
+      structure,
+      experiencePreset: draft.experiencePreset,
+    });
+  });
+
+  it("projects one through four standalone checkpoints with only design settings", () => {
+    const questions = [
+      select(2),
+      select(3, "practice"),
+      select(4, "diagnostic"),
+      select(2, "practice"),
+    ];
+    const structure = [
+      { ...settings, purpose: "diagnostic", delivery: "main", choiceCount: 2 },
+      { ...settings, purpose: "practice", delivery: "main" },
+      { ...settings, purpose: "diagnostic", delivery: "main", choiceCount: 4 },
+      { ...settings, purpose: "practice", delivery: "main", choiceCount: 2 },
+    ];
+    for (const length of [1, 2, 3, 4]) {
+      expect(project(questions.slice(0, length))).toEqual({
+        ref: { id, mode: "both", digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        title: draft.title,
+        structure: structure.slice(0, length),
+        experiencePreset: draft.experiencePreset,
+      });
+    }
+  });
+
+  it("projects nondefault choice counts without changing the linked delivery shape", () => {
+    expect(
+      project([
+        select(3),
+        { ...diagnostic, choices: select(2).choices },
+        { ...recheck, choices: select(4).choices },
+      ])?.structure,
+    ).toEqual([
+      { ...settings, purpose: "practice" },
+      { ...settings, purpose: "diagnostic", choiceCount: 2 },
+      { ...settings, purpose: "practice", choiceCount: 4 },
+    ]);
+  });
+
+  it("rejects unsupported structures while preserving style", () => {
+    for (const questions of [
+      [],
+      Array.from({ length: 5 }, () => select(3)),
+      [select(5)],
+      [{ ...select(3), type: "multi_select" }],
+      [{ ...select(3), purpose: "opinion" }],
+      [{ ...select(3), basePoints: 0 }],
+      [diagnostic],
+      [select(3), recheck],
+      [select(3, "diagnostic"), diagnostic, recheck],
+      [diagnostic, recheck, select(3)],
+      [diagnostic, diagnostic, recheck],
+    ] satisfies QuizDraft["questions"][]) {
+      expect(project(questions)).toBeNull();
+      expect(project(questions, "structure")).toBeNull();
+      expect(project(questions, "style")?.experiencePreset).toEqual(draft.experiencePreset);
+    }
+  });
+});
 
 async function fixture(repository: Repository) {
   const { actor, record } = await starterCopyFixture(repository);

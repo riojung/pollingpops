@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import {
   PrivateRoundTemplateListResponseSchema,
   RoundTemplateSeedModeSchema,
+  roundQuestionProposalLimits,
   type ExperiencePresetId,
   type RoundBriefInputs,
   type RoundQuestionProposal,
@@ -15,6 +16,7 @@ import { importPreviewCopy } from "../../../lib/i18n/import-preview-copy";
 import { packSourceConfidence, packSourceDelivery } from "../../../lib/i18n/pack-source-copy";
 import { privateRoundTemplateCopy } from "../../../lib/i18n/private-round-template-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
+import { roundNavigationCopy } from "../../../lib/i18n/round-navigation-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { roundTemplateSeedCopy } from "../../../lib/i18n/round-template-seed-copy";
 import styles from "./round-brief.module.css";
@@ -215,7 +217,8 @@ export function RoundTemplateSeedSummary({
   const copy = roundTemplateSeedCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
   const settingsCopy = importPreviewCopy(locale);
-  const structure = seed.structure && (proposal?.draft.questions ?? seed.structure);
+  const navigationCopy = roundNavigationCopy(locale);
+  const { structure } = seed;
   const presetId = seed.experiencePreset && (experiencePresetId ?? seed.experiencePreset.id);
   const heading = proposal ? <h3>{copy.applied}</h3> : <h4>{copy.template}</h4>;
 
@@ -232,25 +235,36 @@ export function RoundTemplateSeedSummary({
       ) : null}
       {structure ? (
         <ol className={styles.reviewExcerpts}>
-          {structure.map(({ purpose, timeLimitSeconds, basePoints, confidence }, index) => (
-            <li key={index}>
-              <strong>
-                {index === structure.length - 1
-                  ? packSourceDelivery(locale, "recheck")
-                  : purpose === "diagnostic"
-                    ? proposalCopy.diagnostic
-                    : proposalCopy.practice}
-              </strong>
-              <p>
-                {settingsCopy.timeLimit.replace("{seconds}", String(timeLimitSeconds))}
-                {" · "}
-                {settingsCopy.points.replace("{count}", String(basePoints))}
-                {" · "}
-                {confidenceControlCopy[locale].shortLabel} ·{" "}
-                {packSourceConfidence(locale, confidence)}
-              </p>
-            </li>
-          ))}
+          {structure.map((settings, index) => {
+            const question = proposal?.draft.questions[index];
+            const { purpose, timeLimitSeconds, basePoints, confidence } = question ?? settings;
+            const delivery = question
+              ? (question.delivery ?? "main")
+              : (settings.delivery ?? (index === structure.length - 1 ? "recheck" : "main"));
+            const choiceCount =
+              question?.choices.length ??
+              settings.choiceCount ??
+              roundQuestionProposalLimits.defaultChoices;
+            const purposeLabel =
+              purpose === "diagnostic" ? proposalCopy.diagnostic : proposalCopy.practice;
+            const recheck = delivery === "recheck";
+            return (
+              <li key={index}>
+                <strong>{recheck ? packSourceDelivery(locale, "recheck") : purposeLabel}</strong>
+                <p>
+                  {recheck ? `${purposeLabel} · ` : null}
+                  {navigationCopy("{count} choices", { count: choiceCount })}
+                  {" · "}
+                  {settingsCopy.timeLimit.replace("{seconds}", String(timeLimitSeconds))}
+                  {" · "}
+                  {settingsCopy.points.replace("{count}", String(basePoints))}
+                  {" · "}
+                  {confidenceControlCopy[locale].shortLabel} ·{" "}
+                  {packSourceConfidence(locale, confidence)}
+                </p>
+              </li>
+            );
+          })}
         </ol>
       ) : null}
     </div>

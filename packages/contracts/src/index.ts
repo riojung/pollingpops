@@ -2249,6 +2249,9 @@ export type QuizContent = Omit<ParsedQuizContent, "category" | "experiencePreset
 
 export const roundQuestionProposalLimits = {
   questions: 4,
+  minChoices: 2,
+  maxChoices: 4,
+  defaultChoices: 3,
   interventionBody: 600,
   citationQuote: 180,
 } as const;
@@ -2262,17 +2265,29 @@ export const RoundTemplateSeedStructureSchema = z
       timeLimitSeconds: ChoiceQuestionSchema.shape.timeLimitSeconds,
       basePoints: ChoiceQuestionSchema.shape.basePoints.min(1),
       confidence: ConfidenceModeSchema,
+      // Linked layouts omit delivery so existing reviewed pins retain their shape.
+      delivery: z.literal("main").optional(),
+      choiceCount: z
+        .number()
+        .int()
+        .min(roundQuestionProposalLimits.minChoices)
+        .max(roundQuestionProposalLimits.maxChoices)
+        .optional(),
     }),
   )
-  .min(2)
+  .min(1)
   .max(roundQuestionProposalLimits.questions)
-  .refine((items) =>
-    items
-      .slice(0, -1)
-      .every(
-        ({ purpose }, index) =>
-          purpose === (index === items.length - 2 ? "diagnostic" : "practice"),
-      ),
+  .refine(
+    (items) =>
+      items.every(({ delivery }) => delivery === "main") ||
+      (items.length >= 2 &&
+        items.every(({ delivery }) => delivery === undefined) &&
+        items
+          .slice(0, -1)
+          .every(
+            ({ purpose }, index) =>
+              purpose === (index === items.length - 2 ? "diagnostic" : "practice"),
+          )),
   );
 const roundTemplateSeedDesignShape = {
   structure: RoundTemplateSeedStructureSchema.optional(),
@@ -2282,6 +2297,12 @@ export type RoundTemplateSeedDesign = {
   structure?: z.infer<typeof RoundTemplateSeedStructureSchema>;
   experiencePreset?: ExperiencePresetRef;
 };
+
+export function isStandaloneRoundTemplateStructure(
+  structure: RoundTemplateSeedDesign["structure"],
+) {
+  return structure?.[0]?.delivery === "main";
+}
 
 const normalizeRoundProposalText = (text: string) =>
   text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
@@ -2321,17 +2342,18 @@ export const RoundQuestionProposalSchema = z
     draft: QuizContentSchema.safeExtend({
       questions: z
         .array(RoundProposalQuestionSchema)
-        .min(2)
+        .min(1)
         .max(roundQuestionProposalLimits.questions),
     }),
-    templateStructure: z.literal(true).optional(),
+    templateStructure: z.union([z.literal(true), z.literal("standalone")]).optional(),
     intervention: RecoveryInterventionCardSchema.pick({ title: true, body: true })
       .extend({
         body: RecoveryInterventionCardSchema.shape.body.max(
           roundQuestionProposalLimits.interventionBody,
         ),
       })
-      .strict(),
+      .strict()
+      .optional(),
     citations: z
       .array(
         z.strictObject({
@@ -2344,13 +2366,20 @@ export const RoundQuestionProposalSchema = z
       )
       .max(roundQuestionProposalLimits.questions * roundBriefExcerptLimits.selectedSections),
   })
-  .superRefine(({ draft, citations, templateStructure }, context) => {
+  .superRefine(({ draft, citations, templateStructure, intervention }, context) => {
     const issue = (path: (string | number)[], message: string) =>
       context.addIssue({ code: "custom", path, message });
-    const diagnosticIndex = draft.questions.length - 2;
-    const recheckIndex = draft.questions.length - 1;
+    const standalone = templateStructure === "standalone";
+    const diagnosticIndex = standalone ? -1 : draft.questions.length - 2;
+    const recheckIndex = standalone ? -1 : draft.questions.length - 1;
     if (!templateStructure && draft.questions.length !== roundQuestionProposalLimits.questions)
       issue(["draft", "questions"], "Use four checkpoints when no template structure is approved");
+    if (!standalone && draft.questions.length < 2)
+      issue(["draft", "questions"], "Include a diagnostic and its linked recheck");
+    if (standalone && intervention)
+      issue(["intervention"], "Use an intervention only with a linked recheck");
+    if (!standalone && !intervention)
+      issue(["intervention"], "Include an intervention for the linked recheck");
     const diagnostic = draft.questions[diagnosticIndex];
     const recheck = draft.questions[recheckIndex];
     if (
@@ -2375,7 +2404,11 @@ export const RoundQuestionProposalSchema = z
       const purpose = index === diagnosticIndex ? "diagnostic" : "practice";
       if ((question.delivery ?? "main") !== delivery)
         issue([...path, "delivery"], `Use ${delivery} delivery for this checkpoint`);
-      if (index === recheckIndex ? question.purpose === "opinion" : question.purpose !== purpose)
+      if (
+        standalone || index === recheckIndex
+          ? question.purpose === "opinion"
+          : question.purpose !== purpose
+      )
         issue([...path, "purpose"], "Use the assigned purpose for this checkpoint");
       if (
         index === diagnosticIndex
@@ -2413,21 +2446,30 @@ function matchesRoundTemplateDesign(
   { structure, experiencePreset }: RoundTemplateSeedDesign,
 ) {
   const expectedPreset = experiencePreset ?? { id: "focus", version: 1 };
+  const expectedStructure = structure
+    ? isStandaloneRoundTemplateStructure(structure)
+      ? "standalone"
+      : true
+    : undefined;
   return (
-    Boolean(templateStructure) === Boolean(structure) &&
+    templateStructure === expectedStructure &&
     draft.experiencePreset?.id === expectedPreset.id &&
     draft.experiencePreset.version === expectedPreset.version &&
     (!structure ||
       (structure.length === draft.questions.length &&
-        structure.every(({ purpose, timeLimitSeconds, basePoints, confidence }, index) => {
-          const question = draft.questions[index];
-          return (
-            question?.purpose === purpose &&
-            question.timeLimitSeconds === timeLimitSeconds &&
-            question.basePoints === basePoints &&
-            question.confidence === confidence
-          );
-        })))
+        structure.every(
+          ({ purpose, timeLimitSeconds, basePoints, confidence, choiceCount }, index) => {
+            const question = draft.questions[index];
+            return (
+              question?.purpose === purpose &&
+              question.timeLimitSeconds === timeLimitSeconds &&
+              question.basePoints === basePoints &&
+              question.confidence === confidence &&
+              question.choices.length ===
+                (choiceCount ?? roundQuestionProposalLimits.defaultChoices)
+            );
+          },
+        )))
   );
 }
 
@@ -2450,7 +2492,8 @@ export const RoundQuestionRevisionSchema = z.strictObject({
         feedback: z.string().trim().min(1).max(roundQuestionRevisionLimits.choiceFeedback),
       }),
     )
-    .length(3),
+    .min(roundQuestionProposalLimits.minChoices)
+    .max(roundQuestionProposalLimits.maxChoices),
 });
 export type RoundQuestionRevision = z.infer<typeof RoundQuestionRevisionSchema>;
 

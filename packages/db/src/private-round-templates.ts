@@ -102,32 +102,39 @@ export function privateRoundTemplateSnapshot(draft: QuizDraft) {
 }
 
 function privateRoundTemplateSeedStructure(questions: QuizDraft["questions"]) {
-  if (questions.length < 2 || questions.length > roundQuestionProposalLimits.questions) return null;
-  const diagnosticIndex = questions.length - 2;
-  const recheck = questions.at(-1)!;
+  if (!questions.length || questions.length > roundQuestionProposalLimits.questions) return null;
   if (new Set(questions.map(({ id }) => id)).size !== questions.length) return null;
-  if (
-    questions.some((question, index) => {
-      const isRecheck = index === questions.length - 1;
-      return (
-        question.type !== "single_select" ||
-        question.choices.length !== 3 ||
-        (question.delivery ?? "main") !== (isRecheck ? "recheck" : "main") ||
-        (question.linkedRecheckQuestionId ?? null) !==
-          (index === diagnosticIndex ? recheck.id : null)
-      );
-    })
-  )
-    return null;
 
-  const structure = RoundTemplateSeedStructureSchema.safeParse(
-    questions.map(({ timeLimitSeconds, basePoints, confidence, purpose }) => ({
+  const standalone = questions.every(
+    ({ delivery, linkedRecheckQuestionId }) =>
+      (delivery ?? "main") === "main" && linkedRecheckQuestionId == null,
+  );
+  const recheckIndex = standalone ? -1 : questions.length - 1;
+  const diagnosticIndex = standalone ? -1 : recheckIndex - 1;
+  const recheckId = questions[recheckIndex]?.id;
+  const { minChoices, maxChoices, defaultChoices } = roundQuestionProposalLimits;
+  const entries = [];
+  for (const [index, question] of questions.entries()) {
+    if (question.type !== "single_select") return null;
+    const { timeLimitSeconds, basePoints, confidence, purpose, choices } = question;
+    if (
+      choices.length < minChoices ||
+      choices.length > maxChoices ||
+      (question.delivery ?? "main") !== (index === recheckIndex ? "recheck" : "main") ||
+      (question.linkedRecheckQuestionId ?? null) !== (index === diagnosticIndex ? recheckId : null)
+    )
+      return null;
+
+    entries.push({
       timeLimitSeconds,
       basePoints,
       confidence: confidence ?? "off",
-      purpose: purpose ?? "practice",
-    })),
-  );
+      purpose: purpose ?? (standalone ? "diagnostic" : "practice"),
+      ...(standalone && { delivery: "main" }),
+      ...(choices.length !== defaultChoices && { choiceCount: choices.length }),
+    });
+  }
+  const structure = RoundTemplateSeedStructureSchema.safeParse(entries);
   return structure.success ? structure.data : null;
 }
 

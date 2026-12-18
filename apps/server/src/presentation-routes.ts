@@ -693,6 +693,7 @@ export async function registerPresentationRoutes(
       const { presentation, status } = await presentations.createPresentationFromBriefProposal({
         ...confirmation,
         creationRequestId: command.input.creationRequestId,
+        templateStyle: command.input.templateStyle,
       });
       return reply.code(status === "created" ? 201 : 200).send({
         presentation: { id: presentation.id },
@@ -720,6 +721,14 @@ export async function registerPresentationRoutes(
             410,
             "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE",
             "The reviewed Presentation proposal is no longer available",
+            request.id,
+          );
+        case "TEMPLATE_STYLE_UNAVAILABLE":
+          return apiError(
+            reply,
+            409,
+            "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE",
+            "The reviewed template style is no longer available. Review another style before creating the draft.",
             request.id,
           );
         case "UNAUTHORIZED":

@@ -4,9 +4,11 @@ import {
   CreateReviewedBriefPresentationSchema,
   CreateSourcePresentationBriefDraftSchema,
   InsertSourcePresentationBriefSlidesSchema,
+  applyPrivatePresentationTemplateSceneStyle,
   createReviewedBriefPresentationChartNode,
   createReviewedBriefPresentationScene,
   parseSourcePresentationDiagram,
+  type PrivatePresentationTemplateStyle,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
   type RoundBriefGenerationResponse,
@@ -35,6 +37,10 @@ import {
   ReviewedPresentationInsertionPicker,
   type ReviewedPresentationInsertionTarget,
 } from "./reviewed-presentation-insertion-picker";
+import {
+  ReviewedPresentationStylePicker,
+  useReviewedPresentationTemplateStyle,
+} from "./reviewed-presentation-style-picker";
 
 export function reviewedBriefSlides(brief: RoundBrief): ReviewedBriefPresentationSlide[] {
   const copy = reviewedPresentationCopy(brief.language);
@@ -71,12 +77,14 @@ function SlidePreview({
   diagram,
   locale,
   language,
+  templateStyle,
 }: {
   slide: ReviewedBriefPresentationSlide;
   chart?: SourcePresentationBriefChart;
   diagram?: SourcePresentationBriefDiagram;
   locale: SupportedLocale;
   language: SupportedLocale;
+  templateStyle?: PrivatePresentationTemplateStyle;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -88,8 +96,9 @@ function SlidePreview({
       : diagram
         ? { diagram, diagramId: () => `diagram-${nextDiagramId++}` }
         : undefined;
-    return createReviewedBriefPresentationScene(slide, "title", "body", language, visual);
-  }, [chart, diagram, language, slide]);
+    const scene = createReviewedBriefPresentationScene(slide, "title", "body", language, visual);
+    return applyPrivatePresentationTemplateSceneStyle(scene, templateStyle);
+  }, [chart, diagram, language, slide, templateStyle]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -176,11 +185,21 @@ export function ReviewedBriefPresentation({
   const heading = useRef<HTMLHeadingElement>(null);
   const insertionButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const templateSelect = useRef<HTMLSelectElement>(null);
+  const focusTemplateSelect = useRef(false);
   const requestRef = useRef<AbortController | null>(null);
   const availability = useRef(available);
   availability.current = available;
   const locked = Boolean(attempt || savedId);
   const canSave = available && selection.length > 0 && error !== "stale";
+  const styleReview = useReviewedPresentationTemplateStyle({
+    actorId,
+    workspaceId,
+    enabled: available && Boolean(source),
+    onIdentityChanged,
+  });
+  const templateStyle = insertionOpen ? undefined : (styleReview.style ?? undefined);
+  const canCreate = canSave && Boolean(attempt || !source || !styleReview.choice || templateStyle);
   const errors: Record<DraftError, string> = {
     draftInvalid: briefCopy.draftInvalid,
     draftUnconfirmed: insertionOpen ? insertionCopy.unconfirmed : briefCopy.draftUnconfirmed,
@@ -194,6 +213,11 @@ export function ReviewedBriefPresentation({
   const errorText = !available ? copy.unavailable : error && errors[error];
 
   useEffect(() => heading.current?.focus(), []);
+  useEffect(() => {
+    if (styleReview.style !== null || !focusTemplateSelect.current) return;
+    focusTemplateSelect.current = false;
+    templateSelect.current?.focus();
+  }, [styleReview.style]);
   useEffect(() => {
     function stopRequest() {
       requestRef.current?.abort();
@@ -217,6 +241,7 @@ export function ReviewedBriefPresentation({
 
   async function saveDraft(destination?: ReviewedPresentationInsertionTarget) {
     if (!availability.current || !canSave || requestRef.current || savedId) return;
+    if (!insertionOpen && !canCreate) return;
     if (insertionOpen && !destination && !attempt?.presentationId) return;
     let pending = attempt;
     if (!pending) {
@@ -255,6 +280,7 @@ export function ReviewedBriefPresentation({
           ? CreateSourcePresentationBriefDraftSchema.safeParse({
               ...sourceSelection,
               creationRequestId: requestId,
+              ...(templateStyle ? { templateStyle: templateStyle.ref } : {}),
             })
           : CreateReviewedBriefPresentationSchema.safeParse({
               title: brief.title,
@@ -304,6 +330,12 @@ export function ReviewedBriefPresentation({
       if (caught instanceof ApiClientError) {
         if (caught.status === 401 || caught.code === "PRESENTATION_BRIEF_IDENTITY_CHANGED") {
           onIdentityChanged();
+          return;
+        }
+        if (!pending.presentationId && caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE") {
+          focusTemplateSelect.current = true;
+          setAttempt(null);
+          styleReview.rejectStyle();
           return;
         }
         if (pending.presentationId) {
@@ -395,6 +427,14 @@ export function ReviewedBriefPresentation({
           <dd lang={brief.language}>{brief.objective}</dd>
         </div>
       </dl>
+      {source && available && !insertionOpen ? (
+        <ReviewedPresentationStylePicker
+          review={styleReview}
+          locale={locale}
+          disabled={locked || error === "stale"}
+          inputRef={templateSelect}
+        />
+      ) : null}
       <fieldset
         aria-labelledby="reviewed-presentation-heading"
         aria-describedby="reviewed-presentation-guide"
@@ -444,6 +484,7 @@ export function ReviewedBriefPresentation({
                 diagram={diagramSelected ? diagram : undefined}
                 locale={locale}
                 language={brief.language}
+                templateStyle={templateStyle}
               />
               <p className={styles.text} lang={brief.language}>
                 {slide.body}
@@ -605,7 +646,7 @@ export function ReviewedBriefPresentation({
               <button
                 className="button"
                 type="button"
-                disabled={saving || !canSave}
+                disabled={saving || !canCreate}
                 onClick={() => void saveDraft()}
               >
                 {saving

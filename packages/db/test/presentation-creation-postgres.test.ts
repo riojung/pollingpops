@@ -40,6 +40,7 @@ import {
   expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
+  expectSourcePresentationBriefTemplateStyle,
   legacySourceProposalImportHash,
   presentationCreationFixture,
   presentationSourceJobFixture,
@@ -241,6 +242,31 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       },
     ]);
     expect(JSON.stringify(result.rows)).not.toContain(f.intent.jobId);
+  });
+  it("applies a current owned style under RLS and binds the pin in the compact receipt", async () => {
+    const { intent, presentationId } = await expectSourcePresentationBriefTemplateStyle(repository);
+    const result = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1",
+      [intent.workspaceId],
+    );
+    const styledIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [1, 2],
+      [1],
+      { templateStyle: intent.templateStyle },
+    ];
+    expect(result.rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(styledIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     const { intent } = await expectSourcePresentationBriefInsertion(repository);

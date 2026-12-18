@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PresentationDraftSchema,
   QuizContentSchema,
   roundBriefExcerptLimits,
   roundBriefLimits,
@@ -828,6 +829,163 @@ describe("reviewed sources to a Presentation", () => {
     expect(admitted.json().status).toBe("pending");
     return admitted.json<RoundBriefJob>().id;
   }
+
+  it.each([
+    { palette: "ink", documentVersion: 18, sceneVersion: 9 },
+    { palette: null, documentVersion: 16, sceneVersion: 7 },
+  ])(
+    "reviews and applies a private template style with palette $palette",
+    async ({ palette, documentVersion, sceneVersion }) => {
+      const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+      const { workspaceId, userId: actorId, headers } = f.owner;
+      const creationContext = { workspaceId, actorId };
+      const presentations = createPresentationRepository(f.repository);
+      const sourceId = randomUUID();
+      const templateId = randomUUID();
+      const now = new Date();
+      const sceneDesign = {
+        theme: "midnight",
+        font: "serif",
+        spacing: "compact",
+        ...(palette ? { palette } : {}),
+      };
+      const experiencePreset = { id: "studio", version: 1 } as const;
+      const draft = PresentationDraftSchema.parse({
+        title: "PRIVATE_TEMPLATE_TITLE",
+        description: "PRIVATE_TEMPLATE_DESCRIPTION",
+        schemaVersion: documentVersion,
+        experiencePreset,
+        slideTransitionEffect: "slide",
+        blocks: [
+          {
+            id: randomUUID(),
+            kind: "content",
+            layout: "title_body",
+            textElements: [],
+            mediaId: null,
+            mediaAlt: null,
+            speakerNotes: "",
+            scene: {
+              schemaVersion: sceneVersion,
+              aspectRatio: "16:9",
+              design: sceneDesign,
+              readingOrder: ["template-title"],
+              nodes: [
+                {
+                  id: "template-title",
+                  type: "text",
+                  role: "title",
+                  text: "PRIVATE_TEMPLATE_SLIDE",
+                  frame: { x: 10, y: 10, width: 80, height: 20 },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      await presentations.createPresentation({
+        id: sourceId,
+        workspaceId,
+        title: draft.title,
+        description: draft.description,
+        status: "draft",
+        draft,
+        draftRevision: 0,
+        draftSchemaVersion: draft.schemaVersion,
+        currentVersionId: null,
+        folderId: null,
+        publishedDraftRevision: null,
+        lastEditedBy: actorId,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await presentations.savePrivatePresentationTemplate({
+        ...creationContext,
+        id: templateId,
+        sourceId,
+        sourceRevision: 0,
+      });
+      const query = new URLSearchParams({
+        expectedActorId: actorId,
+        expectedWorkspaceId: workspaceId,
+      });
+      const stylePath = `/v1/presentation-templates/${templateId}/style?${query}`;
+      const reviewed = await f.server.inject({ url: stylePath, headers });
+      expect(reviewed.statusCode, reviewed.body).toBe(200);
+      expect(reviewed.headers["cache-control"]).toBe("private, no-store");
+      expect(reviewed.body).not.toContain("PRIVATE_TEMPLATE");
+      const { style } = reviewed.json();
+      expect(style).toEqual({
+        ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+        experiencePreset,
+        sceneDesign,
+        slideTransition: "slide",
+      });
+
+      const model = modelOutput();
+      f.provider.mockResolvedValueOnce(providerResponse(model));
+      const jobId = await start(f);
+      expect(await f.runOnce()).toBe("completed");
+      const ready = await f.job(jobId, f.owner, false, presentationAccept);
+      expect(ready.statusCode, ready.body).toBe(200);
+      expect(String(f.provider.mock.calls[0]?.[1]?.body)).not.toContain("PRIVATE_TEMPLATE");
+      const confirmation = {
+        creationRequestId: randomUUID(),
+        creationContext,
+        jobId,
+        proposalRevision: ready.json().result.presentationProposalRevision,
+        slideIndices: [1],
+        reviewed: true,
+        templateStyle: style.ref,
+      };
+      const apply = (payload = confirmation) =>
+        f.server.inject({
+          method: "POST",
+          url: "/v1/presentations/source-brief-drafts",
+          headers,
+          payload,
+        });
+      const stale = await apply({
+        ...confirmation,
+        templateStyle: { ...style.ref, digest: "0".repeat(64) },
+      });
+      expect(stale.statusCode, stale.body).toBe(409);
+      expect(stale.json().error.code).toBe("PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE");
+      const created = await apply();
+      expect(created.statusCode, created.body).toBe(201);
+      const result = await presentations.getPresentation(
+        workspaceId,
+        created.json().presentation.id,
+      );
+      expect(result).toMatchObject({
+        draft: {
+          schemaVersion: documentVersion,
+          experiencePreset,
+          slideTransitionEffect: "slide",
+          blocks: [
+            {
+              speakerNotes: model.slides[1]!.speakerNotes,
+              scene: {
+                schemaVersion: sceneVersion,
+                design: sceneDesign,
+                nodes: [{ text: "Quarters" }, { text: model.slides[1]!.body }],
+              },
+            },
+          ],
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain("PRIVATE_TEMPLATE");
+      await presentations.deletePrivatePresentationTemplate(creationContext, templateId);
+      expect((await f.server.inject({ url: stylePath, headers })).statusCode).toBe(404);
+      const replay = await apply();
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toEqual(created.json());
+      expect((await apply({ ...confirmation, creationRequestId: randomUUID() })).statusCode).toBe(
+        409,
+      );
+      expect(f.provider).toHaveBeenCalledOnce();
+    },
+  );
 
   it("sends the exact reviewed inputs and saves only selected native slides through a retry-safe Apply", async () => {
     const f = await fixture({ FEATURE_PRESENTATIONS: "true" });

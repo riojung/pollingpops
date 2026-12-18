@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyPrivatePresentationTemplateStyle,
+  CreateSourcePresentationBriefDraftSchema,
   createReviewedBriefPresentationScene,
+  InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateStyle,
 } from "../src/index.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -72,6 +76,89 @@ const draft = PresentationDraftSchema.parse({
 });
 
 describe("private Presentation templates", () => {
+  it("projects the first visible styled slide and omits private content and motion", () => {
+    const styled = {
+      ...slide,
+      scene: {
+        ...slide.scene,
+        schemaVersion: 9 as const,
+        design: {
+          theme: "midnight" as const,
+          palette: "ink" as const,
+          font: "serif" as const,
+          spacing: "compact" as const,
+          motionBackground: "aurora" as const,
+        },
+      },
+    };
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      schemaVersion: 18,
+      blocks: [{ ...slide, hidden: true, id: id(20) }, styled, interaction],
+      experiencePreset: { id: "studio", version: 1 },
+    });
+    expect(privatePresentationTemplateStyle(saved)).toEqual({
+      experiencePreset: { id: "studio", version: 1 },
+      slideTransition: "slide",
+      sceneDesign: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
+    });
+  });
+
+  it("applies reviewed style while preserving generated content and provenance", () => {
+    const style = {
+      experiencePreset: { id: "studio", version: 1 },
+      slideTransition: "fade",
+      sceneDesign: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
+    } as const;
+    const styled = applyPrivatePresentationTemplateStyle(draft, style);
+    expect(styled).toMatchObject({
+      schemaVersion: 18,
+      sourceDisclosure: draft.sourceDisclosure,
+      experiencePreset: style.experiencePreset,
+      slideTransition: "fade",
+      blocks: [
+        {
+          speakerNotes: slide.speakerNotes,
+          citations,
+          scene: { schemaVersion: 9, design: style.sceneDesign, nodes: slide.scene.nodes },
+        },
+        { id: interaction.id, question: { prompt: interaction.question.prompt } },
+      ],
+    });
+    expect(styled.slideTransitionEffect).toBeUndefined();
+    expect(draft.blocks[0]).toMatchObject({ scene: { schemaVersion: 7 } });
+  });
+
+  it("allows only a pinned template style on approved new-draft creation", () => {
+    const templateStyle = { id: id(21), digest: "f".repeat(64) };
+    const review = {
+      jobId: id(22),
+      proposalRevision: "d".repeat(64),
+      creationContext: { actorId: id(23), workspaceId: id(24) },
+      reviewed: true,
+      slideIndices: [0],
+    };
+    const create = { ...review, creationRequestId: id(25), templateStyle };
+    expect(CreateSourcePresentationBriefDraftSchema.parse(create).templateStyle).toEqual(
+      templateStyle,
+    );
+    expect(
+      CreateSourcePresentationBriefDraftSchema.safeParse({
+        ...create,
+        templateStyle: { ...templateStyle, title: "Arbitrary client metadata" },
+      }).success,
+    ).toBe(false);
+    expect(
+      InsertSourcePresentationBriefSlidesSchema.safeParse({
+        ...review,
+        mutationId: id(25),
+        expectedRevision: 1,
+        afterBlockId: id(26),
+        templateStyle,
+      }).success,
+    ).toBe(false);
+  });
+
   it("keeps editable content and delivery design while removing private metadata", () => {
     const original = structuredClone(draft);
     const snapshot = privatePresentationTemplateDraft(draft);

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { MemoryRepository } from "../src/index.js";
 import {
@@ -10,7 +11,9 @@ import {
   expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
+  expectSourcePresentationBriefTemplateStyle,
   presentationCreationFixture,
+  sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
 describe("Presentation creation persistence", () => {
   it("projects the first visible slide without notes and keeps previews workspace scoped", async () => {
@@ -40,6 +43,20 @@ describe("Presentation creation persistence", () => {
   });
   it("binds a source-backed creation to a live reviewed job and recovers exact saves", async () => {
     await expectSourcePresentationBriefCreation(new MemoryRepository());
+  });
+  it("rejects a missing pinned template style without creating a draft", async () => {
+    const f = await sourcePresentationBriefFixture(new MemoryRepository());
+    await f.complete();
+    await expect(
+      f.presentations.createPresentationFromBriefProposal({
+        ...f.intent,
+        templateStyle: { id: randomUUID(), digest: "a".repeat(64) },
+      }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_STYLE_UNAVAILABLE" });
+    expect(await f.presentations.listPresentations(f.actor.workspaceId)).toEqual([]);
+  });
+  it("applies a current owned template style and recovers the save after template removal", async () => {
+    await expectSourcePresentationBriefTemplateStyle(new MemoryRepository());
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     await expectSourcePresentationBriefInsertion(new MemoryRepository());

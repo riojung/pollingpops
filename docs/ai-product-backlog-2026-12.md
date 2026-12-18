@@ -792,9 +792,16 @@ title and description without a provider job. The source revision is pinned when
 exact retry of a committed remix recovers the new draft.
 [Save and reuse a private Presentation template](quick-start.md#save-and-reuse-a-private-presentation-template)
 
+The provider-backed Presentation review can preview a private template’s static slide design,
+experience preset, and transition on new drafts. It applies a digest of the reviewed style
+under the current template owner and workspace. Generation uses the original approved brief
+and source inputs. A missing template prompts for another style while preserving the slide
+selections, and an exact retry recovers an already-created draft.
+[Reuse a private Presentation template style](quick-start.md#reuse-a-private-presentation-template-style)
+
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders, media reuse, and Presentation
-template seeding in Create with AI. Extend private templates to Surveys and Idea Boards.
+structure reuse in Create with AI. Extend private templates to Surveys and Idea Boards.
 Organization publishing depends on curator permissions and review for the chosen format.
 
 ### AI-20 Generated illustrations and asset review
@@ -865,8 +872,8 @@ diagrams from approved excerpts, a Survey respondent preview, and an Idea Board 
 preview with editable canvas templates from the saved Board. Representative visual qualification
 remains open.
 AI-19 supports private Round and Presentation template review, saving, reuse into new drafts, and removal.
-The question review in Create with AI can also seed new proposals with an eligible structure,
-a native experience preset, or both.
+The Round review in Create with AI can seed new proposals with eligible structure and style.
+The Presentation review can apply a private template style to a new draft.
 AI-12–AI-17 and AI-20 cover evidence follow-up, expanded assistance, rollout, and generated
 illustrations.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

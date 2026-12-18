@@ -64,6 +64,94 @@ function respondWith(output: unknown) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Round brief generation", () => {
+  it.each([{ choiceCounts: [2] }, { choiceCounts: [2, 4] }])(
+    "generates standalone template questions with $choiceCounts choices in order",
+    async ({ choiceCounts }) => {
+      const ref = {
+        id: "c4937af8-2c1c-4709-8068-bf60bc829b45",
+        mode: "structure" as const,
+        digest: "c".repeat(64),
+      };
+      const structure = choiceCounts.map((choiceCount, index) => ({
+        delivery: "main" as const,
+        purpose: index === 0 ? ("diagnostic" as const) : ("practice" as const),
+        timeLimitSeconds: 15 + index * 10,
+        basePoints: 200 + index * 100,
+        confidence: "optional" as const,
+        choiceCount,
+      }));
+      const input = {
+        prompt: brief.objective,
+        language: brief.language,
+        questionBrief: brief,
+        excerpts: [],
+        catalog: { privateTemplate: ref },
+        resolvedCatalog: { privateTemplate: { ref, title: "Private template wording", structure } },
+      };
+      const raw = {
+        questions: choiceCounts.map((count, index) => ({
+          prompt: `Which strip matches example ${index + 1}?`,
+          explanation: "Compare the shaded pieces to the whole strip.",
+          choices: Array.from({ length: count }, (_, choice) => ({
+            label: `Strip ${choice + 1}`,
+            isCorrect: choice === 0,
+            feedback: `Strip ${choice + 1} has this proportion of shaded pieces.`,
+          })),
+          citations: [],
+        })),
+      };
+      const fetcher = respondWith(raw);
+      const { proposal } = await generateRoundBrief(provider, input);
+      expect(proposal?.templateStructure).toBe("standalone");
+      expect(proposal?.intervention).toBeUndefined();
+      expect(proposal?.draft.questions.map(({ choices }) => choices.length)).toEqual(choiceCounts);
+      expect(proposal?.draft.questions).toMatchObject(
+        structure.map(({ choiceCount: _choiceCount, ...settings }) => ({
+          ...settings,
+          linkedRecheckQuestionId: null,
+        })),
+      );
+      const body = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+      expect(body.format.required).toEqual(["questions"]);
+      expect(body.format.properties.questions).toMatchObject({
+        minItems: choiceCounts.length,
+        maxItems: choiceCounts.length,
+      });
+      if (choiceCounts.length > 1) {
+        const { prefixItems } = body.format.properties.questions;
+        expect(prefixItems).toMatchObject(
+          choiceCounts.map((count) => ({
+            properties: { choices: { minItems: count, maxItems: count } },
+          })),
+        );
+        expect(body.format.properties.questions).not.toHaveProperty("items", false);
+      }
+      expect(JSON.stringify(body.messages)).not.toContain("Private template wording");
+      expect(() =>
+        validateRoundBriefOutput(
+          {
+            questions: raw.questions.map((question, index) =>
+              index === 0
+                ? {
+                    ...question,
+                    choices: [
+                      ...question.choices,
+                      {
+                        label: "Extra strip",
+                        isCorrect: false,
+                        feedback: "The proportions do not match.",
+                      },
+                    ],
+                  }
+                : question,
+            ),
+          },
+          input,
+        ),
+      ).toThrow("invalid_response");
+    },
+  );
+
   it.each(["structure", "style", "both"] as const)(
     "applies a private template's %s to brand-new questions",
     async (mode) => {

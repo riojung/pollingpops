@@ -767,9 +767,11 @@ template from My Round templates, linked from both Templates and Create with AI.
 independent editable draft with the reviewed title and description and uses zero AI jobs. Current
 workspace and authoring permissions apply at creation, and exact retries recover a committed
 draft. In Create with AI, the question-generation review also lets the author select structure,
-visual style, or both from a saved template. Compatible structures use two to four three-choice
-assessed checkpoints with a linked diagnostic and recheck. The template supplies the reviewed
-delivery settings and native preset while the proposal supplies new questions. Private wording
+visual style, or both from a saved template. Compatible structures include one to four
+standalone scored single-choice questions, or a diagnostic and linked recheck with up to two
+preceding practice questions. Each question retains its two to four answer slots through review,
+rehearsal, editing, rewrite, and Apply. The template supplies the reviewed delivery settings
+and native preset while the proposal supplies new questions. Private wording
 and answer keys stay outside inference. The proposal uses the approved settings in rehearsal and
 rechecks the owner-scoped template before provider dispatch and fresh Apply.
 [Save and reuse a private Round template](quick-start.md#save-and-reuse-a-private-round-template) ·
@@ -777,10 +779,14 @@ rechecks the owner-scoped template before provider dispatch and fresh Apply.
 
 One synthetic Qwen3 8B run on local Ollama generated three new questions with the
 selected Campus preset, exact 20/35/45-second timers, 100/200/300 points, and the linked recheck.
-The provider request and response passed the current application validators.
+The provider request and response passed the current application validators. A standalone
+Qwen3 8B run also passed the validators with two and four choices, the approved timers,
+points, confidence settings, and the Campus preset. Manual inspection found equivalent
+fraction answers marked incorrect. Facilitator review of answer keys remains required.
 
-**Pending.** Qualify the generated questions with facilitators, broaden eligible Round
-sequences, and qualify fillable placeholders and media reuse. Extend private templates to more formats.
+**Pending.** Qualify the generated questions with facilitators, expand to additional question
+types and longer sequences, and qualify fillable placeholders and media reuse. Extend private
+templates to more formats.
 Organization publishing depends on curator permissions and review for the chosen format.
 
 ### AI-20 Generated illustrations and asset review

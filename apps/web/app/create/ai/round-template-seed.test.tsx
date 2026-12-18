@@ -10,6 +10,7 @@ import {
 import { LocaleProvider } from "../../../components/locale-provider";
 import { loadMessages, localeDomainsForPath } from "../../../lib/i18n/catalog";
 import { RoundBriefInputReview } from "./round-brief-input-review";
+import { RoundQuestionProposalPreview } from "./round-question-proposal";
 import { RoundTemplateSeedSummary } from "./round-template-seed";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/create/ai" }));
@@ -27,7 +28,7 @@ const brief: RoundBrief = {
 const structure = [
   { timeLimitSeconds: 45, basePoints: 200, confidence: "required", purpose: "diagnostic" },
   { timeLimitSeconds: 20, basePoints: 120, confidence: "off", purpose: "practice" },
-] satisfies NonNullable<RoundBriefInputs["privateTemplate"]>["structure"];
+] as const;
 const privateTemplate: NonNullable<RoundBriefInputs["privateTemplate"]> = {
   ref: {
     id: "47f8186e-0ccc-4f99-bd6d-34f453fec492",
@@ -35,8 +36,17 @@ const privateTemplate: NonNullable<RoundBriefInputs["privateTemplate"]> = {
     mode: "both",
   },
   title: "Source <template>",
-  structure,
+  structure: [...structure],
   experiencePreset: { id: "pops", version: 1 },
+};
+
+const standaloneStructure = [
+  { ...structure[1], delivery: "main", choiceCount: 2 },
+  { ...structure[0], delivery: "main", choiceCount: 4 },
+] as const;
+const standaloneTemplate: NonNullable<RoundBriefInputs["privateTemplate"]> = {
+  ...privateTemplate,
+  structure: [...standaloneStructure],
 };
 
 function review(inputs: RoundBriefInputs) {
@@ -74,12 +84,20 @@ describe("private template question input review", () => {
     expect(markup).toContain("Source &lt;template&gt;");
     expect(markup).toContain("Structure and visual style");
     expect(markup).toContain("Diagnostic question");
-    expect(markup).toContain("Linked recheck");
+    expect(markup).toContain("Linked recheck</strong><p>Practice question · 3 choices");
+    expect(markup.match(/3 choices/g)).toHaveLength(2);
     expect(markup).toContain("Time limit: 45 seconds");
     expect(markup).toContain("Points: 200");
     expect(markup).toContain("Required");
     expect(markup).toContain("Candy Pop");
     expect(markup).not.toContain(privateTemplate.ref.digest);
+  });
+
+  it("shows every standalone question’s purpose and choice count in the approved settings", async () => {
+    const markup = await review({ privateTemplate: standaloneTemplate });
+    expect(markup).toContain("Practice question</strong><p>2 choices");
+    expect(markup).toContain("Diagnostic question</strong><p>4 choices");
+    expect(markup).not.toMatch(/linked recheck/i);
   });
 
   it("shows only the selected visual style when structure was not chosen", async () => {
@@ -141,5 +159,68 @@ describe("private template question input review", () => {
     expect(markup).toContain("Focus");
     expect(markup).not.toContain("Time limit: 45 seconds");
     expect(markup).not.toContain("Candy Pop");
+  });
+
+  it("offers editing and rewriting for standalone questions with two or four choices", async () => {
+    const questions = standaloneStructure.map(({ choiceCount, ...settings }, index) => ({
+      ...settings,
+      type: "single_select" as const,
+      id: randomUUID(),
+      linkedRecheckQuestionId: null,
+      prompt: `A generated handoff prompt for situation ${index + 1}`,
+      explanation: "A generated explanation",
+      choices: Array.from({ length: choiceCount }, (_, choiceIndex) => ({
+        id: randomUUID(),
+        label: `Choice ${choiceIndex + 1}`,
+        isCorrect: choiceIndex === 0,
+        feedback: "A generated explanation",
+      })),
+      mediaAlt: null,
+      mediaId: null,
+    }));
+    const proposal = RoundQuestionProposalSchema.parse({
+      draft: {
+        category: "general",
+        title: brief.title,
+        description: brief.objective,
+        questions,
+        experiencePreset: { id: "pops", version: 1 },
+      },
+      templateStructure: "standalone",
+      citations: [],
+    });
+    const markup = await render(
+      <RoundQuestionProposalPreview
+        applyError={null}
+        applyLocked={false}
+        editedQuestionIds={[]}
+        error={null}
+        experiencePresetId="pops"
+        excerpts={null}
+        headingRef={null}
+        language="en-CA"
+        locale="en-CA"
+        onBack={vi.fn()}
+        onCancelEdit={vi.fn()}
+        onDiscard={vi.fn()}
+        onEditQuestion={vi.fn()}
+        onRehearse={vi.fn()}
+        onRewriteQuestion={vi.fn()}
+        onSaveEdit={vi.fn()}
+        onToggleQuestion={vi.fn()}
+        onUndoEdit={vi.fn()}
+        pending={false}
+        privateTemplate={standaloneTemplate}
+        proposal={proposal}
+        rewriteButtonRef={vi.fn()}
+        selectedQuestionIds={questions.map(({ id }) => id)}
+        selectionValid
+      />,
+    );
+    expect.soft(markup.match(/>Edit question<\/button>/g)).toHaveLength(2);
+    expect.soft(markup.match(/>Rewrite with AI<\/button>/g)).toHaveLength(2);
+    expect.soft(markup).toContain("2 choices");
+    expect.soft(markup).toContain("4 choices");
+    expect(markup).not.toMatch(/linked recheck|intervention/i);
   });
 });

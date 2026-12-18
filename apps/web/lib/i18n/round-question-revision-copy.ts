@@ -30,7 +30,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Feedback on the correct answer",
     "Original source excerpts",
     "You edited this question. Recheck its answer key and feedback.",
-    "Use a distinct prompt and three distinct choices. Add an explanation and feedback for each choice, and mark the correct answer.",
+    "Use a distinct prompt and make each choice distinct. Add an explanation and feedback for each choice, and mark the correct answer.",
   ],
   "fr-FR": [
     "Modifier la question",
@@ -44,7 +44,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Retour sur la bonne réponse",
     "Extraits des sources d’origine",
     "Vous avez modifié cette question. Vérifiez à nouveau la bonne réponse et les retours.",
-    "Utilisez un énoncé distinct et trois choix différents. Ajoutez une explication et un retour pour chaque choix, puis indiquez la bonne réponse.",
+    "Utilisez un énoncé distinct et des choix tous différents. Ajoutez une explication et un retour pour chaque choix, puis indiquez la bonne réponse.",
   ],
   "de-DE": [
     "Frage bearbeiten",
@@ -58,7 +58,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Feedback zur richtigen Antwort",
     "Ursprüngliche Quellenauszüge",
     "Du hast diese Frage bearbeitet. Prüfe die richtige Antwort und das Feedback erneut.",
-    "Verwende einen eindeutigen Fragetext und drei unterschiedliche Antwortoptionen. Ergänze eine Erklärung und Feedback für jede Antwortoption und markiere die richtige Antwort.",
+    "Verwende einen eindeutigen Fragetext und unterschiedliche Antwortoptionen. Ergänze eine Erklärung und Feedback für jede Antwortoption und markiere die richtige Antwort.",
   ],
   "es-ES": [
     "Editar pregunta",
@@ -72,7 +72,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Comentarios sobre la respuesta correcta",
     "Fragmentos de las fuentes originales",
     "Has editado esta pregunta. Vuelve a comprobar la respuesta correcta y los comentarios.",
-    "Escribe un enunciado distinto y tres opciones diferentes. Añade una explicación y comentarios para cada opción y marca la respuesta correcta.",
+    "Escribe un enunciado distinto y asegúrate de que todas las opciones sean diferentes. Añade una explicación y comentarios para cada opción y marca la respuesta correcta.",
   ],
   "it-IT": [
     "Modifica domanda",
@@ -86,7 +86,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Feedback sulla risposta corretta",
     "Estratti delle fonti originali",
     "Hai modificato questa domanda. Ricontrolla la risposta corretta e il feedback.",
-    "Usa un testo distinto e tre opzioni diverse. Aggiungi una spiegazione e un feedback per ogni opzione e indica la risposta corretta.",
+    "Usa un testo distinto e opzioni tutte diverse. Aggiungi una spiegazione e un feedback per ogni opzione e indica la risposta corretta.",
   ],
   "pt-PT": [
     "Editar pergunta",
@@ -100,7 +100,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Comentários sobre a resposta correta",
     "Excertos das fontes originais",
     "Editou esta pergunta. Volte a confirmar a resposta correta e os comentários.",
-    "Use um enunciado distinto e três opções diferentes. Adicione uma explicação e comentários para cada opção e assinale a resposta correta.",
+    "Use um enunciado distinto e opções diferentes entre si. Adicione uma explicação e comentários para cada opção e assinale a resposta correta.",
   ],
   "ja-JP": [
     "問題を編集",
@@ -114,7 +114,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "正解へのフィードバック",
     "元の資料の抜粋",
     "この問題を編集しました。正解とフィードバックを再確認してください。",
-    "他の問題と異なる問題文と、異なる3つの選択肢を入力してください。解説と各選択肢のフィードバックを入力し、正解を指定してください。",
+    "他の問題と異なる問題文を入力し、各選択肢が異なる内容になるようにしてください。解説と各選択肢のフィードバックを入力し、正解を指定してください。",
   ],
   "ko-KR": [
     "문제 편집",
@@ -128,7 +128,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "정답에 대한 피드백",
     "원본 출처 발췌문",
     "이 문제를 편집했습니다. 정답과 피드백을 다시 확인하세요.",
-    "다른 문제와 겹치지 않는 문제 내용과 서로 다른 선택지 3개를 입력하세요. 해설과 각 선택지의 피드백을 입력하고 정답을 지정하세요.",
+    "다른 문제와 겹치지 않는 문제 내용과 서로 다른 선택지를 입력하세요. 해설과 각 선택지의 피드백을 입력하고 정답을 지정하세요.",
   ],
   "zh-CN": [
     "编辑题目",
@@ -142,7 +142,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "正确答案的反馈",
     "原始来源摘录",
     "你已编辑这道题。请重新核对正确答案和反馈。",
-    "请输入不同于其他题目的题干和三个不同的选项。添加解析和每个选项的反馈，并标记正确答案。",
+    "请输入不同于其他题目的题干，并确保各选项互不相同。添加解析和每个选项的反馈，并标记正确答案。",
   ],
   "zh-TW": [
     "編輯題目",
@@ -156,7 +156,7 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "正確答案的回饋",
     "原始來源摘錄",
     "你已編輯這道題。請重新核對正確答案和回饋。",
-    "請輸入不同於其他題目的題幹和三個不同的選項。新增解析和每個選項的回饋，並標記正確答案。",
+    "請輸入不同於其他題目的題幹，並確保各選項互不相同。新增解析和每個選項的回饋，並標記正確答案。",
   ],
 };
 

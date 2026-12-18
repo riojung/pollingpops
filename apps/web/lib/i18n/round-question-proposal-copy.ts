@@ -40,6 +40,8 @@ const keys = [
   "applyAccessUnavailable",
   "applyPaused",
   "applyExperienceUnavailable",
+  "standaloneSelectionGuide",
+  "standaloneApplyGuide",
 ] as const;
 
 type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
@@ -84,6 +86,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Applying questions is unavailable with your current access. Try again when access returns.",
     "Applying questions is paused. Try again when AI access resumes.",
     "Experience presets are unavailable. Apply again to save the questions with the original preset.",
+    "Choose questions to include.",
+    "Apply saves the selected questions and experience preset in an unpublished Library draft. The citations stay in this review.",
   ],
   "fr-FR": [
     "Vérifier les données pour les questions",
@@ -125,6 +129,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Vos accès actuels ne vous permettent pas d’appliquer les questions. Réessayez une fois l’accès rétabli.",
     "L’application des questions est suspendue. Réessayez une fois l’accès à l’IA rétabli.",
     "Les préréglages d’expérience sont indisponibles. Appliquez de nouveau pour enregistrer les questions avec le préréglage d’origine.",
+    "Choisissez les questions à inclure.",
+    "L’application enregistre les questions sélectionnées et le préréglage d’expérience dans un brouillon non publié de la bibliothèque. Les citations restent dans cet aperçu.",
   ],
   "de-DE": [
     "Eingaben für Fragen prüfen",
@@ -166,6 +172,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Mit deinem aktuellen Zugriff kannst du die Fragen nicht anwenden. Versuche es erneut, sobald der Zugriff wiederhergestellt ist.",
     "Das Anwenden der Fragen ist vorübergehend ausgesetzt. Versuche es erneut, sobald der KI-Zugriff wiederhergestellt ist.",
     "Erlebnis-Voreinstellungen sind derzeit nicht verfügbar. Wende die Auswahl erneut an, um die Fragen mit der ursprünglichen Voreinstellung zu speichern.",
+    "Wähle die Fragen aus, die du übernehmen möchtest.",
+    "Beim Anwenden werden die ausgewählten Fragen und die Erlebnis-Voreinstellung in einem unveröffentlichten Entwurf in der Bibliothek gespeichert. Die Quellenangaben bleiben in dieser Prüfung.",
   ],
   "es-ES": [
     "Revisar los datos para las preguntas",
@@ -207,6 +215,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Tu acceso actual no te permite aplicar las preguntas. Vuelve a intentarlo cuando se restablezca el acceso.",
     "La aplicación de preguntas está en pausa. Vuelve a intentarlo cuando se restablezca el acceso a la IA.",
     "Los ajustes de experiencia no están disponibles. Vuelve a aplicar la selección para guardar las preguntas con el ajuste original.",
+    "Elige las preguntas que quieres incluir.",
+    "Las preguntas seleccionadas y el ajuste predeterminado de experiencia se guardan en un borrador sin publicar de la biblioteca. Las citas se conservan en esta revisión.",
   ],
   "it-IT": [
     "Rivedi i dati per le domande",
@@ -248,6 +258,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Con il tuo accesso attuale non puoi applicare le domande. Riprova quando l’accesso sarà ripristinato.",
     "L’applicazione delle domande è sospesa. Riprova quando l’accesso all’IA sarà ripristinato.",
     "I preset di esperienza non sono disponibili. Applica di nuovo la selezione per salvare le domande con il preset originale.",
+    "Scegli le domande da includere.",
+    "Le domande selezionate e il preset di esperienza vengono salvati in una bozza non pubblicata nella libreria. Le citazioni restano in questa revisione.",
   ],
   "pt-PT": [
     "Rever os dados para as perguntas",
@@ -289,6 +301,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "O seu acesso atual não permite aplicar as perguntas. Tente novamente quando o acesso for restabelecido.",
     "A aplicação das perguntas está em pausa. Tente novamente quando o acesso à IA for restabelecido.",
     "As predefinições de experiência estão indisponíveis. Volte a aplicar a seleção para guardar as perguntas com a predefinição original.",
+    "Escolha as perguntas a incluir.",
+    "Ao aplicar, as perguntas selecionadas e a predefinição de experiência são guardadas num rascunho não publicado na biblioteca. As citações ficam nesta revisão.",
   ],
   "ja-JP": [
     "問題作成に使う入力を確認",
@@ -330,6 +344,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "現在のアクセス権では問題を適用できません。アクセスが復旧したら、もう一度お試しください。",
     "問題の適用は一時停止中です。AI へのアクセスが復旧したら、もう一度お試しください。",
     "体験プリセットは現在利用できません。もう一度適用すると、元のプリセットで質問が保存されます。",
+    "含める問題を選択してください。",
+    "適用すると、選択した問題と体験プリセットがライブラリに未公開の下書きとして保存されます。引用はこの確認画面に残ります。",
   ],
   "ko-KR": [
     "문제 생성 입력 검토",
@@ -371,6 +387,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "현재 액세스 권한으로는 문제를 적용할 수 없습니다. 액세스가 복구되면 다시 시도하세요.",
     "문제 적용이 일시 중지되었습니다. AI 액세스가 복구되면 다시 시도하세요.",
     "현재 경험 프리셋을 사용할 수 없습니다. 다시 적용하면 원래 프리셋으로 질문을 저장합니다.",
+    "포함할 문제를 선택하세요.",
+    "적용하면 선택한 문제와 경험 프리셋이 라이브러리에 미게시 초안으로 저장됩니다. 인용은 이 검토 화면에 남습니다.",
   ],
   "zh-CN": [
     "审核出题输入",
@@ -412,6 +430,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "当前访问权限无法应用题目。请在恢复访问权限后重试。",
     "应用题目的操作已暂停。请在恢复 AI 访问后重试。",
     "体验预设目前不可用。再次应用可使用原有预设保存题目。",
+    "选择要包含的题目。",
+    "应用后，选中的题目和体验预设将保存为内容库中未发布的草稿。引用会保留在此审核页面。",
   ],
   "zh-TW": [
     "審核出題輸入",
@@ -453,6 +473,8 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "目前的存取權限無法套用題目。請在恢復存取權限後重試。",
     "套用題目的操作已暫停。請在恢復 AI 存取後重試。",
     "體驗預設目前無法使用。再次套用即可用原有的預設儲存題目。",
+    "選擇要納入的題目。",
+    "選取的題目和體驗預設會儲存為資料庫中尚未發布的草稿。引文會保留在這個審核畫面。",
   ],
 };
 

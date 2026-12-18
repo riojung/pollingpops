@@ -646,10 +646,10 @@ sequence with its diagnostic, facilitator intervention, and linked recheck.
 Before generating, choose **Add a saved Round template** to review how a private template
 will shape this proposal:
 
-- **Structure** takes the checkpoint order, time limits, points, and confidence settings
-  from an eligible template. Use a template with two to four assessed, three-choice
-  single-select questions. The order must be zero to two practice questions, a diagnostic,
-  and its linked recheck.
+- **Structure** takes the checkpoint order, question purposes, answer-choice counts,
+  time limits, points, and confidence settings from an eligible template. Use one to four
+  standalone assessed single-choice questions, or up to two practice questions followed by
+  a diagnostic and its linked recheck. Each question can have two to four choices.
 - **Visual style** carries over the template’s native Round experience preset. It works with
   any private Round template while Round Experiences are available in the workspace.
 - **Structure and visual style** applies both selections.
@@ -679,7 +679,7 @@ with current inputs before requesting another rewrite.
 Use **Back to brief** to check the full inputs and **View question proposals** to reopen the
 same result in the current tab without using another AI job. Editing the brief or choosing
 **Discard question proposals** clears that result.
-Select the practice questions you want and include the diagnostic and recheck together. Choose
+Select the questions you want. Keep a linked diagnostic and recheck together. Choose
 an **Experience preset** when Round Experiences are available in your workspace, then choose
 **Rehearse Round** to try the questions with that preset. Use **Presenter view** to see the
 facilitator intervention between the diagnostic and linked recheck, and **Participant view** to

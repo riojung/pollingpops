@@ -265,7 +265,7 @@ function TestAnswer({
 }
 
 interface RehearsalProposal {
-  intervention: { title: string; body: string };
+  intervention?: { title: string; body: string };
   language: SupportedLocale;
   participantLabel: string;
   interventionLabel: string;
@@ -293,7 +293,7 @@ export function RoundRehearsal({
       question,
     }),
   );
-  if (proposal) {
+  if (proposal?.intervention) {
     const linkedRecheckId = draft.questions.find(
       (question) => question.linkedRecheckQuestionId,
     )?.linkedRecheckQuestionId;

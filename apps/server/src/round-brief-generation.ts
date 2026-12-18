@@ -392,9 +392,13 @@ function providerRequest(input: RoundBriefProviderInput) {
   const reviewedSources = { excerpts, ...(catalog ? { catalog } : {}) };
   if (input.questionRewrite) {
     if (!input.rewriteQuestion) throw new AuthoringAiProviderError("invalid_response");
+    const choiceCount = input.rewriteQuestion.choices.length;
     return {
       messages: [
-        { role: "system" as const, content: roundQuestionRewriteSystemPrompt(excerpts.length > 0) },
+        {
+          role: "system" as const,
+          content: roundQuestionRewriteSystemPrompt(excerpts.length > 0, choiceCount),
+        },
         {
           role: "user" as const,
           content: JSON.stringify({
@@ -405,7 +409,7 @@ function providerRequest(input: RoundBriefProviderInput) {
           }),
         },
       ],
-      responseSchema: roundQuestionRewriteResponseSchema,
+      responseSchema: roundQuestionRewriteResponseSchema(choiceCount),
     };
   }
   const approved = questionBrief
@@ -420,13 +424,13 @@ function providerRequest(input: RoundBriefProviderInput) {
     {
       role: "system" as const,
       content: questionBrief
-        ? roundQuestionProposalSystemPrompt(excerpts.length > 0, privateTemplate?.structure?.length)
+        ? roundQuestionProposalSystemPrompt(excerpts.length > 0, privateTemplate?.structure)
         : systemPrompt(excerpts.length > 0, Boolean(history), Boolean(catalog)),
     },
     { role: "user" as const, content: JSON.stringify(approved) },
   ];
   const responseSchema = questionBrief
-    ? roundQuestionProposalResponseSchema(privateTemplate?.structure?.length)
+    ? roundQuestionProposalResponseSchema(privateTemplate?.structure)
     : briefResponseSchema;
   return { messages, responseSchema };
 }

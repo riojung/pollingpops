@@ -6,10 +6,13 @@ import {
   InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
   PresentationSlideTransitionSchema,
+  PrivatePresentationTemplateUseSchema,
   PRESENTATION_NATIVE_DOCUMENT_MAX_BYTES,
   authoringDraftContentHash,
   authoredPresentationSlideTransition,
   createSourcePresentationBriefDraft,
+  privatePresentationTemplateDraft,
+  privatePresentationTemplateLimit,
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
@@ -69,6 +72,7 @@ import {
   PresentationMutationConflictError,
   PresentationCreationError,
   PresentationSourceProposalError,
+  PrivatePresentationTemplateError,
   type PresentationBriefCreation,
   type PresentationBriefInsertion,
   type PresentationCreationIntent,
@@ -83,6 +87,11 @@ import {
   type PresentationSourceProposalDraftUpdate,
   type PresentationSummaryRecord,
   type PresentationVersionRecord,
+  type PrivatePresentationTemplateRecord,
+  type PrivatePresentationTemplateScope,
+  type PrivatePresentationTemplateSummary,
+  type SavePrivatePresentationTemplateInput,
+  type UsePrivatePresentationTemplateInput,
 } from "./presentation-types.js";
 
 interface PresentationMutationReceipt {
@@ -117,6 +126,157 @@ interface PresentationCreationReceipt {
 }
 
 type PresentationCreationIdentity = { requestId: string; intentHash: string };
+
+interface PrivatePresentationTemplateRow {
+  id: string;
+  requestHash: string;
+  draft: PresentationDraft | null;
+  createdAt: Date;
+}
+
+function privatePresentationTemplateKey(scope: PrivatePresentationTemplateScope, id: string) {
+  return `${scope.workspaceId}:${scope.actorId}:${id.toLowerCase()}`;
+}
+
+function privatePresentationTemplateSaveHash(input: SavePrivatePresentationTemplateInput) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "private-presentation-template-save-v1",
+        input.sourceId.toLowerCase(),
+        input.sourceRevision,
+      ]),
+    )
+    .digest("hex");
+}
+
+function privatePresentationTemplateSummary(
+  id: string,
+  draft: PresentationDraft,
+  createdAt: Date,
+): PrivatePresentationTemplateSummary {
+  return {
+    id,
+    title: draft.title,
+    description: draft.description,
+    blockCount: draft.blocks.length,
+    createdAt: new Date(createdAt),
+  };
+}
+
+function privatePresentationTemplateRecord(
+  id: string,
+  draft: PresentationDraft,
+  createdAt: Date,
+): PrivatePresentationTemplateRecord {
+  return { ...privatePresentationTemplateSummary(id, draft, createdAt), draft: clone(draft) };
+}
+
+function recoverPrivatePresentationTemplateSave(
+  prior: PrivatePresentationTemplateRow,
+  requestHash: string,
+) {
+  if (prior.requestHash !== requestHash)
+    throw new PrivatePresentationTemplateError("IDEMPOTENCY_CONFLICT");
+  if (!prior.draft) throw new PrivatePresentationTemplateError("TEMPLATE_UNAVAILABLE");
+  return {
+    status: "duplicate" as const,
+    template: privatePresentationTemplateRecord(prior.id, prior.draft, prior.createdAt),
+  };
+}
+
+function snapshotPrivatePresentationTemplate(source: PresentationRecord, revision: number) {
+  if (source.draftRevision !== revision)
+    throw new PrivatePresentationTemplateError("SOURCE_CHANGED");
+  const draft = privatePresentationTemplateDraft(source.draft);
+  if (!draft || presentationMediaIds(draft).length)
+    throw new PrivatePresentationTemplateError("SOURCE_UNAVAILABLE");
+  return draft;
+}
+
+function privatePresentationTemplateUse(input: UsePrivatePresentationTemplateInput) {
+  const parsed = PrivatePresentationTemplateUseSchema.safeParse({
+    requestId: input.requestId,
+    title: input.title,
+    description: input.description,
+  });
+  if (!parsed.success) throw new PrivatePresentationTemplateError("IDEMPOTENCY_CONFLICT");
+  const { requestId, title, description } = parsed.data;
+  return {
+    title,
+    description,
+    identity: {
+      requestId,
+      intentHash: createHash("sha256")
+        .update(
+          JSON.stringify([
+            "private-presentation-template-use-v1",
+            input.workspaceId,
+            input.actorId,
+            input.id.toLowerCase(),
+            title,
+            description,
+          ]),
+        )
+        .digest("hex"),
+    },
+  };
+}
+
+function presentationFromPrivateTemplate(
+  scope: PrivatePresentationTemplateScope,
+  draft: PresentationDraft,
+  { title, description }: Pick<UsePrivatePresentationTemplateInput, "title" | "description">,
+): PresentationRecord {
+  const createdAt = new Date();
+  return {
+    id: randomUUID(),
+    workspaceId: scope.workspaceId,
+    title,
+    description,
+    status: "draft",
+    draft: { ...draft, title, description },
+    draftSchemaVersion: draft.schemaVersion,
+    draftRevision: 0,
+    currentVersionId: null,
+    publishedDraftRevision: null,
+    lastEditedBy: scope.actorId,
+    folderId: null,
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+function privatePresentationTemplateCreationAudit(
+  input: UsePrivatePresentationTemplateInput,
+  presentation: PresentationRecord,
+): AuditEventRecord {
+  return {
+    id: randomUUID(),
+    workspaceId: input.workspaceId,
+    actorId: input.actorId,
+    action: "presentation.create",
+    targetType: "presentation",
+    targetId: presentation.id,
+    requestId: input.auditRequestId ?? input.requestId.toLowerCase(),
+    metadata: { source: "private_presentation_template" },
+    createdAt: presentation.createdAt,
+  };
+}
+
+function privatePresentationTemplateError(error: unknown): never {
+  if (error instanceof PresentationCreationError) {
+    switch (error.code) {
+      case "UNAUTHORIZED":
+        throw new PrivatePresentationTemplateError("UNAUTHORIZED");
+      case "CONFLICT":
+        throw new PrivatePresentationTemplateError("IDEMPOTENCY_CONFLICT");
+      case "DELETED":
+        throw new PrivatePresentationTemplateError("IMPORT_TARGET_UNAVAILABLE");
+    }
+  }
+  throw error;
+}
 
 function draftWriteContent(input: DraftUpdate | BriefDraftUpdate) {
   return "sourceBrief" in input
@@ -776,7 +936,13 @@ export class MemoryPresentationRepository
   readonly history = new Map<string, PresentationHistoryRecord>();
   private readonly mutations = new Map<string, PresentationMutationReceipt>();
   private readonly creations = new Map<string, PresentationCreationReceipt>();
+  private readonly privateTemplates = new Map<
+    string,
+    PrivatePresentationTemplateScope & PrivatePresentationTemplateRow
+  >();
   private readonly creationLocks = new Map<string, Promise<void>>();
+  private readonly erasedTemplateActors = new Set<string>();
+  private readonly erasedTemplateWorkspaces = new Set<string>();
 
   constructor(
     private readonly repository?: Pick<
@@ -823,7 +989,13 @@ export class MemoryPresentationRepository
     };
   }
 
-  deleteAccount({ ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+  deleteAccount({ userId, ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+    // Other lifecycle extensions can still be erasing data when this collection has been cleared.
+    this.erasedTemplateActors.add(userId);
+    for (const workspaceId of ownedWorkspaceIds) this.erasedTemplateWorkspaces.add(workspaceId);
+    for (const [key, template] of this.privateTemplates)
+      if (template.actorId === userId || ownedWorkspaceIds.has(template.workspaceId))
+        this.privateTemplates.delete(key);
     for (const [requestId, receipt] of this.creations)
       if (ownedWorkspaceIds.has(receipt.workspaceId)) this.creations.delete(requestId);
     for (const [id, presentation] of this.presentations) {
@@ -998,6 +1170,120 @@ export class MemoryPresentationRepository
       this.recordCreatedPresentation(identity, presentation);
       return { status: "created" as const, presentation };
     });
+  }
+
+  private async withPrivatePresentationTemplateAuthority<T>(
+    { workspaceId, actorId }: PrivatePresentationTemplateScope,
+    work: () => T,
+  ) {
+    const repository = this.repository;
+    if (!(repository instanceof MemoryRepository))
+      throw new PrivatePresentationTemplateError("UNAUTHORIZED");
+    return getMemoryPlatformRepository(repository)
+      .memoryStore.read(() => {
+        if (
+          this.erasedTemplateActors.has(actorId) ||
+          this.erasedTemplateWorkspaces.has(workspaceId)
+        )
+          throw new PrivatePresentationTemplateError("UNAUTHORIZED");
+        this.assertPresentationCreationActor(workspaceId, actorId);
+        if (!isMemoryAuthoringWorkspaceActive(repository, workspaceId))
+          throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
+        return work();
+      })
+      .catch(privatePresentationTemplateError);
+  }
+
+  private activePrivateTemplates({ workspaceId, actorId }: PrivatePresentationTemplateScope) {
+    return [...this.privateTemplates.values()].flatMap((template) =>
+      template.workspaceId === workspaceId && template.actorId === actorId && template.draft
+        ? [privatePresentationTemplateSummary(template.id, template.draft, template.createdAt)]
+        : [],
+    );
+  }
+
+  async listPrivatePresentationTemplates(scope: PrivatePresentationTemplateScope) {
+    return this.withPrivatePresentationTemplateAuthority(scope, () =>
+      this.activePrivateTemplates(scope).sort(
+        (left, right) =>
+          right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id),
+      ),
+    );
+  }
+
+  async getPrivatePresentationTemplate(scope: PrivatePresentationTemplateScope, id: string) {
+    return this.withPrivatePresentationTemplateAuthority(scope, () => {
+      const row = this.privateTemplates.get(privatePresentationTemplateKey(scope, id));
+      return row?.draft
+        ? privatePresentationTemplateRecord(row.id, row.draft, row.createdAt)
+        : null;
+    });
+  }
+
+  async savePrivatePresentationTemplate(
+    input: SavePrivatePresentationTemplateInput,
+    allowNewSave = true,
+  ) {
+    return this.withPrivatePresentationTemplateAuthority(input, () => {
+      const { workspaceId, actorId } = input;
+      const id = input.id.toLowerCase();
+      const key = privatePresentationTemplateKey(input, id);
+      const requestHash = privatePresentationTemplateSaveHash(input);
+      const prior = this.privateTemplates.get(key);
+      if (prior) return recoverPrivatePresentationTemplateSave(prior, requestHash);
+      if (!allowNewSave) throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
+      const source = this.presentations.get(input.sourceId.toLowerCase());
+      if (!source || source.workspaceId !== workspaceId || source.status === "archived")
+        throw new PrivatePresentationTemplateError("SOURCE_UNAVAILABLE");
+      const draft = snapshotPrivatePresentationTemplate(
+        normalizePresentationRecord(source),
+        input.sourceRevision,
+      );
+      if (this.activePrivateTemplates(input).length >= privatePresentationTemplateLimit)
+        throw new PrivatePresentationTemplateError("TEMPLATE_LIMIT");
+      const createdAt = new Date();
+      this.privateTemplates.set(key, { workspaceId, actorId, id, requestHash, draft, createdAt });
+      return {
+        status: "created" as const,
+        template: privatePresentationTemplateRecord(id, draft, createdAt),
+      };
+    });
+  }
+
+  async deletePrivatePresentationTemplate(scope: PrivatePresentationTemplateScope, id: string) {
+    return this.withPrivatePresentationTemplateAuthority(scope, () => {
+      const row = this.privateTemplates.get(privatePresentationTemplateKey(scope, id));
+      if (!row?.draft) return false;
+      row.draft = null;
+      return true;
+    });
+  }
+
+  async usePrivatePresentationTemplate(
+    input: UsePrivatePresentationTemplateInput,
+    allowNewCreation = true,
+  ) {
+    const { identity, ...metadata } = privatePresentationTemplateUse(input);
+    return this.serializeCreation(identity.requestId, () =>
+      this.withPrivatePresentationTemplateAuthority(input, () => {
+        const receipt = this.creations.get(identity.requestId);
+        if (receipt?.workspaceId === input.workspaceId) {
+          const prior = this.recoverCreatedPresentation(input.workspaceId, identity)!;
+          return { status: prior.status, presentationId: prior.presentation.id };
+        }
+        if (!allowNewCreation) throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
+        const row = this.privateTemplates.get(privatePresentationTemplateKey(input, input.id));
+        if (!row?.draft) throw new PrivatePresentationTemplateError("TEMPLATE_UNAVAILABLE");
+        // Match the database's workspace-scoped lookup and globally unique receipt insert.
+        if (receipt) throw new PrivatePresentationTemplateError("IDEMPOTENCY_CONFLICT");
+        const record = presentationFromPrivateTemplate(input, row.draft, metadata);
+        const audit = privatePresentationTemplateCreationAudit(input, record);
+        const { created } = this.insertPresentation(record);
+        this.recordCreatedPresentation(identity, created);
+        this.repository!.audits.push(audit);
+        return { status: "created" as const, presentationId: created.id };
+      }),
+    );
   }
 
   async createPresentationFromAuthoringJob(
@@ -1897,6 +2183,152 @@ export class PostgresPresentationRepository implements PresentationRepository {
         throw new PresentationCreationError("CONFLICT");
       throw error;
     }
+  }
+
+  private withPrivatePresentationTemplateAuthority<T>(
+    { workspaceId, actorId }: PrivatePresentationTemplateScope,
+    work: (client: PoolClient) => Promise<T>,
+    creationRequestId?: string,
+  ) {
+    return this.transaction(workspaceId, async (client) => {
+      if (creationRequestId) await this.lockCreationKey(client, creationRequestId);
+      await this.lockAuthoringEditors(client, workspaceId, actorId);
+      if (!(await lockActivePostgresAuthoringWorkspace(client, workspaceId)))
+        throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
+      await client.query("SELECT set_config('app.user_id', $1, true)", [actorId]);
+      return work(client);
+    }).catch(privatePresentationTemplateError);
+  }
+
+  private async readPrivatePresentationTemplate(
+    client: PoolClient,
+    { workspaceId, actorId }: PrivatePresentationTemplateScope,
+    id: string,
+  ) {
+    const { rows } = await client.query<PrivatePresentationTemplateRow>(
+      `SELECT id, request_hash AS "requestHash", draft, created_at AS "createdAt"
+       FROM private_presentation_templates WHERE workspace_id = $1 AND actor_id = $2 AND id = $3
+       FOR SHARE`,
+      [workspaceId, actorId, id],
+    );
+    return rows[0];
+  }
+
+  async listPrivatePresentationTemplates(scope: PrivatePresentationTemplateScope) {
+    return this.withPrivatePresentationTemplateAuthority(scope, async (client) => {
+      const { rows } = await client.query<PrivatePresentationTemplateSummary>(
+        `SELECT id, draft->>'title' AS title, draft->>'description' AS description,
+           jsonb_array_length(draft->'blocks') AS "blockCount", created_at AS "createdAt"
+         FROM private_presentation_templates
+         WHERE workspace_id = $1 AND actor_id = $2 AND draft IS NOT NULL
+         ORDER BY created_at DESC, id DESC LIMIT $3`,
+        [scope.workspaceId, scope.actorId, privatePresentationTemplateLimit],
+      );
+      return rows;
+    });
+  }
+
+  async getPrivatePresentationTemplate(scope: PrivatePresentationTemplateScope, id: string) {
+    return this.withPrivatePresentationTemplateAuthority(scope, async (client) => {
+      const row = await this.readPrivatePresentationTemplate(client, scope, id);
+      return row?.draft
+        ? privatePresentationTemplateRecord(row.id, row.draft, row.createdAt)
+        : null;
+    });
+  }
+
+  async savePrivatePresentationTemplate(
+    input: SavePrivatePresentationTemplateInput,
+    allowNewSave = true,
+  ) {
+    return this.withPrivatePresentationTemplateAuthority(input, async (client) => {
+      const { id, workspaceId, actorId, sourceId, sourceRevision } = input;
+      // Serialize saves for the same collection to make the active template cap atomic.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        `private-presentation-template-save:${workspaceId}:${actorId}`,
+      ]);
+      const requestHash = privatePresentationTemplateSaveHash(input);
+      const prior = await this.readPrivatePresentationTemplate(client, input, id);
+      if (prior) return recoverPrivatePresentationTemplateSave(prior, requestHash);
+      if (!allowNewSave) throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
+
+      const { rows } = await client.query(
+        `SELECT * FROM presentations
+         WHERE workspace_id = $1 AND id = $2 AND status <> 'archived' FOR SHARE`,
+        [workspaceId, sourceId],
+      );
+      if (!rows[0]) throw new PrivatePresentationTemplateError("SOURCE_UNAVAILABLE");
+      const draft = snapshotPrivatePresentationTemplate(mapPresentation(rows[0]), sourceRevision);
+      const count = await client.query<{ count: number }>(
+        `SELECT count(*)::int FROM private_presentation_templates
+         WHERE workspace_id = $1 AND actor_id = $2 AND draft IS NOT NULL`,
+        [workspaceId, actorId],
+      );
+      if (count.rows[0]!.count >= privatePresentationTemplateLimit)
+        throw new PrivatePresentationTemplateError("TEMPLATE_LIMIT");
+      const created = await client.query<{ id: string; createdAt: Date }>(
+        `INSERT INTO private_presentation_templates (workspace_id, actor_id, id, request_hash, draft, created_at)
+         VALUES ($1, $2, $3, $4, $5, clock_timestamp()) RETURNING id, created_at AS "createdAt"`,
+        [workspaceId, actorId, id, requestHash, JSON.stringify(draft)],
+      );
+      const row = created.rows[0]!;
+      return {
+        status: "created" as const,
+        template: privatePresentationTemplateRecord(row.id, draft, row.createdAt),
+      };
+    });
+  }
+
+  async deletePrivatePresentationTemplate(scope: PrivatePresentationTemplateScope, id: string) {
+    return this.withPrivatePresentationTemplateAuthority(scope, async (client) => {
+      const result = await client.query(
+        `UPDATE private_presentation_templates SET draft = NULL
+         WHERE workspace_id = $1 AND actor_id = $2 AND id = $3 AND draft IS NOT NULL`,
+        [scope.workspaceId, scope.actorId, id],
+      );
+      return result.rowCount === 1;
+    });
+  }
+
+  async usePrivatePresentationTemplate(
+    input: UsePrivatePresentationTemplateInput,
+    allowNewCreation = true,
+  ) {
+    const { identity, ...metadata } = privatePresentationTemplateUse(input);
+    return this.withPrivatePresentationTemplateAuthority(
+      input,
+      async (client) => {
+        const prior = await this.findCreatedPresentationReceipt(
+          client,
+          input.workspaceId,
+          identity.requestId,
+        );
+        if (prior) {
+          const { status, presentation } = await this.recoverCreatedPresentation(
+            client,
+            input.workspaceId,
+            identity,
+            prior,
+          );
+          return { status, presentationId: presentation.id };
+        }
+        if (!allowNewCreation) throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
+        const row = await this.readPrivatePresentationTemplate(client, input, input.id);
+        if (!row?.draft) throw new PrivatePresentationTemplateError("TEMPLATE_UNAVAILABLE");
+        const record = presentationFromPrivateTemplate(input, row.draft, metadata);
+        const presentation = await this.insertPresentation(
+          client,
+          normalizePresentationRecord(record),
+        );
+        await this.recordCreatedPresentation(client, identity, presentation);
+        await this.repository.insertAuditEvent(
+          client,
+          privatePresentationTemplateCreationAudit(input, presentation),
+        );
+        return { status: "created" as const, presentationId: presentation.id };
+      },
+      identity.requestId,
+    );
   }
 
   async createPresentationFromAuthoringJob(

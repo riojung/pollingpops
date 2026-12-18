@@ -5,6 +5,7 @@ import { surveyPageViews } from "@openround/contracts/surveys";
 import { SurveyPagedReader } from "../survey-paged-reader";
 import {
   questionTypeDefinition,
+  type PresentationDraft,
   type QuizDraft,
   type StarterGuide,
   type SupportedLocale,
@@ -13,6 +14,7 @@ import type { SurveyDraft } from "@openround/contracts/surveys";
 import { templateGuideCopy } from "../../lib/i18n/template-guide-copy";
 import { starterPreviewCopy } from "../../lib/i18n/starter-preview-copy";
 import { handleModalKeyDown } from "../presentation/presentation-modal-focus";
+import { PresentationTemplateSlides } from "./presentation-template-preview";
 import { TemplateGuide } from "./template-guide";
 import styles from "./template-guide.module.css";
 import previewStyles from "./starter-template-preview.module.css";
@@ -47,7 +49,7 @@ export function StarterTemplatePreview({
   reveal = false,
 }: {
   id: string;
-  content?: StarterPreviewContent;
+  content?: StarterPreviewContent | { kind: "presentation"; draft: PresentationDraft };
   guide?: StarterGuide;
   contentLocale: SupportedLocale;
   uiLocale: SupportedLocale;
@@ -80,7 +82,9 @@ export function StarterTemplatePreview({
   const items =
     content?.kind === "round"
       ? content.draft.questions.map((question) => ({ question, required: undefined }))
-      : (content?.draft.items ?? []);
+      : content?.kind === "survey"
+        ? content.draft.items
+        : [];
   useEffect(() => {
     if (mode !== "dialog") return;
     const node = dialog.current;
@@ -172,7 +176,13 @@ export function StarterTemplatePreview({
           {guide ? (
             <TemplateGuide guide={guide} uiLocale={uiLocale} contentLocale={contentLocale} />
           ) : null}
-          {content?.kind === "survey" && content.draft.schemaVersion === 3 ? (
+          {content?.kind === "presentation" ? (
+            <PresentationTemplateSlides
+              key={id}
+              draft={content.draft}
+              contentLocale={contentLocale}
+            />
+          ) : content?.kind === "survey" && content.draft.schemaVersion === 3 ? (
             <SurveyPagedReader
               content={content.draft}
               pageIndex={surveyPage}

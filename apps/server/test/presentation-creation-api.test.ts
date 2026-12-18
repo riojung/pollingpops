@@ -802,3 +802,137 @@ describe("reviewed source insertion into an existing Presentation", () => {
     ).toHaveLength(0);
   });
 });
+
+describe("private Presentation template API", () => {
+  async function templateFixture() {
+    const f = await fixture();
+    const created = await f.post();
+    expect(created.statusCode, created.body).toBe(201);
+    const { presentation } = created.json<{
+      presentation: { id: string; draft: PresentationDraft };
+    }>();
+    const saved = await f.app.inject({
+      method: "PUT",
+      url: `/v1/presentations/${presentation.id}/draft`,
+      headers: { cookie: f.cookie },
+      payload: {
+        expectedRevision: 0,
+        mutationId: randomUUID(),
+        schemaVersion: 2,
+        draft: {
+          ...presentation.draft,
+          blocks: [{ ...presentation.draft.blocks[0], speakerNotes: "Private facilitator note" }],
+        },
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const scope = {
+      expectedActorId: f.actor.userId,
+      expectedWorkspaceId: f.workspaceId,
+    };
+    const templates = (
+      suffix = "",
+      method: "GET" | "POST" | "DELETE" = "GET",
+      payload?: object,
+      query = scope,
+    ) =>
+      f.app.inject({
+        method,
+        url: `/v1/presentation-templates${suffix}?${new URLSearchParams(query)}`,
+        headers: { cookie: f.cookie },
+        payload,
+      });
+    return { ...f, presentation, templates };
+  }
+
+  it("previews a sanitized snapshot, saves once, and recovers a remix after removal", async () => {
+    const { templates, presentation, presentations, workspaceId, repository } =
+      await templateFixture();
+    const source = await templates(`/source/${presentation.id}`);
+    expect(source.statusCode, source.body).toBe(200);
+    expect(source.headers["cache-control"]).toBe("private, no-store");
+    const { sourceRevision, draft } = source.json<{
+      sourceRevision: number;
+      draft: PresentationDraft;
+    }>();
+    expect(sourceRevision).toBe(1);
+    expect(draft.blocks).toMatchObject([{ speakerNotes: "", scene: { schemaVersion: 3 } }]);
+    expect(source.body).not.toContain("Private facilitator note");
+    const save = { id: randomUUID(), sourceId: presentation.id, sourceRevision };
+    const saved = await templates("", "POST", save);
+    expect(saved.statusCode, saved.body).toBe(201);
+    expect((await templates("", "POST", save)).statusCode).toBe(200);
+    expect((await templates()).json()).toMatchObject({
+      templates: [{ id: save.id, title: draft.title, blockCount: 1 }],
+    });
+    expect((await templates(`/${save.id}`)).json()).toMatchObject({ template: { draft } });
+
+    const intent = { requestId: randomUUID(), title: "Next workshop", description: "New audience" };
+    const copied = await templates(`/${save.id}/use`, "POST", intent);
+    expect(copied.statusCode, copied.body).toBe(201);
+    const newId = copied.json().presentation.id;
+    expect(newId).not.toBe(presentation.id);
+    expect(await presentations.getPresentation(workspaceId, newId)).toMatchObject({
+      status: "draft",
+      currentVersionId: null,
+      draftRevision: 0,
+      draft: { ...draft, title: intent.title, description: intent.description },
+    });
+    expect(
+      (await templates(`/${save.id}/use`, "POST", { ...intent, title: "Different intent" }))
+        .statusCode,
+    ).toBe(409);
+    expect((await templates(`/${save.id}`, "DELETE")).statusCode).toBe(204);
+    expect((await templates(`/${save.id}`)).statusCode).toBe(404);
+    const retry = await templates(`/${save.id}/use`, "POST", intent);
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json()).toEqual(copied.json());
+    expect(await presentations.listPresentations(workspaceId)).toHaveLength(2);
+    expect(
+      repository.audits.filter(
+        (audit) => audit.action === "presentation.create" && audit.targetId === newId,
+      ),
+    ).toMatchObject([{ metadata: { source: "private_presentation_template" } }]);
+    expect(await repository.countAuthoringJobsSince(workspaceId, new Date(0))).toBe(0);
+  });
+
+  it("rejects an outdated draft review or a changed account and workspace", async () => {
+    const { templates, presentation, workspaceId } = await templateFixture();
+    const staleSource = await templates("", "POST", {
+      id: randomUUID(),
+      sourceId: presentation.id,
+      sourceRevision: 0,
+    });
+    expect(staleSource.statusCode, staleSource.body).toBe(409);
+    expect(staleSource.json().error.code).toBe("PRESENTATION_TEMPLATE_SOURCE_CHANGED");
+    const staleScope = await templates("", "GET", undefined, {
+      expectedActorId: randomUUID(),
+      expectedWorkspaceId: workspaceId,
+    });
+    expect(staleScope.statusCode, staleScope.body).toBe(409);
+    expect(staleScope.json().error.code).toBe("PRESENTATION_TEMPLATE_IDENTITY_CHANGED");
+    expect((await templates()).json()).toEqual({ templates: [] });
+  });
+
+  it("recovers an accepted template save after authoring is paused", async () => {
+    const { templates, presentation, repository, workspaceId, actor } = await templateFixture();
+    const save = { id: randomUUID(), sourceId: presentation.id, sourceRevision: 1 };
+    const accepted = await templates("", "POST", save);
+    expect(accepted.statusCode, accepted.body).toBe(201);
+
+    const platform = createPlatformRepository(repository);
+    await platform.saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { presentations: { enabled: false, plans: ["team"] } },
+    });
+    const replay = await templates("", "POST", save);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(accepted.json());
+    expect((await templates("", "POST", { ...save, sourceRevision: 0 })).statusCode).toBe(409);
+    expect((await templates(`/source/${presentation.id}`)).statusCode).toBe(404);
+    expect((await templates("", "POST", { ...save, id: randomUUID() })).statusCode).toBe(404);
+    expect((await templates()).json().templates).toHaveLength(1);
+    repository.workspaceMembers.get(`${workspaceId}:${actor.userId}`)!.role = "viewer";
+    expect((await templates("", "POST", save)).statusCode).toBe(403);
+  });
+});

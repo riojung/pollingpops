@@ -95,6 +95,7 @@ import { PresentationAssignmentButton } from "../presentation-assignments/assign
 import { PresentationPracticeButton } from "../presentation-practice/practice-dialog";
 import { PresentationExportButton } from "../presentation-export/export-dialog";
 import { PresentationDesignGallery } from "../workspace/presentation-design-gallery";
+import { privatePresentationTemplateCopy } from "../../lib/i18n/private-presentation-template-copy";
 import {
   presentationDesignCopy,
   presentationDesignDraftCopy,
@@ -143,6 +144,7 @@ import { nativeControlsCopy } from "./native-controls-copy";
 import { assistanceCopy } from "./assistance-copy";
 import { textAssistanceCopy, textAssistanceFeedback } from "./text-assistance-copy";
 import { PresentationActivitySlide } from "./presentation-activity-slide";
+import { PrivatePresentationTemplateReview } from "./private-presentation-template-review";
 import { PresentationStageRehearsal } from "./presentation-stage-rehearsal";
 import { PresentationTransitionControl } from "./presentation-transition-control";
 import { SpeakerNotesEditor, PresenterNotesPanel } from "./presentation-speaker-notes";
@@ -614,7 +616,13 @@ export function PresentationBuilder({ presentationId, startOutline }: Presentati
 }
 
 function PresentationEditor({ presentationId, startOutline }: PresentationBuilderProps) {
-  const { creator, canEdit, productFeatures } = useWorkspace();
+  const {
+    creator,
+    canEdit,
+    productFeatures,
+    loading: workspaceLoading,
+    error: workspaceError,
+  } = useWorkspace();
   const { locale, t } = useLocale();
   const authoring = authoringWorkflowCopy(locale);
   const commands = presentationCommandCopy(locale);
@@ -679,6 +687,8 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
   const pendingSaveKey = `${recoveryKey}:pending-save`;
   const [record, setRecord] = useState<PresentationRecord | null>(null);
   const [presentChoiceOpen, setPresentChoiceOpen] = useState(false);
+  const [templateReviewOpen, setTemplateReviewOpen] = useState(false);
+  const [templateSavePending, setTemplateSavePending] = useState(false);
   const [draft, setDraft] = useState<PresentationDraft | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
@@ -2981,6 +2991,22 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
   const hasUnpublishedChanges =
     record.hasUnpublishedChanges ||
     (record.currentVersionId !== null && JSON.stringify(draft) !== lastSavedJson.current);
+  const canReviewTemplate = creator && canEdit && !workspaceLoading && !workspaceError;
+  const allowNewTemplateSave = productFeatures?.presentations === true;
+  const templateCopy = privatePresentationTemplateCopy(locale);
+  const templateSourceSaved =
+    loaded &&
+    recovery === null &&
+    ["idle", "saved"].includes(saveState) &&
+    !saveConflictPresent &&
+    !ordinarySavePending &&
+    !builderMutationBlocked &&
+    !preparingImport &&
+    mediaState === "idle" &&
+    pendingNativeImage === null &&
+    !retainedSave.current.pending &&
+    latestDraftJson.current === lastSavedJson.current &&
+    record.draftRevision === revisionRef.current;
 
   return (
     <div className={styles.builder}>
@@ -3190,6 +3216,18 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
               versionId={record.currentVersionId}
               disabled={!canEdit}
             />
+            {canReviewTemplate && (allowNewTemplateSave || templateSavePending) ? (
+              <button
+                aria-haspopup="dialog"
+                type="button"
+                onClick={(event) => {
+                  handoffEditorDisclosure(event.currentTarget);
+                  setTemplateReviewOpen(true);
+                }}
+              >
+                {allowNewTemplateSave ? templateCopy.save.start : templateCopy.save.retry}
+              </button>
+            ) : null}
             <hr />
             <button
               className={styles.spatialButton}
@@ -3204,6 +3242,23 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
         </div>
       </header>
 
+      {canReviewTemplate && creator ? (
+        <PrivatePresentationTemplateReview
+          key={`${creator.userId}:${creator.workspaceId}:${presentationId}`}
+          source={{
+            id: presentationId,
+            actorId: creator.userId,
+            workspaceId: creator.workspaceId,
+            revision: record.draftRevision,
+          }}
+          saved={templateSourceSaved}
+          allowNewSave={allowNewTemplateSave}
+          open={templateReviewOpen}
+          onClose={() => setTemplateReviewOpen(false)}
+          onPendingChange={setTemplateSavePending}
+          onGalleryNavigate={guardBuilderExit}
+        />
+      ) : null}
       {presentChoiceOpen ? (
         <PresentationVersionChoice
           publicationContext={{

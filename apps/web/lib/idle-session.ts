@@ -4,7 +4,7 @@ import {
   type AuthSessionState,
   type SessionPolicy,
 } from "@openround/contracts";
-import { roundTemplateIntentPrefix } from "./private-round-template-intent";
+import { privateTemplateIntentPrefixes } from "./private-template-intent";
 
 export type IdleSessionPolicy = SessionPolicy;
 export type IdleSession = AuthSessionState;
@@ -175,7 +175,7 @@ export function clearCreatorSessionAuthority() {
         key &&
         (/^openround:host:/.test(key) ||
           /^openround:presentation-host:/.test(key) ||
-          key.startsWith(roundTemplateIntentPrefix) ||
+          Object.values(privateTemplateIntentPrefixes).some((prefix) => key.startsWith(prefix)) ||
           key === "openround_lti_link_token")
       )
         storage.removeItem(key);

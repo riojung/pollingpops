@@ -84,6 +84,7 @@ import { SessionService } from "./session-service.js";
 import { StorageService } from "./storage.js";
 import { ProductEventDispatcher } from "./product-events.js";
 import { registerPresentationRoutes } from "./presentation-routes.js";
+import { registerPrivatePresentationTemplateRoutes } from "./private-presentation-template-routes.js";
 import { registerPresentationSharingRoutes } from "./presentation-sharing-routes.js";
 import { registerPresentationAssignmentRoutes } from "./presentation-assignment-routes.js";
 import { registerPresentationPracticeRoutes } from "./presentation-practice-routes.js";
@@ -744,6 +745,12 @@ export async function buildApp(
         : Promise.resolve("denied"),
     productEvents,
     productEventsEnabled,
+  });
+  registerPrivatePresentationTemplateRoutes(app, {
+    repository,
+    presentations,
+    auth,
+    workspaceEnabled: presentationsEnabled,
   });
   await registerPresentationAssistanceRoutes(app, {
     repository,

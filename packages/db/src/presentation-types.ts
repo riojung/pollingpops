@@ -112,11 +112,79 @@ export interface PresentationSourceProposalDraftResult {
   insertedBlockIds: string[];
 }
 
+export interface PrivatePresentationTemplateScope {
+  workspaceId: string;
+  actorId: string;
+}
+
+export interface PrivatePresentationTemplateSummary {
+  id: string;
+  title: string;
+  description: string;
+  blockCount: number;
+  createdAt: Date;
+}
+
+export interface PrivatePresentationTemplateRecord extends PrivatePresentationTemplateSummary {
+  draft: PresentationDraft;
+}
+
+export interface SavePrivatePresentationTemplateInput extends PrivatePresentationTemplateScope {
+  id: string;
+  sourceId: string;
+  sourceRevision: number;
+}
+
+export interface UsePrivatePresentationTemplateInput extends PrivatePresentationTemplateScope {
+  id: string;
+  requestId: string;
+  auditRequestId?: string;
+  title: string;
+  description: string;
+}
+
+const privatePresentationTemplateMessages = {
+  UNAUTHORIZED: "Your workspace role does not allow this action",
+  AUTHORING_UNAVAILABLE: "Presentation authoring is unavailable for this workspace",
+  SOURCE_UNAVAILABLE: "The source Presentation is unavailable",
+  SOURCE_CHANGED: "The source Presentation changed. Preview the current draft before saving.",
+  TEMPLATE_UNAVAILABLE: "The private Presentation template is unavailable",
+  TEMPLATE_LIMIT: "Remove a private Presentation template before saving another",
+  IDEMPOTENCY_CONFLICT: "This request was already used for a different template operation",
+  IMPORT_TARGET_UNAVAILABLE: "The Presentation created from this template is unavailable",
+};
+
+export class PrivatePresentationTemplateError extends Error {
+  constructor(readonly code: keyof typeof privatePresentationTemplateMessages) {
+    super(privatePresentationTemplateMessages[code]);
+    this.name = "PrivatePresentationTemplateError";
+  }
+}
+
 export interface PresentationRepository {
   listPresentations(
     workspaceId: string,
     includeArchived?: boolean,
   ): Promise<PresentationSummaryRecord[]>;
+  listPrivatePresentationTemplates(
+    scope: PrivatePresentationTemplateScope,
+  ): Promise<PrivatePresentationTemplateSummary[]>;
+  getPrivatePresentationTemplate(
+    scope: PrivatePresentationTemplateScope,
+    id: string,
+  ): Promise<PrivatePresentationTemplateRecord | null>;
+  savePrivatePresentationTemplate(
+    input: SavePrivatePresentationTemplateInput,
+    allowNewSave?: boolean,
+  ): Promise<{ status: "created" | "duplicate"; template: PrivatePresentationTemplateRecord }>;
+  deletePrivatePresentationTemplate(
+    scope: PrivatePresentationTemplateScope,
+    id: string,
+  ): Promise<boolean>;
+  usePrivatePresentationTemplate(
+    input: UsePrivatePresentationTemplateInput,
+    allowNewCreation?: boolean,
+  ): Promise<{ status: "created" | "duplicate"; presentationId: string }>;
   createPresentation(input: PresentationRecord): Promise<PresentationRecord>;
   /** A closed creation gate still permits authorized recovery of an accepted receipt. */
   createPresentationIdempotently(

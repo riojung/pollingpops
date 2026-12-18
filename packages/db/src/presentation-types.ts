@@ -6,6 +6,7 @@ import type {
   PresentationBlockDraft,
   PresentationSlideTransition,
   PresentationTextLanguage,
+  PrivatePresentationTemplateStyleRef,
 } from "@openround/contracts";
 import type { LibraryArtifactDeletionResult } from "./types.js";
 
@@ -263,6 +264,7 @@ export class PresentationCreationError extends Error {
       | "UNAUTHORIZED"
       | "UNAVAILABLE"
       | "BRIEF_PROPOSAL_UNAVAILABLE"
+      | "TEMPLATE_STYLE_UNAVAILABLE"
       | "SOURCE_NOT_FOUND"
       | "SOURCE_PAUSED"
       | "SOURCE_CONFLICT"
@@ -307,6 +309,7 @@ export interface PresentationBriefProposalAccess {
 
 export interface PresentationBriefCreation extends PresentationBriefProposalAccess {
   creationRequestId: string;
+  templateStyle?: PrivatePresentationTemplateStyleRef;
 }
 
 export interface PresentationBriefInsertion extends PresentationBriefProposalAccess {

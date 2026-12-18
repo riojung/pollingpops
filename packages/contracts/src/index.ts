@@ -10,6 +10,7 @@ import {
 } from "./presentation-spatial";
 export * from "./presentation-spatial";
 import { z } from "zod";
+import { PrivatePresentationTemplateStyleRefSchema } from "./private-presentation-templates";
 import { SupportedLocaleSchema, type SupportedLocale } from "./locales";
 export * from "./locales";
 import { DEFAULT_SESSION_POLICY, SessionPolicySchema } from "./auth-session";
@@ -7343,8 +7344,9 @@ const SourcePresentationBriefDraftSchema = SourcePresentationBriefReviewSchema.e
   proposalRevision: AuthoringContentHashSchema,
   reviewed: z.literal(true),
 });
-export const CreateSourcePresentationBriefDraftSchema =
-  SourcePresentationBriefDraftSchema.superRefine(requireSourcePresentationBriefApprovals);
+export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefDraftSchema.extend({
+  templateStyle: PrivatePresentationTemplateStyleRefSchema.optional(),
+}).superRefine(requireSourcePresentationBriefApprovals);
 export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
 >;

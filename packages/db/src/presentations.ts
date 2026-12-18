@@ -8,14 +8,18 @@ import {
   PresentationSlideTransitionSchema,
   PrivatePresentationTemplateUseSchema,
   PRESENTATION_NATIVE_DOCUMENT_MAX_BYTES,
+  applyPrivatePresentationTemplateStyle,
   authoringDraftContentHash,
   authoredPresentationSlideTransition,
   createSourcePresentationBriefDraft,
   privatePresentationTemplateDraft,
   privatePresentationTemplateLimit,
+  privatePresentationTemplateStyle,
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
+  type PrivatePresentationTemplateStyle,
+  type PrivatePresentationTemplateStyleRef,
   type SourcePresentationBriefProposal,
 } from "@openround/contracts";
 import type { PoolClient, QueryResultRow } from "pg";
@@ -26,6 +30,7 @@ import {
 } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { getMemoryPlatformRepository } from "./platform-memory.js";
+import { stablePlatformJson } from "./platform-service.js";
 import {
   assertPresentationBriefCreationUnexpired,
   readMemoryPresentationBriefForCreation,
@@ -136,6 +141,23 @@ interface PrivatePresentationTemplateRow {
 
 function privatePresentationTemplateKey(scope: PrivatePresentationTemplateScope, id: string) {
   return `${scope.workspaceId}:${scope.actorId}:${id.toLowerCase()}`;
+}
+
+export function privatePresentationTemplateStyleDigest(style: PrivatePresentationTemplateStyle) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-presentation-template-style-v1", style]))
+    .digest("hex");
+}
+
+function resolvePrivatePresentationTemplateStyle(
+  pin: PrivatePresentationTemplateStyleRef,
+  row: PrivatePresentationTemplateRow | undefined,
+) {
+  if (!row?.draft) throw new PresentationCreationError("TEMPLATE_STYLE_UNAVAILABLE");
+  const style = privatePresentationTemplateStyle(row.draft);
+  if (privatePresentationTemplateStyleDigest(style) !== pin.digest)
+    throw new PresentationCreationError("TEMPLATE_STYLE_UNAVAILABLE");
+  return style;
 }
 
 function privatePresentationTemplateSaveHash(input: SavePrivatePresentationTemplateInput) {
@@ -297,6 +319,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     interactionIndices: input.interactionIndices,
     chartSlideIndex: input.chartSlideIndex,
     diagramSlideIndex: input.diagramSlideIndex,
+    templateStyle: input.templateStyle,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
@@ -308,13 +331,21 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     proposalRevision,
     chartSlideIndex,
     diagramSlideIndex,
+    templateStyle,
   } = parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
     (left, right) => left - right,
   );
   return {
-    input: { ...input, slideIndices, interactionIndices, chartSlideIndex, diagramSlideIndex },
+    input: {
+      ...input,
+      slideIndices,
+      interactionIndices,
+      chartSlideIndex,
+      diagramSlideIndex,
+      templateStyle,
+    },
     identity: {
       requestId: creationRequestId,
       intentHash: createHash("sha256")
@@ -329,6 +360,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             ...(interactionIndices.length ? [interactionIndices] : []),
             ...(chartSlideIndex === undefined ? [] : [{ chartSlideIndex }]),
             ...(diagramSlideIndex === undefined ? [] : [{ diagramSlideIndex }]),
+            ...(templateStyle === undefined ? [] : [{ templateStyle }]),
           ]),
         )
         .digest("hex"),
@@ -339,8 +371,9 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
 function briefProposalPresentationRecord(
   input: PresentationBriefCreation,
   source: Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>>,
+  style?: PrivatePresentationTemplateStyle,
 ): PresentationRecord {
-  const draft = createSourcePresentationBriefDraft(
+  const reviewedDraft = createSourcePresentationBriefDraft(
     source.brief,
     source.proposal,
     input.slideIndices,
@@ -349,6 +382,7 @@ function briefProposalPresentationRecord(
     input.chartSlideIndex,
     input.diagramSlideIndex,
   );
+  const draft = style ? applyPrivatePresentationTemplateStyle(reviewedDraft, style) : reviewedDraft;
   return {
     id: randomUUID(),
     workspaceId: input.workspaceId,
@@ -1172,6 +1206,14 @@ export class MemoryPresentationRepository
     });
   }
 
+  private assertPrivatePresentationTemplateNotErasing({
+    actorId,
+    workspaceId,
+  }: PrivatePresentationTemplateScope) {
+    if (this.erasedTemplateActors.has(actorId) || this.erasedTemplateWorkspaces.has(workspaceId))
+      throw new PresentationCreationError("UNAUTHORIZED");
+  }
+
   private async withPrivatePresentationTemplateAuthority<T>(
     { workspaceId, actorId }: PrivatePresentationTemplateScope,
     work: () => T,
@@ -1181,11 +1223,7 @@ export class MemoryPresentationRepository
       throw new PrivatePresentationTemplateError("UNAUTHORIZED");
     return getMemoryPlatformRepository(repository)
       .memoryStore.read(() => {
-        if (
-          this.erasedTemplateActors.has(actorId) ||
-          this.erasedTemplateWorkspaces.has(workspaceId)
-        )
-          throw new PrivatePresentationTemplateError("UNAUTHORIZED");
+        this.assertPrivatePresentationTemplateNotErasing({ workspaceId, actorId });
         this.assertPresentationCreationActor(workspaceId, actorId);
         if (!isMemoryAuthoringWorkspaceActive(repository, workspaceId))
           throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
@@ -1322,12 +1360,21 @@ export class MemoryPresentationRepository
       const repository = this.repository;
       const { memoryStore } = getMemoryPlatformRepository(repository);
       return memoryStore.read(() => {
+        if (input.templateStyle) this.assertPrivatePresentationTemplateNotErasing(input);
         this.assertActiveAuthoringEditor(input.workspaceId, input.actorId);
         const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
         if (prior) return prior;
         if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
         const source = readMemoryPresentationBriefForCreation(repository, input);
-        const record = briefProposalPresentationRecord(input, source);
+        const style = input.templateStyle
+          ? resolvePrivatePresentationTemplateStyle(
+              input.templateStyle,
+              this.privateTemplates.get(
+                privatePresentationTemplateKey(input, input.templateStyle.id),
+              ),
+            )
+          : undefined;
+        const record = briefProposalPresentationRecord(input, source, style);
         assertPresentationBriefCreationUnexpired(source, new Date());
         const { created: presentation } = this.insertPresentation(record);
         this.recordCreatedPresentation(identity, presentation);
@@ -2402,9 +2449,19 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (prior) return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
       if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
       const source = await readPostgresPresentationBriefForCreation(client, input);
+      let style: PrivatePresentationTemplateStyle | undefined;
+      if (input.templateStyle) {
+        await client.query("SELECT set_config('app.user_id', $1, true)", [input.actorId]);
+        const row = await this.readPrivatePresentationTemplate(
+          client,
+          input,
+          input.templateStyle.id,
+        );
+        style = resolvePrivatePresentationTemplateStyle(input.templateStyle, row);
+      }
       const presentation = await this.insertPresentation(
         client,
-        briefProposalPresentationRecord(input, source),
+        briefProposalPresentationRecord(input, source, style),
       );
       await this.recordCreatedPresentation(client, identity, presentation);
       await this.repository.insertAuditEvent(

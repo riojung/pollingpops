@@ -3,6 +3,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import {
   ideaBoardBriefProposalRevision,
   presentationBriefProposalRevision,
+  PrivatePresentationTemplateStyleResponseSchema,
   reviewedBriefInputDigest,
   roundBriefExcerptLimits,
   RoundBriefInputsSchema,
@@ -2893,10 +2894,11 @@ const treeObservationPoll = {
   choices: ["The leaves", "The soil"],
 };
 
-for (const { name, mobile, expired } of [
+for (const { name, mobile, expired, styled } of [
   { name: "retries saving the approved subset", mobile: false, expired: false },
   { name: "retries saving the approved slide and poll @mobile", mobile: true, expired: false },
   { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
+  { name: "reuses a private template style", mobile: false, expired: false, styled: true },
 ]) {
   test(`an author reviews cited Presentation slides and ${name}`, async ({ page }) => {
     if (mobile) await page.setViewportSize({ width: 320, height: 740 });
@@ -2961,6 +2963,35 @@ for (const { name, mobile, expired } of [
       }
     });
     await generateBriefWithSource(page);
+    let templateStyleId: string | undefined;
+    if (styled) {
+      const slide = e01Slide("Private template wording");
+      const saved = await createE01Deck(
+        page,
+        [
+          {
+            ...slide,
+            scene: {
+              ...slide.scene!,
+              schemaVersion: 9,
+              design: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
+            },
+          },
+        ],
+        18,
+      );
+      const me = await page.request.get(`${api}/v1/auth/me`);
+      const { creator } = await me.json();
+      const scope = new URLSearchParams({
+        expectedActorId: creator.userId,
+        expectedWorkspaceId: creator.workspaceId,
+      });
+      templateStyleId = randomUUID();
+      const template = await page.request.post(`${api}/v1/presentation-templates?${scope}`, {
+        data: { id: templateStyleId, sourceId: saved.id, sourceRevision: saved.draftRevision },
+      });
+      expect(template.status(), await template.text()).toBe(201);
+    }
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
       if (pathname === generationPath && request.method() === "POST")
@@ -3018,6 +3049,23 @@ for (const { name, mobile, expired } of [
     await expect(poll).toBeDisabled();
     await expect(create).toBeDisabled();
     expect(writes).toEqual([]);
+    let stylePin: { id: string; digest: string } | undefined;
+    if (templateStyleId) {
+      const picker = review.getByRole("combobox", { name: "Private template style" });
+      const [preview] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname ===
+            `/v1/presentation-templates/${templateStyleId}/style`,
+        ),
+        picker.selectOption(templateStyleId),
+      ]);
+      expect(preview.status()).toBe(200);
+      stylePin = PrivatePresentationTemplateStyleResponseSchema.parse(await preview.json()).style
+        .ref;
+      await expect(review.locator('[data-native-palette="ink"]')).toHaveCount(2);
+      await expect(review.getByText("Private template wording", { exact: true })).toHaveCount(0);
+    }
     await second.check();
     await expect(poll).toBeEnabled();
     await expect(poll).not.toBeChecked();
@@ -3066,6 +3114,7 @@ for (const { name, mobile, expired } of [
       proposalRevision,
       slideIndices: [1],
       ...(mobile ? { interactionIndices: [1] } : {}),
+      ...(stylePin ? { templateStyle: stylePin } : {}),
       reviewed: true,
     });
   });

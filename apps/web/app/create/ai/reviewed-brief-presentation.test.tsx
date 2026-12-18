@@ -1,10 +1,16 @@
-import { supportedLocales, type RoundBrief } from "@openround/contracts";
+import {
+  supportedLocales,
+  type PrivatePresentationTemplateStyleResponseSchema,
+  type RoundBrief,
+} from "@openround/contracts";
 import type * as ReactModule from "react";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LocaleProvider } from "../../../components/locale-provider";
 import type * as ApiModule from "../../../lib/api";
 import { ApiClientError } from "../../../lib/api";
+import { loadMessages, localeDomainsForPath, type Messages } from "../../../lib/i18n/catalog";
 import {
   ReviewedBriefPresentation,
   reviewedBriefSlides,
@@ -16,14 +22,24 @@ import {
   ReviewedPresentationInsertionPicker,
   type ReviewedPresentationInsertionTarget,
 } from "./reviewed-presentation-insertion-picker";
+import {
+  ReviewedPresentationStylePicker,
+  type useReviewedPresentationTemplateStyle,
+} from "./reviewed-presentation-style-picker";
+
+type EffectSlot = { deps: readonly unknown[]; cleanup: void | (() => void) };
+type TestHooks = { cursor: number; slots: unknown[]; effects?: (() => void)[] };
 
 const fixture = vi.hoisted(() => ({
-  hooks: null as { cursor: number; slots: unknown[] } | null,
+  hooks: null as TestHooks | null,
   request: vi.fn(),
   replace: vi.fn(),
 }));
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: fixture.replace }) }));
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/create/ai",
+  useRouter: () => ({ replace: fixture.replace }),
+}));
 vi.mock("../../../lib/api", async (original) => ({
   ...(await original<typeof ApiModule>()),
   apiFetch: fixture.request,
@@ -56,8 +72,17 @@ vi.mock("react", async (original) => {
     useMemo<T>(compute: () => T, deps: readonly unknown[]) {
       return fixture.hooks ? compute() : react.useMemo(compute, deps);
     },
-    useEffect: (effect: () => void, deps: readonly unknown[]) => {
-      if (!fixture.hooks) react.useEffect(effect, deps);
+    useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
+      const hooks = fixture.hooks;
+      if (!hooks) return react.useEffect(effect, deps);
+      if (!hooks.effects) return;
+      const index = hooks.cursor++;
+      const previous = hooks.slots[index] as EffectSlot | undefined;
+      if (previous?.deps.every((value, i) => Object.is(value, deps[i]))) return;
+      hooks.effects.push(() => {
+        previous?.cleanup?.();
+        hooks.slots[index] = { deps, cleanup: effect() } satisfies EffectSlot;
+      });
     },
   };
 });
@@ -127,15 +152,39 @@ const sourceWithDiagram = {
   ],
 };
 
+const templateSummary = {
+  id: "cbee4277-d14a-4e51-ac6b-d9cba72a4517",
+  title: "Night Garden <private>",
+  description: "Private template description",
+  blockCount: 3,
+  createdAt: "2026-11-01T12:00:00.000Z",
+};
+const styleResponse = {
+  style: {
+    ref: { id: templateSummary.id, digest: "c".repeat(64) },
+    experiencePreset: { id: "midnight", version: 1 },
+    slideTransition: "slide",
+    sceneDesign: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
+  },
+} satisfies ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
+
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
   if (!isValidElement<Record<string, unknown>>(tree)) return [];
   return [tree, ...elements(tree.props.children as ReactNode)];
 }
 
-function reviewControls(source?: SourcePresentationSlideReview) {
-  vi.stubGlobal("window", { setTimeout, clearTimeout });
-  const hooks = { cursor: 0, slots: [] };
+const cleanups: (() => void)[] = [];
+
+function reviewControls(source?: SourcePresentationSlideReview, runEffects = false) {
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const hooks: TestHooks = { cursor: 0, slots: [], effects: runEffects ? [] : undefined };
+  if (runEffects) {
+    cleanups.push(() => {
+      for (const slot of hooks.slots) (slot as EffectSlot | undefined)?.cleanup?.();
+    });
+  }
   function renderReview() {
     hooks.cursor = 0;
     fixture.hooks = hooks;
@@ -147,6 +196,7 @@ function reviewControls(source?: SourcePresentationSlideReview) {
       });
     } finally {
       fixture.hooks = null;
+      hooks.effects?.splice(0).forEach((effect) => effect());
     }
   }
   const render = () => elements(renderReview());
@@ -169,7 +219,27 @@ function reviewControls(source?: SourcePresentationSlideReview) {
     button,
     checkbox,
     setCheckbox,
-    markup: () => renderToStaticMarkup(renderReview()),
+    markup(messages?: Messages) {
+      const review = renderReview();
+      return renderToStaticMarkup(
+        messages ? (
+          <LocaleProvider
+            initialLocale={reviewProps.locale}
+            initialMessages={messages}
+            initialDomains={localeDomainsForPath("/create/ai")}
+          >
+            {review}
+          </LocaleProvider>
+        ) : (
+          review
+        ),
+      );
+    },
+    stylePicker() {
+      return render().find(({ type }) => type === ReviewedPresentationStylePicker)?.props as
+        | { review: ReturnType<typeof useReviewedPresentationTemplateStyle>; disabled: boolean }
+        | undefined;
+    },
     includeSlide(index: number) {
       setCheckbox(index, true);
     },
@@ -186,6 +256,14 @@ function reviewControls(source?: SourcePresentationSlideReview) {
       );
       await Promise.resolve();
     },
+    openInsertion() {
+      (button("Insert into an existing Presentation").onClick as () => void)();
+    },
+    cancelInsertion() {
+      const picker = render().find(({ type }) => type === ReviewedPresentationInsertionPicker);
+      if (!picker) throw new Error("Missing insertion picker");
+      (picker.props.onCancel as () => void)();
+    },
     async retryInsertion() {
       const picker = render().find(({ type }) => type === ReviewedPresentationInsertionPicker);
       if (!picker) throw new Error("Missing insertion picker");
@@ -197,6 +275,7 @@ function reviewControls(source?: SourcePresentationSlideReview) {
 }
 
 afterEach(() => {
+  cleanups.splice(0).forEach((cleanup) => cleanup());
   vi.unstubAllGlobals();
   fixture.request.mockReset();
   fixture.replace.mockReset();
@@ -291,6 +370,95 @@ describe("Presentation review from an edited brief", () => {
       ]);
     },
   );
+});
+
+describe("Private template styles for generated Presentation slides", () => {
+  it("loads the scoped style, renders it on each new slide, and restores it after canceling insertion", async () => {
+    const promptOnly = { ...sourceProposal, basis: "reviewed-brief" as const };
+    const { actorId, workspaceId } = reviewProps;
+    expect(reviewControls().stylePicker()).toBeUndefined();
+    fixture.request
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(styleResponse)
+      .mockResolvedValueOnce({ presentation: { id: workspaceId } });
+    const controls = reviewControls(promptOnly, true);
+    controls.includeSlide(0);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    const scope = `expectedActorId=${actorId}&expectedWorkspaceId=${workspaceId}`;
+    expect(fixture.request).toHaveBeenNthCalledWith(1, `/v1/presentation-templates?${scope}`, {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
+    expect(fixture.request).toHaveBeenNthCalledWith(
+      2,
+      `/v1/presentation-templates/${templateSummary.id}/style?${scope}`,
+      { cache: "no-store", signal: expect.any(AbortSignal) },
+    );
+    const markup = controls.markup(
+      await loadMessages(reviewProps.locale, localeDomainsForPath("/create/ai")),
+    );
+    expect(markup).toContain("Night Garden &lt;private&gt;");
+    expect(markup).toContain("Experience preset · Midnight");
+    expect(markup).toContain("Slide in");
+    expect(
+      markup.match(
+        /data-native-theme="midnight" data-native-palette="ink" data-native-font="serif" data-native-spacing="compact"/g,
+      ),
+    ).toHaveLength(2);
+    expect(markup).not.toContain(templateSummary.description);
+    controls.openInsertion();
+    expect(controls.stylePicker()).toBeUndefined();
+    expect(controls.markup()).not.toContain('data-native-palette="ink"');
+    controls.cancelInsertion();
+    expect(controls.markup()).toContain('data-native-palette="ink"');
+    await controls.insert({ id: workspaceId, expectedRevision: 4, afterBlockId: null });
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).not.toHaveProperty("templateStyle");
+  });
+
+  it("retries the same styled save and keeps slide and chart approvals after definitive staleness", async () => {
+    fixture.request
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(styleResponse)
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ templates: [] })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithChart, true);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    await controls.save("Create Presentation draft");
+    expect(controls.stylePicker()?.disabled).toBe(true);
+    await controls.save("Retry draft creation");
+
+    const initial = fixture.request.mock.calls[2]?.[1].body;
+    expect(JSON.parse(initial)).toMatchObject({
+      slideIndices: [0],
+      chartSlideIndex: 0,
+      templateStyle: styleResponse.style.ref,
+    });
+    expect(fixture.request.mock.calls[3]?.[1].body).toBe(initial);
+    expect(controls.stylePicker()?.disabled).toBe(false);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.markup()).toContain("This template style is unavailable.");
+    expect(controls.markup()).not.toContain('data-native-palette="ink"');
+    controls.stylePicker()!.review.select("");
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+
+    const latest = JSON.parse(fixture.request.mock.calls[5]?.[1].body);
+    expect(latest).toMatchObject({ slideIndices: [0], chartSlideIndex: 0 });
+    expect(latest).not.toHaveProperty("templateStyle");
+    expect(latest.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+  });
 });
 
 describe("Presentation review from a source-backed proposal", () => {

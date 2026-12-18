@@ -836,6 +836,21 @@ selections uses zero additional AI jobs. Any published version stays available u
 the edited draft.
 If an older draft can’t accept cited slides, choose another Presentation or create a new draft.
 
+### Reuse a private Presentation template style
+
+In **Review Presentation slides**, choose **Private template style** for an AI-generated proposal
+from a prompt or approved sources. Select one of your saved templates and review the updated
+previews before creating a new draft. The style uses the first visible slide with a native
+design for its theme, palette, font, and spacing. It also carries the deck’s experience preset
+and saved transition. The proposed content, source citations, and reviewed visual selections
+come from the current proposal. Template text, media, notes, and motion backgrounds remain with
+the template. Style selection uses zero additional AI jobs.
+
+If the template becomes unavailable before creation, choose another template or **Default
+style**. Your slide and activity selections stay available. If creation committed and the
+response was lost, **Retry draft creation** recovers the original draft. When you insert slides
+into an existing Presentation, they use the standard insertion workflow.
+
 ### Create a Survey from a reviewed brief
 
 With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a

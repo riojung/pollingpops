@@ -6,6 +6,7 @@ import {
   PresentationDraftSchema,
   PresentationContentSchema,
   presentationBriefProposalRevision,
+  privatePresentationTemplateStyle,
   sourcePresentationBriefExcerptsDigest,
   type InsertAuthoringProposalsIntoPresentation,
   type RoundBriefGeneration,
@@ -14,6 +15,7 @@ import {
   createPlatformRepository,
   createPresentationRepository,
   createRoundBriefJobRepository,
+  privatePresentationTemplateStyleDigest,
   type Repository,
   type PresentationBriefCreation,
   type PresentationBriefInsertion,
@@ -623,6 +625,112 @@ export async function expectSourcePresentationBriefCreation(repository: Reposito
     { action: "presentation.create", metadata: { source: "source_presentation_brief" } },
   ]);
   return { ...f, presentation };
+}
+
+export async function expectSourcePresentationBriefTemplateStyle(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, { withInteractions: true });
+  await f.complete();
+  const { workspaceId, userId: actorId } = f.actor;
+  const otherEditor = await assistanceIdentity(repository);
+  await summaryMember(repository, f.actor, otherEditor, "editor");
+  const templateText = "Private template content";
+  const sceneDesign = {
+    theme: "midnight",
+    palette: "cobalt",
+    font: "serif",
+    spacing: "compact",
+  } as const;
+  const saveTemplate = async (ownerId: string) => {
+    const record = f.record({ ...f.actor, userId: ownerId });
+    const block = record.draft.blocks[0];
+    if (block?.kind !== "content" || !block.scene) throw new Error("Expected native content");
+    for (const node of block.scene.nodes) if (node.type === "text") node.text = templateText;
+    block.scene = { ...block.scene, schemaVersion: 9, design: sceneDesign };
+    record.draftSchemaVersion = record.draft.schemaVersion = 18;
+    record.draft.experiencePreset = { id: "midnight", version: 1 };
+    record.draft.slideTransitionEffect = "slide";
+    const source = await f.presentations.createPresentation(record);
+    const { template } = await f.presentations.savePrivatePresentationTemplate({
+      workspaceId,
+      actorId: ownerId,
+      id: randomUUID(),
+      sourceId: source.id,
+      sourceRevision: source.draftRevision,
+    });
+    return {
+      id: template.id,
+      digest: privatePresentationTemplateStyleDigest(
+        privatePresentationTemplateStyle(template.draft),
+      ),
+    };
+  };
+  const templateStyle = await saveTemplate(actorId);
+  const otherStyle = await saveTemplate(otherEditor.userId);
+  expect(templateStyle.digest).toBe(otherStyle.digest);
+  const intent: PresentationBriefCreation = { ...f.intent, interactionIndices: [1], templateStyle };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+  await expect(save({ templateStyle: otherStyle })).rejects.toMatchObject({
+    code: "TEMPLATE_STYLE_UNAVAILABLE",
+  });
+  await expect(
+    save({ templateStyle: { ...templateStyle, digest: "a".repeat(64) } }),
+  ).rejects.toMatchObject({
+    code: "TEMPLATE_STYLE_UNAVAILABLE",
+  });
+  expect(await f.presentations.listPresentations(workspaceId)).toHaveLength(2);
+
+  const results = await Promise.all([save(), save()]);
+  const [{ presentation }] = results;
+  expect(results.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+  expect(results[1].presentation).toEqual(presentation);
+  expect(presentation.draft).toMatchObject({
+    title: f.output.brief.title,
+    experiencePreset: { id: "midnight", version: 1 },
+    slideTransitionEffect: "slide",
+    schemaVersion: 18,
+    blocks: [
+      {
+        kind: "content",
+        speakerNotes: "Private cue for Information desk",
+        citations: [
+          { locator: "Visitor guide", excerpt: "The information desk is next to the door." },
+        ],
+        sourceDisclosure: { provider: "ollama", model: "local-fixture" },
+        scene: {
+          schemaVersion: 9,
+          design: sceneDesign,
+          nodes: expect.arrayContaining([expect.objectContaining({ text: "Information desk" })]),
+        },
+      },
+      {
+        kind: "question",
+        question: { type: "poll", prompt: "Which service would you try first?" },
+      },
+      { kind: "content", scene: { schemaVersion: 9, design: sceneDesign } },
+    ],
+  });
+  expect(JSON.stringify(presentation.draft)).not.toContain(templateText);
+  expect(JSON.stringify(presentation.draft)).not.toContain(templateStyle.id);
+  expect(await f.presentations.listPresentationHistory(workspaceId, presentation.id)).toMatchObject(
+    [{ revision: 0, draft: presentation.draft }],
+  );
+  await expect(save({ templateStyle: undefined })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ templateStyle: otherStyle })).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(
+    await f.presentations.deletePrivatePresentationTemplate(
+      { workspaceId, actorId },
+      templateStyle.id,
+    ),
+  ).toBe(true);
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_STYLE_UNAVAILABLE",
+  });
+  await expect(save({ allowNewCreation: false })).resolves.toEqual({
+    status: "duplicate",
+    presentation,
+  });
+  return { intent, presentationId: presentation.id };
 }
 
 export async function expectSourcePresentationBriefInsertion(repository: Repository) {

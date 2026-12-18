@@ -4,12 +4,15 @@ import {
   PrivatePresentationTemplateSaveResponseSchema,
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateSourceResponseSchema,
+  PrivatePresentationTemplateStyleResponseSchema,
   PrivatePresentationTemplateUseResponseSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateStyle,
 } from "@openround/contracts";
 import {
   PrivatePresentationTemplateError,
+  privatePresentationTemplateStyleDigest,
   type PresentationRepository,
   type Repository,
 } from "@openround/db";
@@ -174,6 +177,23 @@ export function registerPrivatePresentationTemplateRoutes(
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
       return PrivatePresentationTemplateDetailResponseSchema.parse({
         template: { ...template, createdAt: template.createdAt.toISOString() },
+      });
+    }),
+  );
+  app.get(
+    `${path}/:id/style`,
+    scoped(async (request, reply, scope) => {
+      const { id } = idParams.parse(request.params);
+      if (!(await workspaceEnabled(scope.workspaceId)))
+        return errorResponse(reply, "AUTHORING_UNAVAILABLE");
+      const template = await presentations.getPrivatePresentationTemplate(scope, id);
+      if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      const style = privatePresentationTemplateStyle(template.draft);
+      return PrivatePresentationTemplateStyleResponseSchema.parse({
+        style: {
+          ...style,
+          ref: { id: template.id, digest: privatePresentationTemplateStyleDigest(style) },
+        },
       });
     }),
   );

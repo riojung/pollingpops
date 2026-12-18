@@ -3,6 +3,7 @@ export * from "./round-imports.js";
 export * from "./starter-copies.js";
 export {
   PrivateRoundTemplateError,
+  projectPrivateRoundTemplateSeed,
   type PrivateRoundTemplateScope,
   type PrivateRoundTemplateSummary,
   type PrivateRoundTemplateRecord,

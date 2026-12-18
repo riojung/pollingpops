@@ -19,6 +19,8 @@ import { lockActiveAuthoringOrganization } from "./authoring-workspace-state.js"
 import {
   assertReviewedRoundBriefProposal,
   assertRoundBriefProposalDispatchAllowed,
+  roundBriefExperiencesEnabledSql,
+  roundBriefFeaturePolicyRevisionSql,
   type RoundBriefProposalReview,
 } from "./round-brief-proposal.js";
 import {
@@ -39,6 +41,7 @@ import {
 import {
   PRIVATE_ROUND_TEMPLATE_LIMIT,
   PrivateRoundTemplateError,
+  projectPrivateRoundTemplateSeed,
   privateRoundTemplateAuthorityError,
   privateRoundTemplateRecord,
   privateRoundTemplateSaveHash,
@@ -81,6 +84,7 @@ import {
   type Report,
   type ReportHistorySources,
   type ReportHistoryTotals,
+  type RoundBriefCatalogRefs,
   type RoundBriefGeneration,
   type SupportedLocale,
   type SessionPolicy,
@@ -2843,7 +2847,7 @@ export class PostgresRepository implements Repository {
   private async assertRoundBriefProposalForImport(
     client: PoolClient,
     { workspaceId, actorId }: RoundImportIdentity,
-    { jobId, sessionId, proposalRevision }: RoundBriefProposalImport,
+    { jobId, sessionId, proposalRevision, featurePolicyRevision }: RoundBriefProposalImport,
     input: QuizRecord,
   ) {
     await client.query("SELECT set_config('app.system_access','on',true)");
@@ -2866,6 +2870,9 @@ export class PostgresRepository implements Repository {
     await client.query("SELECT set_config('app.system_access','',true)");
     if (!job) throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
     const { catalog } = assertReviewedRoundBriefProposal(job, proposalRevision);
+    const pin = catalog?.privateTemplate;
+    if (pin && !(await this.lockPrivateRoundTemplateSeed(client, { workspaceId, actorId }, pin)))
+      throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
     const round = catalog?.round;
     if (round) {
       const pinned = await client.query(
@@ -2887,8 +2894,16 @@ export class PostgresRepository implements Repository {
       sessionId,
       now,
     });
-    await client.query("SELECT set_config('app.system_access','',true)");
     assertRoundBriefProposalDispatchAllowed(dispatch);
+    if (pin) {
+      const { rowCount } = await client.query(
+        `SELECT 1 WHERE ${roundBriefFeaturePolicyRevisionSql} = $1::bigint
+         AND (NOT $2::boolean OR ${roundBriefExperiencesEnabledSql})`,
+        [featurePolicyRevision ?? null, pin.mode !== "structure"],
+      );
+      if (!rowCount) throw new RoundImportError("ROUND_PROPOSAL_ACCESS_DENIED");
+    }
+    await client.query("SELECT set_config('app.system_access','',true)");
     return imagesAvailable;
   }
 
@@ -3097,6 +3112,21 @@ export class PostgresRepository implements Repository {
       [workspaceId, actorId, id],
     );
     return rows[0];
+  }
+
+  async lockPrivateRoundTemplateSeed(
+    client: PoolClient,
+    scope: PrivateRoundTemplateScope,
+    pin: NonNullable<RoundBriefCatalogRefs["privateTemplate"]>,
+  ) {
+    // Locking reads also use the owner-scoped UPDATE policy, even under system access.
+    await client.query(
+      "SELECT set_config('app.workspace_id', $1, true), set_config('app.user_id', $2, true)",
+      [scope.workspaceId, scope.actorId],
+    );
+    const template = await this.privateRoundTemplateForTransaction(client, scope, pin.id);
+    const seed = template?.draft && projectPrivateRoundTemplateSeed(scope, pin, template.draft);
+    return seed && seed.ref.digest === pin.digest ? seed : null;
   }
 
   private withPrivateRoundTemplateAuthority<T>(

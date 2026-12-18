@@ -25,6 +25,7 @@ import {
   createSurveyRepository,
   MemoryRepository,
   PostgresRepository,
+  projectPrivateRoundTemplateSeed,
   roundQuestionProposalRevision,
   type AuthoringAiAttemptRepository,
   type AuthoringAiUsageBasis,
@@ -346,7 +347,7 @@ for (const backend of ["memory", "postgres"] as const) {
         return { ...f, output };
       }
 
-      async function questionProposalFixture(withCatalog: boolean) {
+      async function prepareQuestionProposal(withCatalog: boolean) {
         const source = withCatalog ? await catalogBriefFixture() : undefined;
         const f = source ?? (await briefFixture());
         const questionBrief = f.output.brief;
@@ -398,14 +399,283 @@ for (const backend of ["memory", "postgres"] as const) {
             citations: [],
           },
         };
+        return { ...f, input, output, source };
+      }
+
+      async function questionProposalFixture(withCatalog: boolean) {
+        const f = await prepareQuestionProposal(withCatalog);
+        const { source, input, output } = f;
         if (source) await f.jobs.cancel(source.claim, f.at(2));
         expect(await f.jobs.admit(input, f.since, 2)).toMatchObject({ created: true });
         const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
         expect(claim.payload).toEqual(input.payload);
         expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
         expect(await f.peerJobs.complete(claim, output, f.at(3))).toBe(true);
-        return { ...f, input, output, source };
+        return f;
       }
+
+      async function seededQuestionProposalFixture() {
+        const f = await prepareQuestionProposal(false);
+        const { input, output, jobs, peerJobs, at } = f;
+        const draft = output.proposal!.draft;
+        const source = await repository.createQuiz({
+          id: randomUUID(),
+          workspaceId: input.workspaceId,
+          title: draft.title,
+          description: draft.description,
+          draft,
+          status: "draft",
+          currentVersionId: null,
+          createdAt: f.now,
+          updatedAt: f.now,
+        });
+        const save = {
+          actorId: input.actorId,
+          workspaceId: input.workspaceId,
+          id: randomUUID(),
+          sourceRoundId: source.id,
+          sourceDraftRevision: source.draftRevision ?? 0,
+        };
+        const { template } = await repository.savePrivateRoundTemplate(save);
+        const privateTemplate = projectPrivateRoundTemplateSeed(
+          save,
+          { id: save.id, mode: "style" },
+          template.draft,
+        )!;
+        const catalog = { privateTemplate };
+        const approval = { ...f.approval, catalog };
+        const seededInput = {
+          ...input,
+          payload: { ...input.payload, catalog: { privateTemplate: privateTemplate.ref } },
+        };
+        await jobs.admit(seededInput, f.since, 2);
+        const claim = (await peerJobs.claim(at(1), at(300_000)))!;
+        const identity = {
+          actorId: input.actorId,
+          workspaceId: input.workspaceId,
+          idempotencyKey: randomUUID(),
+          requestHash: "e".repeat(64),
+        };
+        const quiz: QuizRecord = {
+          ...source,
+          id: randomUUID(),
+          lastEditedBy: identity.actorId,
+        };
+        return {
+          ...f,
+          input: seededInput,
+          approval,
+          claim,
+          save,
+          identity,
+          quiz,
+          dispatch: (approved = approval) => peerJobs.beginDispatch(claim, () => at(2), approved),
+          complete: (result = output) =>
+            peerJobs.complete(claim, result, at(3), catalog, approval.featurePolicyRevision),
+          remove: () => repository.deletePrivateRoundTemplate(save, save.id),
+          apply: (request = identity, target = quiz) =>
+            peer.createImportedQuiz(target, request, {
+              roundBriefProposal: {
+                jobId: input.id,
+                sessionId: input.sessionId,
+                proposalRevision: roundQuestionProposalRevision(output.proposal!),
+                featurePolicyRevision: approval.featurePolicyRevision,
+              },
+            }),
+        };
+      }
+
+      it("rejects a substituted private template pin or projection at dispatch", async () => {
+        const f = await seededQuestionProposalFixture();
+        const { privateTemplate } = f.approval.catalog;
+        expect(
+          await f.dispatch({
+            ...f.approval,
+            catalog: {
+              privateTemplate: {
+                ...privateTemplate,
+                ref: { ...privateTemplate.ref, digest: "a".repeat(64) },
+              },
+            },
+          }),
+        ).toBeNull();
+        expect(
+          await f.dispatch({
+            ...f.approval,
+            catalog: { privateTemplate: { ...privateTemplate, title: "Substituted title" } },
+          }),
+        ).toBeNull();
+        expect(await f.dispatch()).toBeTruthy();
+      });
+
+      it("rejects a proposal with a preset outside the approved private template design", async () => {
+        const f = await seededQuestionProposalFixture();
+        expect(await f.dispatch()).toBeTruthy();
+        const proposal = f.output.proposal!;
+        await expect(
+          f.complete({
+            ...f.output,
+            proposal: {
+              ...proposal,
+              draft: { ...proposal.draft, experiencePreset: { id: "studio", version: 1 } },
+            },
+          }),
+        ).rejects.toBeInstanceOf(AuthoringJobRequestConflictError);
+        expect(await f.complete()).toBe(true);
+      });
+
+      it.each(["dispatch", "completion", "apply"] as const)(
+        "fences %s when the private template is removed after catalog resolution",
+        async (step) => {
+          const f = await seededQuestionProposalFixture();
+          if (step !== "dispatch") expect(await f.dispatch()).toBeTruthy();
+          if (step === "apply") expect(await f.complete()).toBe(true);
+          expect(await f.remove()).toBe(true);
+          if (step === "dispatch") {
+            expect(await f.dispatch()).toBeNull();
+            expect(await f.jobs.requeueUnsent(f.claim, f.at(2), f.at(2))).toBe(true);
+          } else if (step === "completion") {
+            expect(await f.complete()).toBe(false);
+            expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({ output: null });
+          } else {
+            await expect(f.apply()).rejects.toMatchObject({ code: "ROUND_PROPOSAL_UNAVAILABLE" });
+            expect(await repository.getImportedQuiz(f.identity)).toBeNull();
+          }
+        },
+      );
+
+      it("recovers a committed seeded Apply after the template is removed", async () => {
+        const f = await seededQuestionProposalFixture();
+        expect(await f.dispatch()).toBeTruthy();
+        expect(await f.complete()).toBe(true);
+        expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
+          status: "ready",
+          payload: null,
+          proposalReview: { catalog: f.input.payload.catalog },
+        });
+        const created = await f.apply();
+        expect(created.status).toBe("created");
+        expect(await f.remove()).toBe(true);
+        expect(await f.apply()).toEqual({ status: "duplicate", quiz: created.quiz });
+        await expect(
+          f.apply({ ...f.identity, idempotencyKey: randomUUID() }, { ...f.quiz, id: randomUUID() }),
+        ).rejects.toMatchObject({
+          code: "ROUND_PROPOSAL_UNAVAILABLE",
+        });
+      });
+
+      it("requires a seeded question rewrite to retain its parent template pin", async () => {
+        const f = await seededQuestionProposalFixture();
+        expect(await f.dispatch()).toBeTruthy();
+        expect(await f.complete()).toBe(true);
+        const parent = (await f.jobs.get(f.input, f.at(4)))!;
+        const proposal = f.output.proposal!;
+        const questionId = proposal.draft.questions[0]!.id;
+        const input = {
+          ...f.input,
+          id: randomUUID(),
+          createdAt: f.at(5),
+          historyExpiresAt: parent.expiresAt,
+          payload: {
+            ...f.input.payload,
+            prompt: "Make this question more concise.",
+            questionRewrite: {
+              parentJobId: parent.id,
+              proposalRevision: roundQuestionProposalRevision(proposal),
+              questionId,
+            },
+          },
+        };
+        await expect(
+          f.jobs.admit({ ...input, payload: { ...input.payload, catalog: undefined } }, f.since, 2),
+        ).rejects.toMatchObject({ name: "RoundBriefRewriteParentUnavailableError" });
+        await f.jobs.admit(input, f.since, 2);
+        const claim = (await f.peerJobs.claim(f.at(1_000), f.at(300_000)))!;
+        expect(await f.peerJobs.beginDispatch(claim, () => f.at(1_001), f.approval)).toBeTruthy();
+        const rewritten = {
+          brief: f.output.brief,
+          summary: [],
+          questionRewrite: {
+            questionId,
+            prompt: "Which option preserves the pattern?",
+            explanation: "Only the match follows the original rule.",
+            choices: [
+              { label: "A match", isCorrect: true, feedback: "It follows the rule." },
+              { label: "A change", isCorrect: false, feedback: "It changes the rule." },
+              { label: "A reversal", isCorrect: false, feedback: "It reverses the rule." },
+            ],
+          },
+        };
+        expect(
+          await f.peerJobs.complete(
+            claim,
+            rewritten,
+            f.at(1_002),
+            f.approval.catalog,
+            f.approval.featurePolicyRevision,
+          ),
+        ).toBe(true);
+        expect(await f.jobs.get(input, f.at(1_003))).toMatchObject({
+          status: "ready",
+          proposalReview: { catalog: input.payload.catalog },
+        });
+      });
+
+      it.skipIf(backend !== "postgres").each(["dispatch", "completion", "apply"] as const)(
+        "rechecks a private template removed while %s waits for its row",
+        async (step) => {
+          const f = await seededQuestionProposalFixture();
+          if (step !== "dispatch") expect(await f.dispatch()).toBeTruthy();
+          if (step === "apply") expect(await f.complete()).toBe(true);
+          const postgres = repository as PostgresRepository;
+          let pending!: Promise<unknown>;
+          await postgres.systemTransaction(async (client) => {
+            await client.query(
+              "SELECT set_config('app.workspace_id', $1, true), set_config('app.user_id', $2, true)",
+              [f.save.workspaceId, f.save.actorId],
+            );
+            const removed = await client.query(
+              `UPDATE private_round_templates SET draft = NULL
+               WHERE workspace_id = $1 AND actor_id = $2 AND id = $3`,
+              [f.save.workspaceId, f.save.actorId, f.save.id],
+            );
+            expect(removed.rowCount).toBe(1);
+            pending =
+              step === "dispatch" ? f.dispatch() : step === "completion" ? f.complete() : f.apply();
+            void pending.catch(() => undefined);
+            await vi.waitFor(async () => {
+              const blocked = await client.query(
+                "SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))",
+              );
+              expect(blocked.rowCount).toBe(1);
+            });
+          });
+          if (step === "dispatch") await expect(pending).resolves.toBeNull();
+          else if (step === "completion") await expect(pending).resolves.toBe(false);
+          else await expect(pending).rejects.toMatchObject({ code: "ROUND_PROPOSAL_UNAVAILABLE" });
+        },
+      );
+
+      it("rechecks the Round Experiences switch before dispatch, completion, and Apply", async () => {
+        const f = await seededQuestionProposalFixture();
+        const initial = await repository.getOperationalFeatures();
+        const toggle = (roundExperiences: boolean) =>
+          repository.updateOperationalFeatures({ roundExperiences }, randomUUID());
+        try {
+          await toggle(false);
+          expect(await f.dispatch()).toBeNull();
+          await toggle(true);
+          expect(await f.dispatch()).toBeTruthy();
+          await toggle(false);
+          expect(await f.complete()).toBe(false);
+          await toggle(true);
+          expect(await f.complete()).toBe(true);
+          await toggle(false);
+          await expect(f.apply()).rejects.toMatchObject({ code: "ROUND_PROPOSAL_ACCESS_DENIED" });
+        } finally {
+          await toggle(initial.roundExperiences);
+        }
+      });
 
       it("round trips a question proposal and clears its private queued inputs", async () => {
         const f = await questionProposalFixture(false);

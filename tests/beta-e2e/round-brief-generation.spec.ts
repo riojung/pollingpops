@@ -1471,6 +1471,114 @@ function questionProposalResult(approvedBrief: RoundBrief, excerpts: (typeof fir
   } satisfies RoundBriefGenerationResponse;
 }
 
+test("a saved Round template supplies reviewed structure and style to new question proposals", async ({
+  page,
+}) => {
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  const title = "Private water-stress layout";
+  const original = questionProposalResult({ ...brief, title });
+  const experiencePreset = { id: "campus", version: 1 } as const;
+  const sourceDraft = {
+    ...original.proposal.draft,
+    experiencePreset,
+    questions: original.proposal.draft.questions.slice(1).map((question, index) => ({
+      ...question,
+      prompt: `Original private wording ${index + 1}`,
+      timeLimitSeconds: 20 + index * 10,
+      basePoints: 100 + index * 100,
+    })),
+  };
+  const created = await page.request.post(`${api}/v1/quizzes`, { data: { title } });
+  expect(created.status()).toBe(201);
+  const { quiz } = await created.json();
+  const updated = await page.request.patch(`${api}/v1/quizzes/${quiz.id}`, {
+    data: { draft: sourceDraft, expectedDraftRevision: quiz.draftRevision },
+  });
+  expect(updated.ok()).toBe(true);
+  const { creator } = await (await page.request.get(`${api}/v1/auth/me`)).json();
+  const query = new URLSearchParams({
+    expectedActorId: creator.userId,
+    expectedWorkspaceId: creator.workspaceId,
+  });
+  const templateId = randomUUID();
+  const saved = await page.request.post(`${api}/v1/round-templates?${query}`, {
+    data: {
+      id: templateId,
+      sourceId: quiz.id,
+      sourceRevision: (await updated.json()).quiz.draftRevision,
+    },
+  });
+  expect(saved.status()).toBe(201);
+
+  const result = questionProposalResult(brief);
+  const questions = result.proposal.draft.questions.slice(1).map((question, index) => ({
+    ...question,
+    timeLimitSeconds: sourceDraft.questions[index]!.timeLimitSeconds,
+    basePoints: sourceDraft.questions[index]!.basePoints,
+  }));
+  const { posts } = await stubGeneration(
+    page,
+    { brief, summary: [] },
+    {
+      ...result,
+      proposalRevision: "a".repeat(64),
+      proposal: RoundQuestionProposalSchema.parse({
+        ...result.proposal,
+        templateStructure: true,
+        draft: { ...result.proposal.draft, questions, experiencePreset },
+      }),
+    },
+  );
+  await page.setViewportSize({ width: 390, height: 740 });
+  await page.goto("/create/ai");
+  await page.getByRole("textbox", { name: "Describe what you want to create" }).fill(firstPrompt);
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await page.getByRole("button", { name: "Review question inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Add a saved Round template", exact: true }).click();
+  const pick = page.getByRole("combobox", { name: "Saved Round template", exact: true });
+  await pick.selectOption(templateId);
+  const approve = page.getByRole("button", { name: "Generate question proposals", exact: true });
+  await expect(approve).toBeDisabled();
+  const [resolved] = await Promise.all([
+    verifyCatalog(page),
+    page.getByRole("combobox", { name: "What to reuse", exact: true }).selectOption("both"),
+  ]);
+  expect(resolved.status()).toBe(200);
+  const seed = RoundBriefInputsSchema.parse(await resolved.json()).privateTemplate;
+  expect(seed).toMatchObject({
+    ref: { id: templateId, mode: "both" },
+    experiencePreset,
+    structure: sourceDraft.questions.map(
+      ({ timeLimitSeconds, basePoints, purpose, confidence }) => ({
+        timeLimitSeconds,
+        basePoints,
+        purpose,
+        confidence,
+      }),
+    ),
+  });
+  expect(JSON.stringify(seed)).not.toContain("Original private wording");
+  expect(posts).toHaveLength(1);
+  await approve.click();
+
+  const proposal = page.getByRole("region", { name: "Question proposals", exact: true });
+  await expect(proposal.getByRole("combobox", { name: "Experience preset" })).toHaveValue("campus");
+  for (const question of questions)
+    await expect(
+      proposal.getByRole("checkbox", { name: question.prompt, exact: true }),
+    ).toBeChecked();
+  expect(posts[1]?.body).toMatchObject({ catalog: { privateTemplate: seed!.ref } });
+  expect(JSON.stringify(posts[1]?.body)).not.toContain(title);
+  await proposal.getByRole("button", { name: "Rehearse Round", exact: true }).click();
+  const rehearsal = page.getByRole("region", { name: "Round rehearsal", exact: true });
+  await expect(rehearsal.getByRole("heading", { name: questions[0]!.prompt })).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(391);
+});
+
 for (const tag of ["", " @mobile"]) {
   test(`an author can rehearse a Round from question proposals${tag}`, async ({ page }) => {
     const approvedBrief = {

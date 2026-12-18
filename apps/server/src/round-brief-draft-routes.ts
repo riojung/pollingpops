@@ -25,7 +25,11 @@ import {
   sendRoundBriefResultPaused,
   type RoundBriefResultServices,
 } from "./round-brief-access.js";
-import { resolveRoundBriefCatalog, RoundBriefCatalogStaleError } from "./round-brief-catalog.js";
+import {
+  privateTemplateUsesStyle,
+  resolveRoundBriefCatalog,
+  RoundBriefCatalogStaleError,
+} from "./round-brief-catalog.js";
 
 const expectedIdentity = z.strictObject({
   expectedActorId: AuthoringRequestIdSchema,
@@ -291,6 +295,8 @@ export function registerRoundBriefDraftRoutes(
         const access = await readRoundBriefReadyResult(services, jobs, ready, session);
         if (access.state === "paused")
           return recoverBeforeRejecting(() => sendRoundBriefResultPaused(reply));
+        if (access.state === "catalog_stale")
+          return recoverBeforeRejecting(() => proposalStale(reply));
         if (access.state === "denied")
           return recoverBeforeRejecting(() => resultAccessDenied(reply));
         const job = access.state === "readable" ? access.job : null;
@@ -304,9 +310,11 @@ export function registerRoundBriefDraftRoutes(
           revised &&
           selectRoundQuestionProposalDraft(revised, questionIds, experiencePresetId, images);
         if (!content) return invalidRequest(reply);
-        await resolveRoundBriefCatalog(repository, workspaceId, job.proposalReview.catalog);
+        const privateTemplate = job.proposalReview.catalog?.privateTemplate;
+        if (!privateTemplate)
+          await resolveRoundBriefCatalog(repository, identity, job.proposalReview.catalog);
         if (
-          experiencePresetId &&
+          (experiencePresetId || privateTemplateUsesStyle(privateTemplate)) &&
           !(await workspaceProductFeatures(repository, config, workspaceId)).roundExperiences
         ) {
           const recovered = await repository.getOrRejectRoundExperienceImport(identity);
@@ -319,7 +327,15 @@ export function registerRoundBriefDraftRoutes(
           identity,
           {
             ...activeScope,
-            roundBriefProposal: { jobId, sessionId: job.sessionId, proposalRevision },
+            roundBriefProposal: {
+              jobId,
+              sessionId: job.sessionId,
+              proposalRevision,
+              featurePolicyRevision:
+                privateTemplate && access.state === "readable"
+                  ? access.featurePolicyRevision
+                  : undefined,
+            },
             audit: {
               workspaceId,
               actorId,

@@ -4,14 +4,23 @@ import {
   roundBriefLimits,
   type RoundBriefCatalogRefs,
   type RoundBriefInputs,
+  type RoundTemplateSeedMode,
   type StarterId,
   type SupportedLocale,
 } from "@openround/contracts";
-import { roundBriefCatalogRoundDigest, type QuizRecord, type Repository } from "@openround/db";
+import {
+  PrivateRoundTemplateError,
+  projectPrivateRoundTemplateSeed,
+  roundBriefCatalogRoundDigest,
+  type PrivateRoundTemplateScope,
+  type QuizRecord,
+  type Repository,
+} from "@openround/db";
 import { STARTER_CONTENT_VERSION } from "./starter-localization.js";
 import { starterSummariesForLocale } from "./starters.js";
 
 type StarterSelection = { id: StarterId; locale: SupportedLocale };
+type PrivateTemplateSelection = { id: string; mode: RoundTemplateSeedMode };
 
 export class RoundBriefCatalogStaleError extends Error {
   constructor(
@@ -20,6 +29,33 @@ export class RoundBriefCatalogStaleError extends Error {
   ) {
     super(message);
   }
+}
+
+export class RoundTemplateStructureUnavailableError extends Error {
+  constructor() {
+    super("This private Round template cannot seed the structure of a Round question proposal");
+  }
+}
+
+export function privateTemplateUsesStyle(selection?: PrivateTemplateSelection) {
+  return selection?.mode === "style" || selection?.mode === "both";
+}
+
+async function previewPrivateRoundTemplate(
+  repository: Repository,
+  scope: PrivateRoundTemplateScope,
+  selection: PrivateTemplateSelection,
+) {
+  const template = await repository.getPrivateRoundTemplate(scope, selection.id).catch((error) => {
+    if (error instanceof PrivateRoundTemplateError)
+      throw new RoundBriefCatalogStaleError("Private Round template is unavailable", true);
+    throw error;
+  });
+  if (!template)
+    throw new RoundBriefCatalogStaleError("Private Round template is unavailable", true);
+  const projection = projectPrivateRoundTemplateSeed(scope, selection, template.draft);
+  if (!projection) throw new RoundTemplateStructureUnavailableError();
+  return RoundBriefInputsSchema.shape.privateTemplate.unwrap().parse(projection);
 }
 
 function projectRound(quiz: QuizRecord) {
@@ -70,9 +106,14 @@ export function assertRoundBriefStarterCurrent(
 
 export async function previewRoundBriefCatalog(
   repository: Repository,
-  workspaceId: string,
-  { roundId, starter }: { roundId?: string; starter?: StarterSelection },
+  scope: PrivateRoundTemplateScope,
+  {
+    roundId,
+    starter,
+    privateTemplate,
+  }: { roundId?: string; starter?: StarterSelection; privateTemplate?: PrivateTemplateSelection },
 ): Promise<RoundBriefInputs> {
+  const { workspaceId } = scope;
   let round: RoundBriefInputs["round"];
   if (roundId) {
     // Look up the Round in My workspace.
@@ -98,18 +139,31 @@ export async function previewRoundBriefCatalog(
       throw new RoundBriefCatalogStaleError("Built-in starter is unavailable", true);
     builtIn = projected.data;
   }
-  return { round, starter: builtIn };
+  return {
+    round,
+    starter: builtIn,
+    ...(privateTemplate && {
+      privateTemplate: await previewPrivateRoundTemplate(repository, scope, privateTemplate),
+    }),
+  };
 }
 
 export async function resolveRoundBriefCatalog(
   repository: Repository,
-  workspaceId: string,
+  scope: PrivateRoundTemplateScope,
   refs?: RoundBriefCatalogRefs,
 ): Promise<RoundBriefInputs | undefined> {
   if (!refs) return undefined;
-  const catalog = await previewRoundBriefCatalog(repository, workspaceId, {
+  const catalog = await previewRoundBriefCatalog(repository, scope, {
     roundId: refs.round?.id,
     starter: refs.starter,
+    privateTemplate: refs.privateTemplate,
+  }).catch((error) => {
+    if (error instanceof RoundTemplateStructureUnavailableError)
+      throw new RoundBriefCatalogStaleError(
+        "The private Round template changed. Review inputs again.",
+      );
+    throw error;
   });
   if (
     refs.round &&
@@ -118,5 +172,9 @@ export async function resolveRoundBriefCatalog(
   )
     throw new RoundBriefCatalogStaleError("The Library Round changed. Review inputs again.");
   if (refs.starter) assertRoundBriefStarterCurrent(refs.starter, catalog.starter?.ref);
+  if (refs.privateTemplate && refs.privateTemplate.digest !== catalog.privateTemplate?.ref.digest)
+    throw new RoundBriefCatalogStaleError(
+      "The private Round template changed. Review inputs again.",
+    );
   return catalog;
 }

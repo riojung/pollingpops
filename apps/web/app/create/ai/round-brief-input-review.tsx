@@ -22,6 +22,7 @@ import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-co
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
 import { RoundBriefReviewFields } from "./round-brief-review-fields";
 import { RoundQuestionRewriteFields } from "./round-question-rewrite-panel";
+import { RoundTemplateSeedSummary } from "./round-template-seed";
 import styles from "./round-brief.module.css";
 
 export function RoundBriefExcerptReview({
@@ -81,6 +82,7 @@ export function RoundBriefInputReview({
   rewriteQuestion,
   revision,
   headingRef,
+  templatePicker,
   children,
 }: {
   prompt: string;
@@ -100,6 +102,7 @@ export function RoundBriefInputReview({
   rewriteQuestion?: RoundQuestionRevision;
   revision: boolean;
   headingRef?: Ref<HTMLHeadingElement>;
+  templatePicker?: ReactNode;
   children?: ReactNode;
 }) {
   const copy = roundBriefInputCopy(locale);
@@ -235,6 +238,10 @@ export function RoundBriefInputReview({
             </details>
           ) : null}
         </div>
+      ) : null}
+      {templatePicker}
+      {questionBrief && inputs?.privateTemplate ? (
+        <RoundTemplateSeedSummary locale={locale} seed={inputs.privateTemplate} />
       ) : null}
       {projectSources ? (
         <div className={styles.inputCard}>

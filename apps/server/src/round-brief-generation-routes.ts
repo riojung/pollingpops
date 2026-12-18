@@ -34,6 +34,7 @@ import {
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
 import { workspaceEntitlements } from "./entitlements.js";
+import { workspaceProductFeatures } from "./feature-policy.js";
 import {
   canEditRoundBrief,
   readRoundBriefReadyResult,
@@ -42,7 +43,11 @@ import {
   sendRoundBriefResultPaused,
   type RoundBriefResultServices,
 } from "./round-brief-access.js";
-import { resolveRoundBriefCatalog, RoundBriefCatalogStaleError } from "./round-brief-catalog.js";
+import {
+  privateTemplateUsesStyle,
+  resolveRoundBriefCatalog,
+  RoundBriefCatalogStaleError,
+} from "./round-brief-catalog.js";
 import {
   localRoundBriefProvider,
   roundBriefContextViolation,
@@ -102,6 +107,15 @@ function historyStale(reply: FastifyReply) {
     422,
     "ROUND_BRIEF_HISTORY_STALE",
     "The previous Round brief is no longer available for revision",
+  );
+}
+
+function catalogStale(reply: FastifyReply) {
+  return generationError(
+    reply,
+    422,
+    "ROUND_BRIEF_CATALOG_STALE",
+    "A selected catalog input changed or is unavailable. Review inputs again.",
   );
 }
 
@@ -214,6 +228,7 @@ export function registerRoundBriefGenerationRoutes(
       const session = await auth.sessionFromRequest(request);
       const access = await readRoundBriefReadyResult(services, jobs, job, session);
       if (access.state === "paused") return sendRoundBriefResultPaused(reply);
+      if (access.state === "catalog_stale") return catalogStale(reply);
       if (access.state !== "readable") return unavailable(reply);
       job = access.job;
     }
@@ -433,11 +448,18 @@ export function registerRoundBriefGenerationRoutes(
             return historyStale(reply);
           historyExpiresAt = rewriteParent.expiresAt;
         }
-        const catalog = await resolveRoundBriefCatalog(
-          repository,
-          identity.workspaceId,
-          turn.catalog,
-        );
+        const catalog = await resolveRoundBriefCatalog(repository, identity, turn.catalog);
+        if (
+          privateTemplateUsesStyle(catalog?.privateTemplate?.ref) &&
+          !(await workspaceProductFeatures(repository, config, identity.workspaceId, current.plan))
+            .roundExperiences
+        )
+          return generationError(
+            reply,
+            403,
+            "ROUND_TEMPLATE_STYLE_UNAVAILABLE",
+            "Round Experiences are unavailable for this workspace",
+          );
         if (sourcePresentation && catalog && !isSourcePresentationBriefCatalogSafe(catalog))
           return invalidRequest(reply);
         if (sourceSurvey && catalog && !isSourceSurveyBriefCatalogSafe(catalog))
@@ -499,13 +521,7 @@ export function registerRoundBriefGenerationRoutes(
         return await sendJob(admitted.job, request, reply, 202);
       } catch (error) {
         if (error instanceof RoundBriefRewriteParentUnavailableError) return historyStale(reply);
-        if (error instanceof RoundBriefCatalogStaleError)
-          return generationError(
-            reply,
-            422,
-            "ROUND_BRIEF_CATALOG_STALE",
-            "A selected Library Round or built-in starter changed or is unavailable. Review inputs again.",
-          );
+        if (error instanceof RoundBriefCatalogStaleError) return catalogStale(reply);
         if (error instanceof AuthoringJobRequestConflictError)
           return generationError(
             reply,

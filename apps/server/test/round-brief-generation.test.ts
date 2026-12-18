@@ -64,6 +64,89 @@ function respondWith(output: unknown) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Round brief generation", () => {
+  it.each(["structure", "style", "both"] as const)(
+    "applies a private template's %s to brand-new questions",
+    async (mode) => {
+      const useStructure = mode !== "style";
+      const useStyle = mode !== "structure";
+      const structure = [
+        {
+          purpose: "practice" as const,
+          timeLimitSeconds: 20,
+          basePoints: 220,
+          confidence: "off" as const,
+        },
+        {
+          purpose: "diagnostic" as const,
+          timeLimitSeconds: 42,
+          basePoints: 320,
+          confidence: "optional" as const,
+        },
+        {
+          purpose: "practice" as const,
+          timeLimitSeconds: 54,
+          basePoints: 420,
+          confidence: "required" as const,
+        },
+      ];
+      const experiencePreset = { id: "campus" as const, version: 1 as const };
+      const ref = { id: "c4937af8-2c1c-4709-8068-bf60bc829b45", mode, digest: "b".repeat(64) };
+      const input = {
+        prompt: brief.objective,
+        language: brief.language,
+        questionBrief: brief,
+        excerpts: [],
+        catalog: { privateTemplate: ref },
+        resolvedCatalog: {
+          privateTemplate: {
+            ref,
+            title: "Private source title",
+            ...(useStructure ? { structure } : {}),
+            ...(useStyle ? { experiencePreset } : {}),
+          },
+        },
+      };
+      const questionCount = useStructure ? structure.length : 4;
+      const fetcher = respondWith({
+        questions: Array.from({ length: questionCount }, (_, index) => ({
+          prompt: `New fraction scenario ${index + 1}`,
+          explanation: "Two halves form a whole.",
+          choices: [
+            { label: "Two halves", isCorrect: true, feedback: "Two halves form one whole." },
+            { label: "One half", isCorrect: false, feedback: "One half leaves half of the whole." },
+            { label: "Two wholes", isCorrect: false, feedback: "This is twice the target." },
+          ],
+          citations: [],
+        })),
+        intervention: { title: "Compare the strips", body: "Place the strips side by side." },
+      });
+      const { proposal } = await generateRoundBrief(provider, input);
+      const body = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+      expect(body.format.properties.questions).toMatchObject({
+        minItems: questionCount,
+        maxItems: questionCount,
+      });
+      const sentMessages = JSON.stringify(body.messages);
+      expect(sentMessages).not.toContain("Private source title");
+      expect(sentMessages).not.toContain(ref.id);
+      expect(sentMessages).not.toContain(ref.digest);
+      expect(sentMessages).not.toContain("campus");
+      if (useStructure) {
+        expect(proposal?.draft.questions).toMatchObject(structure);
+        expect(proposal?.templateStructure).toBe(true);
+      } else {
+        expect(proposal?.draft.questions).toHaveLength(4);
+        expect(proposal?.templateStructure).toBeUndefined();
+      }
+      const [diagnostic, recheck] = proposal!.draft.questions.slice(-2);
+      expect(diagnostic?.linkedRecheckQuestionId).toBe(recheck?.id);
+      expect(recheck?.delivery).toBe("recheck");
+      expect(proposal?.draft.experiencePreset).toEqual(
+        useStyle ? experiencePreset : { id: "focus", version: 1 },
+      );
+    },
+  );
+
   it("bounds the proposal schema and the exact messages sent to the local provider", async () => {
     const fetcher = respondWith({});
     const input = { ...approved, prompt: brief.objective, questionBrief: brief };

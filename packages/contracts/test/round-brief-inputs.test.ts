@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { RoundBriefInputRequestSchema, RoundBriefInputsSchema } from "../src/index";
+import {
+  RoundBriefGenerationRequestSchema,
+  RoundBriefInputRequestSchema,
+  RoundBriefInputsSchema,
+  roundBriefCatalogRefs,
+} from "../src/index";
 
 const context = {
   actorId: "11111111-1111-4111-8111-aaaaaaaaaaaa",
@@ -44,5 +49,39 @@ describe("Round brief source review contracts", () => {
     expect(
       RoundBriefInputsSchema.safeParse({ round: { ...selected.round, questions: [] } }).success,
     ).toBe(false);
+  });
+
+  it("carries only the selected template design and pins it to Round question turns", () => {
+    const ref = { id: round.id, mode: "style", digest: "c".repeat(64) };
+    const template = { ref, title: "Saved quiz", experiencePreset: { id: "campus", version: 1 } };
+    const inputs = RoundBriefInputsSchema.parse({ privateTemplate: template });
+    expect(roundBriefCatalogRefs(inputs)).toEqual({ privateTemplate: ref });
+    expect(
+      RoundBriefInputsSchema.safeParse({ privateTemplate: { ...template, questions: [] } }).success,
+    ).toBe(false);
+    expect(
+      RoundBriefInputsSchema.safeParse({
+        privateTemplate: { ...template, ref: { ...ref, mode: "both" } },
+      }).success,
+    ).toBe(false);
+
+    const prompt = "Check how coolant moves.";
+    const language = "en-CA";
+    const turn = { prompt, language, catalog: { privateTemplate: ref }, excerpts: [] };
+    expect(RoundBriefGenerationRequestSchema.safeParse(turn).success).toBe(false);
+    expect(
+      RoundBriefGenerationRequestSchema.safeParse({
+        ...turn,
+        questionBrief: {
+          title: "Coolant flow",
+          language,
+          audience: "New operators",
+          durationMinutes: 6,
+          style: "Practice",
+          objective: prompt,
+          assumptions: ["Participants know the parts of the loop."],
+        },
+      }).success,
+    ).toBe(true);
   });
 });

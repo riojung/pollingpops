@@ -319,4 +319,117 @@ describe("Round brief input review", () => {
     const large = await f.send({ mode: "resolve", prompt: "a".repeat(20_000) });
     expect(large.statusCode, large.body).toBe(413);
   });
+
+  it("reviews the exact selected design from an owned private snapshot", async () => {
+    const f = await fixture();
+    const recheckId = randomUUID();
+    const snapshot = {
+      ...f.round.draft,
+      experiencePreset: { id: "studio", version: 1 } as const,
+      questions: [
+        {
+          id: randomUUID(),
+          purpose: "diagnostic" as const,
+          delivery: "main" as const,
+          linkedRecheckQuestionId: recheckId,
+        },
+        { id: recheckId, purpose: "practice" as const, delivery: "recheck" as const },
+      ].map((slot) => ({
+        ...slot,
+        type: "single_select" as const,
+        confidence: "required" as const,
+        prompt: `PRIVATE_TEMPLATE_WORDING_${slot.delivery}`,
+        explanation: "PRIVATE_TEMPLATE_EXPLANATION",
+        conceptKeys: ["private.concept"],
+        choices: [true, false, false].map((isCorrect, index) => ({
+          id: randomUUID(),
+          label: `PRIVATE_TEMPLATE_ANSWER_${index}`,
+          isCorrect,
+          feedback: "PRIVATE_TEMPLATE_FEEDBACK",
+        })),
+        timeLimitSeconds: 45,
+        basePoints: 50,
+        mediaId: null,
+        mediaAlt: null,
+      })),
+    };
+    const saved = await f.repository.updateQuiz(f.owner.workspaceId, f.round.id, snapshot);
+    const scope = { actorId: f.owner.actorId, workspaceId: f.owner.workspaceId };
+    const id = randomUUID();
+    await f.repository.savePrivateRoundTemplate({
+      ...scope,
+      id,
+      sourceRoundId: f.round.id,
+      sourceDraftRevision: saved!.draftRevision!,
+    });
+    const ref = { id, mode: "both" };
+    const response = await f.send({ mode: "resolve", privateTemplate: ref });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+    expect(response.json()).toEqual({
+      privateTemplate: {
+        ref: { ...ref, digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        title: snapshot.title,
+        structure: [
+          { purpose: "diagnostic", timeLimitSeconds: 45, basePoints: 50, confidence: "required" },
+          { purpose: "practice", timeLimitSeconds: 45, basePoints: 50, confidence: "required" },
+        ],
+        experiencePreset: snapshot.experiencePreset,
+      },
+    });
+    const verified = { mode: "verify", privateTemplate: response.json().privateTemplate.ref };
+    expect((await f.send(verified)).json()).toEqual(response.json());
+    expect(
+      (await f.send({ mode: "resolve", privateTemplate: ref }, await f.member())).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await f.send({
+          ...verified,
+          privateTemplate: { ...verified.privateTemplate, mode: "style" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    await f.repository.deletePrivateRoundTemplate(scope, id);
+    expect((await f.send(verified)).statusCode).toBe(404);
+  });
+
+  it("permits style alone on an incompatible template and rechecks the experience policy", async () => {
+    const f = await fixture();
+    const id = randomUUID();
+    await f.repository.savePrivateRoundTemplate({
+      actorId: f.owner.actorId,
+      workspaceId: f.owner.workspaceId,
+      id,
+      sourceRoundId: f.round.id,
+      sourceDraftRevision: f.round.draftRevision!,
+    });
+    const incompatible = await f.send({
+      mode: "resolve",
+      privateTemplate: { id, mode: "structure" },
+    });
+    expect(incompatible.statusCode, incompatible.body).toBe(422);
+    expect(incompatible.json()).toHaveProperty(
+      "error.code",
+      "ROUND_TEMPLATE_STRUCTURE_UNAVAILABLE",
+    );
+    const style = await f.send({ mode: "resolve", privateTemplate: { id, mode: "style" } });
+    expect(style.statusCode, style.body).toBe(200);
+    expect(style.json().privateTemplate).toHaveProperty("experiencePreset", {
+      id: "focus",
+      version: 1,
+    });
+    expect(style.json().privateTemplate).not.toHaveProperty("structure");
+
+    await createPlatformRepository(f.repository).saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { roundExperiences: { enabled: false, plans: [] } },
+    });
+    const blocked = await f.send({
+      mode: "verify",
+      privateTemplate: style.json().privateTemplate.ref,
+    });
+    expect(blocked.statusCode, blocked.body).toBe(403);
+    expect(blocked.json()).toHaveProperty("error.code", "ROUND_TEMPLATE_STYLE_UNAVAILABLE");
+  });
 });

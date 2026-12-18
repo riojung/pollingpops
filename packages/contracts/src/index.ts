@@ -436,6 +436,7 @@ function isReviewedSourceBriefTurn(
 ): boolean {
   return (
     Boolean(brief) &&
+    !catalog?.privateTemplate &&
     !history &&
     !questionBrief &&
     !questionRewrite &&
@@ -514,19 +515,37 @@ const presentationDiagramTurnIssue = {
   message: "Choose diagram sources from the approved numbered excerpts for this Presentation",
 };
 
+export function roundBriefPrivateTemplateTurnAllowed(turn: SourceBriefTurn) {
+  return (
+    !turn.catalog?.privateTemplate ||
+    (Boolean(turn.questionBrief) &&
+      !turn.history &&
+      !turn.briefOnly &&
+      !turn.presentationBrief &&
+      !turn.surveyBrief &&
+      !turn.boardBrief)
+  );
+}
+const privateTemplateTurnIssue = {
+  path: ["catalog", "privateTemplate"],
+  message: "Use a saved Round template only when reviewing Round questions",
+};
+
 export const RoundBriefGenerationRequestSchema = RoundBriefGenerationRequestFieldsSchema.refine(
   hasValidBriefOnlyBasis,
   briefOnlyBasisIssue,
 )
   .refine(validPresentationChartTurn, presentationChartTurnIssue)
-  .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue);
+  .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue)
+  .refine(roundBriefPrivateTemplateTurnAllowed, privateTemplateTurnIssue);
 
 export const CreateRoundBriefJobSchema = RoundBriefGenerationRequestFieldsSchema.extend({
   requestId: AuthoringRequestIdSchema,
 })
   .refine(hasValidBriefOnlyBasis, briefOnlyBasisIssue)
   .refine(validPresentationChartTurn, presentationChartTurnIssue)
-  .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue);
+  .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue)
+  .refine(roundBriefPrivateTemplateTurnAllowed, privateTemplateTurnIssue);
 export type CreateRoundBriefJob = z.infer<typeof CreateRoundBriefJobSchema>;
 
 export const roundBriefSummaryLimits = {
@@ -754,6 +773,18 @@ export function roundBriefGenerationMatchesInput(
       return false;
 
     const { citations, draft } = result.proposal;
+    const pin = input.catalog?.privateTemplate;
+    if (pin) {
+      const template = sourceCatalog?.privateTemplate;
+      if (
+        !template ||
+        template.ref.id !== pin.id ||
+        template.ref.mode !== pin.mode ||
+        template.ref.digest !== pin.digest ||
+        !matchesRoundTemplateDesign(result.proposal, template)
+      )
+        return false;
+    } else if (result.proposal.templateStructure) return false;
     if (excerptText.size === 0) return citations.length === 0;
     const citedQuestions = new Set(citations.map(({ questionId }) => questionId));
     return (
@@ -2222,6 +2253,36 @@ export const roundQuestionProposalLimits = {
   citationQuote: 180,
 } as const;
 
+export const RoundTemplateSeedModeSchema = z.enum(["structure", "style", "both"]);
+export type RoundTemplateSeedMode = z.infer<typeof RoundTemplateSeedModeSchema>;
+export const RoundTemplateSeedStructureSchema = z
+  .array(
+    z.strictObject({
+      purpose: QuestionPurposeSchema.exclude(["opinion"]),
+      timeLimitSeconds: ChoiceQuestionSchema.shape.timeLimitSeconds,
+      basePoints: ChoiceQuestionSchema.shape.basePoints.min(1),
+      confidence: ConfidenceModeSchema,
+    }),
+  )
+  .min(2)
+  .max(roundQuestionProposalLimits.questions)
+  .refine((items) =>
+    items
+      .slice(0, -1)
+      .every(
+        ({ purpose }, index) =>
+          purpose === (index === items.length - 2 ? "diagnostic" : "practice"),
+      ),
+  );
+const roundTemplateSeedDesignShape = {
+  structure: RoundTemplateSeedStructureSchema.optional(),
+  experiencePreset: ExperiencePresetRefSchema.optional(),
+};
+export type RoundTemplateSeedDesign = {
+  structure?: z.infer<typeof RoundTemplateSeedStructureSchema>;
+  experiencePreset?: ExperiencePresetRef;
+};
+
 const normalizeRoundProposalText = (text: string) =>
   text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
 
@@ -2258,8 +2319,12 @@ const RoundProposalQuestionSchema = ChoiceQuestionSchema.safeExtend({
 export const RoundQuestionProposalSchema = z
   .strictObject({
     draft: QuizContentSchema.safeExtend({
-      questions: z.array(RoundProposalQuestionSchema).length(roundQuestionProposalLimits.questions),
+      questions: z
+        .array(RoundProposalQuestionSchema)
+        .min(2)
+        .max(roundQuestionProposalLimits.questions),
     }),
+    templateStructure: z.literal(true).optional(),
     intervention: RecoveryInterventionCardSchema.pick({ title: true, body: true })
       .extend({
         body: RecoveryInterventionCardSchema.shape.body.max(
@@ -2279,18 +2344,22 @@ export const RoundQuestionProposalSchema = z
       )
       .max(roundQuestionProposalLimits.questions * roundBriefExcerptLimits.selectedSections),
   })
-  .superRefine(({ draft, citations }, context) => {
+  .superRefine(({ draft, citations, templateStructure }, context) => {
     const issue = (path: (string | number)[], message: string) =>
       context.addIssue({ code: "custom", path, message });
-    const diagnostic = draft.questions[2];
-    const recheck = draft.questions[3];
+    const diagnosticIndex = draft.questions.length - 2;
+    const recheckIndex = draft.questions.length - 1;
+    if (!templateStructure && draft.questions.length !== roundQuestionProposalLimits.questions)
+      issue(["draft", "questions"], "Use four checkpoints when no template structure is approved");
+    const diagnostic = draft.questions[diagnosticIndex];
+    const recheck = draft.questions[recheckIndex];
     if (
       diagnostic &&
       recheck &&
       !diagnostic.conceptKeys?.some((key) => recheck.conceptKeys?.includes(key))
     )
       issue(
-        ["draft", "questions", 3, "conceptKeys"],
+        ["draft", "questions", recheckIndex, "conceptKeys"],
         "The diagnostic and recheck must share a concept",
       );
     if (draft.recoveryPackInsertions?.length)
@@ -2302,14 +2371,14 @@ export const RoundQuestionProposalSchema = z
     const prompts = new Set<string>();
     for (const [index, question] of draft.questions.entries()) {
       const path = ["draft", "questions", index];
-      const delivery = index === 3 ? "recheck" : "main";
-      const purpose = index === 2 ? "diagnostic" : "practice";
+      const delivery = index === recheckIndex ? "recheck" : "main";
+      const purpose = index === diagnosticIndex ? "diagnostic" : "practice";
       if ((question.delivery ?? "main") !== delivery)
         issue([...path, "delivery"], `Use ${delivery} delivery for this checkpoint`);
-      if (index === 3 ? question.purpose === "opinion" : question.purpose !== purpose)
+      if (index === recheckIndex ? question.purpose === "opinion" : question.purpose !== purpose)
         issue([...path, "purpose"], "Use the assigned purpose for this checkpoint");
       if (
-        index === 2
+        index === diagnosticIndex
           ? question.linkedRecheckQuestionId !== recheck?.id
           : question.linkedRecheckQuestionId
       )
@@ -2338,6 +2407,29 @@ export const RoundQuestionProposalSchema = z
     }
   });
 export type RoundQuestionProposal = z.infer<typeof RoundQuestionProposalSchema>;
+
+function matchesRoundTemplateDesign(
+  { draft, templateStructure }: RoundQuestionProposal,
+  { structure, experiencePreset }: RoundTemplateSeedDesign,
+) {
+  const expectedPreset = experiencePreset ?? { id: "focus", version: 1 };
+  return (
+    Boolean(templateStructure) === Boolean(structure) &&
+    draft.experiencePreset?.id === expectedPreset.id &&
+    draft.experiencePreset.version === expectedPreset.version &&
+    (!structure ||
+      (structure.length === draft.questions.length &&
+        structure.every(({ purpose, timeLimitSeconds, basePoints, confidence }, index) => {
+          const question = draft.questions[index];
+          return (
+            question?.purpose === purpose &&
+            question.timeLimitSeconds === timeLimitSeconds &&
+            question.basePoints === basePoints &&
+            question.confidence === confidence
+          );
+        })))
+  );
+}
 
 export const roundQuestionRevisionLimits = {
   prompt: 220,
@@ -4444,13 +4536,33 @@ const RoundBriefStarterRefSchema = RoundBriefStarterSelectionSchema.extend({
   digest: AuthoringContentHashSchema,
 });
 
+const RoundTemplateSeedSelectionSchema = z.strictObject({
+  id: AuthoringRequestIdSchema,
+  mode: RoundTemplateSeedModeSchema,
+});
+const RoundTemplateSeedRefSchema = RoundTemplateSeedSelectionSchema.extend({
+  digest: AuthoringContentHashSchema,
+});
+const RoundTemplateSeedInputSchema = z
+  .strictObject({
+    ref: RoundTemplateSeedRefSchema,
+    title: z.string().trim().min(1).max(roundBriefLimits.title),
+    ...roundTemplateSeedDesignShape,
+  })
+  .refine(
+    ({ ref, structure, experiencePreset }) =>
+      Boolean(structure) === (ref.mode !== "style") &&
+      Boolean(experiencePreset) === (ref.mode !== "structure"),
+  );
+
 export const RoundBriefCatalogRefsSchema = z
   .strictObject({
     round: RoundBriefRoundRefSchema.optional(),
     starter: RoundBriefStarterRefSchema.optional(),
+    privateTemplate: RoundTemplateSeedRefSchema.optional(),
   })
-  .refine((value) => value.round !== undefined || value.starter !== undefined, {
-    message: "Select a Library Round or a built-in starter",
+  .refine((value) => Boolean(value.round || value.starter || value.privateTemplate), {
+    message: "Select a Library Round, built-in starter or saved template",
   });
 export type RoundBriefCatalogRefs = z.infer<typeof RoundBriefCatalogRefsSchema>;
 
@@ -4461,16 +4573,24 @@ export const RoundBriefInputRequestSchema = z
       mode: z.literal("resolve"),
       roundId: AuthoringRequestIdSchema.optional(),
       starter: RoundBriefStarterSelectionSchema.optional(),
+      privateTemplate: RoundTemplateSeedSelectionSchema.optional(),
     }),
     StarterCopyCreationContextSchema.extend({
       mode: z.literal("verify"),
       round: RoundBriefRoundRefSchema.optional(),
       starter: RoundBriefStarterRefSchema.optional(),
+      privateTemplate: RoundTemplateSeedRefSchema.optional(),
     }),
   ])
-  .refine((value) => (value.mode === "resolve" ? value.roundId : value.round) || value.starter, {
-    message: "Select a Library Round or a built-in starter",
-  });
+  .refine(
+    (value) =>
+      (value.mode === "resolve" ? value.roundId : value.round) ||
+      value.starter ||
+      value.privateTemplate,
+    {
+      message: "Select a Library Round, built-in starter or saved template",
+    },
+  );
 export type RoundBriefInputRequest = z.infer<typeof RoundBriefInputRequestSchema>;
 
 const roundBriefSourceText = {
@@ -4488,8 +4608,9 @@ export const RoundBriefInputsSchema = z
         durationMinutes: z.number().int().min(1).max(roundBriefLimits.durationMinutes).optional(),
       })
       .optional(),
+    privateTemplate: RoundTemplateSeedInputSchema.optional(),
   })
-  .refine((value) => value.round !== undefined || value.starter !== undefined, {
+  .refine((value) => Boolean(value.round || value.starter || value.privateTemplate), {
     message: "Expected at least one selected input",
   });
 export type RoundBriefInputs = z.infer<typeof RoundBriefInputsSchema>;
@@ -4499,8 +4620,13 @@ export function roundBriefCatalogRefs(
 ): RoundBriefCatalogRefs | undefined {
   const round = inputs?.round?.ref;
   const starter = inputs?.starter?.ref;
-  if (!round && !starter) return undefined;
-  return { ...(round ? { round } : {}), ...(starter ? { starter } : {}) };
+  const privateTemplate = inputs?.privateTemplate?.ref;
+  if (!round && !starter && !privateTemplate) return undefined;
+  return {
+    ...(round ? { round } : {}),
+    ...(starter ? { starter } : {}),
+    ...(privateTemplate ? { privateTemplate } : {}),
+  };
 }
 
 export const RoundFilterOptionSchema = z.object({

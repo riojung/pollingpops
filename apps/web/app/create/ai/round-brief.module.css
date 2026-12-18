@@ -100,6 +100,15 @@
   white-space: pre-wrap;
 }
 
+.templateSeedPicker {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.templateSeedPicker [hidden] {
+  display: none;
+}
+
 .setupSuggestions {
   display: grid;
   gap: 0.75rem;

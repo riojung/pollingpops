@@ -11,6 +11,15 @@ import { RoundImportError } from "./round-imports.js";
 
 export const roundBriefJobExtension = "round_brief_jobs";
 
+export const roundBriefExperiencesEnabledSql = `coalesce((
+  SELECT round_experiences_enabled FROM operational_settings WHERE id = 'global'
+), true)`;
+
+export const roundBriefFeaturePolicyRevisionSql = `coalesce((
+  SELECT (data ->> 'revision')::bigint FROM platform_records
+  WHERE kind = 'feature_policy' AND id = 'global'
+), 0)`;
+
 export interface RoundBriefProposalReview {
   catalog?: RoundBriefCatalogRefs;
 }

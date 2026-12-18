@@ -97,6 +97,11 @@ import {
   RoundBriefSourcePicker,
   type RoundBriefSourceSelection,
 } from "./round-brief-source-picker";
+import {
+  RoundTemplateSeedPicker,
+  type RoundTemplateReviewError,
+  type RoundTemplateSelection,
+} from "./round-template-seed";
 import styles from "./round-brief.module.css";
 
 type TurnInputs = {
@@ -112,6 +117,8 @@ type TurnReview = {
   history?: RevisionHistory;
   questionBrief?: RoundBrief;
   questionRewrite?: RoundBriefGenerationRequest["questionRewrite"];
+  privateTemplateSelection?: RoundTemplateSelection;
+  privateTemplateError?: RoundTemplateReviewError;
   presentationBrief?: RoundBrief;
   presentationChartSourceIds?: string[];
   presentationDiagramSourceIds?: string[];
@@ -230,6 +237,12 @@ function waitForGenerationPoll(signal: AbortSignal) {
 
 function generationExcerpts(selection: RoundBriefExcerptSelection | null) {
   return selection?.sections.map(({ id, locator, text }) => ({ id, locator, text })) ?? [];
+}
+
+function withoutQuestionTemplate(inputs?: RoundBriefInputs): RoundBriefInputs | undefined {
+  if (!inputs?.privateTemplate) return inputs;
+  const { round, starter } = inputs;
+  return round || starter ? { round, starter } : undefined;
 }
 
 function selectedExcerpts(
@@ -367,6 +380,9 @@ function RoundBriefPreview({
   const rewriteButtons = useRef(new Map<string, HTMLButtonElement>());
   const questionBrief = review?.questionBrief;
   const questionRewrite = review?.questionRewrite;
+  const unreviewedTemplate = Boolean(
+    review?.privateTemplateSelection && !review.turn.inputs?.privateTemplate,
+  );
   const presentationBrief = review?.presentationBrief;
   const surveyBrief = review?.surveyBrief;
   const boardBrief = review?.boardBrief;
@@ -781,6 +797,7 @@ function RoundBriefPreview({
     body: RoundBriefInputRequest,
     accept: (inputs: RoundBriefInputs) => void,
     onChanged = inputsChanged,
+    onFailure?: (error: unknown) => void,
   ) {
     return runRequest(
       async (signal) => {
@@ -793,12 +810,14 @@ function RoundBriefPreview({
         if (!signal.aborted) accept(RoundBriefInputsSchema.parse(result));
       },
       (error) => {
-        if (error instanceof ApiClientError && error.status === 404) onChanged("missingSource");
+        if (onFailure) onFailure(error);
+        else if (error instanceof ApiClientError && error.status === 404)
+          onChanged("missingSource");
         else if (error instanceof ApiClientError && [401, 403, 409].includes(error.status))
           onChanged();
         else setError("inputsError");
       },
-      body.mode === "verify" ? inputVerificationWaitMs : undefined,
+      body.mode === "verify" || body.privateTemplate ? inputVerificationWaitMs : undefined,
     );
   }
 
@@ -820,7 +839,8 @@ function RoundBriefPreview({
         if (
           inputs.round?.ref.id !== (roundId || undefined) ||
           inputs.starter?.ref.id !== (starterId || undefined) ||
-          (inputs.starter && inputs.starter.ref.locale !== starterLocale)
+          (inputs.starter && inputs.starter.ref.locale !== starterLocale) ||
+          inputs.privateTemplate
         ) {
           onChanged();
           return;
@@ -841,11 +861,14 @@ function RoundBriefPreview({
   }
 
   function showGenerationFailure({ input, turn }: GenerationAttempt, code?: string) {
-    if (code === "ROUND_BRIEF_CATALOG_STALE") {
+    if (input.questionBrief && code === "ROUND_TEMPLATE_STYLE_UNAVAILABLE") {
+      questionSourcesChanged(turn.inputs, input.questionBrief, turn.excerpts, "styleUnavailable");
+    } else if (code === "ROUND_BRIEF_CATALOG_STALE") {
       if (input.presentationBrief) presentationSourcesChanged();
       else if (input.surveyBrief) surveySourcesChanged();
       else if (input.boardBrief) boardSourcesChanged();
-      else if (input.questionBrief) questionSourcesChanged();
+      else if (input.questionBrief)
+        questionSourcesChanged(turn.inputs, input.questionBrief, turn.excerpts);
       else inputsChanged("catalogStale");
     } else if (code === "ROUND_BRIEF_INPUT_TOO_LARGE") {
       if (input.briefOnly) setError("inputTooLarge");
@@ -885,7 +908,9 @@ function RoundBriefPreview({
       roundBriefGenerationMatchesInput(
         job.result,
         attempt.input,
-        usesArtifactSources(attempt.input) ? attempt.turn.inputs : undefined,
+        usesArtifactSources(attempt.input) || attempt.input.catalog?.privateTemplate
+          ? attempt.turn.inputs
+          : undefined,
       )
     ) {
       if (attempt.input.questionRewrite) {
@@ -1007,6 +1032,11 @@ function RoundBriefPreview({
       return true;
     }
     if (!(error instanceof ApiClientError)) return false;
+    if (attempt.input.catalog?.privateTemplate && error.code === "ROUND_BRIEF_CATALOG_STALE") {
+      clearGenerationAttempt();
+      showGenerationFailure(attempt, error.code);
+      return true;
+    }
     if (error.status === 503 && error.code === "ROUND_BRIEF_RESULT_PAUSED") {
       attempt.admitted = true;
       setGenerationStatus("paused");
@@ -1156,7 +1186,7 @@ function RoundBriefPreview({
   }
 
   function approveInputs() {
-    if (!review) return;
+    if (!review || unreviewedTemplate) return;
     if (review.turn.generate) generateTurn(review);
     else previewReviewedTurn(review.turn);
   }
@@ -1210,15 +1240,41 @@ function RoundBriefPreview({
     setError(reason);
   }
 
-  function questionSourcesChanged() {
-    restoreQuestionReviewFocus.current = true;
-    setQuestionSourcesStale(true);
+  function questionSourcesChanged(
+    inputs?: RoundBriefInputs,
+    brief?: RoundBrief,
+    excerpts: TurnInputs["excerpts"] = null,
+    privateTemplateError: RoundTemplateReviewError = "stale",
+  ) {
     setQuestionProposal(null);
     setQuestionRewriteDraft(null);
+    const seed = inputs?.privateTemplate;
+    if (seed && brief) {
+      setError(null);
+      setReview({
+        questionBrief: brief,
+        privateTemplateSelection: { id: seed.ref.id, mode: seed.ref.mode },
+        privateTemplateError,
+        turn: {
+          prompt: brief.objective,
+          locale: brief.language,
+          inputs: withoutQuestionTemplate(inputs),
+          excerpts,
+          generate: true,
+        },
+      });
+      return;
+    }
+    restoreQuestionReviewFocus.current = true;
+    setQuestionSourcesStale(true);
     setReview(null);
   }
 
-  function verifyQuestionSources(reviewedInputs: TurnInputs["inputs"], accept: () => void) {
+  function verifyQuestionSources(
+    reviewedInputs: TurnInputs["inputs"],
+    accept: () => void,
+    onChanged = () => questionSourcesChanged(),
+  ) {
     if (questionSourcesStale || activeRequest.current) return;
     setError(null);
     if (!reviewedInputs) {
@@ -1231,14 +1287,13 @@ function RoundBriefPreview({
         mode: "verify",
         actorId,
         workspaceId,
-        round: reviewedInputs.round?.ref,
-        starter: reviewedInputs.starter?.ref,
+        ...roundBriefCatalogRefs(reviewedInputs),
       },
       (inputs) => {
-        if (JSON.stringify(inputs) !== JSON.stringify(reviewedInputs)) questionSourcesChanged();
+        if (JSON.stringify(inputs) !== JSON.stringify(reviewedInputs)) onChanged();
         else accept();
       },
-      questionSourcesChanged,
+      onChanged,
     );
   }
 
@@ -1251,6 +1306,50 @@ function RoundBriefPreview({
       generate: true,
     };
     verifyQuestionSources(turn.inputs, () => setReview({ turn, questionBrief: brief }));
+  }
+
+  function selectQuestionTemplate(selection?: RoundTemplateSelection) {
+    if (
+      !review?.questionBrief ||
+      review.questionRewrite ||
+      activeRequest.current ||
+      generationAttempt.current
+    )
+      return;
+
+    const turn = { ...review.turn, inputs: withoutQuestionTemplate(review.turn.inputs) };
+    const next = { ...review, turn, privateTemplateSelection: selection };
+    setError(null);
+    setReview({ ...next, privateTemplateError: undefined });
+    if (!selection?.mode) return;
+
+    const { id, mode } = selection;
+    void fetchInputs(
+      { mode: "resolve", actorId, workspaceId, privateTemplate: { id, mode } },
+      ({ privateTemplate }) => {
+        if (privateTemplate?.ref.id !== id || privateTemplate.ref.mode !== mode) {
+          setReview({ ...next, privateTemplateError: "stale" });
+          return;
+        }
+        setReview({
+          ...next,
+          privateTemplateError: undefined,
+          turn: { ...turn, inputs: { ...turn.inputs, privateTemplate } },
+        });
+      },
+      undefined,
+      (error) => {
+        let privateTemplateError: RoundTemplateReviewError = "retry";
+        if (error instanceof ApiClientError) {
+          if (error.code === "ROUND_TEMPLATE_STRUCTURE_UNAVAILABLE")
+            privateTemplateError = "structureUnavailable";
+          else if (error.code === "ROUND_TEMPLATE_STYLE_UNAVAILABLE")
+            privateTemplateError = "styleUnavailable";
+          else if ([401, 403, 404, 409].includes(error.status)) privateTemplateError = "stale";
+        }
+        setReview({ ...next, privateTemplateError });
+      },
+    );
   }
 
   function startPresentationReview(brief: RoundBrief) {
@@ -1420,11 +1519,20 @@ function RoundBriefPreview({
     if (!questionProposal || questionProposal.editingQuestionId || questionProposal.apply?.attempt)
       return;
     if (view === "rehearsal" && !selectedProposalDraft) return;
-    verifyQuestionSources(questionProposal.inputs, () => {
-      setQuestionProposal((current) =>
-        current === questionProposal ? { ...current, view } : current,
-      );
-    });
+    verifyQuestionSources(
+      questionProposal.inputs,
+      () => {
+        setQuestionProposal((current) =>
+          current === questionProposal ? { ...current, view } : current,
+        );
+      },
+      () =>
+        questionSourcesChanged(
+          questionProposal.inputs,
+          questionProposal.brief,
+          questionProposal.excerpts,
+        ),
+    );
   }
 
   function startQuestionRewrite(questionId: string) {
@@ -1452,24 +1560,28 @@ function RoundBriefPreview({
     const proposalRevision = proposal?.proposalRevision;
     if (!direction || !rewriteQuestion || !proposal || !proposalRevision || review) return;
 
-    verifyQuestionSources(proposal.inputs, () => {
-      setReview({
-        turn: {
-          prompt: direction,
-          locale: proposal.language,
-          inputs: proposal.inputs,
-          excerpts: proposal.excerpts,
-          generate: true,
-        },
-        questionBrief: proposal.brief,
-        questionRewrite: {
-          parentJobId: proposal.jobId,
-          proposalRevision,
-          questionId: rewriteQuestion.id,
-          currentRevision: proposal.revisionHistory?.[rewriteQuestion.id]?.at(-1),
-        },
-      });
-    });
+    verifyQuestionSources(
+      proposal.inputs,
+      () => {
+        setReview({
+          turn: {
+            prompt: direction,
+            locale: proposal.language,
+            inputs: proposal.inputs,
+            excerpts: proposal.excerpts,
+            generate: true,
+          },
+          questionBrief: proposal.brief,
+          questionRewrite: {
+            parentJobId: proposal.jobId,
+            proposalRevision,
+            questionId: rewriteQuestion.id,
+            currentRevision: proposal.revisionHistory?.[rewriteQuestion.id]?.at(-1),
+          },
+        });
+      },
+      () => questionSourcesChanged(proposal.inputs, proposal.brief, proposal.excerpts),
+    );
   }
 
   function closeQuestionRewrite() {
@@ -1748,10 +1860,21 @@ function RoundBriefPreview({
             return;
           }
           if (error.code === "ROUND_BRIEF_PROPOSAL_STALE") {
-            updateApply({ error: "applyStale" });
+            if (proposal.inputs?.privateTemplate)
+              questionSourcesChanged(proposal.inputs, proposal.brief, proposal.excerpts);
+            else updateApply({ error: "applyStale" });
             return;
           }
           if (error.code === "ROUND_EXPERIENCE_UNAVAILABLE") {
+            if (proposal.inputs?.privateTemplate?.experiencePreset) {
+              questionSourcesChanged(
+                proposal.inputs,
+                proposal.brief,
+                proposal.excerpts,
+                "styleUnavailable",
+              );
+              return;
+            }
             // The receipt has been closed for this request, so a new Apply cannot duplicate it.
             setQuestionProposal((current) =>
               current?.jobId === jobId
@@ -2012,6 +2135,20 @@ function RoundBriefPreview({
             }
             revision={Boolean(review?.history)}
             surveyBrief={surveyBrief}
+            templatePicker={
+              review && questionBrief && !questionRewrite ? (
+                <RoundTemplateSeedPicker
+                  actorId={actorId}
+                  checking={pending && unreviewedTemplate}
+                  disabled={pending || generationOpen}
+                  error={review.privateTemplateError}
+                  locale={locale}
+                  onChange={selectQuestionTemplate}
+                  selection={review.privateTemplateSelection}
+                  workspaceId={workspaceId}
+                />
+              ) : undefined
+            }
           >
             {review?.history ? (
               <RoundBriefRevisionHistory
@@ -2029,6 +2166,7 @@ function RoundBriefPreview({
                     disabled={
                       pending ||
                       generationOpen ||
+                      unreviewedTemplate ||
                       (Boolean(presentationBrief) && !sourcePresentationEnabled) ||
                       (Boolean(surveyBrief) && (!surveysEnabled || !sourceSurveyEnabled)) ||
                       (Boolean(boardBrief) && !sourceIdeaBoardEnabled)
@@ -2471,6 +2609,7 @@ function RoundBriefPreview({
           onToggleQuestion={toggleProposalQuestion}
           onUndoEdit={undoQuestionEdit}
           pending={pending}
+          privateTemplate={visibleQuestionProposal.inputs?.privateTemplate}
           proposal={revisedProposal}
           rewriteButtonRef={registerRewriteButton}
           selectedQuestionIds={visibleQuestionProposal.selectedQuestionIds}

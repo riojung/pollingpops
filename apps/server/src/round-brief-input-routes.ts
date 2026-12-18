@@ -3,11 +3,13 @@ import { RoundBriefInputRequestSchema } from "@openround/contracts";
 import { PlatformError, type Repository } from "@openround/db";
 import type { AuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
-import { workspaceFeatureEnabled } from "./feature-policy.js";
+import { workspaceFeatureEnabled, workspaceProductFeatures } from "./feature-policy.js";
 import {
   previewRoundBriefCatalog,
+  privateTemplateUsesStyle,
   resolveRoundBriefCatalog,
   RoundBriefCatalogStaleError,
+  RoundTemplateStructureUnavailableError,
 } from "./round-brief-catalog.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
@@ -40,11 +42,34 @@ export function registerRoundBriefInputRoutes(
       if (!(await workspaceFeatureEnabled(repository, config, creator.workspaceId, "builderV2")))
         throw new PlatformError("NOT_FOUND", "Round brief input review is unavailable");
 
+      const scope = { workspaceId: creator.workspaceId, actorId: creator.userId };
       try {
-        if (input.mode === "resolve")
-          return await previewRoundBriefCatalog(repository, creator.workspaceId, input);
-        return await resolveRoundBriefCatalog(repository, creator.workspaceId, input);
+        const catalog =
+          input.mode === "resolve"
+            ? await previewRoundBriefCatalog(repository, scope, input)
+            : await resolveRoundBriefCatalog(repository, scope, input);
+        if (
+          privateTemplateUsesStyle(input.privateTemplate) &&
+          !(await workspaceProductFeatures(repository, config, scope.workspaceId, creator.plan))
+            .roundExperiences
+        )
+          return reply.code(403).send({
+            error: {
+              code: "ROUND_TEMPLATE_STYLE_UNAVAILABLE",
+              message: "Round Experiences are unavailable for this workspace",
+              requestId: request.id,
+            },
+          });
+        return catalog;
       } catch (error) {
+        if (error instanceof RoundTemplateStructureUnavailableError)
+          return reply.code(422).send({
+            error: {
+              code: "ROUND_TEMPLATE_STRUCTURE_UNAVAILABLE",
+              message: error.message,
+              requestId: request.id,
+            },
+          });
         if (error instanceof RoundBriefCatalogStaleError)
           throw new PlatformError(error.unavailable ? "NOT_FOUND" : "CONFLICT", error.message);
         throw error;

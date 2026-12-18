@@ -13,6 +13,7 @@ export interface RoundBriefProposalImport {
   jobId: string;
   sessionId: string;
   proposalRevision: string;
+  featurePolicyRevision?: number;
 }
 
 export interface RoundImportOptions {

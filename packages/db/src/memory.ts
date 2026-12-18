@@ -10,6 +10,7 @@ import {
   type FolderArtifactType,
   type ReportHistorySources,
   type ReportHistoryTotals,
+  type RoundBriefCatalogRefs,
   type SessionPolicy,
 } from "@openround/contracts";
 import { createFolderState, updateFolderState, deleteFolderState, folderOrder } from "./folders.js";
@@ -44,6 +45,7 @@ import { roundBriefJobExtension } from "./round-brief-proposal.js";
 import {
   PRIVATE_ROUND_TEMPLATE_LIMIT,
   PrivateRoundTemplateError,
+  projectPrivateRoundTemplateSeed,
   privateRoundTemplateAuthorityError,
   privateRoundTemplateKey,
   privateRoundTemplateRecord,
@@ -1984,6 +1986,15 @@ export class MemoryRepository implements Repository {
 
   private findPrivateRoundTemplate(scope: PrivateRoundTemplateScope, id: string) {
     return this.privateRoundTemplates.get(privateRoundTemplateKey(scope, id));
+  }
+
+  readPrivateRoundTemplateSeed(
+    scope: PrivateRoundTemplateScope,
+    pin: NonNullable<RoundBriefCatalogRefs["privateTemplate"]>,
+  ) {
+    const template = this.findPrivateRoundTemplate(scope, pin.id);
+    const seed = template?.draft && projectPrivateRoundTemplateSeed(scope, pin, template.draft);
+    return seed && seed.ref.digest === pin.digest ? seed : null;
   }
 
   private activePrivateRoundTemplates({ workspaceId, actorId }: PrivateRoundTemplateScope) {

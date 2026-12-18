@@ -3,6 +3,7 @@ import Link from "next/link";
 import type {
   ExperiencePresetId,
   QuizContent,
+  RoundBriefInputs,
   RoundQuestionProposal,
   RoundQuestionRevision,
   SupportedLocale,
@@ -26,6 +27,7 @@ import {
   RoundQuestionProposalImage,
   type ProposalImageControls,
 } from "./round-question-proposal-image";
+import { RoundTemplateSeedSummary } from "./round-template-seed";
 
 export function RoundQuestionProposalPreview({
   proposal,
@@ -34,6 +36,7 @@ export function RoundQuestionProposalPreview({
   editedQuestionIds,
   editingQuestionId,
   experiencePresetId,
+  privateTemplate,
   excerpts,
   language,
   locale,
@@ -63,6 +66,7 @@ export function RoundQuestionProposalPreview({
   editedQuestionIds: string[];
   editingQuestionId?: string;
   experiencePresetId: ExperiencePresetId;
+  privateTemplate?: RoundBriefInputs["privateTemplate"];
   excerpts: RoundBriefExcerptSelection | null;
   language: SupportedLocale;
   locale: SupportedLocale;
@@ -113,6 +117,14 @@ export function RoundQuestionProposalPreview({
         <p>{copy.verifyRecheck}</p>
         <p id="round-question-selection-guide">{copy.selectionGuide}</p>
         <p id="round-question-apply-guide">{copy.applyGuide}</p>
+        {privateTemplate ? (
+          <RoundTemplateSeedSummary
+            experiencePresetId={experiencePresetId}
+            locale={locale}
+            proposal={proposal}
+            seed={privateTemplate}
+          />
+        ) : null}
         {onExperiencePresetChange ? (
           <div className={styles.proposalExperience}>
             <label className="field">

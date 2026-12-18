@@ -51,7 +51,7 @@ export type AuthoringAiProviderConfig = {
   providerName: string;
 };
 
-type RoundBriefProviderInput = Omit<RoundBriefJobPayload, "catalog"> & {
+type RoundBriefProviderInput = RoundBriefJobPayload & {
   resolvedCatalog?: RoundBriefInputs;
   rewriteQuestion?: RoundQuestionRewriteParent["question"];
 };
@@ -253,6 +253,7 @@ export function roundBriefProviderInput(
     prompt,
     language,
     excerpts,
+    catalog,
     history,
     questionBrief,
     questionRewrite,
@@ -271,6 +272,7 @@ export function roundBriefProviderInput(
     prompt,
     language,
     excerpts,
+    catalog,
     history,
     questionBrief,
     questionRewrite,
@@ -377,8 +379,8 @@ function providerRequest(input: RoundBriefProviderInput) {
     );
   }
   const excerpts = input.excerpts.map(({ id, locator, text }) => ({ id, locator, text }));
-  const { round, starter } = resolvedCatalog ?? {};
-  const catalog = resolvedCatalog && {
+  const { round, starter, privateTemplate } = resolvedCatalog ?? {};
+  const catalog = (round || starter) && {
     round: round && { title: round.title, description: round.description },
     starter: starter && {
       title: starter.title,
@@ -418,12 +420,14 @@ function providerRequest(input: RoundBriefProviderInput) {
     {
       role: "system" as const,
       content: questionBrief
-        ? roundQuestionProposalSystemPrompt(excerpts.length > 0)
+        ? roundQuestionProposalSystemPrompt(excerpts.length > 0, privateTemplate?.structure?.length)
         : systemPrompt(excerpts.length > 0, Boolean(history), Boolean(catalog)),
     },
     { role: "user" as const, content: JSON.stringify(approved) },
   ];
-  const responseSchema = questionBrief ? roundQuestionProposalResponseSchema : briefResponseSchema;
+  const responseSchema = questionBrief
+    ? roundQuestionProposalResponseSchema(privateTemplate?.structure?.length)
+    : briefResponseSchema;
   return { messages, responseSchema };
 }
 
@@ -629,12 +633,16 @@ export function validateRoundBriefOutput(
   }
   if (input.questionBrief) {
     const brief = input.questionBrief;
+    const template = input.resolvedCatalog?.privateTemplate;
     const result = RoundBriefGenerationSchema.safeParse({
       brief,
       summary: [],
-      proposal: buildRoundQuestionProposal(raw, brief),
+      proposal: buildRoundQuestionProposal(raw, brief, template),
     });
-    if (!result.success || !roundBriefGenerationMatchesInput(result.data, input))
+    if (
+      !result.success ||
+      !roundBriefGenerationMatchesInput(result.data, input, input.resolvedCatalog)
+    )
       throw new AuthoringAiProviderError("invalid_response");
     return result.data;
   }

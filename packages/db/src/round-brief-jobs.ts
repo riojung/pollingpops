@@ -13,6 +13,7 @@ import {
   isSourceSurveyBriefTurn,
   presentationBriefProposalRevision,
   roundBriefGenerationMatchesInput,
+  roundBriefPrivateTemplateTurnAllowed,
   surveyBriefProposalRevision,
   type Plan,
   type ProductFeaturePolicy,
@@ -53,6 +54,8 @@ import {
 import {
   assertReviewedRoundBriefProposal,
   assertRoundBriefProposalDispatchAllowed,
+  roundBriefExperiencesEnabledSql,
+  roundBriefFeaturePolicyRevisionSql,
   roundBriefCatalogRoundDigest,
   roundBriefJobExtension,
   roundQuestionProposalRevision,
@@ -238,6 +241,7 @@ function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
     !/^[a-f0-9]{64}$/u.test(turnDigest) ||
     !Number.isFinite(createdAt.getTime()) ||
     Boolean(historyExpiresAt) !== Boolean(history || questionRewrite) ||
+    !roundBriefPrivateTemplateTurnAllowed(payload) ||
     (payload.briefOnly && !presentationBrief && !surveyBrief && !boardBrief) ||
     ((payload.presentationInteractions ||
       payload.presentationChartSourceIds ||
@@ -272,10 +276,14 @@ function validateResult(
   catalog?: RoundBriefInputs,
 ) {
   const parsed = RoundBriefGenerationSchema.parse(output);
-  const sourceProposal = payload.presentationBrief || payload.surveyBrief || payload.boardBrief;
-  const proposalCatalog = sourceProposal ? catalog : undefined;
+  const needsCatalog =
+    payload.presentationBrief ||
+    payload.surveyBrief ||
+    payload.boardBrief ||
+    payload.catalog?.privateTemplate;
+  const proposalCatalog = needsCatalog ? catalog : undefined;
   if (
-    (sourceProposal && !matchesCatalogRefs(payload.catalog, proposalCatalog)) ||
+    (needsCatalog && !matchesCatalogRefs(payload.catalog, proposalCatalog)) ||
     !roundBriefGenerationMatchesInput(parsed, payload, proposalCatalog)
   )
     throw new AuthoringJobRequestConflictError();
@@ -283,7 +291,13 @@ function validateResult(
 }
 
 function proposalReview(output: RoundBriefGeneration, payload: RoundBriefJobPayload) {
-  if (!output.proposal && !output.surveyProposal && !output.boardProposal) return undefined;
+  if (
+    !output.proposal &&
+    !output.surveyProposal &&
+    !output.boardProposal &&
+    !(output.questionRewrite && payload.catalog?.privateTemplate)
+  )
+    return undefined;
   return payload.catalog ? { catalog: payload.catalog } : {};
 }
 
@@ -427,7 +441,7 @@ type RoundBriefRewriteParent = Pick<RoundBriefJob, "expiresAt" | "output"> & {
 };
 
 function matchesRewriteParent(
-  { questionBrief, questionRewrite }: RoundBriefJobPayload,
+  { questionBrief, questionRewrite, catalog }: RoundBriefJobPayload,
   historyExpiresAt: Date | null,
   parent: RoundBriefRewriteParent | undefined,
 ) {
@@ -436,6 +450,7 @@ function matchesRewriteParent(
   return (
     historyExpiresAt?.getTime() === parent.expiresAt.getTime() &&
     isDeepStrictEqual(questionBrief, brief) &&
+    isDeepStrictEqual(catalog?.privateTemplate, parent.proposalReview.catalog?.privateTemplate) &&
     roundQuestionProposalRevision(proposal) === questionRewrite.proposalRevision &&
     proposal.draft.questions.some(({ id }) => id === questionRewrite.questionId)
   );
@@ -446,6 +461,7 @@ function matchesCatalogRefs(pins: RoundBriefJobPayload["catalog"], catalog?: Rou
   return (
     isDeepStrictEqual(pins.round, catalog.round?.ref) &&
     isDeepStrictEqual(pins.starter, catalog.starter?.ref) &&
+    isDeepStrictEqual(pins.privateTemplate, catalog.privateTemplate?.ref) &&
     RoundBriefInputsSchema.safeParse(catalog).success
   );
 }
@@ -621,6 +637,9 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
     )
       throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
     const { catalog } = assertReviewedRoundBriefProposal(job, review.proposalRevision);
+    const pin = catalog?.privateTemplate;
+    if (pin && !this.repository.readPrivateRoundTemplateSeed(identity, pin))
+      throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
     const round = catalog?.round;
     if (round) {
       const quiz = this.repository.quizzes.get(round.id);
@@ -633,6 +652,14 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
         throw new RoundImportError("ROUND_PROPOSAL_UNAVAILABLE");
     }
     assertRoundBriefProposalDispatchAllowed(this.dispatchState(job, now));
+    if (pin) {
+      const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+      if (
+        (policy?.revision ?? 0) !== review.featurePolicyRevision ||
+        (pin.mode !== "structure" && !this.repository.operationalFeatures.roundExperiences)
+      )
+        throw new RoundImportError("ROUND_PROPOSAL_ACCESS_DENIED");
+    }
   }
 
   private dispatchState(
@@ -925,6 +952,16 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
       if ((policy?.revision ?? 0) !== featurePolicyRevision) return null;
       if (!job.payload || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
       if (!this.hasLiveRewriteParent(job, now)) return null;
+      const pin = job.payload.catalog?.privateTemplate;
+      if (
+        pin &&
+        ((pin.mode !== "structure" && !this.repository.operationalFeatures.roundExperiences) ||
+          !isDeepStrictEqual(
+            this.repository.readPrivateRoundTemplateSeed(job, pin),
+            catalog?.privateTemplate,
+          ))
+      )
+        return null;
       const round = catalog?.round;
       if (round) {
         const quiz = this.repository.quizzes.get(round.ref.id);
@@ -969,14 +1006,23 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
         !this.hasLiveRewriteParent(job, completedAt)
       )
         return false;
-      if (job.survey || job.board) {
+      const pin = job.payload.catalog?.privateTemplate;
+      const cited = job.survey || job.board;
+      if (cited || pin) {
         const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
-        if (
-          (policy?.revision ?? 0) !== featurePolicyRevision ||
-          !this.matchesLiveCitedRound(job.workspaceId, job.payload.catalog?.round)
-        )
-          return false;
+        if ((policy?.revision ?? 0) !== featurePolicyRevision) return false;
       }
+      if (cited && !this.matchesLiveCitedRound(job.workspaceId, job.payload.catalog?.round))
+        return false;
+      if (
+        pin &&
+        ((pin.mode !== "structure" && !this.repository.operationalFeatures.roundExperiences) ||
+          !isDeepStrictEqual(
+            this.repository.readPrivateRoundTemplateSeed(job, pin),
+            catalog?.privateTemplate,
+          ))
+      )
+        return false;
       const parsed = validateResult(job.payload, output, catalog);
       settle(
         job,
@@ -1501,7 +1547,8 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         if (
           (claim.payload.questionRewrite ||
             claim.payload.surveyBrief ||
-            claim.payload.boardBrief) &&
+            claim.payload.boardBrief ||
+            catalog?.privateTemplate) &&
           !(await this.lockJobScope(client, claim, "FOR SHARE"))
         )
           return null;
@@ -1516,6 +1563,15 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
         );
         if (!job || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
         if (!(await this.lockRewriteParent(client, claim, job))) return null;
+        const pin = job.payload.catalog?.privateTemplate;
+        if (
+          pin &&
+          !isDeepStrictEqual(
+            await this.repository.lockPrivateRoundTemplateSeed(client, claim, pin),
+            catalog?.privateTemplate,
+          )
+        )
+          return null;
         const round = catalog?.round;
         if (round) {
           // Hold the approved Round through the final authorization snapshot and dispatch marker.
@@ -1552,8 +1608,8 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
              AND (job.history_expires_at IS NULL OR job.history_expires_at > dispatch_clock.sampled_at)
              AND job.session_id = dispatch_session.id
              AND dispatch_session.expires_at > dispatch_clock.sampled_at
-             AND coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
-               WHERE kind = 'feature_policy' AND id = 'global'), 0) = $7::bigint
+             AND ${roundBriefFeaturePolicyRevisionSql} = $7::bigint
+             ${pin && pin.mode !== "structure" ? `AND ${roundBriefExperiencesEnabledSql}` : ""}
            RETURNING least(job.expires_at, job.lease_until, job.history_expires_at,
              dispatch_session.expires_at) AS "expiresAt", dispatch_clock.sampled_at AS "checkedAt"`,
           [...this.fenceValues(claim, currentTime()), claim.sessionId, featurePolicyRevision],
@@ -1600,6 +1656,15 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
           (!job.historyExpiresAt || !(await this.lockRewriteParent(client, claim, job)))
         )
           return false;
+        const pin = job.payload.catalog?.privateTemplate;
+        if (
+          pin &&
+          !isDeepStrictEqual(
+            await this.repository.lockPrivateRoundTemplateSeed(client, claim, pin),
+            catalog?.privateTemplate,
+          )
+        )
+          return false;
         if (
           cited &&
           !(await citedCatalogRoundCurrent(client, claim.workspaceId, job.payload.catalog?.round))
@@ -1623,8 +1688,8 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
              AND (job.presentation_available_at IS NOT NULL) = $8
              AND (job.survey_available_at IS NOT NULL) = $9
              AND (job.board_available_at IS NOT NULL) = $10
-             AND (NOT ($9 OR $10) OR coalesce((SELECT (data ->> 'revision')::bigint FROM platform_records
-               WHERE kind = 'feature_policy' AND id = 'global'), 0) = $11::bigint)
+             ${cited || pin ? `AND ${roundBriefFeaturePolicyRevisionSql} = $11::bigint` : ""}
+             ${pin && pin.mode !== "structure" ? `AND ${roundBriefExperiencesEnabledSql}` : ""}
              AND ${dispatchAllowed(presentation, "completion_clock.sampled_at")}`,
           [
             ...this.fenceValues(claim, now),
@@ -1633,7 +1698,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             presentation,
             survey,
             board,
-            featurePolicyRevision ?? null,
+            ...(cited || pin ? [featurePolicyRevision ?? null] : []),
           ],
         );
         return rowCount === 1;

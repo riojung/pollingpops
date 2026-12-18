@@ -12,6 +12,7 @@ import {
   sourceSurveyBriefProposalReviewAccept as surveyAccept,
   type RoundBriefInputs,
   type RoundBriefJob,
+  type RoundTemplateSeedMode,
 } from "@openround/contracts";
 import {
   createAuthoringAiAttemptRepository,
@@ -1714,9 +1715,13 @@ describe("reviewed sources to a Presentation", () => {
       id: randomUUID(),
       workspaceId: other.workspaceId,
     });
-    const foreignCatalog = await previewRoundBriefCatalog(f.repository, other.workspaceId, {
-      roundId: foreign.id,
-    });
+    const foreignCatalog = await previewRoundBriefCatalog(
+      f.repository,
+      { workspaceId: other.workspaceId, actorId: other.userId },
+      {
+        roundId: foreign.id,
+      },
+    );
     for (const round of [
       foreignCatalog.round!.ref,
       { ...refs.round, id: randomUUID() },
@@ -2034,8 +2039,115 @@ function providerProposal(sources = excerpts) {
   };
 }
 
+async function reviewPrivateTemplate(
+  f: Awaited<ReturnType<typeof fixture>>,
+  mode: RoundTemplateSeedMode = "both",
+) {
+  const scope = { actorId: f.owner.userId, workspaceId: f.owner.workspaceId };
+  const title = "PRIVATE_TEMPLATE_TITLE";
+  const description = "PRIVATE_TEMPLATE_DESCRIPTION";
+  const recheckId = randomUUID();
+  const draft = QuizContentSchema.parse({
+    title,
+    description,
+    experiencePreset: { id: "studio", version: 1 },
+    questions: providerProposal([])
+      .questions.slice(-2)
+      .map((question, index) => ({
+        id: index === 1 ? recheckId : randomUUID(),
+        type: "single_select",
+        delivery: index === 0 ? "main" : "recheck",
+        purpose: index === 0 ? "diagnostic" : "practice",
+        linkedRecheckQuestionId: index === 0 ? recheckId : null,
+        conceptKeys: ["private.template.concept"],
+        timeLimitSeconds: 70,
+        basePoints: 45,
+        confidence: "optional",
+        prompt: `PRIVATE_TEMPLATE_QUESTION_${index}`,
+        explanation: "PRIVATE_TEMPLATE_EXPLANATION",
+        choices: question.choices.map((choice, index) => ({
+          id: randomUUID(),
+          ...choice,
+          label: `PRIVATE_TEMPLATE_CHOICE_${index}`,
+          feedback: "PRIVATE_TEMPLATE_FEEDBACK",
+        })),
+        mediaId: null,
+        mediaAlt: null,
+      })),
+  });
+  const round = await f.repository.createQuiz({
+    id: randomUUID(),
+    workspaceId: scope.workspaceId,
+    title,
+    description,
+    draft,
+    status: "draft",
+    currentVersionId: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const id = randomUUID();
+  await f.repository.savePrivateRoundTemplate({
+    ...scope,
+    id,
+    sourceRoundId: round.id,
+    sourceDraftRevision: round.draftRevision!,
+  });
+  const reviewed = await f.server.inject({
+    method: "POST",
+    url: "/v1/authoring/round-brief/inputs",
+    headers: f.owner.headers,
+    payload: { ...scope, mode: "resolve", privateTemplate: { id, mode } },
+  });
+  expect(reviewed.statusCode, reviewed.body).toBe(200);
+  return {
+    catalog: { privateTemplate: reviewed.json<RoundBriefInputs>().privateTemplate!.ref },
+    remove: () => f.repository.deletePrivateRoundTemplate(scope, id),
+  };
+}
+
 describe("Round question rewrites", () => {
   const direction = "Use a baking example with clearer feedback.";
+
+  it("retains the private template pin for rewrites and hides a ready rewrite after removal", async () => {
+    const f = await fixture();
+    const { catalog, remove } = await reviewPrivateTemplate(f, "style");
+    const model = providerProposal();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const original = await f.generate({ ...proposalRequest, catalog });
+    expect(original.statusCode, original.body).toBe(200);
+    const parent = original.json<RoundBriefJob>();
+    expect(parent.status, original.body).toBe("ready");
+    const question = parent.result!.proposal!.draft.questions[0]!;
+    const rewrite = {
+      ...proposalRequest,
+      prompt: direction,
+      questionRewrite: {
+        parentJobId: parent.id,
+        proposalRevision: parent.result!.proposalRevision,
+        questionId: question.id,
+      },
+    };
+    expectStale(await f.submit(rewrite));
+    const { explanation, choices } = model.questions[0]!;
+    f.provider.mockResolvedValueOnce(
+      providerResponse({
+        prompt: "Which fraction represents half of a pie cut into quarters?",
+        explanation,
+        choices,
+      }),
+    );
+    const result = await f.generate({ ...rewrite, catalog });
+    expect(result.statusCode, result.body).toBe(200);
+    const job = result.json<RoundBriefJob>();
+    expect(job.status, result.body).toBe("ready");
+    expect(job.result!.questionRewrite).toHaveProperty("questionId", question.id);
+    expect(String(f.provider.mock.calls[1]![1]?.body)).not.toContain("PRIVATE_TEMPLATE");
+    await remove();
+    const stale = await f.job(job.id);
+    expect(stale.statusCode, stale.body).toBe(422);
+    expect(stale.json()).toHaveProperty("error.code", "ROUND_BRIEF_CATALOG_STALE");
+  });
 
   async function reviewedQuestion(f: Awaited<ReturnType<typeof fixture>>) {
     const { round, refs, metadata } = await reviewedCatalog(f);
@@ -2200,6 +2312,93 @@ describe("Round question rewrites", () => {
 });
 
 describe("Round question proposals", () => {
+  it("generates fresh questions with the approved template structure and style and recovers one independent draft", async () => {
+    const f = await fixture();
+    const { catalog, remove } = await reviewPrivateTemplate(f);
+    const model = providerProposal([]);
+    model.questions = model.questions.slice(-2);
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const response = await f.generate({ ...proposalRequest, excerpts: [], catalog });
+    expect(response.statusCode, response.body).toBe(200);
+    const job = response.json<RoundBriefJob>();
+    expect(job.status, response.body).toBe("ready");
+    const outbound = String(f.provider.mock.calls[0]![1]?.body);
+    expect(outbound).not.toMatch(/PRIVATE_TEMPLATE|private\.template\.concept/u);
+    expect(outbound).not.toContain(catalog.privateTemplate.id);
+    expect(outbound).not.toContain(catalog.privateTemplate.digest);
+    expect(outbound).not.toContain("studio");
+    const { proposal, proposalRevision } = job.result!;
+    expect(proposal!.draft.experiencePreset).toEqual({ id: "studio", version: 1 });
+    expect(proposal!.draft.questions).toHaveLength(2);
+    expect(proposal!.draft.questions[0]).toMatchObject({
+      prompt: model.questions[0]!.prompt,
+      timeLimitSeconds: 70,
+      basePoints: 45,
+      confidence: "optional",
+      purpose: "diagnostic",
+    });
+    expect(proposal!.citations).toEqual([]);
+    const confirmation = {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: proposal!.draft.questions.map(({ id }) => id),
+    };
+    const applied = await f.apply(job.id, confirmation);
+    expect(applied.statusCode, applied.body).toBe(201);
+    expect(await remove()).toBe(true);
+    const hidden = await f.job(job.id);
+    expect(hidden.statusCode, hidden.body).toBe(422);
+    expect(hidden.json()).toHaveProperty("error.code", "ROUND_BRIEF_CATALOG_STALE");
+    const stale = await f.apply(job.id, { ...confirmation, requestId: randomUUID() });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json()).toHaveProperty("error.code", "ROUND_BRIEF_PROPOSAL_STALE");
+    const replay = await f.apply(job.id, confirmation);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(applied.json());
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(2);
+  });
+
+  it("rejects a private template as brief evidence and stops dispatch after its removal", async () => {
+    const f = await fixture();
+    const { catalog, remove } = await reviewPrivateTemplate(f, "structure");
+    const rejected = await f.submit({ prompt, language, excerpts, catalog });
+    expect(rejected.statusCode, rejected.body).toBe(400);
+    const admitted = await f.submit({ ...proposalRequest, catalog });
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    expect(await remove()).toBe(true);
+    expect(await f.runOnce()).toBe("failed");
+    expect(f.provider).not.toHaveBeenCalled();
+    const job = await f.job(admitted.json<RoundBriefJob>().id);
+    expect(job.json()).toMatchObject({ status: "failed", errorCode: "ROUND_BRIEF_CATALOG_STALE" });
+  });
+
+  it("blocks a previously approved preset at dispatch and at fresh Apply even if the request omits a preset", async () => {
+    const f = await fixture();
+    const { catalog } = await reviewPrivateTemplate(f, "style");
+    const request = { ...proposalRequest, catalog };
+    f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));
+    const generated = await f.generate(request);
+    expect(generated.statusCode, generated.body).toBe(200);
+    const job = generated.json<RoundBriefJob>();
+    expect(job.status, generated.body).toBe("ready");
+    const admitted = await f.submit(request);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    await f.repository.updateOperationalFeatures({ roundExperiences: false }, f.owner.userId);
+    const blocked = await f.submit(request);
+    expect(blocked.statusCode, blocked.body).toBe(403);
+    expect(blocked.json()).toHaveProperty("error.code", "ROUND_TEMPLATE_STYLE_UNAVAILABLE");
+    expect(await f.runOnce()).toBe("failed");
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect((await f.job(job.id)).statusCode).toBe(404);
+    const application = await f.apply(job.id, {
+      requestId: randomUUID(),
+      proposalRevision: job.result!.proposalRevision,
+      questionIds: [job.result!.proposal!.draft.questions[0]!.id],
+    });
+    expect(application.statusCode, application.body).toBe(403);
+    expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+  });
+
   it("applies scanned images with edited alt text and binds image identity to the receipt", async () => {
     const f = await fixture();
     f.provider.mockResolvedValueOnce(providerResponse(providerProposal()));

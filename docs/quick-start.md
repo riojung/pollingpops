@@ -640,8 +640,25 @@ you can still review a Library Round or starter for a browser preview.
 
 With local generation enabled, open a ready Round brief and choose **Review question inputs**.
 Check the displayed brief and any selected source metadata or excerpts, then choose
-**Generate question proposals**. Review the two practice questions and the Recovery Loop
+**Generate question proposals**. The default has two practice questions and a Recovery Loop
 sequence with its diagnostic, facilitator intervention, and linked recheck.
+
+Before generating, choose **Add a saved Round template** to review how a private template
+will shape this proposal:
+
+- **Structure** takes the checkpoint order, time limits, points, and confidence settings
+  from an eligible template. Use a template with two to four assessed, three-choice
+  single-select questions. The order must be zero to two practice questions, a diagnostic,
+  and its linked recheck.
+- **Visual style** carries over the template’s native Round experience preset. It works with
+  any private Round template while Round Experiences are available in the workspace.
+- **Structure and visual style** applies both selections.
+
+Check the displayed settings before choosing **Generate question proposals**. AI writes
+new questions, answers, and explanations from the approved brief and sources. The template’s
+authored wording, answer keys, and identity stay outside the model request. Review the new
+questions and preset before rehearsal and Apply. If the template becomes unavailable, choose
+another one or clear the selection and generate again from the same brief.
 
 Check each answer key and rationale, and confirm that the recheck tests the same concept in a
 different scenario. When excerpts were approved, compare the questions with the quoted source.
@@ -685,7 +702,9 @@ is lost, choose **Retry applying questions** in the same tab to recover the orig
 If access is temporarily denied during that retry, keep the proposal open and retry again once
 access returns. If the server confirms the selected preset became unavailable and the original
 attempt ended without saving, choose **Apply to new Round draft** again to save the questions
-with the proposal’s original preset. An operator pause or disabled workspace AI setting holds
+with the proposal’s original preset. If that preset came from a template and Round Experiences
+are unavailable, return to the brief and choose **Structure** or clear the template selection.
+An operator pause or disabled workspace AI setting holds
 new saves until access returns or the proposal expires.
 If a selected image is no longer available, replace or remove it and Apply again.
 

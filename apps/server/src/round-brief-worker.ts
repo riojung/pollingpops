@@ -26,7 +26,11 @@ import {
 } from "./authoring-ai-policy.js";
 import { AuthoringAiProviderError } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
-import { resolveRoundBriefCatalog, RoundBriefCatalogStaleError } from "./round-brief-catalog.js";
+import {
+  privateTemplateUsesStyle,
+  resolveRoundBriefCatalog,
+  RoundBriefCatalogStaleError,
+} from "./round-brief-catalog.js";
 import {
   localRoundBriefProvider,
   requestRoundBriefOutput,
@@ -74,6 +78,8 @@ export function createRoundBriefWorker({
     const sourcePresentation = Boolean(job.payload.presentationBrief);
     const sourceSurvey = Boolean(job.payload.surveyBrief);
     const sourceBoard = Boolean(job.payload.boardBrief);
+    const privateTemplate = job.payload.catalog?.privateTemplate;
+    const requiresRoundExperiences = privateTemplateUsesStyle(privateTemplate);
     const purpose = sourceBoard
       ? "board"
       : sourceSurvey
@@ -87,6 +93,7 @@ export function createRoundBriefWorker({
         config,
         { ...dispatchIdentity, now: currentTime() },
         purpose,
+        requiresRoundExperiences,
       );
     const turnDecision = () =>
       roundBriefTurnGenerationDecision(
@@ -102,7 +109,7 @@ export function createRoundBriefWorker({
     let providerInput = roundBriefProviderInput(job.payload);
     const recheckCatalog = async () => {
       try {
-        catalog = await resolveRoundBriefCatalog(repository, job.workspaceId, job.payload.catalog);
+        catalog = await resolveRoundBriefCatalog(repository, dispatchIdentity, job.payload.catalog);
       } catch (error) {
         if (error instanceof RoundBriefCatalogStaleError) return fail(catalogStale);
         throw error;
@@ -216,7 +223,7 @@ export function createRoundBriefWorker({
       return fail(unsentFailure ?? failed);
     }
     if (approvalExpired()) return fail(stale);
-    if ((sourceSurvey || sourceBoard) && job.payload.catalog) {
+    if ((sourceSurvey || sourceBoard || privateTemplate) && job.payload.catalog) {
       const blocked = await recheckCatalog();
       if (blocked) return blocked;
     }
@@ -237,8 +244,10 @@ export function createRoundBriefWorker({
         job,
         execution.proposal,
         currentTime(),
-        sourcePresentation || sourceSurvey || sourceBoard ? catalog : undefined,
-        sourceSurvey || sourceBoard ? authorization.featurePolicyRevision : undefined,
+        sourcePresentation || sourceSurvey || sourceBoard || privateTemplate ? catalog : undefined,
+        sourceSurvey || sourceBoard || privateTemplate
+          ? authorization.featurePolicyRevision
+          : undefined,
       )
     )
       return "completed";

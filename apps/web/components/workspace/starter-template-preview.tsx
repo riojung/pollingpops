@@ -16,11 +16,13 @@ import { starterPreviewCopy } from "../../lib/i18n/starter-preview-copy";
 import { handleModalKeyDown } from "../presentation/presentation-modal-focus";
 import { PresentationTemplateSlides } from "./presentation-template-preview";
 import { TemplateGuide } from "./template-guide";
+import { SurveyTemplateQuestions } from "./survey-template-questions";
 import styles from "./template-guide.module.css";
 import previewStyles from "./starter-template-preview.module.css";
 
 export type StarterPreviewContent =
-  { kind: "round"; draft: QuizDraft } | { kind: "survey"; draft: SurveyDraft };
+  | { kind: "round"; draft: QuizDraft }
+  | { kind: "survey"; draft: SurveyDraft; nativePreview?: boolean };
 
 export function StarterTemplatePreview({
   id,
@@ -182,6 +184,8 @@ export function StarterTemplatePreview({
               draft={content.draft}
               contentLocale={contentLocale}
             />
+          ) : content?.kind === "survey" && content.nativePreview ? (
+            <SurveyTemplateQuestions key={id} draft={content.draft} locale={uiLocale} />
           ) : content?.kind === "survey" && content.draft.schemaVersion === 3 ? (
             <SurveyPagedReader
               content={content.draft}

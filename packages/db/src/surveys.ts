@@ -8,10 +8,14 @@ import type {
 } from "@openround/contracts";
 import {
   CreateSourceSurveyBriefDraftSchema,
+  PrivateSurveyTemplateUseSchema,
   SurveyContentSchema,
   SurveyDraftSchema,
   SurveyResponsesSchema,
   createSourceSurveyBriefDraft,
+  copySurveyDraftWithIds,
+  privateSurveyTemplateDraft,
+  privateSurveyTemplateLimit,
   surveyAggregate,
   validateSurveyResponses,
   type CreateSourceSurveyBriefDraft,
@@ -24,8 +28,22 @@ import {
   validateSurveyBranchingResponses,
   type SurveyReadableDraft,
 } from "@openround/contracts/survey-branching";
+import {
+  isMemoryAuthoringWorkspaceActive,
+  lockActivePostgresAuthoringWorkspace,
+} from "./authoring-workspace-state.js";
 import { MemoryRepository, type MemoryRepositoryLifecycleContext } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
+import {
+  MemoryPrivateSurveyTemplates,
+  PrivateSurveyTemplateError,
+  postgresPrivateSurveyTemplates,
+  privateSurveyTemplateRecord,
+  type PrivateSurveyTemplateScope,
+  type PrivateSurveyTemplateStore,
+  type SavePrivateSurveyTemplateInput,
+  type UsePrivateSurveyTemplateInput,
+} from "./private-survey-templates.js";
 import {
   assertSurveyBriefCreationUnexpired,
   readMemorySurveyBriefForCreation,
@@ -37,6 +55,7 @@ import { assertAudienceAdmissionInMemory, getMemoryPlatformRepository } from "./
 import {
   assertAudienceAdmissionForTransaction,
   lockPostgresPlatformScope,
+  tryLockPostgresPlatformScopeShared,
 } from "./platform-postgres.js";
 import {
   PlatformError,
@@ -193,10 +212,13 @@ interface Transaction {
   receipt(ownerId: string, key: string): Promise<Receipt | null>;
   remember(receipt: Receipt): Promise<void>;
   recordAudit(input: AuditInput): Promise<void>;
-  assertReviewedBriefPageAccess(
+  assertSurveyAuthoringPlan(
     workspaceId: string,
     policy: ReviewedBriefPagePolicy,
+    unavailable?: () => Error,
   ): Promise<void>;
+  assertPrivateTemplatePolicy(featurePolicyRevision: number): Promise<void>;
+  privateTemplates?: PrivateSurveyTemplateStore;
   readSourceBrief(
     input: SurveyBriefProposalAccess,
   ): ReturnType<typeof readPostgresSurveyBriefForCreation>;
@@ -208,6 +230,7 @@ type Run = <T>(
   publication?: boolean,
   scope?: {
     admissionRoomId?: string;
+    privateTemplate?: PrivateSurveyTemplateScope;
     reviewedBrief?: {
       actorId: string;
       featurePolicyRevision: number;
@@ -256,6 +279,11 @@ export interface SurveyWritePolicy {
 interface ReviewedBriefPagePolicy {
   communityMode: boolean;
   allowsPlan(plan: Plan): boolean;
+}
+export interface PrivateSurveyTemplateWritePolicy extends SurveyWritePolicy {
+  featurePolicyRevision?: number;
+  authoringPolicy?: ReviewedBriefPagePolicy;
+  pagePolicy?: ReviewedBriefPagePolicy;
 }
 interface ReviewedSurveyCreationIdentity {
   workspaceId: string;
@@ -308,6 +336,22 @@ function compatibleGuest(room: SurveyRoom, guest: Guest) {
   )
     throw new Error("Stored Survey guest and room must have matching scope and schema versions");
   return guest;
+}
+
+function privateTemplateSource(source: SurveyRecord | null, expectedRevision?: number) {
+  if (!source || source.status === "archived")
+    throw new PrivateSurveyTemplateError("SOURCE_UNAVAILABLE");
+  if (expectedRevision !== undefined && source.revision !== expectedRevision)
+    throw new PrivateSurveyTemplateError("SOURCE_CHANGED");
+  if (source.draft.schemaVersion === 4) {
+    throw new PrivateSurveyTemplateError(
+      "SOURCE_UNAVAILABLE",
+      "Conditional Surveys cannot be saved as templates yet. Choose a flat or paged Survey.",
+    );
+  }
+  const draft = privateSurveyTemplateDraft(source.draft);
+  if (!draft) throw new PrivateSurveyTemplateError("SOURCE_UNAVAILABLE");
+  return { draft, sourceRevision: source.revision };
 }
 
 /** Shared business rules; PostgreSQL and memory differ only in transaction/storage mechanics. */
@@ -365,6 +409,154 @@ export class SurveyRepository {
     await tx.put("surveys", record, true);
     return record;
   }
+
+  private withPrivateTemplates<T>(
+    scope: PrivateSurveyTemplateScope,
+    work: (templates: PrivateSurveyTemplateStore, tx: Transaction) => Promise<T>,
+  ) {
+    return this.run(
+      scope.workspaceId,
+      (tx) => {
+        if (!tx.privateTemplates) throw new Error("Missing Survey template scope");
+        return work(tx.privateTemplates, tx);
+      },
+      false,
+      { privateTemplate: scope },
+    );
+  }
+
+  listPrivateSurveyTemplates(scope: PrivateSurveyTemplateScope) {
+    return this.withPrivateTemplates(scope, (templates) =>
+      templates.list(privateSurveyTemplateLimit),
+    );
+  }
+
+  getPrivateSurveyTemplate(scope: PrivateSurveyTemplateScope, id: string) {
+    return this.withPrivateTemplates(scope, async (templates) => {
+      const row = await templates.get(id.toLowerCase());
+      return row?.draft ? privateSurveyTemplateRecord(row.id, row.draft, row.createdAt) : null;
+    });
+  }
+
+  getPrivateSurveyTemplateSource(
+    scope: PrivateSurveyTemplateScope,
+    sourceId: string,
+    allowPreview = true,
+    policy: PrivateSurveyTemplateWritePolicy = {},
+  ) {
+    return this.withPrivateTemplates(scope, async (_templates, tx) => {
+      await this.requireNewPrivateTemplateWrite(tx, scope.workspaceId, allowPreview, policy);
+      return privateTemplateSource(await tx.get("surveys", sourceId.toLowerCase()));
+    });
+  }
+
+  deletePrivateSurveyTemplate(scope: PrivateSurveyTemplateScope, id: string) {
+    return this.withPrivateTemplates(scope, (templates) => templates.remove(id.toLowerCase()));
+  }
+
+  private async requireNewPrivateTemplateWrite(
+    tx: Transaction,
+    workspaceId: string,
+    allowed: boolean,
+    policy: PrivateSurveyTemplateWritePolicy,
+  ) {
+    if (!allowed) throw new PrivateSurveyTemplateError("AUTHORING_UNAVAILABLE");
+    if (policy.featurePolicyRevision !== undefined)
+      await tx.assertPrivateTemplatePolicy(policy.featurePolicyRevision);
+    if (policy.authoringPolicy)
+      await tx.assertSurveyAuthoringPlan(
+        workspaceId,
+        policy.authoringPolicy,
+        () => new PrivateSurveyTemplateError("AUTHORING_UNAVAILABLE"),
+      );
+  }
+
+  savePrivateSurveyTemplate(
+    input: SavePrivateSurveyTemplateInput,
+    allowNewTemplate = true,
+    policy: PrivateSurveyTemplateWritePolicy = {},
+  ) {
+    return this.withPrivateTemplates(input, async (templates, tx) => {
+      const id = input.id.toLowerCase();
+      const sourceId = input.sourceId.toLowerCase();
+      const requestHash = hash(["private_survey_template_save", sourceId, input.sourceRevision]);
+      const prior = await templates.get(id);
+      if (prior) {
+        if (prior.requestHash !== requestHash)
+          throw new PrivateSurveyTemplateError("IDEMPOTENCY_CONFLICT");
+        if (!prior.draft) throw new PrivateSurveyTemplateError("TEMPLATE_UNAVAILABLE");
+        return {
+          status: "replayed" as const,
+          template: privateSurveyTemplateRecord(id, prior.draft, prior.createdAt),
+        };
+      }
+      await this.requireNewPrivateTemplateWrite(tx, input.workspaceId, allowNewTemplate, policy);
+      const { draft } = privateTemplateSource(
+        await tx.get("surveys", sourceId),
+        input.sourceRevision,
+      );
+      if ((await templates.list(privateSurveyTemplateLimit)).length >= privateSurveyTemplateLimit)
+        throw new PrivateSurveyTemplateError("TEMPLATE_LIMIT");
+      const createdAt = new Date();
+      await templates.insert({ id, requestHash, draft, createdAt });
+      return {
+        status: "created" as const,
+        template: privateSurveyTemplateRecord(id, draft, createdAt),
+      };
+    });
+  }
+
+  usePrivateSurveyTemplate(
+    input: UsePrivateSurveyTemplateInput,
+    allowNewDraft = true,
+    policy: PrivateSurveyTemplateWritePolicy = {},
+  ) {
+    return this.withPrivateTemplates(input, async (templates, tx) => {
+      const { workspaceId, actorId } = input;
+      const id = input.id.toLowerCase();
+      const parsed = PrivateSurveyTemplateUseSchema.safeParse({
+        requestId: input.requestId,
+        title: input.title,
+        description: input.description,
+      });
+      if (!parsed.success)
+        throw new SurveyError("VALIDATION_ERROR", "Check the new Survey's title and description");
+      const { requestId, title, description } = parsed.data;
+      const requestHash = hash(["private_survey_template_use", id, title, description]);
+      const prior = await templates.getUse(requestId);
+      if (prior) {
+        if (prior.requestHash !== requestHash)
+          throw new PrivateSurveyTemplateError("IDEMPOTENCY_CONFLICT");
+        const survey = await tx.get("surveys", prior.surveyId);
+        if (!survey || survey.status === "archived")
+          throw new PrivateSurveyTemplateError("IMPORT_TARGET_UNAVAILABLE");
+        return { status: "replayed" as const, surveyId: prior.surveyId };
+      }
+      await this.requireNewPrivateTemplateWrite(tx, workspaceId, allowNewDraft, policy);
+      const template = await templates.get(id);
+      if (!template?.draft) throw new PrivateSurveyTemplateError("TEMPLATE_UNAVAILABLE");
+      requireSurveyWriter(template.draft, policy);
+      if (template.draft.schemaVersion === 3 && policy.pagePolicy)
+        await tx.assertSurveyAuthoringPlan(workspaceId, policy.pagePolicy);
+
+      const draft = copySurveyDraftWithIds({ ...template.draft, title, description }, () =>
+        randomUUID(),
+      );
+      const survey = await this.insertDraft(tx, workspaceId, randomUUID(), draft, policy);
+      await templates.recordUse(requestId, { requestHash, surveyId: survey.id });
+      await tx.recordAudit({
+        workspaceId,
+        actorId,
+        action: "survey.created",
+        targetType: "survey",
+        targetId: survey.id,
+        requestId: input.auditRequestId ?? requestId,
+        metadata: { source: "private_survey_template" },
+      });
+      return { status: "created" as const, surveyId: survey.id };
+    });
+  }
+
   create(
     workspaceId: string,
     id: string,
@@ -484,7 +676,7 @@ export class SurveyRepository {
           async () => {
             const { draft, provenance } = await build(tx);
             const pagePolicy = draft.schemaVersion === 3 ? input.pagePolicy : undefined;
-            if (pagePolicy) await tx.assertReviewedBriefPageAccess(workspaceId, pagePolicy);
+            if (pagePolicy) await tx.assertSurveyAuthoringPlan(workspaceId, pagePolicy);
             created = await this.insertDraft(
               tx,
               workspaceId,
@@ -950,6 +1142,9 @@ class MemorySurveyStore {
   );
   readonly survey_guests = new Map<string, Guest>();
   private receipts = new Map<string, Receipt>();
+  private readonly templates = new MemoryPrivateSurveyTemplates();
+  private readonly erasedTemplateActors = new Set<string>();
+  private readonly erasedTemplateWorkspaces = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
 
   getSessionSummarySource(
@@ -1015,21 +1210,52 @@ class MemorySurveyStore {
       throw new SurveyBriefProposalError("SOURCE_NOT_FOUND");
   }
 
-  private assertReviewedBriefPageAccess(workspaceId: string, policy: ReviewedBriefPagePolicy) {
+  private assertPrivateTemplateAccess({ workspaceId, actorId }: PrivateSurveyTemplateScope) {
+    const { memoryStore } = getMemoryPlatformRepository(this.parent);
+    if (memoryStore.busy) throw new PrivateSurveyTemplateError("POLICY_CHANGED");
+    const actor = this.parent.users.get(actorId);
+    const membership = this.parent.workspaceMembers.get(`${workspaceId}:${actorId}`);
+    if (
+      !actor ||
+      actor.deletedAt ||
+      (membership?.role !== "owner" && membership?.role !== "editor") ||
+      !this.parent.workspaces.has(workspaceId) ||
+      this.erasedTemplateActors.has(actorId) ||
+      this.erasedTemplateWorkspaces.has(workspaceId)
+    )
+      throw new PrivateSurveyTemplateError("FORBIDDEN");
+    if (!isMemoryAuthoringWorkspaceActive(this.parent, workspaceId))
+      throw new PrivateSurveyTemplateError("AUTHORING_UNAVAILABLE");
+  }
+
+  private assertPrivateTemplatePolicy(revision: number) {
+    const { memoryStore } = getMemoryPlatformRepository(this.parent);
+    const policy = memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
+    if ((policy?.revision ?? 0) !== revision)
+      throw new PrivateSurveyTemplateError("POLICY_CHANGED");
+  }
+
+  private assertSurveyAuthoringPlan(
+    workspaceId: string,
+    policy: ReviewedBriefPagePolicy,
+    unavailable: () => Error = surveyPagesNotEnabled,
+  ) {
     const plan = policy.communityMode ? "team" : this.parent.getPlanSync(workspaceId);
-    if (!policy.allowsPlan(plan)) throw surveyPagesNotEnabled();
+    if (!policy.allowsPlan(plan)) throw unavailable();
   }
 
   run: Run = (workspaceId, work, _publication = false, scope = {}) => {
-    const { admissionRoomId, reviewedBrief } = scope;
+    const { admissionRoomId, reviewedBrief, privateTemplate } = scope;
     const execute = async () => {
-      const staged = reviewedBrief
-        ? {
-            reviewedBrief,
-            surveys: new Map<string, SurveyRecord>(),
-            receipts: new Map<string, Receipt>(),
-          }
-        : null;
+      const staged =
+        reviewedBrief || privateTemplate
+          ? {
+              surveys: new Map<string, SurveyRecord>(),
+              receipts: new Map<string, Receipt>(),
+            }
+          : null;
+      const templateStage = privateTemplate && this.templates.stage(privateTemplate);
+      if (privateTemplate) this.assertPrivateTemplateAccess(privateTemplate);
       if (reviewedBrief) {
         this.assertReviewedBriefAccess(
           workspaceId,
@@ -1044,7 +1270,8 @@ class MemorySurveyStore {
           );
       }
       let sourceApproval: SurveyBriefProposalAccess | undefined;
-      let pageApproval: { workspaceId: string; policy: ReviewedBriefPagePolicy } | undefined;
+      let privatePolicyRevision: number | undefined;
+      const planApprovals: Array<Parameters<MemorySurveyStore["assertSurveyAuthoringPlan"]>> = [];
       const rollback =
         staged === null
           ? structuredClone({
@@ -1084,7 +1311,7 @@ class MemorySurveyStore {
             .map((r) => compatibleDocument(table, structuredClone(r))) as never,
         put: async (table, row, insert) => {
           if (staged && (table !== "surveys" || !insert))
-            throw new Error("Reviewed brief creation can only insert Surveys");
+            throw new Error("Staged Survey creation can only insert Surveys");
           if (table === "surveys") {
             const survey = row as SurveyRecord;
             if (survey.folderId) {
@@ -1125,7 +1352,7 @@ class MemorySurveyStore {
           else (this[table] as Map<string, Documents[Table]>).set(row.id, structuredClone(row));
         },
         remove: async (table, id) => {
-          if (staged) throw new Error("Reviewed brief creation cannot remove Survey records");
+          if (staged) throw new Error("Staged Survey creation cannot remove Survey records");
           const row = this[table].get(id);
           this[table].delete(id);
           if (table === "survey_feedback_rooms" && row) this.deleteRoomData(id, row.workspaceId);
@@ -1146,10 +1373,15 @@ class MemorySurveyStore {
           );
         },
         recordAudit: (input) => this.parent.recordAudit(input, auditEvents),
-        assertReviewedBriefPageAccess: async (workspaceId, policy) => {
-          this.assertReviewedBriefPageAccess(workspaceId, policy);
-          pageApproval = { workspaceId, policy };
+        assertSurveyAuthoringPlan: async (workspaceId, policy, unavailable) => {
+          this.assertSurveyAuthoringPlan(workspaceId, policy, unavailable);
+          planApprovals.push([workspaceId, policy, unavailable]);
         },
+        assertPrivateTemplatePolicy: async (revision) => {
+          this.assertPrivateTemplatePolicy(revision);
+          privatePolicyRevision = revision;
+        },
+        privateTemplates: templateStage?.store,
         readSourceBrief: async (input) => {
           sourceApproval = input;
           return readMemorySurveyBriefForCreation(this.parent, input);
@@ -1157,23 +1389,30 @@ class MemorySurveyStore {
       };
       try {
         const result = await work(tx);
-        // Publish all reviewed creation writes in the same turn as the access check.
-        if (staged) {
+        // Publish staged writes in the same turn as the final access check.
+        if (reviewedBrief) {
           this.assertReviewedBriefAccess(
             workspaceId,
-            staged.reviewedBrief.actorId,
-            staged.reviewedBrief.featurePolicyRevision,
+            reviewedBrief.actorId,
+            reviewedBrief.featurePolicyRevision,
           );
-          const { actorId, sourceSession } = staged.reviewedBrief;
+          const { actorId, sourceSession } = reviewedBrief;
           // A job or source can change during an awaited draft or audit write.
           // Re-read the approved job immediately before publishing staged writes.
           if (sourceApproval) readMemorySurveyBriefForCreation(this.parent, sourceApproval);
           else if (sourceSession)
             this.assertSourceBriefSession(workspaceId, actorId, sourceSession);
-          if (pageApproval)
-            this.assertReviewedBriefPageAccess(pageApproval.workspaceId, pageApproval.policy);
+        }
+        if (privateTemplate) {
+          this.assertPrivateTemplateAccess(privateTemplate);
+          if (privatePolicyRevision !== undefined)
+            this.assertPrivateTemplatePolicy(privatePolicyRevision);
+        }
+        if (staged) {
+          for (const approval of planApprovals) this.assertSurveyAuthoringPlan(...approval);
           for (const [id, row] of staged.surveys) this.surveys.set(id, row);
           for (const [key, receipt] of staged.receipts) this.receipts.set(key, receipt);
+          templateStage?.commit();
         }
         this.parent.audits.push(...auditEvents);
         return result;
@@ -1252,7 +1491,10 @@ class MemorySurveyStore {
         .map(roomDocument),
     };
   }
-  deleteAccount({ ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+  deleteAccount({ userId, ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+    this.erasedTemplateActors.add(userId);
+    for (const workspaceId of ownedWorkspaceIds) this.erasedTemplateWorkspaces.add(workspaceId);
+    this.templates.erase(userId, ownedWorkspaceIds);
     for (const room of this.survey_feedback_rooms.values())
       if (ownedWorkspaceIds.has(room.workspaceId)) {
         this.survey_feedback_rooms.delete(room.id);
@@ -1293,31 +1535,38 @@ function reviewedBriefPolicyChanged() {
 
 function postgresRun(repository: PostgresRepository): Run {
   return async (workspaceId, work, _publication, scope = {}) => {
-    const { admissionRoomId, reviewedBrief } = scope;
+    const { admissionRoomId, reviewedBrief, privateTemplate } = scope;
     const client: PoolClient = await repository.pool.connect();
     try {
       await client.query("BEGIN");
       let sessionExpiresAt: Date | undefined;
-      if (reviewedBrief) {
+      const authoringActor = reviewedBrief?.actorId ?? privateTemplate?.actorId;
+      if (authoringActor) {
         // Policy writers take the exclusive operator lock. Acquire the shared lock
         // before row locks so even the first policy write is fenced.
         await lockPostgresPlatformScope(client, "operator", "shared");
         // Account erasure locks the actor before the workspace. Lock in the same
         // order before the creation audit takes a foreign-key lock on the actor.
-        await client.query("SELECT set_config('app.system_access','on',true)");
-        const actor = await client.query(
-          "SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
-          [reviewedBrief.actorId],
-        );
-        await client.query("SELECT set_config('app.system_access','',true)");
-        if (!actor.rowCount) throw reviewedBriefEditorRequired();
+        if (!(await repository.lockAuthoringActors(client, [authoringActor])).length)
+          throw privateTemplate
+            ? new PrivateSurveyTemplateError("FORBIDDEN")
+            : reviewedBriefEditorRequired();
       }
       await client.query("SELECT set_config($1, $2, true)", [
         workspaceId ? "app.workspace_id" : "app.system_access",
         workspaceId ?? "on",
       ]);
+      // The workspace lock serializes source edits, template save caps, removal, and remix receipts.
       if (workspaceId)
         await client.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
+      if (privateTemplate) {
+        const { workspaceId, actorId } = privateTemplate;
+        if (!(await repository.lockAuthoringEditors(client, workspaceId, [actorId])).has(actorId))
+          throw new PrivateSurveyTemplateError("FORBIDDEN");
+        if (!(await lockActivePostgresAuthoringWorkspace(client, workspaceId)))
+          throw new PrivateSurveyTemplateError("AUTHORING_UNAVAILABLE");
+        await client.query("SELECT set_config('app.user_id', $1, true)", [actorId]);
+      }
       if (reviewedBrief) {
         const editor = await client.query(
           `SELECT member.user_id FROM workspace_members member
@@ -1551,9 +1800,31 @@ function postgresRun(repository: PostgresRepository): Run {
             id: randomUUID(),
             createdAt: new Date(),
           }),
-        assertReviewedBriefPageAccess: async (workspaceId, policy) => {
+        assertSurveyAuthoringPlan: async (
+          workspaceId,
+          policy,
+          unavailable = surveyPagesNotEnabled,
+        ) => {
           let plan: Plan = "team";
           if (!policy.communityMode) {
+            if (privateTemplate) {
+              const {
+                rows: [workspace],
+              } = await client.query<{ organization_id: string }>(
+                "SELECT organization_id FROM workspaces WHERE id = $1",
+                [workspaceId],
+              );
+              // Billing and license updates use the organization scope. The workspace is
+              // already locked, so do not wait on an organization operation that needs it.
+              if (
+                !workspace ||
+                !(await tryLockPostgresPlatformScopeShared(
+                  client,
+                  `org:${workspace.organization_id}`,
+                ))
+              )
+                throw new PrivateSurveyTemplateError("POLICY_CHANGED");
+            }
             // Lock the legacy workspace subscription through the write. The workspace lock
             // above already fences insertion of the first subscription row.
             await client.query(
@@ -1569,8 +1840,19 @@ function postgresRun(repository: PostgresRepository): Run {
             plan = await repository.getPlan(workspaceId, { client, now: clock!.now });
             await client.query("SELECT set_config('app.system_access','',true)");
           }
-          if (!policy.allowsPlan(plan)) throw surveyPagesNotEnabled();
+          if (!policy.allowsPlan(plan)) throw unavailable();
         },
+        assertPrivateTemplatePolicy: async (revision) => {
+          await client.query("SELECT set_config('app.system_access','on',true)");
+          const { rows } = await client.query<{ revision: string }>(
+            "SELECT data->>'revision' AS revision FROM platform_records WHERE kind = 'feature_policy' AND id = 'global'",
+          );
+          await client.query("SELECT set_config('app.system_access','',true)");
+          if (Number(rows[0]?.revision ?? 0) !== revision)
+            throw new PrivateSurveyTemplateError("POLICY_CHANGED");
+        },
+        privateTemplates:
+          privateTemplate && postgresPrivateSurveyTemplates(client, privateTemplate),
         readSourceBrief: async (input) => {
           // Direct worker-control writes use their own lock, while operator commands
           // already share the operator scope above.

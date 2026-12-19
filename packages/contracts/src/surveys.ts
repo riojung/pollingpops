@@ -479,3 +479,5 @@ export function surveyAggregate(
     }),
   };
 }
+
+export * from "./private-survey-templates";

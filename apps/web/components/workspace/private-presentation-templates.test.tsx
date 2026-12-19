@@ -1,11 +1,12 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import type * as ReactModule from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { SurveyDraftSchema } from "@openround/contracts/surveys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError, AUTH_CHANGE_EVENT } from "../../lib/api";
 import type * as ApiModule from "../../lib/api";
 import { flushPromises, hookHarness } from "../canvas-artifact-links/test-support";
-import { PrivatePresentationTemplateReview } from "../presentation/private-presentation-template-review";
+import { PrivateTemplateSaveReview } from "./private-template-save-review";
 import { PrivateTemplateGallery } from "./private-template-gallery";
 import { StarterTemplatePreview } from "./starter-template-preview";
 
@@ -22,6 +23,7 @@ const mocked = vi.hoisted(() => ({
   push: vi.fn(),
   uuid: vi.fn(),
   presentations: true,
+  surveyPages: true,
 }));
 vi.mock("react", async (original) => {
   const { hookReact } = await import("../canvas-artifact-links/test-support");
@@ -40,7 +42,11 @@ vi.mock("./workspace-provider", () => ({
   useWorkspace: () => ({
     canEdit: true,
     creator: { userId: ids.actor, workspaceId: ids.workspace },
-    productFeatures: { presentations: mocked.presentations },
+    productFeatures: {
+      presentations: mocked.presentations,
+      surveys: true,
+      surveyPages: mocked.surveyPages,
+    },
   }),
 }));
 vi.mock("../../lib/api", async (original) => ({
@@ -105,6 +111,7 @@ beforeEach(() => {
   mocked.push.mockReset();
   mocked.uuid.mockReset().mockReturnValue(ids.request);
   mocked.presentations = true;
+  mocked.surveyPages = true;
   storage = new Map();
   vi.stubGlobal(
     "window",
@@ -126,13 +133,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function review() {
+function review(
+  kind: React.ComponentProps<typeof PrivateTemplateSaveReview>["kind"] = "presentation",
+) {
   const source = { id: ids.source, actorId: ids.actor, workspaceId: ids.workspace, revision: 5 };
   let saved = true;
   let allowNewSave = true;
   const onPendingChange = vi.fn();
   const mounted = hookHarness<ReactNode>(() =>
-    PrivatePresentationTemplateReview({
+    PrivateTemplateSaveReview({
+      kind,
       source,
       saved,
       allowNewSave,
@@ -151,10 +161,10 @@ function review() {
   };
 }
 
-function gallery() {
-  const child = elements(PrivateTemplateGallery({ kind: "presentation" })).find(
-    ({ props }) => "actorId" in props,
-  )!;
+function gallery(
+  kind: React.ComponentProps<typeof PrivateTemplateGallery>["kind"] = "presentation",
+) {
+  const child = elements(PrivateTemplateGallery({ kind })).find(({ props }) => "actorId" in props)!;
   const Catalog = child.type as (props: Record<string, unknown>) => ReactNode;
   const mounted = hookHarness(() => Catalog(child.props));
   view = mounted;
@@ -393,5 +403,196 @@ describe("private Presentation templates", () => {
     await flushPromises();
     expect(signal.aborted).toBe(true);
     expect(renderToStaticMarkup(catalog.render())).not.toContain(draft.title);
+  });
+});
+
+const survey = SurveyDraftSchema.parse({
+  schemaVersion: 3,
+  title: "Training feedback",
+  description: "Review the training.",
+  items: [
+    {
+      required: true,
+      question: {
+        id: ids.source,
+        type: "rating",
+        prompt: "How useful was this session?",
+        purpose: "opinion",
+        confidence: "off",
+        delivery: "main",
+        basePoints: 0,
+        timeLimitSeconds: 30,
+        explanation: "",
+        mediaId: null,
+        mediaAlt: null,
+        min: 1,
+        max: 5,
+        minLabel: "Not useful",
+        maxLabel: "Very useful",
+      },
+    },
+  ],
+  pages: [
+    {
+      id: ids.presentation,
+      title: "Training experience",
+      description: "Think about your practice.",
+      questionIds: [ids.source],
+    },
+  ],
+});
+const surveySummary = {
+  id: ids.template,
+  title: survey.title,
+  description: survey.description,
+  questionCount: survey.items.length,
+  createdAt: summary.createdAt,
+};
+const surveyDetail = { template: { ...surveySummary, draft: survey } };
+const surveyBase = "/v1/survey-templates";
+
+describe("private Survey templates", () => {
+  it("reviews the saved Survey revision and recovers the same save after a policy change", async () => {
+    const editor = review("survey");
+    editor.setSaved(false);
+    expect(renderToStaticMarkup(editor.render())).toContain("Wait for your changes to save");
+    expect(mocked.fetch).not.toHaveBeenCalled();
+
+    mocked.uuid.mockReturnValue(ids.template);
+    mocked.fetch
+      .mockResolvedValueOnce({ sourceRevision: editor.source.revision, draft: survey })
+      .mockRejectedValueOnce(
+        new ApiClientError("policy changed", "SURVEY_TEMPLATE_POLICY_CHANGED", 409),
+      )
+      .mockResolvedValueOnce({ template: surveySummary });
+    editor.setSaved(true);
+    editor.render();
+    await flushPromises();
+    const preview = editor.render();
+    expect(renderToStaticMarkup(preview)).toContain("How useful was this session?");
+    expect(mocked.fetch).toHaveBeenCalledExactlyOnceWith(
+      `${surveyBase}/source/${editor.source.id}?${scope}`,
+      expect.objectContaining({ cache: "no-store" }),
+    );
+    click(preview, "Save private template");
+    await flushPromises();
+    expect(mocked.fetch).toHaveBeenLastCalledWith(
+      `${surveyBase}?${scope}`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ id: ids.template, sourceId: ids.source, sourceRevision: 5 }),
+      }),
+    );
+    editor.unmount();
+    editor.source.revision++;
+    click(editor.render(), "Retry save");
+    await flushPromises();
+    expect(mocked.fetch.mock.calls[2]![1].body).toBe(mocked.fetch.mock.calls[1]![1].body);
+    expect(mocked.uuid).toHaveBeenCalledTimes(1);
+    expect(storage.size).toBe(0);
+    expect(renderToStaticMarkup(editor.render())).toContain(
+      "/templates?type=surveys&amp;scope=private",
+    );
+  });
+
+  it("renders the respondent preview and recovers the same remix with edited defaults", async () => {
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [surveySummary] })
+      .mockResolvedValueOnce(surveyDetail)
+      .mockRejectedValueOnce(new TypeError("connection lost"))
+      .mockResolvedValueOnce({ survey: { id: ids.presentation } });
+    const catalog = gallery("survey");
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    const preview = catalog.dialog();
+    const markup = renderToStaticMarkup(<StarterTemplatePreview {...preview} />);
+    expect(markup).toContain("Training experience");
+    expect(markup).toContain("How useful was this session?");
+    expect(markup).toContain('type="radio"');
+    expect(markup).not.toContain("Submit Survey");
+    const title = elements(preview.metadata).find(({ type }) => type === "input")!;
+    (title.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: "Follow-up training feedback" },
+    });
+    catalog.dialog().onUse?.();
+    await flushPromises();
+    mocked.surveyPages = false;
+    const retry = catalog.dialog();
+    expect(retry.useLabel).toBe("Retry creating draft");
+    retry.onUse?.();
+    await flushPromises();
+    expect(mocked.fetch.mock.calls[2]![0]).toBe(`${surveyBase}/${ids.template}/use?${scope}`);
+    expect(mocked.fetch.mock.calls[2]![1].body).toBe(
+      JSON.stringify({
+        requestId: ids.request,
+        title: "Follow-up training feedback",
+        description: survey.description,
+      }),
+    );
+    expect(mocked.fetch.mock.calls[3]![1].body).toBe(mocked.fetch.mock.calls[2]![1].body);
+    expect(mocked.push).toHaveBeenCalledExactlyOnceWith(`/surveys/${ids.presentation}`);
+  });
+
+  it("keeps the edited defaults when the server pauses page authoring before remix", async () => {
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [surveySummary] })
+      .mockResolvedValueOnce(surveyDetail)
+      .mockRejectedValueOnce(new ApiClientError("pages paused", "SURVEY_PAGES_NOT_ENABLED", 409));
+    const catalog = gallery("survey");
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    const fields = elements(catalog.dialog().metadata);
+    const title = fields.find(({ type }) => type === "input")!;
+    const description = fields.find(({ type }) => type === "textarea")!;
+    const change = (field: ReactElement<Record<string, unknown>>, value: string) =>
+      (field.props.onChange as (event: { target: { value: string } }) => void)({
+        target: { value },
+      });
+    change(title, "A follow-up survey");
+    change(
+      elements(catalog.dialog().metadata).find(({ type }) => type === "textarea") ?? description,
+      "Collect feedback after a week.",
+    );
+    catalog.dialog().onUse?.();
+    await flushPromises();
+    const reopened = catalog.dialog();
+    expect(renderToStaticMarkup(reopened.actionNotice)).toContain(
+      "Creating Surveys with pages is currently unavailable",
+    );
+    const updated = elements(reopened.metadata);
+    expect(updated.find(({ type }) => type === "input")?.props.value).toBe("A follow-up survey");
+    expect(updated.find(({ type }) => type === "textarea")?.props.value).toBe(
+      "Collect feedback after a week.",
+    );
+    expect(storage.size).toBe(0);
+    expect(mocked.push).not.toHaveBeenCalled();
+  });
+
+  it("still previews and removes saved paged templates when fresh remix is paused", async () => {
+    mocked.surveyPages = false;
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [surveySummary] })
+      .mockResolvedValueOnce(surveyDetail)
+      .mockRejectedValueOnce(new ApiClientError("missing", "SURVEY_TEMPLATE_NOT_FOUND", 404));
+    const catalog = gallery("survey");
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    expect(catalog.dialog().onUse).toBeUndefined();
+    expect(catalog.dialog().content?.kind).toBe("survey");
+    click(catalog.dialog().actionNotice, "Remove template");
+    expect(mocked.fetch).toHaveBeenCalledTimes(2);
+    click(catalog.dialog().actionNotice, "Remove saved template");
+    await flushPromises();
+    expect(mocked.fetch).toHaveBeenLastCalledWith(
+      `${surveyBase}/${ids.template}?${scope}`,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    expect(renderToStaticMarkup(catalog.render())).toContain("Template removed.");
   });
 });

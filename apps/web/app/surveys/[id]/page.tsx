@@ -24,6 +24,8 @@ import {
 } from "../../../components/survey-controls";
 import { WorkspaceProvider, useWorkspace } from "../../../components/workspace/workspace-provider";
 import { WorkspaceShell } from "../../../components/workspace/workspace-shell";
+import { PrivateTemplateSaveReview } from "../../../components/workspace/private-template-save-review";
+import { privateSurveyTemplateCopy } from "../../../lib/i18n/private-survey-template-copy";
 import {
   GuardedLink as Link,
   NavigationGuardProvider,
@@ -122,6 +124,8 @@ export function SurveyEditor({ id, scope }: { id: string; scope: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState(false);
+  const [templateReviewOpen, setTemplateReviewOpen] = useState(false);
+  const [templateSavePending, setTemplateSavePending] = useState(false);
   const [days, setDays] = useState(7);
   const working = useRef(false);
   const pending = useRef<{ path: string; body: string; method: string; action: Action } | null>(
@@ -392,6 +396,10 @@ export function SurveyEditor({ id, scope }: { id: string; scope: string }) {
   const operationBlocked = !editingAllowed || busy || Boolean(pending.current) || savePaused;
   const blocked =
     !editingAllowed || busy || Boolean(pending.current) || record?.status === "archived";
+  const allowNewTemplateSave = Boolean(
+    record && record.status !== "archived" && productFeatures?.surveys,
+  );
+  const templateCopy = privateSurveyTemplateCopy(locale);
   if (!creator || loading || workspaceError || !current.current.valid)
     return <WorkspaceShell title="Survey editor">{null}</WorkspaceShell>;
   return (
@@ -404,11 +412,40 @@ export function SurveyEditor({ id, scope }: { id: string; scope: string }) {
       }
       eyebrow="Survey"
       actions={
-        <Link className="button-quiet" href="/surveys">
-          All Surveys
-        </Link>
+        <>
+          {current.current.canEdit && (allowNewTemplateSave || templateSavePending) ? (
+            <button
+              aria-haspopup="dialog"
+              className="button-quiet"
+              disabled={busy}
+              type="button"
+              onClick={() => setTemplateReviewOpen(true)}
+            >
+              {allowNewTemplateSave ? templateCopy.save.start : templateCopy.save.retry}
+            </button>
+          ) : null}
+          <Link className="button-quiet" href="/surveys">
+            All Surveys
+          </Link>
+        </>
       }
     >
+      {current.current.canEdit ? (
+        <PrivateTemplateSaveReview
+          kind="survey"
+          source={{
+            id,
+            actorId: creator.userId,
+            workspaceId: creator.workspaceId,
+            revision: record?.revision ?? 0,
+          }}
+          saved={Boolean(model && !model.unsettled && !savePaused && !busy && !pending.current)}
+          allowNewSave={allowNewTemplateSave}
+          open={templateReviewOpen}
+          onClose={() => setTemplateReviewOpen(false)}
+          onPendingChange={setTemplateSavePending}
+        />
+      ) : null}
       {error ? (
         <p className="error" role="alert">
           {error}{" "}

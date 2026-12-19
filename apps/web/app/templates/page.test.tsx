@@ -168,6 +168,20 @@ describe("Template library sections", () => {
     expect(view.markup()).toContain('href="/templates?type=presentations"');
   });
 
+  it("links to My Survey templates from Surveys and keeps built-in templates separate", () => {
+    mocked.search = "?type=surveys";
+    const view = harness();
+    view.render();
+    expect(view.markup()).toContain('href="/templates?type=surveys&amp;scope=private"');
+    expect(view.markup()).toContain("Survey content gallery");
+
+    mocked.search = "?type=surveys&scope=private";
+    view.render();
+    expect(view.markup()).toContain("My Survey templates");
+    expect(view.markup()).not.toContain("Survey content gallery");
+    expect(view.markup()).toContain('href="/templates?type=surveys"');
+  });
+
   it("opens the personal Round template catalog separately from the built-in collections", () => {
     mocked.search = "?type=rounds&scope=private";
     const view = harness();

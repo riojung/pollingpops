@@ -37,7 +37,7 @@ export function newSurveyQuestion(
 }
 
 export type SurveyResponseText = {
-  language: SupportedLocale;
+  language: SupportedLocale | "";
   locale: SupportedLocale;
   required: string;
   optional: string;

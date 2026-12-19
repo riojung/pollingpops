@@ -1,5 +1,9 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
 import type { PoolClient } from "pg";
+import {
+  authoringAiCloudSettingsFromStore,
+  type AuthoringAiCloudSettingsRepository,
+} from "./authoring-ai-cloud-settings.js";
 import { authoringPausedSql, memoryAuthoringPaused } from "./authoring-worker-control.js";
 import { MemoryRepository } from "./memory.js";
 import { getMemoryPlatformRepository, MemoryPlatformStore } from "./platform-memory.js";
@@ -95,7 +99,11 @@ export interface AuthoringAiRegistryRepository {
   revoke(input: AuthoringAiRegistryAction): Promise<AuthoringAiRegistryRow | null>;
   /** Bind registry changes, operator authorization and command receipts to one transaction. */
   withOperatorTransaction<T>(
-    work: (registry: AuthoringAiRegistryRepository, platform: PlatformRepository) => Promise<T>,
+    work: (
+      registry: AuthoringAiRegistryRepository,
+      platform: PlatformRepository,
+      settings: AuthoringAiCloudSettingsRepository,
+    ) => Promise<T>,
   ): Promise<T>;
 }
 
@@ -202,10 +210,18 @@ class AuthoringAiRegistry implements AuthoringAiRegistryRepository {
   }
 
   withOperatorTransaction<T>(
-    work: (registry: AuthoringAiRegistryRepository, platform: PlatformRepository) => Promise<T>,
+    work: (
+      registry: AuthoringAiRegistryRepository,
+      platform: PlatformRepository,
+      settings: AuthoringAiCloudSettingsRepository,
+    ) => Promise<T>,
   ): Promise<T> {
     return this.platformStore.transaction("operator", (store) =>
-      work(new AuthoringAiRegistry(store, this.rows), new PlatformService(store)),
+      work(
+        new AuthoringAiRegistry(store, this.rows),
+        new PlatformService(store),
+        authoringAiCloudSettingsFromStore(store),
+      ),
     );
   }
 

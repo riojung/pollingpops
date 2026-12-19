@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   assertRestrictedRuntimeDatabasePrincipal,
+  createAuthoringAiCloudSettingsRepository,
   createAuthoringAiRegistryRepository,
   createPlatformRepository,
   MemoryRepository,
   PostgresRepository,
   readRoundBriefDispatchState,
   type AuthoringAiRegistryRepository,
+  type AuthoringAiCloudSettings,
   type AuthoringAiRegistryRegistration,
   type Repository,
 } from "../src/index.js";
@@ -92,6 +94,55 @@ for (const backend of ["memory", "postgres"] as const) {
           await dropPostgresTestDatabase(cluster.pool, database);
         } finally {
           await cluster.close();
+        }
+      });
+
+      it("persists cloud settings atomically with registry evidence under system-only access", async () => {
+        const vault = createAuthoringAiCloudSettingsRepository(repository);
+        const registry = createAuthoringAiRegistryRepository(repository);
+        const previous = { version: 0, active: null, pending: null };
+        const next: AuthoringAiCloudSettings = {
+          ...previous,
+          version: 1,
+          pending: {
+            revision: 1,
+            qualificationRevision: 1,
+            provider: "openai",
+            model: "test-model",
+            models: {},
+            monthlyAttemptLimit: 50,
+            monthlyTokenLimit: null,
+            monthlyUsdMicrosLimit: null,
+            encryptedCredential: "v1.example-ciphertext-for-storage-test-only",
+          },
+        };
+        const provider = registration();
+        expect(await vault.get()).toEqual(previous);
+
+        await expect(
+          registry.withOperatorTransaction(async (boundRegistry, _platform, settings) => {
+            expect(await boundRegistry.register(provider)).toMatchObject({ status: "registered" });
+            expect(await settings.update(0, next)).toBe(true);
+            throw new Error("Rollback this cloud settings change");
+          }),
+        ).rejects.toThrow("Rollback this cloud settings change");
+        expect(await vault.get()).toEqual(previous);
+        expect(await registry.get(provider.profile.id, provider.profile.revision)).toBeNull();
+
+        await registry.withOperatorTransaction(async (boundRegistry, _platform, settings) => {
+          expect(await boundRegistry.register(provider)).toMatchObject({ status: "registered" });
+          expect(await settings.update(0, next)).toBe(true);
+        });
+        expect(await vault.get()).toEqual(next);
+        expect(await vault.update(0, previous)).toBe(false);
+
+        if (repository instanceof PostgresRepository) {
+          const direct = await repository.pool.query("SELECT * FROM authoring_ai_cloud_settings");
+          expect(direct.rows).toEqual([]);
+          const update = await repository.pool.query(
+            "UPDATE authoring_ai_cloud_settings SET version=2",
+          );
+          expect(update.rowCount).toBe(0);
         }
       });
 

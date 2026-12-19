@@ -11,6 +11,10 @@
     "./authoring-ai-provider-profile-schema": {
       "types": "./src/authoring-ai-provider-profile-schema.ts",
       "import": "./src/authoring-ai-provider-profile-schema.ts"
+    },
+    "./cloud-ai-provider-presets": {
+      "types": "./src/cloud-ai-provider-presets.ts",
+      "import": "./src/cloud-ai-provider-presets.ts"
     }
   },
   "scripts": {

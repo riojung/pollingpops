@@ -1,9 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { localAdminCredentialKey } from "../../scripts/ops/admin-key.mjs";
+import {
+  localAdminCredentialKey,
+  localAuthoringAiSettingsCredentialKey,
+} from "../../scripts/ops/admin-key.mjs";
 
 const directories: string[] = [];
 async function fixture() {
@@ -64,5 +68,49 @@ describe("local administrator key bootstrap", () => {
     const root = await fixture();
     await mkdir(join(root, "data/admin"), { recursive: true, mode: 0o755 });
     await expect(localAdminCredentialKey(root, {})).rejects.toThrow("private directory");
+  });
+});
+
+describe("local cloud AI credential key", () => {
+  it("shares a private key across linked checkouts without reusing the admin enrollment key", async () => {
+    const root = await fixture();
+    const linked = await fixture();
+    function git(...args: string[]) {
+      execFileSync("git", args, { cwd: root, stdio: "ignore" });
+    }
+    git("init");
+    git(
+      "-c",
+      "user.name=Test Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Fixture",
+    );
+    git("worktree", "add", "--detach", linked);
+
+    const [first, second, operator] = await Promise.all([
+      localAuthoringAiSettingsCredentialKey(root, {}),
+      localAuthoringAiSettingsCredentialKey(linked, {}),
+      localAdminCredentialKey(root, {}),
+    ]);
+    expect(first).toBe(second);
+    expect(first).not.toBe(operator);
+    expect((await lstat(join(root, ".git/polling-pops"))).mode & 0o777).toBe(0o700);
+    expect(
+      (await lstat(join(root, ".git/polling-pops/authoring-ai-settings.key"))).mode & 0o777,
+    ).toBe(0o600);
+  });
+
+  it("uses the explicit deployment key when supplied", async () => {
+    const root = await fixture();
+    const key = randomBytes(32).toString("base64");
+    expect(
+      await localAuthoringAiSettingsCredentialKey(root, {
+        AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: key,
+      }),
+    ).toBe(key);
   });
 });

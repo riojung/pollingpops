@@ -517,6 +517,106 @@ section {
 .ai-provider-draft textarea {
   font-family: var(--ui-mono, monospace);
 }
+.ai-usage {
+  background: #f7faf7;
+  border-color: #d7e4d8;
+}
+.ai-usage-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px;
+  margin: 0 0 15px;
+}
+.ai-usage-metrics > div {
+  padding: 12px 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: var(--ui-surface);
+}
+.ai-usage-metrics dt {
+  color: var(--ui-muted);
+  font-size: 0.74rem;
+}
+.ai-usage-metrics dd {
+  margin: 0.3rem 0 0;
+  font-size: clamp(1.25rem, 2vw, 1.6rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ai-usage-breakdown > summary,
+.ai-cloud-advanced > summary,
+.ai-deployment-details > summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--ui-accent);
+}
+.ai-usage-breakdown > summary:focus-visible,
+.ai-cloud-advanced > summary:focus-visible,
+.ai-deployment-details > summary:focus-visible {
+  outline: 3px solid var(--ui-focus);
+  outline-offset: 3px;
+}
+.ai-usage-breakdown > section,
+.ai-deployment-details > section {
+  border: 0;
+  margin: 15px 0 0;
+  padding: 15px 0 0;
+  border-top: 1px solid var(--ui-border);
+  background: transparent;
+  box-shadow: none;
+}
+.ai-deployment-details {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 9px;
+  padding: 17px 23px;
+  margin: 20px 0;
+}
+.ai-cloud-form {
+  display: block;
+  max-width: none;
+}
+.ai-cloud-form fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+.ai-cloud-form .primary,
+.ai-cloud-advanced {
+  margin-top: 1rem;
+}
+.ai-cloud-advanced fieldset {
+  margin-top: 1rem;
+}
+.ai-cloud-advanced legend {
+  margin-bottom: 0.65rem;
+  padding: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.ai-cloud-advanced legend + .note {
+  margin-top: 0;
+}
+.ai-cloud-current {
+  font-size: 0.8rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.ai-cloud-pending {
+  border-top: 1px solid var(--ui-border);
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+.ai-cloud-pending .ai-provider-revision {
+  margin-bottom: 0.7rem;
+  padding-bottom: 0;
+}
 .workspace {
   display: flex;
   align-items: center;

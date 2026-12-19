@@ -45,9 +45,279 @@ const geminiInput = {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("authoring AI transport", () => {
+  it("uses strict structured outputs for managed OpenAI and preserves optional fields", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        choices: [{ finish_reason: "stop", message: { content: '{"title":"Draft","note":null}' } }],
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      requestAuthoringAiOutput({
+        ...input,
+        endpoint: "https://api.openai.com/v1/chat/completions",
+        modelName: "gpt-5.4-mini",
+        providerName: "OpenAI",
+        cloudAiProviderId: "openai",
+        responseSchema: {
+          name: "reviewed_draft",
+          schema: {
+            type: "object",
+            properties: { title: { type: "string" }, note: { type: "string" } },
+            required: ["title"],
+            additionalProperties: false,
+          },
+        },
+      }),
+    ).resolves.toEqual({ title: "Draft" });
+
+    const [endpoint, request] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe("https://api.openai.com/v1/chat/completions");
+    expect(request).toMatchObject({ redirect: "error", credentials: "omit" });
+    const body = JSON.parse(String(request?.body));
+    expect(body).toMatchObject({
+      store: false,
+      max_completion_tokens: limits.maxOutputTokens,
+      response_format: { json_schema: { strict: true, schema: { required: ["title", "note"] } } },
+    });
+    expect(body).not.toHaveProperty("max_tokens");
+  });
+
+  it.each([
+    { cacheUsage: { cache_read_input_tokens: 31 }, inputTokens: 231 },
+    {
+      cacheUsage: { cache_creation_input_tokens: 19, cache_read_input_tokens: 31 },
+      inputTokens: 250,
+    },
+    {
+      cacheUsage: { cache_creation_input_tokens: 19, cache_read_input_tokens: null },
+      inputTokens: 219,
+    },
+    {
+      cacheUsage: { cache_creation_input_tokens: null, cache_read_input_tokens: null },
+      inputTokens: 200,
+    },
+  ])("reports Claude usage with $inputTokens input tokens", async ({ cacheUsage, inputTokens }) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json(
+        {
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: '{"title":"Draft"}' }],
+          usage: { input_tokens: 200, output_tokens: 15, ...cacheUsage },
+        },
+        { headers: { "request-id": requestId } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const observeUsage = vi.fn();
+    const endpoint = "https://api.anthropic.com/v1/messages";
+    await expect(
+      requestAuthoringAiOutput({
+        ...input,
+        endpoint,
+        modelName: "claude-sonnet-4-6",
+        providerName: "Claude",
+        cloudAiProviderId: "claude",
+        messages: localInput.messages,
+        responseSchema: {
+          ...localInput.responseSchema,
+          schema: {
+            type: "object",
+            properties: { title: { type: "string", minLength: 1, maxLength: 100 } },
+            required: ["title"],
+          },
+        },
+        observeUsage,
+      }),
+    ).resolves.toEqual({ title: "Draft" });
+
+    expect(observeUsage).toHaveBeenLastCalledWith({
+      inputTokens,
+      outputTokens: 15,
+      providerRequestId: requestId,
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      endpoint,
+      expect.objectContaining({
+        redirect: "error",
+        credentials: "omit",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": input.apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+      }),
+    );
+    const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({
+      system: localInput.messages[0]?.content,
+      messages: [localInput.messages[1]],
+      max_tokens: limits.maxOutputTokens,
+      output_config: { format: { type: "json_schema" } },
+    });
+    expect(body.output_config.format.schema.properties.title).not.toHaveProperty("minLength");
+    expect(body.output_config.format.schema.properties.title).not.toHaveProperty("maxLength");
+    expect(body.output_config.format.schema.additionalProperties).toBe(false);
+  });
+
+  it.each([
+    { cache_creation_input_tokens: -1 },
+    { cache_read_input_tokens: "31" },
+    { cache_read_input_tokens: 0.5 },
+    { cache_creation_input_tokens: Number.MAX_SAFE_INTEGER },
+    { input_tokens: null },
+    { output_tokens: null },
+  ])("keeps just the Claude request ID for malformed usage %j", async (invalidUsage) => {
+    const observeUsage = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json(
+          {
+            stop_reason: "end_turn",
+            content: [{ type: "text", text: '{"title":"Draft"}' }],
+            usage: { input_tokens: 200, output_tokens: 15, ...invalidUsage },
+          },
+          { headers: { "request-id": requestId } },
+        ),
+      ),
+    );
+
+    await expect(
+      requestAuthoringAiOutput({
+        ...input,
+        endpoint: "https://api.anthropic.com/v1/messages",
+        modelName: "claude-sonnet-4-6",
+        providerName: "Claude",
+        cloudAiProviderId: "claude",
+        responseSchema: localInput.responseSchema,
+        observeUsage,
+      }),
+    ).resolves.toEqual({ title: "Draft" });
+    expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ providerRequestId: requestId });
+  });
+
+  it("adapts strict OpenAI requests for private Round templates with mixed choice counts", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        Response.json({ choices: [{ finish_reason: "stop", message: { content: "{}" } }] }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const question = (count: number) => ({
+      type: "object",
+      properties: {
+        choices: { type: "array", items: { type: "string" }, minItems: count, maxItems: count },
+      },
+      required: ["choices"],
+    });
+    await requestAuthoringAiOutput({
+      ...input,
+      endpoint: "https://api.openai.com/v1/chat/completions",
+      modelName: "gpt-5.4-mini",
+      providerName: "OpenAI",
+      cloudAiProviderId: "openai",
+      responseSchema: {
+        name: "reviewed_round",
+        schema: {
+          type: "object",
+          properties: {
+            questions: { type: "array", prefixItems: [question(3), question(4)] },
+          },
+          required: ["questions"],
+        },
+      },
+    });
+    const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body));
+    const questions = body.response_format.json_schema.schema.properties.questions;
+    expect(questions).not.toHaveProperty("prefixItems");
+    expect(questions).toMatchObject({
+      minItems: 2,
+      maxItems: 2,
+      items: {
+        anyOf: [
+          { properties: { choices: { minItems: 3, maxItems: 3 } }, additionalProperties: false },
+          { properties: { choices: { minItems: 4, maxItems: 4 } }, additionalProperties: false },
+        ],
+      },
+    });
+  });
+
+  it("counts Gemini thinking tokens from its total usage", async () => {
+    const observeUsage = vi.fn();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        choices: [{ finish_reason: "stop", message: { content: '{"title":"Draft"}' } }],
+        usage: { prompt_tokens: 8, completion_tokens: 11, total_tokens: 31 },
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const selected = { ...geminiInput, useGemini: undefined };
+    await expect(
+      requestAuthoringAiOutput({ ...selected, cloudAiProviderId: "gemini", observeUsage }),
+    ).resolves.toEqual({ title: "Draft" });
+    expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ inputTokens: 8, outputTokens: 23 });
+    const [endpoint, request] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe(selected.endpoint);
+    expect(request).toMatchObject({
+      redirect: "error",
+      headers: { authorization: `Bearer ${selected.apiKey}` },
+    });
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      reasoning_effort: "low",
+      response_format: { type: "json_schema", json_schema: { strict: true } },
+    });
+  });
+
+  it.each([
+    { endpoint: "https://api.anthropic.com.example/v1/messages" },
+    { endpoint: "https://api.anthropic.com/v1/messages?redirect=true" },
+    { modelName: "gpt-5.4-mini" },
+    { apiKey: undefined },
+  ])("never sends a managed credential for an invalid cloud selection %j", async (overrides) => {
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      requestAuthoringAiOutput({
+        ...input,
+        endpoint: "https://api.anthropic.com/v1/messages",
+        modelName: "claude-sonnet-4-6",
+        providerName: "Claude",
+        responseSchema: localInput.responseSchema,
+        cloudAiProviderId: "claude",
+        ...overrides,
+      }),
+    ).rejects.toMatchObject({ failure: "provider_unavailable", sent: false });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["HTTPS_PROXY", "http://proxy.example"],
+    ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
+  ])("rejects cloud dispatch with unsafe ambient setting %s", async (key, value) => {
+    vi.stubEnv(key, value);
+    const fetcher = vi.fn<typeof fetch>();
+    const beforeFetch = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      requestAuthoringAiOutput({
+        ...input,
+        endpoint: "https://api.anthropic.com/v1/messages",
+        modelName: "claude-sonnet-4-6",
+        providerName: "Claude",
+        responseSchema: localInput.responseSchema,
+        cloudAiProviderId: "claude",
+        beforeFetch,
+      }),
+    ).rejects.toMatchObject({ failure: "provider_unavailable", sent: false });
+    expect(beforeFetch).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("keeps Gemini requests schema-bound and accounts for compatible API usage", async () => {
     const output = { title: "Reviewed Round brief" };
     const observeUsage = vi.fn();

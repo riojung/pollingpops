@@ -6,6 +6,7 @@ import {
   AuthoringAiCredentialMapEnvSchema,
   resolveLocalGeminiEnvironment,
   isLoopbackHttpOrigin,
+  isAuthoringAiSettingsCredentialKey,
   OptionalAuthoringAiProviderProfileSchema,
   parseCatalog,
   validateAuthoringAiRoutes,
@@ -252,6 +253,13 @@ const configSchema = z
     AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_CREDENTIALS: AuthoringAiCredentialMapEnvSchema,
+    AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .refine(isAuthoringAiSettingsCredentialKey, "Expected a base64-encoded 32-byte key")
+        .optional(),
+    ),
     AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: booleanString,
     AUTHORING_AI_MONTHLY_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(100_000).default(300),
     AUTHORING_AI_CONCURRENT_ATTEMPT_LIMIT: z.coerce.number().int().min(1).max(32).default(2),

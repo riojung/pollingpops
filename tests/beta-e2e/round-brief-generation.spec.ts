@@ -6,11 +6,13 @@ import {
   PrivatePresentationTemplateStyleResponseSchema,
   reviewedBriefInputDigest,
   roundBriefExcerptLimits,
+  roundBriefProviderHeader,
   RoundBriefInputsSchema,
   RoundQuestionProposalSchema,
   sourcePresentationBriefExcerptsDigest,
   sourcePresentationBriefProposalReviewAccept,
   sourcePresentationBriefSourceDigest,
+  sourceSurveyBriefProposalReviewAccept,
   surveyBriefProposalRevision,
   type ApplyRoundQuestionProposal,
   type BrandTheme,
@@ -77,7 +79,7 @@ async function stubGeneration(
       const query = Object.fromEntries(url.searchParams);
       const headers = {
         "access-control-allow-credentials": "true",
-        "access-control-allow-headers": "content-type",
+        "access-control-allow-headers": "content-type, " + roundBriefProviderHeader,
         "access-control-allow-methods": "GET, POST, OPTIONS",
         "access-control-allow-origin": new URL(page.url()).origin,
       };
@@ -147,6 +149,142 @@ async function stubGeneration(
   );
   return { posts, requestIds, statusChecks, cancellations };
 }
+
+test("an author sees the cloud provider and model before approving the exact route", async ({
+  page,
+}) => {
+  const cloudProvider = {
+    provider: "claude",
+    model: "claude-haiku-4-5-20251001",
+    approval: "a".repeat(64),
+  };
+  const attempts: (string | null)[] = [];
+  const { posts } = await stubGeneration(page, { brief, summary: [] });
+  await page.route(
+    (url) => url.pathname === generationPath,
+    async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") {
+        await route.fulfill({
+          headers: {
+            "access-control-allow-credentials": "true",
+            "access-control-allow-origin": new URL(page.url()).origin,
+          },
+          json: { enabled: true, cloudProvider },
+        });
+        return;
+      }
+      if (request.method() === "POST")
+        attempts.push(await request.headerValue(roundBriefProviderHeader));
+      await route.fallback();
+    },
+  );
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.goto("/create/ai");
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill("Create a Round about how young trees cope with drought.");
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await expect(page.getByText(/Anthropic Claude using claude-haiku-4-5-20251001/)).toBeVisible();
+  expect(posts).toHaveLength(0);
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
+  expect(attempts).toEqual([cloudProvider.approval]);
+});
+
+test("Survey generation refreshes its disclosure and requires another approval after a provider change", async ({
+  page,
+}) => {
+  const former = {
+    provider: "claude",
+    model: "claude-haiku-4-5-20251001",
+    approval: "a".repeat(64),
+  };
+  const current = { provider: "gemini", model: "gemini-3.5-flash-lite", approval: "b".repeat(64) };
+  const revised = { ...brief, objective: "Ask volunteers about the tree inspection tools." };
+  const surveyProposal = {
+    basis: "reviewed-brief" as const,
+    sourceDigest: reviewedBriefInputDigest(revised),
+    provider: "Google Gemini",
+    model: current.model,
+    questions: [
+      {
+        question: {
+          type: "poll" as const,
+          prompt: "Which inspection tool would you choose?",
+          choices: ["Notebook", "Reference card"],
+        },
+        required: false,
+        citations: [],
+      },
+    ],
+  };
+  const { posts } = await stubGeneration(
+    page,
+    { brief, summary: [] },
+    {
+      brief: revised,
+      summary: [],
+      surveyProposal,
+      surveyProposalRevision: surveyBriefProposalRevision(surveyProposal),
+    },
+  );
+  let surveyProvider = former;
+  const surveyApprovals: (string | null)[] = [];
+  await page.route(
+    (url) => url.pathname === generationPath,
+    async (route) => {
+      const request = route.request();
+      if ((await request.headerValue("accept")) !== sourceSurveyBriefProposalReviewAccept) {
+        await route.fallback();
+        return;
+      }
+      const headers = {
+        "access-control-allow-credentials": "true",
+        "access-control-allow-origin": new URL(page.url()).origin,
+      };
+      if (request.method() === "GET") {
+        await route.fulfill({ headers, json: { enabled: true, cloudProvider: surveyProvider } });
+      } else if (request.method() === "POST") {
+        const approval = await request.headerValue(roundBriefProviderHeader);
+        surveyApprovals.push(approval);
+        if (approval !== surveyProvider.approval) {
+          await route.fulfill({
+            status: 409,
+            headers,
+            json: { error: { code: "ROUND_BRIEF_PROVIDER_CHANGED" } },
+          });
+        } else await route.fallback();
+      } else await route.fallback();
+    },
+  );
+
+  await openPromptOnlyBrief(page);
+  await page
+    .getByRole("textbox", { name: "Learning objective", exact: true })
+    .fill(revised.objective);
+  await page.getByRole("button", { name: "Review Survey inputs", exact: true }).click();
+  const review = page.getByRole("region", { name: "Review Survey inputs", exact: true });
+  const generate = review.getByRole("button", { name: "Generate Survey questions", exact: true });
+  await expect(review.getByText(/Anthropic Claude using claude-haiku/)).toBeVisible();
+
+  surveyProvider = current;
+  await generate.click();
+  await expect(review.getByText(/Google Gemini using gemini-3.5-flash-lite/)).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "The AI provider changed." }),
+  ).toBeVisible();
+  await expect(review.getByText(revised.objective, { exact: true })).toBeVisible();
+  expect(surveyApprovals).toEqual([former.approval]);
+  expect(posts).toHaveLength(1);
+
+  await generate.click();
+  await expect(
+    page.getByRole("region", { name: "Review Survey questions", exact: true }),
+  ).toBeVisible();
+  expect(surveyApprovals).toEqual([former.approval, current.approval]);
+});
 
 test("an author can generate through the queue without optional browser APIs", async ({ page }) => {
   await signInBeta(page, undefined, { returnTo: "/create" });

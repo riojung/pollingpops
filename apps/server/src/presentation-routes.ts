@@ -411,7 +411,7 @@ export async function registerPresentationRoutes(
       presentationsEnabled: boolean;
       featurePolicyRevision: number;
     } | null>;
-    sourceBriefGenerationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
+    sourceBriefResultDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
     productEvents?: ProductEventDispatcher;
     productEventsEnabled?: (workspaceId: string) => boolean | Promise<boolean>;
   },
@@ -422,7 +422,7 @@ export async function registerPresentationRoutes(
     auth,
     workspaceEnabled,
     reviewedBriefWorkspaceAccess,
-    sourceBriefGenerationDecision,
+    sourceBriefResultDecision,
     productEvents,
     productEventsEnabled,
   } = dependencies;
@@ -649,7 +649,7 @@ export async function registerPresentationRoutes(
     if (!access) return unavailable();
     const decision =
       access.builderEnabled && access.presentationsEnabled
-        ? await sourceBriefGenerationDecision(workspaceId)
+        ? await sourceBriefResultDecision(workspaceId)
         : "denied";
     const targetUnavailable = (status: 404 | 409) =>
       apiError(

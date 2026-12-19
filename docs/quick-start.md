@@ -589,9 +589,31 @@ report and requires author-reviewed reading text. It does not require an AI prov
 
 ## Optional: enable source-grounded authoring
 
-### Enable Google Gemini in development
+### Configure a cloud provider in AI settings
 
-The development stack defaults to the Google Gemini preset for reviewed **Create with AI** turns.
+Open the [admin console](http://localhost:3002), then choose **AI settings**. Select OpenAI,
+Claude, or Google Gemini, choose a preset model, and enter the provider's API key. Polling Pops
+provides the endpoint and supported model list. Save the configuration, run its synthetic probe,
+and have a different authorized operator approve it. Activate the approved revision to use it
+for **Create with AI**. A staged change leaves the current approved revision active until you
+activate the replacement.
+
+Use **Advanced settings** to assign a model to a specific creation format and set monthly
+attempt, token, or estimated USD limits per workspace. Polling Pops reserves against these limits
+before sending generation requests. Open the **AI usage** widget for observed tokens, estimated
+and reconciled costs, and outstanding reservations. Provider billing can differ from the estimate.
+Existing trusted-source, in-deck assistance, and Round summary features use their independently
+configured routes.
+
+Local startup creates a private credential wrapping key under the Git common directory so
+linked worktrees that share the deployment can read the same saved credential. Back up this key
+with the database. Hosted deployments provide `AUTHORING_AI_SETTINGS_CREDENTIAL_KEY` through
+deployment secrets to Control, API, and jobs. Use matching versions and apply database migration
+152 before using the cloud settings.
+
+### Enable Google Gemini in development through deployment settings
+
+The development stack also supports the environment-configured Google Gemini preset for reviewed **Create with AI** turns.
 With the preset enabled, each approved turn sends the reviewed inputs to the
 [Google Gemini API](https://ai.google.dev/gemini-api/docs/openai#structured-output) using
 [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite).

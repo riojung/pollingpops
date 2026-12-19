@@ -39,6 +39,14 @@ export * from "./feedback.js";
 export * from "./platform-types.js";
 export * from "./platform.js";
 export * from "./authoring-ai-registry.js";
+export {
+  createAuthoringAiCloudSettingsRepository,
+  memoryActiveAuthoringAiCloudRevision,
+  type AuthoringAiCloudPurpose,
+  type AuthoringAiCloudRevision,
+  type AuthoringAiCloudSettings,
+  type AuthoringAiCloudSettingsRepository,
+} from "./authoring-ai-cloud-settings.js";
 export * from "./authoring-ai-attempts.js";
 export * from "./round-brief-jobs.js";
 export { roundBriefCatalogRoundDigest } from "./round-brief-proposal.js";

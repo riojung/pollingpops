@@ -370,7 +370,14 @@ export class OperatorService {
     if (view === "ai-providers") {
       if (!this.authoringAiRegistry)
         throw new OperatorError(503, "UNAVAILABLE", "Provider registry is unavailable");
-      return this.authoringAiRegistry.view();
+      const [registry, attempts] = await Promise.all([
+        this.authoringAiRegistry.view(),
+        this.authoringAiAttemptReader?.(),
+      ]);
+      return {
+        ...registry,
+        authoringAiAttempts: authoringAiAttemptSummaries.parse(attempts ?? []),
+      };
     }
     if (view === "features")
       return {

@@ -29,6 +29,7 @@ import {
   type SourceSurveyBriefProposal,
 } from "@openround/contracts";
 import type { PoolClient } from "pg";
+import { memoryActiveAuthoringAiCloudRevision } from "./authoring-ai-cloud-settings.js";
 import { upcastRoundDraft } from "./artifact-schemas.js";
 import {
   memoryAuthoringProviderApproved,
@@ -193,6 +194,7 @@ type RoundBriefDispatchApproval = {
   featurePolicyRevision: number;
   catalog?: RoundBriefInputs;
   provider?: AuthoringAiDeployment;
+  managedRevision?: number;
 };
 
 export interface RoundBriefJobRepository {
@@ -936,7 +938,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
   async beginDispatch(
     claim: RoundBriefJobClaim,
     currentTime: () => Date,
-    { featurePolicyRevision, catalog, provider }: RoundBriefDispatchApproval,
+    { featurePolicyRevision, catalog, provider, managedRevision }: RoundBriefDispatchApproval,
   ) {
     return this.memoryStore.read(() => {
       const checkStartedAt = performance.now();
@@ -959,7 +961,9 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
       if (!job.payload || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
       if (
         job.payload.providerFingerprint !== provider?.fingerprint ||
-        (provider && !memoryAuthoringProviderApproved(this.memoryStore, provider, "round_brief"))
+        (provider && !memoryAuthoringProviderApproved(this.memoryStore, provider, "round_brief")) ||
+        (managedRevision !== undefined && !provider) ||
+        memoryActiveAuthoringAiCloudRevision(this.memoryStore) !== (managedRevision ?? null)
       )
         return null;
       if (!this.hasLiveRewriteParent(job, now)) return null;
@@ -1551,8 +1555,9 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
   async beginDispatch(
     claim: RoundBriefJobClaim,
     currentTime: () => Date,
-    { featurePolicyRevision, catalog, provider }: RoundBriefDispatchApproval,
+    { featurePolicyRevision, catalog, provider, managedRevision }: RoundBriefDispatchApproval,
   ) {
+    if (managedRevision !== undefined && !provider) return null;
     return this.repository.systemTransaction(
       async (client) => {
         if (
@@ -1634,6 +1639,13 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
              )`
                  : ""
              }
+             ${
+               managedRevision !== undefined
+                 ? `AND EXISTS (SELECT 1 FROM authoring_ai_cloud_settings
+                     WHERE singleton AND active_revision = $11::integer)`
+                 : `AND NOT EXISTS (SELECT 1 FROM authoring_ai_cloud_settings
+                     WHERE singleton AND active_revision IS NOT NULL)`
+             }
              ${pin && pin.mode !== "structure" ? `AND ${roundBriefExperiencesEnabledSql}` : ""}
            RETURNING least(job.expires_at, job.lease_until, job.history_expires_at,
              dispatch_session.expires_at) AS "expiresAt", dispatch_clock.sampled_at AS "checkedAt"`,
@@ -1642,6 +1654,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
             claim.sessionId,
             featurePolicyRevision,
             ...(provider ? [provider.id, provider.revision, provider.fingerprint] : []),
+            ...(managedRevision !== undefined ? [managedRevision] : []),
           ],
         );
         return grant ? { ...grant, checkStartedAt } : null;

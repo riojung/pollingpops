@@ -604,6 +604,16 @@ export const sourceIdeaBoardBriefProposalReviewAccept =
 export const roundBriefProviderHeader = "x-authoring-ai-provider";
 export const roundBriefGoogleProvider = "google_gemini";
 
+export const CloudAiProviderIdSchema = z.enum(["openai", "gemini", "claude"]);
+export type CloudAiProviderId = z.infer<typeof CloudAiProviderIdSchema>;
+
+export const RoundBriefCloudProviderSchema = z.strictObject({
+  provider: CloudAiProviderIdSchema,
+  model: z.string().min(1).max(200),
+  approval: AuthoringContentHashSchema,
+});
+export type RoundBriefCloudProvider = z.infer<typeof RoundBriefCloudProviderSchema>;
+
 export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.extend({
   historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
   proposalRevision: AuthoringContentHashSchema.optional(),

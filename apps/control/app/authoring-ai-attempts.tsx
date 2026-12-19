@@ -33,7 +33,7 @@ const usageNames = {
 } satisfies Partial<Record<keyof Usage, string>>;
 const amountFormatter = new Intl.NumberFormat("en-US");
 
-function formatUsdMicros(value: string) {
+function formatUsdMicros(value: string | bigint) {
   const micros = BigInt(value);
   const dollars = amountFormatter.format(micros / 1_000_000n);
   const fraction = String(micros % 1_000_000n)
@@ -41,6 +41,59 @@ function formatUsdMicros(value: string) {
     .replace(/0+$/, "")
     .padEnd(2, "0");
   return `$${dollars}.${fraction}`;
+}
+
+export function AuthoringAiUsageWidget({ attempts }: { attempts?: AuthoringAiAttemptSummary[] }) {
+  let count = 0;
+  let tokens = 0n;
+  let cost = 0n;
+  let hasTokens = false;
+  let hasCost = false;
+
+  for (const { attempts: operationAttempts, usage } of attempts ?? []) {
+    count += operationAttempts;
+    if (!usage) continue;
+    const estimated = BigInt(usage.estimatedUsdMicros);
+    tokens += BigInt(usage.inputTokens) + BigInt(usage.outputTokens);
+    cost += estimated + BigInt(usage.billedUsdMicros);
+    hasTokens ||= usage.reported > 0;
+    hasCost ||= usage.reconciled > 0 || estimated > 0n || usage.reported > usage.unpriced;
+  }
+
+  return (
+    <section className="ai-usage" aria-labelledby="ai-settings-usage">
+      <div className="section-heading">
+        <div>
+          <h2 id="ai-settings-usage">AI usage</h2>
+          <p>Across all workspaces this UTC month</p>
+        </div>
+      </div>
+      {attempts ? (
+        <>
+          <dl className="ai-usage-metrics">
+            <div>
+              <dt>Attempts</dt>
+              <dd>{amountFormatter.format(count)}</dd>
+            </div>
+            <div>
+              <dt>Reported tokens</dt>
+              <dd>{hasTokens || count === 0 ? amountFormatter.format(tokens) : "—"}</dd>
+            </div>
+            <div>
+              <dt>Billed and estimated cost</dt>
+              <dd>{hasCost || count === 0 ? formatUsdMicros(cost) : "—"}</dd>
+            </div>
+          </dl>
+          <details className="ai-usage-breakdown">
+            <summary>View usage breakdown</summary>
+            <AuthoringAiAttempts attempts={attempts} />
+          </details>
+        </>
+      ) : (
+        <p className="empty">Usage data is unavailable.</p>
+      )}
+    </section>
+  );
 }
 
 function formatCounts<Key extends string>(
@@ -151,7 +204,11 @@ export default function AuthoringAiAttempts({
           <MonthlyUsage attempts={attempts} />
         </>
       ) : (
-        <p className="empty">No authoring AI activity summary is available.</p>
+        <p className="empty">
+          {attempts
+            ? "No authoring AI attempts have been recorded this UTC month."
+            : "No authoring AI activity summary is available."}
+        </p>
       )}
     </section>
   );

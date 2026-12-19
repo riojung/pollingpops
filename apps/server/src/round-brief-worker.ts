@@ -15,6 +15,7 @@ import {
 import {
   roundBriefSessionAuthorization,
   roundBriefTurnGenerationDecision,
+  type RoundBriefPurpose,
 } from "./round-brief-access.js";
 import {
   executeAuthoringAiAttempt,
@@ -26,13 +27,14 @@ import {
 } from "./authoring-ai-policy.js";
 import { AuthoringAiProviderError } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
+import { applyManagedRoundBriefBudget } from "./managed-round-brief-budget.js";
+import { readRoundBriefProvider } from "./managed-round-brief-provider.js";
 import {
   privateTemplateUsesStyle,
   resolveRoundBriefCatalog,
   RoundBriefCatalogStaleError,
 } from "./round-brief-catalog.js";
 import {
-  configuredRoundBriefProvider,
   requestRoundBriefOutput,
   roundBriefContextViolation,
   roundBriefProviderInput,
@@ -53,7 +55,10 @@ export function createRoundBriefWorker({
 }: {
   repository: Repository;
   config: AppConfig;
-  generationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
+  generationDecision: (
+    workspaceId: string,
+    purpose?: RoundBriefPurpose,
+  ) => Promise<AuthoringAiGenerationDecision>;
   executionBudget: AuthoringAiExecutionBudget;
 }) {
   const jobs = createRoundBriefJobRepository(repository);
@@ -70,12 +75,6 @@ export function createRoundBriefWorker({
         ? ("retry_scheduled" as const)
         : ("superseded" as const);
     const approvalExpired = () => job.historyExpiresAt && job.historyExpiresAt <= currentTime();
-    const providerForApprovedTurn = () => {
-      const provider = configuredRoundBriefProvider(config);
-      return provider?.deployment?.fingerprint === job.payload.providerFingerprint
-        ? provider
-        : null;
-    };
     const dispatchIdentity = {
       sessionId: job.sessionId,
       actorId: job.actorId,
@@ -93,6 +92,16 @@ export function createRoundBriefWorker({
         : sourcePresentation
           ? "presentation"
           : "round";
+    const providerForApprovedTurn = async () => {
+      const current = await readRoundBriefProvider(repository, config, purpose);
+      return current?.deployment?.fingerprint === job.payload.providerFingerprint ? current : null;
+    };
+    const provider = await providerForApprovedTurn();
+    if (!provider) return fail(unavailable);
+    const managedRevision = provider.managed?.revision;
+    const budget = provider.managed
+      ? applyManagedRoundBriefBudget(executionBudget, provider.managed.budget)
+      : executionBudget;
     const sessionAuthorization = () =>
       roundBriefSessionAuthorization(
         repository,
@@ -105,9 +114,11 @@ export function createRoundBriefWorker({
       roundBriefTurnGenerationDecision(
         { repository, generationDecision },
         job.workspaceId,
-        sourcePresentation,
+        purpose,
       );
-    const inputTokenLimit = config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit;
+    const inputTokenLimit =
+      provider.managed?.budget.profile.inputTokenLimit ??
+      config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit;
     let featurePolicyRevision: number | undefined;
     let catalog: RoundBriefInputs | undefined;
     const rewrite = job.payload.questionRewrite;
@@ -132,7 +143,9 @@ export function createRoundBriefWorker({
     const beforeSend = async () => {
       if (!(await jobs.isClaimCurrent(job, currentTime()))) return "superseded" as const;
       if (approvalExpired()) return fail(stale);
-      if (!providerForApprovedTurn()) return fail(unavailable);
+      const currentProvider = await providerForApprovedTurn();
+      if (!currentProvider || currentProvider.managed?.revision !== managedRevision)
+        return fail(unavailable);
       const authorization = await sessionAuthorization();
       if (!authorization) return fail(unavailable);
       featurePolicyRevision = authorization.featurePolicyRevision;
@@ -170,7 +183,7 @@ export function createRoundBriefWorker({
     let dispatchRejected = false;
     let unsentFailure: RoundBriefJobErrorCode | undefined;
     const execution = await executeAuthoringAiAttempt<RoundBriefGeneration, WorkerResult>({
-      budget: executionBudget,
+      budget,
       claim: {
         jobId: job.id,
         workspaceId: job.workspaceId,
@@ -180,20 +193,20 @@ export function createRoundBriefWorker({
       currentTime,
       beforeSend,
       defer,
-      route: () => executionBudget.primaryRoute,
+      route: () => budget.primaryRoute,
       send: async (usage) => {
-        const provider = providerForApprovedTurn();
         const grant =
-          provider && featurePolicyRevision !== undefined && !approvalExpired()
+          featurePolicyRevision !== undefined && !approvalExpired()
             ? await jobs
                 .beginDispatch(job, currentTime, {
                   featurePolicyRevision,
                   catalog,
                   provider: provider.deployment,
+                  managedRevision,
                 })
                 .catch(() => null)
             : null;
-        if (!provider || !grant) {
+        if (!grant) {
           dispatchRejected = true;
           throw new AuthoringAiProviderError("provider_unavailable", false);
         }
@@ -203,7 +216,7 @@ export function createRoundBriefWorker({
             currentTime().getTime(),
             grant.checkedAt.getTime() + (performance.now() - grant.checkStartedAt),
           );
-          if (now >= grant.expiresAt.getTime() || !providerForApprovedTurn()) {
+          if (now >= grant.expiresAt.getTime()) {
             unsentFailure =
               job.historyExpiresAt && job.historyExpiresAt.getTime() <= now ? stale : unavailable;
             throw new AuthoringAiProviderError("provider_unavailable", false);
@@ -211,12 +224,7 @@ export function createRoundBriefWorker({
         });
       },
       validate: (result) =>
-        validateRoundBriefOutput(
-          result,
-          providerInput,
-          rewriteParent ?? undefined,
-          providerForApprovedTurn() ?? undefined,
-        ),
+        validateRoundBriefOutput(result, providerInput, rewriteParent ?? undefined, provider),
     });
 
     if (execution.kind === "blocked") return execution.result;
@@ -239,7 +247,7 @@ export function createRoundBriefWorker({
     }
     const authorization = await sessionAuthorization();
     if (
-      !providerForApprovedTurn() ||
+      !(await providerForApprovedTurn()) ||
       !authorization ||
       (await turnDecision()) !== "allowed" ||
       (await readRoundBriefDispatchState(repository, {
@@ -275,7 +283,6 @@ export function createRoundBriefWorker({
     const currentTime = () => new Date(now.getTime() + Math.max(0, performance.now() - started));
     try {
       await jobs.expire(now);
-      if (!configuredRoundBriefProvider(config)) return "idle";
       const job = await jobs.claim(now, new Date(now.getTime() + config.AUTHORING_WORKER_LEASE_MS));
       return job ? await execute(job, currentTime) : "idle";
     } catch {

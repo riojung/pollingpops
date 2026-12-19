@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -18,9 +18,15 @@ import {
   type RoundBriefJob,
   type RoundTemplateSeedMode,
 } from "@openround/contracts";
-import { fingerprintAuthoringAiProvider } from "@openround/control-plane";
+import {
+  AuthoringAiCloudSettingsService,
+  fingerprintAuthoringAiProvider,
+  managedAuthoringAiProfile,
+} from "@openround/control-plane";
+import { cloudAiProviderPreset } from "@openround/control-plane/cloud-ai-provider-presets";
 import {
   createAuthoringAiAttemptRepository,
+  createAuthoringAiCloudSettingsRepository,
   createAuthoringAiRegistryRepository,
   createPlatformRepository,
   createPresentationRepository,
@@ -72,6 +78,13 @@ function providerResponse(value: unknown) {
     message: { content: JSON.stringify(value) },
     prompt_eval_count: 240,
     eval_count: 98,
+  });
+}
+
+function cloudProviderResponse(value: unknown) {
+  return Response.json({
+    choices: [{ finish_reason: "stop", message: { content: JSON.stringify(value) } }],
+    usage: { prompt_tokens: 240, completion_tokens: 98, total_tokens: 338 },
   });
 }
 
@@ -236,6 +249,110 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
   };
 }
 
+async function createFixtureOperator(platform: ReturnType<typeof createPlatformRepository>) {
+  const operator = await platform.provisionOperator({
+    issuer: "https://admin.example.test",
+    subject: randomUUID(),
+    name: "Fixture operator",
+    role: "founder",
+    active: true,
+    capabilities: [],
+  });
+  const now = new Date();
+  const tokenHash = randomUUID();
+  const session = {
+    id: randomUUID(),
+    operatorId: operator.id,
+    tokenHash,
+    createdAt: now,
+    authenticatedAt: now,
+    lastSeenAt: now,
+    expiresAt: new Date(now.getTime() + 60_000),
+    revokedAt: null,
+  };
+  await platform.createOperatorSession(session);
+  return { operator, session, tokenHash };
+}
+
+async function qualifyManagedCloud(runtime: Awaited<ReturnType<typeof fixture>>) {
+  const { repository, config } = runtime;
+  const platform = createPlatformRepository(repository);
+  const registry = createAuthoringAiRegistryRepository(repository);
+  const storage = createAuthoringAiCloudSettingsRepository(repository);
+  const service = new AuthoringAiCloudSettingsService(
+    storage,
+    registry,
+    platform,
+    config.AUTHORING_AI_SETTINGS_CREDENTIAL_KEY,
+  );
+  const [tester, approver] = await Promise.all([
+    createFixtureOperator(platform),
+    createFixtureOperator(platform),
+  ]);
+  const preset = cloudAiProviderPreset("gemini")!;
+  const reason = "Qualify a synthetic provider revision";
+  const save = {
+    action: "save",
+    provider: preset.id,
+    model: preset.models[0].id,
+    reason,
+  } as const;
+  const saved = await service.command(
+    tester,
+    { ...save, expectedVersion: 0, apiKey: "synthetic-test-key" },
+    randomUUID(),
+  );
+  const profile = managedAuthoringAiProfile((await storage.get()).pending!, "round")!;
+  const registryAction = {
+    id: profile.id,
+    revision: profile.revision,
+    reason,
+  };
+  await registry.recordTest({
+    ...registryAction,
+    requestId: randomUUID(),
+    actorId: tester.operator.id,
+    expectedVersion: 1,
+    result: "passed",
+  });
+  await registry.approve({
+    ...registryAction,
+    requestId: randomUUID(),
+    actorId: approver.operator.id,
+    expectedVersion: 2,
+  });
+  const activate = (expectedVersion: number) =>
+    service.command(approver, { action: "activate", expectedVersion, reason }, randomUUID());
+  const active = await activate(saved.version);
+  return {
+    platform,
+    reviewed: {
+      ...runtime.owner,
+      headers: {
+        ...runtime.owner.headers,
+        [roundBriefProviderHeader]: fingerprintAuthoringAiProvider(profile),
+      },
+    },
+    async setZeroLimit(
+      limit: "monthlyAttemptLimit" | "monthlyTokenLimit" | "monthlyUsdMicrosLimit",
+    ) {
+      const pending = await service.command(
+        tester,
+        { ...save, expectedVersion: active.version, [limit]: 0 },
+        randomUUID(),
+      );
+      await activate(pending.version);
+    },
+    revoke: () =>
+      registry.revoke({
+        ...registryAction,
+        requestId: randomUUID(),
+        actorId: approver.operator.id,
+        expectedVersion: 3,
+      }),
+  };
+}
+
 describe("local development with Google Gemini", () => {
   it("requires the approved route and fresh Gemini disclosure before dispatching", async () => {
     const runtime = await fixture();
@@ -265,6 +382,10 @@ describe("local development with Google Gemini", () => {
       headers: { ...owner.headers, [roundBriefProviderHeader]: roundBriefGoogleProvider },
     };
     expect((await status()).json()).toEqual({ enabled: false, provider: roundBriefGoogleProvider });
+    const oldRequestId = ollamaJob.json<RoundBriefJob>().id;
+    const retry = await submit({ prompt, language, excerpts, requestId: oldRequestId });
+    expect(retry.statusCode, retry.body).toBe(202);
+    expect(retry.json<RoundBriefJob>().id).toBe(oldRequestId);
     expect((await submit(undefined, disclosed)).statusCode).not.toBe(202);
     expect(provider).not.toHaveBeenCalled();
 
@@ -286,12 +407,7 @@ describe("local development with Google Gemini", () => {
     const admitted = await submit(undefined, disclosed);
     expect(admitted.statusCode, admitted.body).toBe(202);
     const { id } = admitted.json<RoundBriefJob>();
-    provider.mockResolvedValueOnce(
-      Response.json({
-        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
-        usage: { prompt_tokens: 240, completion_tokens: 98, total_tokens: 338 },
-      }),
-    );
+    provider.mockResolvedValueOnce(cloudProviderResponse(output));
     expect(await runOnce()).toBe("completed");
     expect((await job(id)).json<RoundBriefJob>().status).toBe("ready");
     expect(provider).toHaveBeenCalledExactlyOnceWith(profile.endpoint, expect.anything());
@@ -299,6 +415,153 @@ describe("local development with Google Gemini", () => {
     const queued = await submit(undefined, disclosed);
     expect(queued.statusCode, queued.body).toBe(202);
     await registry.revoke({ ...action, actorId: "synthetic-approver", expectedVersion: 3 });
+    expect(await runOnce()).toBe("retry_scheduled");
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("managed cloud Create with AI", () => {
+  it("routes a reviewed Survey to its assigned model and enforces a per-workspace attempt cap", async () => {
+    const key = randomBytes(32).toString("base64");
+    const workspaceId = randomUUID();
+    const runtime = await fixture(
+      {
+        AUTHORING_AI_MODE: "disabled",
+        ROUND_BRIEF_LOCAL_GENERATION: "false",
+        AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: key,
+        FEATURE_AUDIENCE_SCOPES: "true",
+        FEATURE_FEEDBACK_ROOMS: "true",
+        FEATURE_SURVEYS: "true",
+        CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
+      },
+      workspaceId,
+    );
+    const { repository, owner, provider, submit, runOnce, job, status } = runtime;
+    const platform = createPlatformRepository(repository);
+    const registry = createAuthoringAiRegistryRepository(repository);
+    const storage = createAuthoringAiCloudSettingsRepository(repository);
+    const settings = new AuthoringAiCloudSettingsService(storage, registry, platform, key);
+    const tester = await createFixtureOperator(platform);
+    const approver = await createFixtureOperator(platform);
+    const preset = cloudAiProviderPreset("gemini")!;
+    const [defaultModel, surveyModel] = preset.models;
+    const reason = "Qualify a synthetic provider revision";
+    const queued = await settings.command(
+      tester,
+      {
+        action: "save",
+        expectedVersion: 0,
+        provider: preset.id,
+        model: defaultModel.id,
+        apiKey: "synthetic-test-key",
+        models: { survey: surveyModel!.id },
+        monthlyAttemptLimit: 1,
+        reason,
+      },
+      randomUUID(),
+    );
+    expect((await status()).json()).toEqual({ enabled: false });
+
+    const { pending } = await storage.get();
+    for (const purpose of ["round", "survey"] as const) {
+      const profile = managedAuthoringAiProfile(pending!, purpose)!;
+      const action = {
+        id: profile.id,
+        revision: profile.revision,
+        reason,
+        requestId: randomUUID(),
+      };
+      await registry.recordTest({
+        ...action,
+        actorId: tester.operator.id,
+        expectedVersion: 1,
+        result: "passed",
+      });
+      await registry.approve({ ...action, actorId: approver.operator.id, expectedVersion: 2 });
+    }
+    await settings.command(
+      approver,
+      {
+        action: "activate",
+        expectedVersion: queued.version,
+        reason,
+      },
+      randomUUID(),
+    );
+
+    const defaultAccess = (await status()).json<{
+      cloudProvider: { approval: string; model: string };
+    }>();
+    const access = await runtime.server.inject({
+      url: owner.url,
+      headers: { ...owner.headers, accept: surveyAccept },
+    });
+    const ready = access.json<{ cloudProvider: { approval: string }; enabled: boolean }>();
+    expect(defaultAccess.cloudProvider.model).toBe(defaultModel.id);
+    expect(ready).toMatchObject({
+      enabled: true,
+      cloudProvider: { provider: preset.id, model: surveyModel!.id },
+    });
+
+    const brief = output.brief;
+    const input = {
+      briefOnly: true,
+      prompt: brief.objective,
+      language,
+      excerpts: [],
+      surveyBrief: brief,
+    };
+    const staleConsent = {
+      ...owner,
+      headers: {
+        ...owner.headers,
+        [roundBriefProviderHeader]: defaultAccess.cloudProvider.approval,
+      },
+    };
+    const staleReview = await submit(input, staleConsent, surveyAccept);
+    expect(staleReview.statusCode).toBe(409);
+    expect(staleReview.json()).toMatchObject({ error: { code: "ROUND_BRIEF_PROVIDER_CHANGED" } });
+    expect(provider).not.toHaveBeenCalled();
+
+    const reviewed = {
+      ...owner,
+      headers: { ...owner.headers, [roundBriefProviderHeader]: ready.cloudProvider.approval },
+    };
+    const first = await submit(input, reviewed, surveyAccept);
+    expect(first.statusCode, first.body).toBe(202);
+    provider.mockResolvedValueOnce(
+      cloudProviderResponse({
+        questions: [
+          {
+            required: false,
+            question: {
+              type: "poll",
+              prompt: "How should we compare fractions?",
+              choices: ["Use strips", "Use numbers"],
+            },
+          },
+        ],
+      }),
+    );
+    expect(await runOnce()).toBe("completed");
+    expect(
+      (await job(first.json<RoundBriefJob>().id, owner, false, surveyAccept)).json(),
+    ).toMatchObject({
+      status: "ready",
+      result: { surveyProposal: { model: surveyModel!.id } },
+    });
+    expect(provider).toHaveBeenCalledExactlyOnceWith(preset.endpoint, expect.anything());
+    expect(JSON.parse(String(provider.mock.calls[0]?.[1]?.body))).toMatchObject({
+      model: surveyModel!.id,
+    });
+    const attempts = await createAuthoringAiAttemptRepository(repository).summary();
+    expect(attempts.find(({ operation }) => operation === "round_brief")?.usage).toMatchObject({
+      inputTokens: "240",
+      outputTokens: "98",
+    });
+
+    const second = await submit(input, reviewed, surveyAccept);
+    expect(second.statusCode, second.body).toBe(202);
     expect(await runOnce()).toBe("retry_scheduled");
     expect(provider).toHaveBeenCalledTimes(1);
   });
@@ -316,6 +579,7 @@ describe("artifact generation from only the reviewed brief", () => {
       items: "slides",
       draftPath: "/v1/presentations/source-brief-drafts",
       draftResponse: "presentation",
+      zeroLimit: "monthlyAttemptLimit",
       approval: { slideIndices: [0], reviewed: true },
       item: {
         title: "Compare two fractions",
@@ -331,6 +595,7 @@ describe("artifact generation from only the reviewed brief", () => {
       items: "questions",
       draftPath: "/v1/surveys/source-brief-drafts",
       draftResponse: "survey",
+      zeroLimit: "monthlyTokenLimit",
       approval: { selection: [{ index: 0, required: true }], reviewed: true },
       item: {
         question: {
@@ -349,12 +614,17 @@ describe("artifact generation from only the reviewed brief", () => {
       items: "suggestions",
       draftPath: "/v1/idea-boards/source-brief-drafts",
       draftResponse: "board",
+      zeroLimit: "monthlyUsdMicrosLimit",
       approval: { selection: [0] },
       item: { kind: "agenda", text: "Work in pairs, discuss examples, then share findings." },
     },
-  ];
+  ] as const;
 
-  async function artifactFixture(feature: string, enabled = true) {
+  async function artifactFixture(
+    feature: string,
+    enabled = true,
+    overrides: Record<string, string> = {},
+  ) {
     const workspaceId = randomUUID();
     return fixture(
       {
@@ -362,6 +632,7 @@ describe("artifact generation from only the reviewed brief", () => {
         FEATURE_FEEDBACK_ROOMS: "true",
         CORE_PARITY_WORKSPACE_ALLOWLIST: workspaceId,
         [feature]: String(enabled),
+        ...overrides,
       },
       workspaceId,
     );
@@ -545,6 +816,65 @@ describe("artifact generation from only the reviewed brief", () => {
     expect(presentation?.draft.blocks).toHaveLength(2);
     expect(presentation?.draft.blocks[1]).toMatchObject(expectedSlide);
   });
+
+  it.each(artifactCases)(
+    "keeps a reviewed $field readable and applicable with a zero $zeroLimit",
+    async ({ field, feature, accept, proposal, items, item, draftPath, approval, zeroLimit }) => {
+      const f = await artifactFixture(feature, true, {
+        AUTHORING_AI_MODE: "disabled",
+        ROUND_BRIEF_LOCAL_GENERATION: "false",
+        AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: randomBytes(32).toString("base64"),
+      });
+      const cloud = await qualifyManagedCloud(f);
+      const requestId = randomUUID();
+      const turn = { ...input, [field]: brief };
+      const admitted = await f.submit({ ...turn, requestId }, cloud.reviewed, accept);
+      expect(admitted.statusCode, admitted.body).toBe(202);
+      f.provider.mockResolvedValueOnce(cloudProviderResponse({ [items]: [item] }));
+      expect(await f.runOnce()).toBe("completed");
+      const waiting = await f.submit(turn, cloud.reviewed, accept);
+      expect(waiting.statusCode, waiting.body).toBe(202);
+
+      await cloud.setZeroLimit(zeroLimit);
+      const { userId, workspaceId, headers, url } = f.owner;
+      const ready = await f.job(requestId, f.owner, false, accept);
+      expect(ready.statusCode, ready.body).toBe(200);
+      const result = ready.json().result;
+      expect(result[proposal][items]).toEqual([{ ...item, citations: [] }]);
+      const recovered = await f.submit({ ...turn, requestId }, cloud.reviewed, accept);
+      expect(recovered.statusCode, recovered.body).toBe(202);
+      expect(recovered.json().result).toEqual(result);
+      expect((await f.server.inject({ url, headers: { ...headers, accept } })).json().enabled).toBe(
+        false,
+      );
+      expect((await f.submit(turn, cloud.reviewed, accept)).statusCode).toBe(404);
+      expect(await f.runOnce()).toBe("retry_scheduled");
+      expect(f.provider).toHaveBeenCalledOnce();
+
+      const inputForApply = () => ({
+        ...(field === "boardBrief"
+          ? { idempotencyKey: randomUUID(), setupContext: { userId, workspaceId } }
+          : { creationRequestId: randomUUID(), creationContext: { actorId: userId, workspaceId } }),
+        ...approval,
+        jobId: requestId,
+        proposalRevision: result[`${proposal}Revision`],
+      });
+      const save = (payload = inputForApply()) =>
+        f.server.inject({ method: "POST", url: draftPath, headers, payload });
+      const approvedDraft = inputForApply();
+      await cloud.platform.setWorkerControl("authoring-ai", true);
+      expect((await f.job(requestId, f.owner, false, accept)).statusCode).toBe(503);
+      expect((await save(approvedDraft)).statusCode).toBe(503);
+      await cloud.platform.setWorkerControl("authoring-ai", false);
+      const created = await save(approvedDraft);
+      expect(created.statusCode, created.body).toBe(201);
+
+      expect(await cloud.revoke()).not.toBeNull();
+      expect((await f.job(requestId, f.owner, false, accept)).statusCode).toBe(404);
+      expect((await save()).statusCode).toBe(404);
+      expect((await save(approvedDraft)).statusCode).toBe(200);
+    },
+  );
 
   it.each(artifactCases)(
     "requires the existing $field capability and rejects mixed source or history approvals",
@@ -3480,6 +3810,34 @@ describe("Round question proposals", () => {
       await f.repository.setWorkspaceAuthoringAiOperation({ ...preference, enabled: true });
     }
     expect(await f.repository.listQuizzes(f.owner.workspaceId)).toHaveLength(1);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("completes and applies a sent Round proposal after the managed budget reaches zero", async () => {
+    const f = await fixture({
+      AUTHORING_AI_MODE: "disabled",
+      ROUND_BRIEF_LOCAL_GENERATION: "false",
+      AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: randomBytes(32).toString("base64"),
+    });
+    const cloud = await qualifyManagedCloud(f);
+    const admitted = await f.submit(proposalRequest, cloud.reviewed);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id } = admitted.json<RoundBriefJob>();
+    f.provider.mockImplementationOnce(async () => {
+      await cloud.setZeroLimit("monthlyAttemptLimit");
+      return cloudProviderResponse(providerProposal());
+    });
+    expect(await f.runOnce()).toBe("completed");
+    expect((await f.status()).json().enabled).toBe(false);
+    const ready = await f.job(id);
+    expect(ready.statusCode, ready.body).toBe(200);
+    const { proposal, proposalRevision } = ready.json<RoundBriefJob>().result!;
+    const applied = await f.apply(id, {
+      requestId: randomUUID(),
+      proposalRevision,
+      questionIds: [proposal!.draft.questions[0]!.id],
+    });
+    expect(applied.statusCode, applied.body).toBe(201);
     expect(f.provider).toHaveBeenCalledOnce();
   });
 

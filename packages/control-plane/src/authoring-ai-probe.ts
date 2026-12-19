@@ -1,6 +1,13 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { CloudAiProviderId } from "./cloud-ai-provider-presets.js";
+import {
+  cloudAiChatRequest,
+  cloudAiProviderHeaders,
+  readCloudAiCompletionContent,
+  supportsCloudAiProviderTransport,
+} from "./cloud-ai-provider-protocol.js";
 import {
   hasSafeLocalGeminiTransport,
   localGeminiEndpoint,
@@ -31,6 +38,7 @@ export type AuthoringAiProviderProbeInput = {
   model: string;
   apiKey?: string;
   allowLocalHttp: boolean;
+  cloudAiProviderId?: CloudAiProviderId;
 } & ({ operation?: undefined } | SummaryProviderProbe);
 
 export type AuthoringAiProviderProbeResult =
@@ -78,6 +86,16 @@ function isRoundSummaryProbeEndpoint(
 }
 
 function probeEndpoint(input: AuthoringAiProviderProbeInput): URL | null {
+  if (input.cloudAiProviderId !== undefined) {
+    return supportsCloudAiProviderTransport(
+      input.cloudAiProviderId,
+      input.endpoint,
+      input.model,
+      input.apiKey,
+    )
+      ? new URL(input.endpoint)
+      : null;
+  }
   if (!input.model.trim() || input.model.length > 200 || /[?#\\\s]/u.test(input.endpoint)) {
     return null;
   }
@@ -143,7 +161,11 @@ async function readProbeResponse(
   }
 }
 
-function summaryProbeRequest(model: string, nativeOllama: boolean) {
+function summaryProbeRequest(
+  model: string,
+  nativeOllama: boolean,
+  cloudAiProviderId: CloudAiProviderId | undefined,
+) {
   const input = {
     model,
     maxOutputTokens: ROUND_SUMMARY_PROVIDER_MAX_OUTPUT_TOKENS,
@@ -153,40 +175,47 @@ function summaryProbeRequest(model: string, nativeOllama: boolean) {
       { role: "user" as const, content: JSON.stringify({ evidence: summaryProbeEvidence }) },
     ],
   };
+  if (cloudAiProviderId) return cloudAiChatRequest(cloudAiProviderId, input);
   return nativeOllama
     ? nativeOllamaChatRequest({ ...input, contextTokens: ROUND_SUMMARY_OLLAMA_CONTEXT_TOKENS })
     : openAiCompatibleChatRequest({ ...input, stream: false });
 }
 
-function creatorSourceProbeRequest(model: string, endpoint: URL) {
+function creatorSourceProbeRequest(
+  model: string,
+  endpoint: URL,
+  cloudAiProviderId: CloudAiProviderId | undefined,
+) {
   const localGemini = endpoint.href === localGeminiEndpoint && model === localGeminiModel;
   const localOllama =
     endpoint.protocol === "http:" &&
     endpoint.port === "11434" &&
     endpoint.pathname === "/v1/chat/completions" &&
     model === localOllamaModel;
+  const responseSchema = {
+    name: "reviewed_draft_probe",
+    schema: {
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+      required: ["ok"],
+      additionalProperties: false,
+    },
+  };
+  const request = {
+    model,
+    maxOutputTokens: localGemini || cloudAiProviderId === "gemini" ? 512 : 64,
+    messages: [
+      { role: "system" as const, content: "Return JSON and nothing else." },
+      { role: "user" as const, content: 'Return exactly this JSON object: {"ok":true}' },
+    ],
+  };
+  if (cloudAiProviderId)
+    return cloudAiChatRequest(cloudAiProviderId, { ...request, responseSchema });
   return {
     ...openAiCompatibleChatRequest({
-      model,
-      maxOutputTokens: localGemini ? 512 : 64,
-      ...(localGemini
-        ? {
-            responseSchema: {
-              name: "reviewed_draft_probe",
-              schema: {
-                type: "object",
-                properties: { ok: { type: "boolean" } },
-                required: ["ok"],
-                additionalProperties: false,
-              },
-            },
-          }
-        : {}),
+      ...request,
+      ...(localGemini ? { responseSchema } : {}),
       stream: false,
-      messages: [
-        { role: "system", content: "Return JSON and nothing else." },
-        { role: "user", content: 'Return exactly this JSON object: {"ok":true}' },
-      ],
     }),
     ...(localOllama ? { reasoning_effort: "none" } : {}),
     ...(localGemini ? { reasoning_effort: "low" } : {}),
@@ -201,20 +230,25 @@ async function requestProbe(
 ): Promise<AuthoringAiProviderProbeResult> {
   const isSummary = input.operation === "round_summary";
   const nativeOllama = isSummary && endpoint.protocol === "http:";
+  const cloudAiProviderId = input.cloudAiProviderId;
   let response: Response;
   try {
     const apiKey = endpoint.protocol === "https:" ? input.apiKey : undefined;
     const body = isSummary
-      ? summaryProbeRequest(input.model, nativeOllama)
-      : creatorSourceProbeRequest(input.model, endpoint);
+      ? summaryProbeRequest(input.model, nativeOllama, cloudAiProviderId)
+      : creatorSourceProbeRequest(input.model, endpoint, cloudAiProviderId);
     response = await fetchImplementation(nativeOllama ? localOllamaNativeEndpoint : endpoint.href, {
       method: "POST",
-      redirect: "manual",
+      redirect: cloudAiProviderId ? "error" : "manual",
       credentials: "omit",
       signal,
       headers: {
-        "content-type": "application/json",
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(cloudAiProviderId && apiKey
+          ? cloudAiProviderHeaders(cloudAiProviderId, apiKey)
+          : {
+              "content-type": "application/json",
+              ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            }),
         ...(isSummary && !nativeOllama ? { "x-client-request-id": randomUUID() } : {}),
       },
       body: JSON.stringify(body),
@@ -233,7 +267,13 @@ async function requestProbe(
       ? ROUND_SUMMARY_PROVIDER_MAX_RESPONSE_BYTES
       : PROBE_MAX_RESPONSE_BYTES;
     const envelope = JSON.parse(await readProbeResponse(response, signal, maximumBytes)) as unknown;
-    if (isSummary) {
+    if (cloudAiProviderId) {
+      const content = readCloudAiCompletionContent(cloudAiProviderId, envelope);
+      if (content === null) return "invalid_response";
+      const output = JSON.parse(content) as unknown;
+      if (isSummary) resolveRoundSummarySelection(output, summaryProbeEvidence);
+      else probeAnswerSchema.parse(output);
+    } else if (isSummary) {
       const content = readRoundSummaryCompletionContent(envelope, nativeOllama);
       if (content === null) return "invalid_response";
       resolveRoundSummarySelection(JSON.parse(content), summaryProbeEvidence);

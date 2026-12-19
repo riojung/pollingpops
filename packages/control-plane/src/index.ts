@@ -8,5 +8,8 @@ export * from "./accounting.js";
 export * from "./password-auth.js";
 export * from "./authoring-ai-provider-profile.js";
 export * from "./authoring-ai-registry.js";
+export * from "./authoring-ai-cloud-settings.js";
 export * from "./local-gemini-provider.js";
 export * from "./round-summary-provider-protocol.js";
+export * from "./cloud-ai-provider-presets.js";
+export * from "./cloud-ai-provider-protocol.js";

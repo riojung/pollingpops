@@ -37,6 +37,12 @@ const approved: RegistryRow = {
   version: 3,
   approved: { actorId: "approval-operator", at },
 };
+const cloudSettings = {
+  available: true,
+  version: 0,
+  active: null,
+  pending: null,
+};
 
 function renderRegistry({
   data = { requireApproval: true, current, fallback: null, profiles: [tested, approved] },
@@ -57,21 +63,47 @@ function renderRegistry({
       canApprove={canApprove}
       busy={false}
       onReview={vi.fn()}
+      onUpdateSettings={vi.fn()}
     />,
   );
 }
 
 describe("AI provider registry presentation", () => {
-  it("offers provider configuration, versioned credentials and budget instructions in AI settings", () => {
+  it("offers a cloud provider, model, and masked key above advanced settings", () => {
+    const data = {
+      requireApproval: true,
+      current,
+      fallback: null,
+      profiles: [tested, approved],
+      settings: cloudSettings,
+    };
+    const markup = renderRegistry({ data });
+    expect(markup).toContain("Primary provider");
+    expect(markup).toContain("AI usage");
+    expect(markup).toContain("OpenAI");
+    expect(markup).toContain("Claude");
+    expect(markup).toContain("Gemini");
+    expect(markup).toContain('<option value="gemini" selected="">Google Gemini</option>');
+    expect(markup).toContain("Save provider settings");
+    expect(markup).toContain('type="password"');
+    expect(markup).toContain("Advanced settings");
+    expect(markup).toContain("Per-format models");
+    expect(markup).toContain("Monthly cost limit (USD)");
+    expect(markup).not.toContain("<textarea");
+    expect(renderRegistry({ data, canTest: false, canApprove: false })).not.toContain(
+      'type="password"',
+    );
+  });
+
+  it("keeps deployment-managed setup and exact revision details available", () => {
     const markup = renderRegistry();
-    expect(markup).toContain("Provider setup");
+    expect(markup).toContain("Deployment-managed profiles");
     expect(markup).toContain("Local Gemini preset");
     expect(markup).toContain("OpenAI-compatible");
     expect(markup).toContain("Credential slot");
     expect(markup).toContain("AUTHORING_AI_CREDENTIALS");
     expect(markup).toContain("AUTHORING_AI_PROBE_CREDENTIALS");
     expect(markup).toContain("Execution budgets");
-    expect(markup).not.toContain('type="password"');
     expect(markup).toContain('value="round_source"');
     expect(markup).not.toContain('value="round_brief"');
     expect(renderRegistry({ canTest: false, canApprove: false })).not.toContain("Prepare profile");

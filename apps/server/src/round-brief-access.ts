@@ -22,7 +22,7 @@ import {
   resolveRoundBriefCatalog,
   RoundBriefCatalogStaleError,
 } from "./round-brief-catalog.js";
-import { configuredRoundBriefProvider } from "./round-brief-generation.js";
+import { readRoundBriefProvider } from "./managed-round-brief-provider.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 export function canEditRoundBrief(creator: CreatorContext) {
@@ -104,7 +104,10 @@ export async function roundBriefSessionAuthorization(
 export type RoundBriefResultServices = {
   repository: Repository;
   config: AppConfig;
-  generationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
+  generationDecision: (
+    workspaceId: string,
+    purpose?: RoundBriefPurpose,
+  ) => Promise<AuthoringAiGenerationDecision>;
 };
 
 export async function roundBriefTurnGenerationDecision(
@@ -113,16 +116,26 @@ export async function roundBriefTurnGenerationDecision(
     generationDecision,
   }: Pick<RoundBriefResultServices, "repository" | "generationDecision">,
   workspaceId: string,
-  sourcePresentation: boolean,
+  purpose: RoundBriefPurpose,
 ): Promise<AuthoringAiGenerationDecision> {
   if (
-    sourcePresentation &&
+    purpose === "presentation" &&
     (await repository.getWorkspaceAuthoringAiDisabledOperations(workspaceId)).includes(
       "presentation_outline",
     )
   )
     return "denied";
-  return generationDecision(workspaceId);
+  return generationDecision(workspaceId, purpose);
+}
+
+export async function roundBriefResultDecision(
+  services: RoundBriefResultServices,
+  workspaceId: string,
+  purpose: RoundBriefPurpose,
+): Promise<AuthoringAiGenerationDecision> {
+  const { repository, config } = services;
+  if (!(await readRoundBriefProvider(repository, config, purpose))) return "denied";
+  return roundBriefTurnGenerationDecision(services, workspaceId, purpose);
 }
 
 type RoundBriefResultAccess =
@@ -147,9 +160,8 @@ export async function readRoundBriefReadyResult(
       : job.output?.presentationProposal
         ? "presentation"
         : "round";
-  if (!configuredRoundBriefProvider(config)) return { state: "denied" };
   if (purpose === "survey" || purpose === "board") {
-    const decision = await roundBriefTurnGenerationDecision(services, workspaceId, false);
+    const decision = await roundBriefResultDecision(services, workspaceId, purpose);
     if (decision === "denied") return { state: "denied" };
     const access = await jobs.readReadyCitedProposal(
       { ...identity, id: job.id, communityMode: config.COMMUNITY_MODE, purpose },
@@ -192,11 +204,7 @@ export async function readRoundBriefReadyResult(
   );
   if (!authorization) return { state: "denied" };
 
-  const decision = await roundBriefTurnGenerationDecision(
-    services,
-    workspaceId,
-    purpose === "presentation",
-  );
+  const decision = await roundBriefResultDecision(services, workspaceId, purpose);
   // The result may have expired or been canceled while we read the policy.
   const current = await jobs.get(job, new Date());
   if (!current) return { state: "missing" };

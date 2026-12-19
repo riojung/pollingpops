@@ -108,12 +108,8 @@ import { registerFeedbackRoutes } from "./feedback-routes.js";
 import { registerQuestionHealthRoutes } from "./question-health-routes.js";
 import { registerRoundBriefDocumentRoutes } from "./round-brief-document-routes.js";
 import { registerRoundBriefDraftRoutes } from "./round-brief-draft-routes.js";
-import {
-  roundBriefTurnGenerationDecision,
-  roundBriefWorkspaceAccess,
-} from "./round-brief-access.js";
+import { roundBriefResultDecision, roundBriefWorkspaceAccess } from "./round-brief-access.js";
 import { registerRoundBriefGenerationRoutes } from "./round-brief-generation-routes.js";
-import { configuredRoundBriefProvider } from "./round-brief-generation.js";
 import { createRoundBriefWorker } from "./round-brief-worker.js";
 import { registerRecoveryPackRoutes } from "./recovery-pack-routes.js";
 import { registerRecoveryPackPortabilityRoutes } from "./recovery-pack-portability-routes.js";
@@ -674,10 +670,8 @@ export async function buildApp(
     auth,
     config,
     surveys: createSurveyRepository(repository),
-    sourceBriefGenerationDecision: (workspaceId) =>
-      configuredRoundBriefProvider(config)
-        ? roundBriefRouteServices.generationDecision(workspaceId)
-        : Promise.resolve("denied"),
+    sourceBriefResultDecision: (workspaceId) =>
+      roundBriefResultDecision(roundBriefRouteServices, workspaceId, "survey"),
     consumeAdmission: cache.consumeRateLimit.bind(cache),
   });
   const ideaBoards = createIdeaBoardRepository(repository);
@@ -688,6 +682,8 @@ export async function buildApp(
     boards: ideaBoards,
     storage,
     metrics,
+    sourceBriefResultDecision: (workspaceId) =>
+      roundBriefResultDecision(roundBriefRouteServices, workspaceId, "board"),
     consumeAdmission: cache.consumeRateLimit.bind(cache),
   });
   const canvasBoards = createCanvasBoardRepository(repository, {
@@ -740,10 +736,8 @@ export async function buildApp(
     workspaceEnabled: presentationsEnabled,
     reviewedBriefWorkspaceAccess: (creator) =>
       roundBriefWorkspaceAccess(repository, config, creator),
-    sourceBriefGenerationDecision: (workspaceId) =>
-      configuredRoundBriefProvider(config)
-        ? roundBriefTurnGenerationDecision(roundBriefRouteServices, workspaceId, true)
-        : Promise.resolve("denied"),
+    sourceBriefResultDecision: (workspaceId) =>
+      roundBriefResultDecision(roundBriefRouteServices, workspaceId, "presentation"),
     productEvents,
     productEventsEnabled,
   });

@@ -144,6 +144,7 @@ const configSchema = z
       .transform((value) => value === "true"),
     AUTHORING_AI_PROBE_API_KEY: optionalValue,
     AUTHORING_AI_PROBE_CREDENTIALS: AuthoringAiCredentialMapEnvSchema,
+    AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: optionalValue,
   })
   .superRefine((config, context) => {
     validateAuthoringAiRoutes(config, context);

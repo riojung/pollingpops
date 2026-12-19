@@ -1,5 +1,7 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
 import {
+  cloudAiChatRequest,
+  cloudAiProviderHeaders,
   hasAuthoringAiProxyConfiguration,
   hasSafeLocalGeminiTransport,
   isRoundSummaryHttpsEndpoint,
@@ -10,9 +12,13 @@ import {
   localOllamaNativeEndpoint,
   nativeOllamaChatRequest,
   openAiCompatibleChatRequest,
+  readCloudAiCompletionContent,
   readRoundSummaryCompletionContent,
+  restoreCloudAiOptionalOutput,
   ROUND_SUMMARY_PROVIDER_MAX_OUTPUT_TOKENS,
   ROUND_SUMMARY_PROVIDER_MAX_RESPONSE_BYTES,
+  supportsCloudAiProviderTransport,
+  type CloudAiProviderId,
 } from "@openround/control-plane";
 import { localOllamaPreset, localOllamaRequestOptions } from "./local-ollama.js";
 
@@ -130,7 +136,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function safeProviderRequestId(value: unknown, apiKey: string | undefined) {
   return typeof value === "string" &&
-    value !== apiKey &&
+    (!apiKey || !value.includes(apiKey)) &&
     /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)
     ? value
     : undefined;
@@ -143,19 +149,43 @@ function isProviderTokenCount(value: unknown): value is number {
 function readProviderUsage(
   envelope: unknown,
   providerRequestId: string | undefined,
+  cloudAiProviderId: CloudAiProviderId | undefined,
 ): AuthoringAiUsageObservation | undefined {
   const response = isObject(envelope) ? envelope : undefined;
-  if (!Array.isArray(response?.choices) || !isObject(response.usage)) return;
+  if (!isObject(response?.usage)) return;
+
+  if (cloudAiProviderId === "claude") {
+    const { input_tokens: uncachedInputTokens, output_tokens: outputTokens } = response.usage;
+    const cacheCreationTokens = response.usage.cache_creation_input_tokens ?? 0;
+    const cacheReadTokens = response.usage.cache_read_input_tokens ?? 0;
+    if (
+      !isProviderTokenCount(uncachedInputTokens) ||
+      !isProviderTokenCount(cacheCreationTokens) ||
+      !isProviderTokenCount(cacheReadTokens) ||
+      !isProviderTokenCount(outputTokens)
+    )
+      return;
+    const inputTokens = uncachedInputTokens + cacheCreationTokens + cacheReadTokens;
+    if (!isProviderTokenCount(inputTokens)) return;
+    return { inputTokens, outputTokens, ...(providerRequestId ? { providerRequestId } : {}) };
+  }
+
+  if (!Array.isArray(response.choices)) return;
 
   const {
     prompt_tokens: inputTokens,
-    completion_tokens: outputTokens,
+    completion_tokens: completionTokens,
     total_tokens: total,
   } = response.usage;
-  if (
-    !isProviderTokenCount(inputTokens) ||
-    !isProviderTokenCount(outputTokens) ||
-    (total !== undefined && (!isProviderTokenCount(total) || total !== inputTokens + outputTokens))
+  if (!isProviderTokenCount(inputTokens) || !isProviderTokenCount(completionTokens)) return;
+  let outputTokens = completionTokens;
+  if (cloudAiProviderId === "gemini") {
+    // Gemini's total includes thinking tokens even when its completion count omits them.
+    if (!isProviderTokenCount(total) || total - inputTokens < completionTokens) return;
+    outputTokens = total - inputTokens;
+  } else if (
+    total !== undefined &&
+    (!isProviderTokenCount(total) || total !== inputTokens + completionTokens)
   ) {
     return;
   }
@@ -215,6 +245,7 @@ export async function requestAuthoringAiOutput(
     compactResponseSchema?: AuthoringAiResponseSchema;
     ollamaContextTokens?: number;
     useGemini?: true;
+    cloudAiProviderId?: CloudAiProviderId;
     beforeFetch?: () => void;
   } & Partial<AuthoringAiUsageContext>,
 ): Promise<unknown> {
@@ -229,6 +260,7 @@ export async function requestAuthoringAiOutput(
     compactResponseSchema,
     ollamaContextTokens,
     useGemini,
+    cloudAiProviderId,
     observeUsage,
     clientRequestId,
     beforeFetch,
@@ -237,6 +269,15 @@ export async function requestAuthoringAiOutput(
   const signal = AbortSignal.timeout(limits.timeoutMs);
   const useNativeOllama = ollamaContextTokens !== undefined;
   try {
+    if (
+      cloudAiProviderId !== undefined &&
+      (useNativeOllama ||
+        useGemini ||
+        !responseSchema ||
+        !supportsCloudAiProviderTransport(cloudAiProviderId, endpoint, modelName, apiKey))
+    ) {
+      throw new AuthoringAiProviderError("provider_unavailable", false);
+    }
     if (
       useGemini &&
       (endpoint !== localGeminiEndpoint ||
@@ -262,6 +303,7 @@ export async function requestAuthoringAiOutput(
       throw new AuthoringAiProviderError("provider_unavailable", false);
     }
     let body: string;
+    let sentResponseSchema = responseSchema;
     if (useNativeOllama) {
       if (
         endpoint !== localOllamaLoopbackEndpoint ||
@@ -285,8 +327,18 @@ export async function requestAuthoringAiOutput(
       );
     } else {
       const localOptions = localOllamaRequestOptions(endpoint, modelName, providerName);
-      const serialize = (schema: AuthoringAiResponseSchema | undefined) =>
-        JSON.stringify({
+      const serialize = (schema: AuthoringAiResponseSchema | undefined) => {
+        if (cloudAiProviderId && schema) {
+          return JSON.stringify(
+            cloudAiChatRequest(cloudAiProviderId, {
+              model: modelName,
+              messages,
+              maxOutputTokens: limits.maxOutputTokens,
+              responseSchema: schema,
+            }),
+          );
+        }
+        return JSON.stringify({
           ...localOptions,
           ...(useGemini ? { reasoning_effort: "low" } : {}),
           ...openAiCompatibleChatRequest({
@@ -297,8 +349,10 @@ export async function requestAuthoringAiOutput(
             ...(operation === "round_summary" || useGemini ? { stream: false } : {}),
           }),
         });
+      };
       body = serialize(responseSchema);
       if (compactResponseSchema && Buffer.byteLength(body, "utf8") > limits.requestBytes) {
+        sentResponseSchema = compactResponseSchema;
         body = serialize(compactResponseSchema);
       }
     }
@@ -311,8 +365,12 @@ export async function requestAuthoringAiOutput(
       redirect: "error",
       credentials: "omit",
       headers: {
-        "content-type": "application/json",
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(cloudAiProviderId && apiKey
+          ? cloudAiProviderHeaders(cloudAiProviderId, apiKey)
+          : {
+              "content-type": "application/json",
+              ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            }),
         ...(clientRequestId ? { "x-client-request-id": clientRequestId } : {}),
       },
       body,
@@ -321,10 +379,13 @@ export async function requestAuthoringAiOutput(
     // Compatible servers may use short-lived completion IDs that do not identify a billed request.
     const headerRequestId =
       observeUsage && !(operation === "round_summary" && useNativeOllama)
-        ? safeProviderRequestId(response.headers.get("x-request-id"), apiKey)
+        ? safeProviderRequestId(
+            response.headers.get(cloudAiProviderId === "claude" ? "request-id" : "x-request-id"),
+            apiKey,
+          )
         : undefined;
     if (headerRequestId) reportUsage(observeUsage, { providerRequestId: headerRequestId });
-    if (!response.ok) {
+    if (!response.ok || (cloudAiProviderId && response.redirected)) {
       void response.body?.cancel().catch(() => undefined);
       throw new AuthoringAiProviderError(
         response.status === 429 ? "rate_limited" : "provider_unavailable",
@@ -351,8 +412,19 @@ export async function requestAuthoringAiOutput(
       return parseJson(message.content);
     }
     if (observeUsage) {
-      const usage = readProviderUsage(envelope, headerRequestId);
+      const usage = readProviderUsage(envelope, headerRequestId, cloudAiProviderId);
       if (usage) reportUsage(observeUsage, usage);
+    }
+    if (cloudAiProviderId) {
+      const content = readCloudAiCompletionContent(cloudAiProviderId, envelope);
+      if (content === null) throw new AuthoringAiProviderError("invalid_response");
+      const output = parseJson(content);
+      if (operation === "round_source" && !isObject(output)) {
+        throw new AuthoringAiProviderError("invalid_response");
+      }
+      return cloudAiProviderId === "openai" && sentResponseSchema
+        ? restoreCloudAiOptionalOutput(output, sentResponseSchema.schema)
+        : output;
     }
     return structuredOutput(envelope, operation);
   } catch (error) {

@@ -39,8 +39,8 @@ import { cleanPlainText, hashToken } from "./security.js";
 import type { StorageService } from "./storage.js";
 import type { MetricsService } from "./metrics.js";
 import { completeMediaFinalization, MediaFinalizationConflictError } from "./media-finalization.js";
+import type { AuthoringAiGenerationDecision } from "./authoring-ai-policy.js";
 import { sendRoundBriefResultPaused } from "./round-brief-access.js";
-import { configuredRoundBriefProvider } from "./round-brief-generation.js";
 import {
   assertRoundBriefStarterCurrent,
   RoundBriefCatalogStaleError,
@@ -106,15 +106,13 @@ function sourceDraftAllowance(
   config: AppConfig,
   workspaceId: string,
   policy: IdeaBoardSourcePolicy,
+  decision: AuthoringAiGenerationDecision,
 ) {
   const { plan, rules, sessionCreation, organization, licensed, offerEntitlements } = policy;
   const features = featureResolver(rules, config, plan, workspaceId);
-  if (
-    !configuredRoundBriefProvider(config) ||
-    !features.enabled("builderV2") ||
-    !features.enabled("ideaBoards")
-  )
+  if (decision === "denied" || !features.enabled("builderV2") || !features.enabled("ideaBoards"))
     throw new IdeaBoardBriefProposalError("UNAVAILABLE");
+  if (decision === "paused") throw new IdeaBoardBriefProposalError("SOURCE_PAUSED");
   if (!config.COMMUNITY_MODE && organization?.licenseUnit === "user" && !licensed)
     throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
   if (!sessionCreation)
@@ -149,6 +147,7 @@ export async function registerIdeaBoardRoutes(
     boards: IdeaBoardRepository;
     storage: StorageService;
     metrics: MetricsService;
+    sourceBriefResultDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
     consumeAdmission: (key: string, maximum: number, windowMs: number) => Promise<boolean>;
   },
 ) {
@@ -418,6 +417,7 @@ export async function registerIdeaBoardRoutes(
           return setupContextChanged(reply);
         const { workspaceId, userId: actorId } = actor;
         try {
+          const decision = await deps.sourceBriefResultDecision(workspaceId);
           const { board, status } = await deps.boards.createSourceBrief(
             {
               ...approval,
@@ -427,7 +427,8 @@ export async function registerIdeaBoardRoutes(
               requestId: request.id,
               policy: {
                 communityMode: deps.config.COMMUNITY_MODE,
-                authorize: (policy) => sourceDraftAllowance(deps.config, workspaceId, policy),
+                authorize: (policy) =>
+                  sourceDraftAllowance(deps.config, workspaceId, policy, decision),
               },
             },
             () => new Date(),

@@ -96,6 +96,7 @@ async function fakeDocker() {
   const calls = join(directory, "calls");
   const executable = join(directory, "docker");
   const credentialKey = randomBytes(32).toString("base64");
+  const cloudAiKey = randomBytes(32).toString("base64");
   await writeFile(
     executable,
     [
@@ -123,6 +124,7 @@ async function fakeDocker() {
     env: {
       ...process.env,
       OPERATOR_CREDENTIAL_KEY: credentialKey,
+      AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: cloudAiKey,
       PATH: `${directory}:${process.env.PATH ?? ""}`,
       FAKE_DOCKER_CALLS: calls,
       FAKE_DOCKER_CREDENTIAL_KEY: credentialKey,

@@ -17,6 +17,47 @@ function completion(content: unknown = '{"ok":true}') {
 }
 
 describe("authoring AI provider probe", () => {
+  it("checks native Claude using only a synthetic structured request", async () => {
+    const input = {
+      ...probeInput,
+      endpoint: "https://api.anthropic.com/v1/messages",
+      model: "claude-sonnet-4-6",
+      cloudAiProviderId: "claude" as const,
+    };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: '{"ok":true}' }],
+      }),
+    );
+    expect(supportsAuthoringAiProviderProbe(input)).toBe(true);
+    await expect(runAuthoringAiProviderProbe(input, fetcher)).resolves.toBe("passed");
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      input.endpoint,
+      expect.objectContaining({
+        redirect: "error",
+        credentials: "omit",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": input.apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+      }),
+    );
+    const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({
+      system: "Return JSON and nothing else.",
+      messages: [{ role: "user", content: 'Return exactly this JSON object: {"ok":true}' }],
+      output_config: { format: { type: "json_schema" } },
+    });
+    expect(JSON.stringify(body)).not.toContain(input.apiKey);
+
+    await expect(
+      runAuthoringAiProviderProbe({ ...input, endpoint: probeInput.endpoint }, fetcher),
+    ).resolves.toBe("unreachable");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("probes Gemini using the same structured request format as reviewed turns", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(completion());
     const input = { ...probeInput, endpoint: localGeminiEndpoint, model: localGeminiModel };

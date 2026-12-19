@@ -17,6 +17,8 @@ import {
   operatorCapabilities,
   tokenHash,
   verifyMutationRequest,
+  type CloudAiSettingsRevision,
+  type CloudAiSettingsView,
 } from "../../packages/control-plane/src/index.js";
 
 const origin = "http://127.0.0.1:3302";
@@ -591,7 +593,140 @@ test("readonly operator sees permitted views and server rejects a forged credit 
   await expect(page).toHaveURL(/\?view=operations$/);
 });
 
-test("AI settings prepares a paused provider profile without submitting credential metadata", async ({
+test("AI settings saves a cloud draft, waits for approval, and activates it", async ({
+  page,
+  context,
+}) => {
+  loginSubject = "founder";
+  await harness(context);
+  const revision: CloudAiSettingsRevision = {
+    revision: 1,
+    qualificationRevision: 1,
+    provider: "gemini",
+    model: "gemini-3.5-flash-lite",
+    models: { board: "gemini-3.1-flash-lite" },
+    monthlyAttemptLimit: 75,
+    monthlyTokenLimit: null,
+    monthlyUsdMicrosLimit: 1_234_567,
+    credentialConfigured: true,
+  };
+  const models = [revision.model, revision.models.board!].map((model) => ({
+    id: `managed-${model}`,
+    revision: revision.qualificationRevision,
+    provider: "Google Gemini",
+    model,
+    modelVersion: model,
+    processingRegion: "global",
+    storageRegion: "provider-managed",
+    structuredOutput: true,
+    operations: ["round_brief"],
+  }));
+  const settings: CloudAiSettingsView = {
+    available: true,
+    version: 0,
+    active: null,
+    pending: null,
+  };
+  let approved = false;
+  const syntheticCredential = "synthetic-browser-provider-key";
+  await page.route(`${origin}/api/views/ai-providers`, async (route) => {
+    const configured = settings.version > 0 ? models : [];
+    await route.fulfill({
+      json: {
+        settings,
+        requireApproval: true,
+        current: null,
+        fallback: null,
+        managedProfiles: configured.map((profile) => ({
+          profile,
+          state: settings.active ? "active" : "paused",
+          registration: "registered",
+          probeAvailable: true,
+        })),
+        profiles: configured.map((profile) => ({
+          profile,
+          status: approved ? "approved" : "registered",
+          version: 1,
+          test: null,
+          approved: null,
+        })),
+        authoringAiAttempts: [
+          {
+            operation: "round_brief",
+            queued: 0,
+            oldestQueuedAgeSeconds: null,
+            active: 0,
+            attempts: 4,
+            uncertain: 0,
+            outcomes: { succeeded: 4 },
+            routes: { primary: 4 },
+          },
+        ],
+      },
+    });
+  });
+  await page.route(`${origin}/api/ai-provider-settings`, async (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["x-operator-csrf"]).toBeTruthy();
+    const body = route.request().postDataJSON();
+    if (settings.version === 0) {
+      expect(body).toMatchObject({
+        action: "save",
+        expectedVersion: 0,
+        provider: revision.provider,
+        model: revision.model,
+        apiKey: syntheticCredential,
+        models: revision.models,
+        monthlyAttemptLimit: revision.monthlyAttemptLimit,
+        monthlyTokenLimit: revision.monthlyTokenLimit,
+        monthlyUsdMicrosLimit: revision.monthlyUsdMicrosLimit,
+      });
+      settings.pending = revision;
+    } else {
+      expect(body).toMatchObject({ action: "activate", expectedVersion: 1 });
+      expect(body).not.toHaveProperty("apiKey");
+      settings.active = settings.pending;
+      settings.pending = null;
+    }
+    settings.version += 1;
+    await route.fulfill({ json: { settings } });
+  });
+
+  await page.goto("/?view=ai-providers");
+  await page.getByRole("link", { name: "Sign in with operator identity" }).click();
+  const provider = page.getByRole("region", { name: "Primary provider" });
+  const usage = page.getByRole("region", { name: "AI usage" });
+  await expect(usage.getByRole("definition").first()).toHaveText("4");
+  await expect(usage.getByRole("table")).toHaveCount(0);
+  await usage.getByText("View usage breakdown", { exact: true }).click();
+  await expect(usage.getByRole("table")).toContainText("Round briefs and question proposals");
+
+  await provider.getByLabel("Provider", { exact: true }).selectOption("gemini");
+  await expect(provider.getByLabel("Model", { exact: true })).toHaveValue(revision.model);
+  const apiKey = provider.getByLabel("API key", { exact: true });
+  await expect(apiKey).toHaveAttribute("type", "password");
+  await apiKey.fill(syntheticCredential);
+  await expect(provider.getByLabel("Monthly attempt limit")).toBeHidden();
+  await provider.getByText("Advanced settings", { exact: true }).click();
+  await provider.getByLabel("Idea Board", { exact: true }).selectOption(revision.models.board!);
+  await provider.getByLabel("Monthly attempt limit").fill("75");
+  await provider.getByLabel("Monthly cost limit (USD)").fill("1.234567");
+  await provider.getByRole("button", { name: "Save provider settings" }).click();
+  await expect(provider.getByText("Qualification required")).toBeVisible();
+  await expect(provider.getByRole("button", { name: "Activate provider" })).toBeDisabled();
+  await expect(apiKey).toHaveValue("");
+  await expect(provider).not.toContainText(syntheticCredential);
+
+  approved = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(provider.getByText("Ready to activate")).toBeVisible();
+  await provider.getByRole("button", { name: "Activate provider" }).click();
+  await expect(provider.getByText("Provider activated.")).toBeVisible();
+  await expect(provider.getByText("Active", { exact: true })).toBeVisible();
+  await expect(provider.getByText("Pending activation")).toHaveCount(0);
+});
+
+test("AI settings keeps deployment-managed profile preparation available", async ({
   page,
   context,
 }) => {
@@ -604,6 +739,7 @@ test("AI settings prepares a paused provider profile without submitting credenti
   await page.goto("/?view=ai-providers");
   await page.getByRole("link", { name: "Sign in with operator identity" }).click();
   await expect(page.getByRole("heading", { name: "AI settings", exact: true })).toBeVisible();
+  await page.getByText("Deployment-managed profiles and revision history", { exact: true }).click();
   await page.getByText("Prepare an OpenAI-compatible profile", { exact: true }).click();
   await page.getByLabel("Profile ID", { exact: true }).fill("approved-primary");
   await page.getByLabel("Provider name", { exact: true }).fill("Synthetic provider");

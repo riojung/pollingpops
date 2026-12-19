@@ -10,6 +10,8 @@ import {
 } from "@openround/control-plane";
 import { createAuthoringAiRegistryRepository, type Repository } from "@openround/db";
 import type { AppConfig } from "./config.js";
+import { readManagedRoundBriefProvider } from "./managed-round-brief-provider.js";
+import type { RoundBriefPurpose } from "./round-brief-access.js";
 import { workspaceFeatureEnabled } from "./feature-policy.js";
 import { configuredRoundSummaryProvider } from "./round-summary-generation.js";
 
@@ -113,7 +115,15 @@ export function createAuthoringAiPolicy(
         : undefined,
   };
 
-  async function snapshot(workspaceId: string, operation?: AuthoringAiOperation) {
+  async function snapshot(
+    workspaceId: string,
+    operation?: AuthoringAiOperation,
+    briefPurpose: RoundBriefPurpose = "round",
+  ) {
+    const managedBrief =
+      operation === undefined || operation === "round_brief"
+        ? await readManagedRoundBriefProvider(repository, config, briefPurpose)
+        : undefined;
     const summaryProvider =
       operation === undefined || operation === "round_summary"
         ? configuredRoundSummaryProvider(config)
@@ -123,15 +133,19 @@ export function createAuthoringAiPolicy(
       operation === undefined || requiresPresentation(operation)
         ? workspaceFeatureEnabled(repository, config, workspaceId, "presentations")
         : true,
-      (operation === undefined || operation === "round_brief") && providers.round_brief
+      (operation === undefined || operation === "round_brief") &&
+      (providers.round_brief || managedBrief !== undefined)
         ? workspaceFeatureEnabled(repository, config, workspaceId, "builderV2")
         : true,
       repository.workspaceDeletionStarted(workspaceId),
     ]);
     // Sample operator pause and registry approval together as the final database read.
-    const [dispatch, summaryDispatch] = await Promise.all([
+    const [dispatch, summaryDispatch, managedBriefDispatch] = await Promise.all([
       registry.getDispatchState(candidates),
       summaryProvider ? registry.getDispatchState({ primary: summaryProvider.deployment }) : null,
+      managedBrief?.deployment
+        ? registry.getDispatchState({ primary: managedBrief.deployment })
+        : null,
     ]);
     return {
       disabled,
@@ -139,6 +153,8 @@ export function createAuthoringAiPolicy(
       roundBriefEnabled,
       deleting,
       summaryDispatch,
+      managedBriefConfigured: managedBrief !== undefined,
+      managedBriefDispatch,
       ...dispatch,
     };
   }
@@ -152,6 +168,8 @@ export function createAuthoringAiPolicy(
       roundBriefEnabled,
       deleting,
       summaryDispatch,
+      managedBriefConfigured,
+      managedBriefDispatch,
       primaryApproved,
       fallbackApproved,
     }: Awaited<ReturnType<typeof snapshot>>,
@@ -173,6 +191,15 @@ export function createAuthoringAiPolicy(
     }
     if (operation === "round_brief" && disabled.includes("round_source"))
       return { enabled: true, available: false, reason: "operation_unavailable" };
+    if (operation === "round_brief" && managedBriefConfigured) {
+      if (deleting || !roundBriefEnabled)
+        return { enabled: true, available: false, reason: "operation_unavailable" };
+      if (paused || managedBriefDispatch?.paused)
+        return { enabled: true, available: false, reason: "operator_paused" };
+      return managedBriefDispatch?.primaryApproved
+        ? { enabled: true, available: true, route: "primary" }
+        : { enabled: true, available: false, reason: "provider_unavailable" };
+    }
     if (paused || primary?.status === "paused")
       return { enabled: true, available: false, reason: "operator_paused" };
     if (!providers[operation] || !primaryMatches)
@@ -206,8 +233,12 @@ export function createAuthoringAiPolicy(
     };
   }
 
-  async function resolve(operation: AuthoringAiOperation, workspaceId: string) {
-    return select(operation, await snapshot(workspaceId, operation));
+  async function resolve(
+    operation: AuthoringAiOperation,
+    workspaceId: string,
+    briefPurpose?: RoundBriefPurpose,
+  ) {
+    return select(operation, await snapshot(workspaceId, operation, briefPurpose));
   }
 
   function generationStatus(current: Resolution): AuthoringAiGenerationDecision {
@@ -234,7 +265,8 @@ export function createAuthoringAiPolicy(
       return async (workspaceId: string) => (await resolve(operation, workspaceId)).available;
     },
     generationDecision(operation: AuthoringAiOperation) {
-      return async (workspaceId: string) => generationStatus(await resolve(operation, workspaceId));
+      return async (workspaceId: string, briefPurpose?: RoundBriefPurpose) =>
+        generationStatus(await resolve(operation, workspaceId, briefPurpose));
     },
     workerDecision<Provider>(operation: AuthoringAiOperation, fallback: Provider | null) {
       return async (workspaceId: string): Promise<AuthoringAiWorkerDecision<Provider>> => {

@@ -247,10 +247,16 @@ export async function main(argv = process.argv.slice(2)) {
   await assertDockerReady({ cwd: repositoryRoot, dryRun, dockerContext });
   let env = process.env;
   if (!dryRun && ["start", "restart"].includes(action)) {
-    const { localAdminCredentialKey } = await import("./admin-key.mjs");
+    const { localAdminCredentialKey, localAuthoringAiSettingsCredentialKey } =
+      await import("./admin-key.mjs");
+    const [operatorKey, cloudAiKey] = await Promise.all([
+      localAdminCredentialKey(repositoryRoot),
+      localAuthoringAiSettingsCredentialKey(repositoryRoot),
+    ]);
     env = {
       ...process.env,
-      OPERATOR_CREDENTIAL_KEY: await localAdminCredentialKey(repositoryRoot),
+      OPERATOR_CREDENTIAL_KEY: operatorKey,
+      AUTHORING_AI_SETTINGS_CREDENTIAL_KEY: cloudAiKey,
     };
   }
   for (const args of commands) {

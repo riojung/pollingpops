@@ -66,7 +66,7 @@ test("SMTP sign-in, persistent authoring, browser presigned upload, scanning and
   const completed = await context.request.post(`${origin}/v1/media/${mediaId}/complete`, {
     headers: { origin },
   });
-  expect(completed.ok()).toBe(true);
+  expect(completed.status(), "finalize the uploaded image").toBe(200);
   const result = await completed.json();
   expect(result.media.scanStatus).toBe("clean");
   const imageLoaded = await page.evaluate(async (url) => {

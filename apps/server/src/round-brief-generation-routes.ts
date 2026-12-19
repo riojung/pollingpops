@@ -50,11 +50,12 @@ import {
   resolveRoundBriefCatalog,
   RoundBriefCatalogStaleError,
 } from "./round-brief-catalog.js";
+import { roundBriefContextViolation, roundBriefProviderInput } from "./round-brief-generation.js";
 import {
-  configuredRoundBriefProvider,
-  roundBriefContextViolation,
-  roundBriefProviderInput,
-} from "./round-brief-generation.js";
+  managedRoundBriefBudgetDisabled,
+  readRoundBriefProvider,
+  roundBriefConfirmation,
+} from "./managed-round-brief-provider.js";
 import { readRoundQuestionRewriteParent } from "./round-question-rewrite.js";
 import { safeHashEqual } from "./security.js";
 
@@ -91,6 +92,15 @@ function unavailable(reply: FastifyReply) {
     404,
     "ROUND_BRIEF_GENERATION_UNAVAILABLE",
     "Round brief generation is unavailable",
+  );
+}
+
+function providerChanged(reply: FastifyReply) {
+  return generationError(
+    reply,
+    409,
+    "ROUND_BRIEF_PROVIDER_CHANGED",
+    "Review the current AI provider before approving this turn",
   );
 }
 
@@ -315,19 +325,17 @@ export function registerRoundBriefGenerationRoutes(
           : request.headers.accept === sourcePresentationBriefProposalReviewAccept
             ? "presentation"
             : "round";
-    const provider = configuredRoundBriefProvider(config);
+    const provider = await readRoundBriefProvider(repository, config, purpose);
     return {
       enabled:
-        Boolean(provider) &&
+        Boolean(provider && !managedRoundBriefBudgetDisabled(provider)) &&
         canEditRoundBrief(creator) &&
         (await monthlyLimit(creator)) !== 0 &&
         (await roundBriefWorkspaceEligible(repository, config, creator, purpose)) &&
-        (await roundBriefTurnGenerationDecision(
-          services,
-          creator.workspaceId,
-          purpose === "presentation",
-        )) === "allowed",
+        (await roundBriefTurnGenerationDecision(services, creator.workspaceId, purpose)) ===
+          "allowed",
       ...(provider?.publicProvider ? { provider: provider.publicProvider } : {}),
+      ...(provider?.managed ? { cloudProvider: provider.managed.consent } : {}),
     };
   });
 
@@ -350,13 +358,7 @@ export function registerRoundBriefGenerationRoutes(
       const expected = expectedIdentity.safeParse(request.query);
       if (!expected.success) return invalidRequest(reply);
       if (!matchesIdentity(creator, expected.data)) return identityChanged(reply);
-      const provider = configuredRoundBriefProvider(config);
-      if (
-        !provider ||
-        !canEditRoundBrief(creator) ||
-        request.headers[roundBriefProviderHeader] !== provider.publicProvider
-      )
-        return unavailable(reply);
+      if (!canEditRoundBrief(creator)) return unavailable(reply);
       const input = CreateRoundBriefJobSchema.safeParse(request.body);
       if (!input.success) return invalidRequest(reply);
 
@@ -398,6 +400,11 @@ export function registerRoundBriefGenerationRoutes(
         const existing = await jobs.recover({ ...identity, requestHash }, new Date());
         if (existing) return await sendJob(existing, request, reply, 202);
 
+        const provider = await readRoundBriefProvider(repository, config, purpose);
+        const confirmation = request.headers[roundBriefProviderHeader];
+        if (confirmation !== roundBriefConfirmation(provider)) return providerChanged(reply);
+        if (!provider || managedRoundBriefBudgetDisabled(provider)) return unavailable(reply);
+
         let historyExpiresAt = null;
         if (history) {
           const [expiry, mac] = history.receipt.split(".");
@@ -427,14 +434,14 @@ export function registerRoundBriefGenerationRoutes(
           return identityChanged(reply);
         if (
           !canEditRoundBrief(current) ||
-          !(await roundBriefWorkspaceEligible(repository, config, current, purpose)) ||
-          (await roundBriefTurnGenerationDecision(
-            services,
-            identity.workspaceId,
-            sourcePresentation,
-          )) !== "allowed"
+          !(await roundBriefWorkspaceEligible(repository, config, current, purpose))
         )
           return unavailable(reply);
+        const decision = await roundBriefTurnGenerationDecision(
+          services,
+          identity.workspaceId,
+          purpose,
+        );
         const session = await auth.sessionFromRequest(request);
         if (!session || session.workspaceId !== current.workspaceId) return identityChanged(reply);
         const dispatch = await readRoundBriefDispatchState(repository, {
@@ -444,7 +451,15 @@ export function registerRoundBriefGenerationRoutes(
           presentation: sourcePresentation,
         });
         if (dispatch === "identity_changed") return identityChanged(reply);
-        if (dispatch !== "allowed" || !configuredRoundBriefProvider(config)) return unavailable(reply);
+        const currentProvider = await readRoundBriefProvider(repository, config, purpose);
+        if (confirmation !== roundBriefConfirmation(currentProvider)) return providerChanged(reply);
+        if (
+          dispatch !== "allowed" ||
+          decision !== "allowed" ||
+          !currentProvider ||
+          managedRoundBriefBudgetDisabled(currentProvider)
+        )
+          return unavailable(reply);
         const approvedTurnDigest = turnDigest(turn);
         const rewriteParent = rewrite
           ? await readRoundQuestionRewriteParent(
@@ -489,7 +504,8 @@ export function registerRoundBriefGenerationRoutes(
         };
         const violation = roundBriefContextViolation(
           roundBriefProviderInput(payload, catalog, rewriteParent?.question),
-          config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
+          currentProvider.managed?.budget.profile.inputTokenLimit ??
+            config.AUTHORING_AI_PRIMARY_USAGE_PROFILE?.inputTokenLimit,
         );
         if (violation === "history")
           return generationError(

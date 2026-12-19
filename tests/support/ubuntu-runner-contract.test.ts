@@ -63,6 +63,21 @@ describe("GitHub-hosted runner migration contract", () => {
     }
   });
 
+  it("waits for fresh signatures in the AWS staging stack before the browser rehearsal", async () => {
+    const workflow = parseWorkflow(await repositoryFile(".github/workflows/aws-staging.yml"));
+    const steps = workflow.jobs.rehearsal?.steps ?? [];
+    const start = steps.findIndex(({ run }) => run === "pnpm aws:staging start");
+    const wait = steps.findIndex(({ run }) => run?.includes("bash scripts/ci/wait-for-clamav.sh"));
+    const verify = steps.findIndex(({ run }) => run === "pnpm aws:staging verify");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(wait).toBeGreaterThan(start);
+    expect(wait).toBeLessThan(verify);
+    expect(steps[wait]?.run).toContain(
+      "--project-name pollingpops-aws-staging --file compose.aws-staging.yaml",
+    );
+    expect(workflow.on?.pull_request?.paths).toContain("scripts/ci/wait-for-clamav.sh");
+  });
+
   it("exercises the runner-sensitive Ubuntu 26 paths without claiming capacity evidence", async () => {
     const [workflow, runbook, status] = await Promise.all([
       repositoryFile(".github/workflows/ubuntu-26-canary.yml"),

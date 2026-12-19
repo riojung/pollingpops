@@ -7,6 +7,7 @@ import {
   ApplyRoundQuestionProposalResponseSchema,
   aiCreationIntentAccept,
   CreateRoundBriefJobSchema,
+  RoundBriefCloudProviderSchema,
   RoundBriefInputsSchema,
   RoundBriefJobSchema,
   RoundQuestionRevisionSchema,
@@ -35,6 +36,7 @@ import {
   type CreateRoundBriefJob,
   type ExperiencePresetId,
   type RoundBrief,
+  type RoundBriefCloudProvider,
   type RoundBriefGenerationRequest,
   type RoundBriefGenerationResponse,
   type RoundBriefInputRequest,
@@ -65,6 +67,7 @@ import {
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
+import { roundBriefProviderChanged } from "../../../lib/i18n/round-brief-cloud-consent";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
@@ -155,6 +158,7 @@ type GenerationError =
   | "inputTooLarge"
   | "limit"
   | "presentationInputTooLarge"
+  | "providerChanged"
   | "resultPaused"
   | "rewriteStale"
   | "statusUnavailable"
@@ -216,7 +220,22 @@ type BriefSourceSelection = {
   catalog: RoundBriefSourceSelection;
   excerptIds: ReadonlySet<string>;
 };
-type GenerationAvailability = { enabled: boolean; provider?: typeof roundBriefGoogleProvider };
+type GenerationAvailability = {
+  enabled: boolean;
+  provider?: typeof roundBriefGoogleProvider;
+  cloudProvider?: RoundBriefCloudProvider;
+};
+
+function readGenerationAvailability(
+  result: GenerationAvailability | undefined,
+): GenerationAvailability {
+  const cloudProvider = RoundBriefCloudProviderSchema.safeParse(result?.cloudProvider).data;
+  return {
+    enabled: result?.enabled === true && (!result.cloudProvider || Boolean(cloudProvider)),
+    provider: result?.provider === roundBriefGoogleProvider ? result.provider : undefined,
+    cloudProvider,
+  };
+}
 type SourceAccess = GenerationAvailability & { turn: TurnInputs };
 
 const generationPath = "/v1/authoring/round-brief/generation";
@@ -366,9 +385,10 @@ function RoundBriefPreview({
   const [error, setError] = useState<CatalogInputError | "inputsError" | GenerationError | null>(
     null,
   );
-  const [generationEnabled, setGenerationEnabled] = useState<boolean | null>(null);
-  const [generationProvider, setGenerationProvider] =
-    useState<GenerationAvailability["provider"]>();
+  const [generationAccess, setGenerationAccess] = useState<GenerationAvailability | null>(null);
+  const generationEnabled = generationAccess?.enabled ?? null;
+  const [briefAccessRefresh, setBriefAccessRefresh] = useState(0);
+  const [artifactAccessRefresh, setArtifactAccessRefresh] = useState(0);
   const [sourcePresentationAccess, setSourcePresentationAccess] = useState<SourceAccess | null>(
     null,
   );
@@ -404,13 +424,15 @@ function RoundBriefPreview({
   const presentationBrief = review?.presentationBrief;
   const surveyBrief = review?.surveyBrief;
   const boardBrief = review?.boardBrief;
-  const reviewedGenerationProvider = boardBrief
-    ? sourceIdeaBoardAccess?.provider
+  const reviewedGenerationAccess = boardBrief
+    ? sourceIdeaBoardAccess
     : surveyBrief
-      ? sourceSurveyAccess?.provider
+      ? sourceSurveyAccess
       : presentationBrief
-        ? sourcePresentationAccess?.provider
-        : generationProvider;
+        ? sourcePresentationAccess
+        : generationAccess;
+  const providerConfirmation =
+    reviewedGenerationAccess?.cloudProvider?.approval ?? reviewedGenerationAccess?.provider;
   const visibleQuestionProposal =
     questionProposal && questionProposal.view !== "brief" ? questionProposal : null;
   const questionRevisions =
@@ -662,7 +684,7 @@ function RoundBriefPreview({
     const { signal } = request;
     const timeout = window.setTimeout(() => {
       request.abort();
-      setGenerationEnabled(false);
+      setGenerationAccess({ enabled: false });
     }, 8_000);
     void apiFetch<GenerationAvailability>(generationEndpoint, {
       cache: "no-store",
@@ -670,15 +692,12 @@ function RoundBriefPreview({
     })
       .then(
         (availability) => {
-          if (!signal.aborted) {
-            setGenerationEnabled(availability?.enabled === true);
-            setGenerationProvider(availability?.provider);
-          }
+          if (!signal.aborted) setGenerationAccess(readGenerationAvailability(availability));
         },
         (error: unknown) => {
           if (signal.aborted) return;
           if (generationIdentityChanged(error)) onIdentityChanged();
-          else setGenerationEnabled(false);
+          else setGenerationAccess({ enabled: false });
         },
       )
       .finally(() => window.clearTimeout(timeout));
@@ -686,7 +705,7 @@ function RoundBriefPreview({
       window.clearTimeout(timeout);
       request.abort();
     };
-  }, [generationEndpoint, onIdentityChanged]);
+  }, [briefAccessRefresh, generationEndpoint, onIdentityChanged]);
   useEffect(() => {
     if (!sourcePresentationTurn && !sourceSurveyTurn && !sourceIdeaBoardTurn) return;
     let disposed = false;
@@ -707,8 +726,7 @@ function RoundBriefPreview({
           if (!disposed)
             setAccess({
               turn,
-              enabled: !signal.aborted && availability?.enabled === true,
-              provider: availability?.provider,
+              ...(signal.aborted ? { enabled: false } : readGenerationAvailability(availability)),
             });
         },
         (error: unknown) => {
@@ -740,6 +758,7 @@ function RoundBriefPreview({
       request.abort();
     };
   }, [
+    artifactAccessRefresh,
     generationEndpoint,
     onIdentityChanged,
     sourceIdeaBoardTurn,
@@ -1070,12 +1089,34 @@ function RoundBriefPreview({
     }
   }
 
+  function refreshProviderAccess({
+    presentationBrief,
+    surveyBrief,
+    boardBrief,
+  }: RoundBriefGenerationRequest) {
+    clearGenerationAttempt();
+    setError("providerChanged");
+    if (presentationBrief || surveyBrief || boardBrief) {
+      if (presentationBrief) setSourcePresentationAccess(null);
+      if (surveyBrief) setSourceSurveyAccess(null);
+      if (boardBrief) setSourceIdeaBoardAccess(null);
+      setArtifactAccessRefresh((current) => current + 1);
+    } else {
+      setGenerationAccess(null);
+      setBriefAccessRefresh((current) => current + 1);
+    }
+  }
+
   function handleGenerationAccessError(error: unknown, attempt: GenerationAttempt) {
     if (generationIdentityChanged(error)) {
       onIdentityChanged();
       return true;
     }
     if (!(error instanceof ApiClientError)) return false;
+    if (error.status === 409 && error.code === "ROUND_BRIEF_PROVIDER_CHANGED") {
+      refreshProviderAccess(attempt.input);
+      return true;
+    }
     if (attempt.input.catalog?.privateTemplate && error.code === "ROUND_BRIEF_CATALOG_STALE") {
       clearGenerationAttempt();
       showGenerationFailure(attempt, error.code);
@@ -1115,6 +1156,7 @@ function RoundBriefPreview({
     if (
       activeRequest.current ||
       generationAttempt.current ||
+      !reviewedGenerationAccess?.enabled ||
       (presentationBrief && !sourcePresentationEnabled) ||
       (surveyBrief && !sourceSurveyEnabled) ||
       (boardBrief && !sourceIdeaBoardEnabled)
@@ -1165,9 +1207,7 @@ function RoundBriefPreview({
             body: JSON.stringify(body),
             headers: {
               ...generationHeaders(attempt.input),
-              ...(reviewedGenerationProvider === roundBriefGoogleProvider
-                ? { [roundBriefProviderHeader]: roundBriefGoogleProvider }
-                : {}),
+              ...(providerConfirmation ? { [roundBriefProviderHeader]: providerConfirmation } : {}),
             },
             cache: "no-store",
             signal,
@@ -2167,26 +2207,28 @@ function RoundBriefPreview({
         </header>
         {error ? (
           <p className="error" role="alert">
-            {error === "boardInputTooLarge"
-              ? boardCopy.inputTooLarge
-              : error === "presentationInputTooLarge"
-                ? presentationCopy.inputTooLarge
-                : error === "surveyInputTooLarge"
-                  ? surveyCopy.inputTooLarge
-                  : error === "rewriteStale"
-                    ? rewriteCopy.stale
-                    : error === "catalogStale" ||
-                        error === "changed" ||
-                        error === "missingSource" ||
-                        error === "inputsError"
-                      ? inputCopy[error]
-                      : error === "failed" ||
-                          error === "expired" ||
-                          error === "inputTooLarge" ||
-                          error === "resultPaused" ||
-                          error === "unavailable"
-                        ? jobCopy[error]
-                        : generationCopy[error]}
+            {error === "providerChanged"
+              ? roundBriefProviderChanged[locale]
+              : error === "boardInputTooLarge"
+                ? boardCopy.inputTooLarge
+                : error === "presentationInputTooLarge"
+                  ? presentationCopy.inputTooLarge
+                  : error === "surveyInputTooLarge"
+                    ? surveyCopy.inputTooLarge
+                    : error === "rewriteStale"
+                      ? rewriteCopy.stale
+                      : error === "catalogStale" ||
+                          error === "changed" ||
+                          error === "missingSource" ||
+                          error === "inputsError"
+                        ? inputCopy[error]
+                        : error === "failed" ||
+                            error === "expired" ||
+                            error === "inputTooLarge" ||
+                            error === "resultPaused" ||
+                            error === "unavailable"
+                          ? jobCopy[error]
+                          : generationCopy[error]}
           </p>
         ) : null}
         {accepted && questionSourcesStale && !revisionDraft ? (
@@ -2197,7 +2239,15 @@ function RoundBriefPreview({
         {displayedReview ? (
           <RoundBriefInputReview
             approved={!review}
-            provider={reviewedGenerationProvider}
+            provider={reviewedGenerationAccess?.provider}
+            cloudProvider={reviewedGenerationAccess?.cloudProvider}
+            providerAccess={
+              error === "providerChanged" && !reviewedGenerationAccess?.enabled
+                ? reviewedGenerationAccess
+                  ? "unavailable"
+                  : "checking"
+                : undefined
+            }
             boardBrief={boardBrief}
             briefOnly={review?.briefOnly}
             briefLocale={displayedReview.locale}
@@ -2250,6 +2300,7 @@ function RoundBriefPreview({
                       pending ||
                       generationOpen ||
                       unreviewedTemplate ||
+                      (review.turn.generate && !reviewedGenerationAccess?.enabled) ||
                       (Boolean(presentationBrief) && !sourcePresentationEnabled) ||
                       (Boolean(surveyBrief) && (!surveysEnabled || !sourceSurveyEnabled)) ||
                       (Boolean(boardBrief) && !sourceIdeaBoardEnabled)
@@ -2276,7 +2327,9 @@ function RoundBriefPreview({
                     {generationCopy.cancel}
                   </button>
                 ) : null}
-                {(canRetryGeneration || error === "inputTooLarge") &&
+                {(canRetryGeneration ||
+                  error === "inputTooLarge" ||
+                  (error === "providerChanged" && reviewedGenerationAccess?.enabled === false)) &&
                 !revisionDraft &&
                 !questionBrief &&
                 !presentationBrief &&

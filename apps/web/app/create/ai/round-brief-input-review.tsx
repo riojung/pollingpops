@@ -4,6 +4,7 @@ import {
   sourceIdeaBoardBriefSources,
   sourceSurveyBriefSources,
   type RoundBrief,
+  type RoundBriefCloudProvider,
   type RoundBriefInputs,
   type RoundQuestionRevision,
   type SupportedLocale,
@@ -16,6 +17,7 @@ import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
+import { roundBriefCloudConsent } from "../../../lib/i18n/round-brief-cloud-consent";
 import { roundBriefGoogleConsent } from "../../../lib/i18n/round-brief-google-consent";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
@@ -75,6 +77,8 @@ export function RoundBriefInputReview({
   approved,
   generate,
   provider,
+  cloudProvider,
+  providerAccess,
   boardBrief,
   briefOnly,
   hasPresentationChartSources,
@@ -96,6 +100,8 @@ export function RoundBriefInputReview({
   approved: boolean;
   generate: boolean;
   provider?: typeof roundBriefGoogleProvider;
+  cloudProvider?: RoundBriefCloudProvider;
+  providerAccess?: "checking" | "unavailable";
   boardBrief?: RoundBrief;
   briefOnly?: true;
   hasPresentationChartSources?: boolean;
@@ -137,6 +143,16 @@ export function RoundBriefInputReview({
   const round = projectSources ? undefined : inputs?.round;
   const starter = projectSources ? undefined : inputs?.starter;
   const languageLabel = localeOptions.find((option) => option.value === briefLocale)?.nativeLabel;
+  const cloudDisclosure =
+    providerAccess === "checking"
+      ? copy.checking
+      : providerAccess === "unavailable"
+        ? generationCopy.unavailable
+        : cloudProvider
+          ? roundBriefCloudConsent(locale, cloudProvider)
+          : provider === roundBriefGoogleProvider
+            ? roundBriefGoogleConsent[locale]
+            : undefined;
 
   return (
     <section aria-labelledby="round-brief-review-title" className={styles.turnReview}>
@@ -144,8 +160,8 @@ export function RoundBriefInputReview({
         {rewriteQuestion ? rewriteCopy.reviewTitle : brief ? draftCopy.reviewInputs : copy.review}
       </h3>
       <p className="muted">
-        {!approved && generate && provider === roundBriefGoogleProvider
-          ? roundBriefGoogleConsent[locale]
+        {!approved && generate && cloudDisclosure
+          ? cloudDisclosure
           : rewriteQuestion
             ? rewriteCopy.consent
             : brief

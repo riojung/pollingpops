@@ -19,6 +19,7 @@ import {
   sourcePresentationBriefSourceDigest,
   sourcePresentationBriefSources,
   sourceSurveyBriefSources,
+  type RoundBriefCloudProvider,
   type RoundBriefGeneration,
   type RoundBriefInputs,
 } from "@openround/contracts";
@@ -38,6 +39,7 @@ import {
 } from "./authoring-ai-transport.js";
 import type { AppConfig } from "./config.js";
 import { localOllamaLoopbackProvider } from "./local-ollama.js";
+import type { ManagedRoundBriefBudget } from "./managed-round-brief-budget.js";
 import {
   buildRoundQuestionProposal,
   roundQuestionProposalResponseSchema,
@@ -57,6 +59,7 @@ export type AuthoringAiProviderConfig = {
   providerName: string;
   deployment?: AuthoringAiDeployment;
   publicProvider?: typeof roundBriefGoogleProvider;
+  managed?: { revision: number; consent: RoundBriefCloudProvider; budget: ManagedRoundBriefBudget };
 };
 
 type RoundBriefProviderInput = RoundBriefJobPayload & {
@@ -238,7 +241,8 @@ const presentationChartInstructions = [
 const presentationDiagramInstructions =
   "When a procedure in sequenceDiagramSourceIds supports a slide, cite an exact passage from that excerpt. Polling Pops can offer a diagram from the numbered source steps. Keep the title, body, speaker notes and any poll usable on their own. Do not describe or promise a diagram.";
 
-const draftInstruction = "Draft an editable planning brief and recommend a Polling Pops format for the facilitator’s goal.";
+const draftInstruction =
+  "Draft an editable planning brief and recommend a Polling Pops format for the facilitator’s goal.";
 
 const briefInstructions = [
   "Use the prompt to understand the facilitator's goal and preserve their explicit requirements.",
@@ -508,7 +512,11 @@ export function requestRoundBriefOutput(
     modelName: provider.modelName,
     providerName: provider.providerName,
     operation: transportOperation,
-    ...(provider.publicProvider ? { useGemini: true } : { ollamaContextTokens }),
+    ...(provider.managed
+      ? { cloudAiProviderId: provider.managed.consent.provider }
+      : provider.publicProvider
+        ? { useGemini: true }
+        : { ollamaContextTokens }),
     ...providerRequest(input),
     beforeFetch,
     ...usage,

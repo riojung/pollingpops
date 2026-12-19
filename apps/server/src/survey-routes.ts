@@ -140,7 +140,7 @@ export async function registerSurveyRoutes(
     config: AppConfig;
     repository: Repository;
     surveys: SurveyRepository;
-    sourceBriefGenerationDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
+    sourceBriefResultDecision: (workspaceId: string) => Promise<AuthoringAiGenerationDecision>;
     consumeAdmission: (key: string, maximum: number, windowMs: number) => Promise<boolean>;
   },
 ) {
@@ -423,7 +423,7 @@ export async function registerSurveyRoutes(
         const unavailable = () => new SurveyError("NOT_FOUND", "Survey creation is unavailable");
         if (!features.enabled("surveys")) throw unavailable();
         const decision = features.enabled("builderV2")
-          ? await deps.sourceBriefGenerationDecision(workspaceId)
+          ? await deps.sourceBriefResultDecision(workspaceId)
           : "denied";
         try {
           const { status, survey } = await deps.surveys.createSourceBrief(

@@ -1,5 +1,5 @@
 "use client";
-import type { AuthoringAiAttemptSummary, AuthoringAiRegistryView } from "@openround/control-plane";
+import type { AuthoringAiAttemptSummary } from "@openround/control-plane";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   allowedViews,
@@ -9,8 +9,9 @@ import {
   viewDetails,
   type ConsoleView,
 } from "./console-views";
-import AiProvidersPanel from "./ai-providers-panel";
+import AiProvidersPanel, { type AiSettingsData } from "./ai-providers-panel";
 import AuthoringAiAttempts from "./authoring-ai-attempts";
+import type { CloudAiSettingsCommand } from "./cloud-ai-settings";
 import FeaturesPanel, { type FeaturePolicyData } from "./features-panel";
 import OverviewPanel, { ServiceControls } from "./overview-panel";
 import PasswordSignInForm from "./password-sign-in-form";
@@ -32,6 +33,11 @@ const aiProviderReviews = new Map([
   ["ai-providers.approve", "Approve provider revision"],
   ["ai-providers.revoke", "Revoke provider approval"],
 ]);
+const cloudAiSettingsReasons = {
+  save: "Save a managed AI provider draft.",
+  activate: "Activate the approved managed AI provider.",
+  disable: "Disable the managed AI provider.",
+};
 const returnViewKey = "pollingpops-operator-return-view";
 const knownView = (value: string | null): View | undefined => views.find((item) => item === value);
 function updateViewUrl(selected: View, replace = false) {
@@ -196,10 +202,12 @@ export default function ControlRoom({
     exactCommand.current = null;
   }, []);
   const refresh = useCallback(
-    async (selected: View, primeOrganizations = false) => {
+    async (selected: View, primeOrganizations = false, keepCurrentData = false) => {
       const sequence = ++loadSequence.current;
-      setLoading(true);
-      setData({});
+      if (!keepCurrentData) {
+        setLoading(true);
+        setData({});
+      }
       try {
         const responses = await Promise.all([
           fetch(`/api/views/${apiView(selected)}`, { cache: "no-store" }),
@@ -219,7 +227,9 @@ export default function ControlRoom({
         if (selected === "organizations") setOrganizations(rows(bodies[0]!.organizations));
         else if (primeOrganizations) setOrganizations(rows(bodies[1]!.organizations));
       } catch (error) {
-        setMessage(error instanceof Error ? error.message : "Unable to load the view");
+        if (sequence === loadSequence.current) {
+          setMessage(error instanceof Error ? error.message : "Unable to load the view");
+        }
       } finally {
         if (sequence === loadSequence.current) setLoading(false);
       }
@@ -342,10 +352,65 @@ export default function ControlRoom({
       exactCommand.current = null;
       setMessage("Command completed and recorded in the audit timeline.");
       setPending(null);
-      await refresh(view);
+      await refresh(view, false, view === "ai-providers");
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "Command failed; refresh before retrying",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function updateCloudAiSettings(command: CloudAiSettingsCommand) {
+    const sequence = loadSequence.current;
+    setMessage("");
+    setBusy(true);
+    try {
+      const response = await fetch("/api/ai-provider-settings", {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "error",
+        cache: "no-store",
+        headers: { "content-type": "application/json", "x-operator-csrf": csrf },
+        body: JSON.stringify({ ...command, reason: cloudAiSettingsReasons[command.action] }),
+      });
+      if (sequence !== loadSequence.current) return false;
+      if (response.ok) {
+        await refresh("ai-providers", false, true);
+        return true;
+      }
+
+      const result: unknown = await response.json().catch(() => null);
+      const code = record(record(result).error).code;
+      if (response.status === 401) {
+        clearAccess();
+        return false;
+      }
+      if (code === "REAUTHENTICATION_REQUIRED") {
+        if (authMode === "password") {
+          setVerificationMessage("");
+          setNeedsVerification(true);
+        } else setMessage("Sign in again to verify your identity.");
+        return false;
+      }
+      if (response.status === 409) await refresh("ai-providers", false, true);
+      if (code === "CLOUD_AI_SETTINGS_CONFLICT") {
+        throw new Error("Provider settings changed. Review the latest settings and try again.");
+      }
+      if (code === "CLOUD_AI_APPROVAL_REQUIRED") {
+        throw new Error("Each model needs an approved revision before activation.");
+      }
+      if (code === "CLOUD_AI_CREDENTIAL_REQUIRED") {
+        throw new Error("Enter an API key for the selected provider.");
+      }
+      if (code === "CLOUD_AI_SETTINGS_UNAVAILABLE") {
+        throw new Error("Saving managed provider settings is unavailable in this deployment.");
+      }
+      if (response.status === 429) {
+        throw new Error("Too many provider settings changes. Wait a minute and try again.");
+      }
+      throw new Error(
+        "Provider settings could not be updated. Review your settings and try again.",
       );
     } finally {
       setBusy(false);
@@ -428,7 +493,11 @@ export default function ControlRoom({
       setIdentity(current.operator);
       setCsrf(current.csrfToken);
       setNeedsVerification(false);
-      setMessage("Identity verified. Review and apply your change.");
+      setMessage(
+        pending
+          ? "Identity verified. Review and apply your change."
+          : "Identity verified. Submit the provider settings again.",
+      );
     } catch {
       showError(
         "Operator sign-in is temporarily unavailable. Check your connection and try again.",
@@ -654,7 +723,11 @@ export default function ControlRoom({
             <h1>{viewDetails[view].title}</h1>
             <p className="page-description">{viewDetails[view].description}</p>
           </div>
-          <button className="refresh-button" disabled={loading} onClick={() => void refresh(view)}>
+          <button
+            className="refresh-button"
+            disabled={loading || (view === "ai-providers" && busy)}
+            onClick={() => void refresh(view)}
+          >
             <Icon name="refresh" />
             Refresh
           </button>
@@ -706,11 +779,12 @@ export default function ControlRoom({
               typeof data.requireApproval === "boolean" &&
               Array.isArray(data.profiles) && (
                 <AiProvidersPanel
-                  data={data as unknown as AuthoringAiRegistryView}
+                  data={data as unknown as AiSettingsData}
                   operatorId={identity.id}
                   canTest={can("ai-providers.test")}
                   canApprove={can("ai-providers.approve")}
                   busy={busy}
+                  onUpdateSettings={updateCloudAiSettings}
                   onReview={(payload) => {
                     setMessage("");
                     setPending(payload);
@@ -1572,54 +1646,56 @@ export default function ControlRoom({
           </>
         )}
       </main>
-      {pending && (
+      {(pending || needsVerification) && (
         <div
           className="modal"
           role="dialog"
           aria-modal="true"
           aria-labelledby={needsVerification ? "operator-verify-title" : "command-title"}
         >
-          <form
-            hidden={needsVerification}
-            onSubmit={(event) => {
-              event.preventDefault();
-              const reason = String(new FormData(event.currentTarget).get("reason") ?? "");
-              void command(pending, reason);
-            }}
-          >
-            <h2 id="command-title">
-              {pendingAiProviderReview ??
-                pendingAuthoringAiReview ??
-                `Review ${text(pending.action)}`}
-            </h2>
-            <p>This operational change will be recorded with your operator identity.</p>
-            {pendingAiProviderReview && message && (
-              <p className="notice" role="status">
-                {message}
-              </p>
-            )}
-            <pre>{JSON.stringify(commandReviewDetails(pending), null, 2)}</pre>
-            <label>
-              Reason
-              <input
-                name="reason"
-                minLength={10}
-                maxLength={500}
-                required
-                placeholder="Record why this action is needed"
-                value={pendingReason}
-                onChange={(event) => setPendingReason(event.target.value)}
-              />
-            </label>
-            <div className="actions">
-              <button type="button" onClick={() => setPending(null)}>
-                Cancel
-              </button>
-              <button ref={reviewApply} disabled={busy}>
-                Apply command
-              </button>
-            </div>
-          </form>
+          {pending && (
+            <form
+              hidden={needsVerification}
+              onSubmit={(event) => {
+                event.preventDefault();
+                const reason = String(new FormData(event.currentTarget).get("reason") ?? "");
+                void command(pending, reason);
+              }}
+            >
+              <h2 id="command-title">
+                {pendingAiProviderReview ??
+                  pendingAuthoringAiReview ??
+                  `Review ${text(pending.action)}`}
+              </h2>
+              <p>This operational change will be recorded with your operator identity.</p>
+              {pendingAiProviderReview && message && (
+                <p className="notice" role="status">
+                  {message}
+                </p>
+              )}
+              <pre>{JSON.stringify(commandReviewDetails(pending), null, 2)}</pre>
+              <label>
+                Reason
+                <input
+                  name="reason"
+                  minLength={10}
+                  maxLength={500}
+                  required
+                  placeholder="Record why this action is needed"
+                  value={pendingReason}
+                  onChange={(event) => setPendingReason(event.target.value)}
+                />
+              </label>
+              <div className="actions">
+                <button type="button" onClick={() => setPending(null)}>
+                  Cancel
+                </button>
+                <button ref={reviewApply} disabled={busy}>
+                  Apply command
+                </button>
+              </div>
+            </form>
+          )}
           {needsVerification && (
             <PasswordSignInForm
               busy={signingIn}

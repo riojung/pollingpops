@@ -4,9 +4,14 @@ import {
   type AuthoringAiRegistryRepository,
   type AuthoringAiRegistryRow,
   PlatformError,
-  type PlatformRepository,
 } from "@openround/db";
-import { OperatorError, requireFreshOperator, type OperatorContext } from "./auth.js";
+import { OperatorError, type OperatorContext } from "./auth.js";
+import {
+  authorizeCloudAiOperator,
+  type AuthoringAiCloudSettingsService,
+  type CloudAiSettingsView,
+  type ManagedAuthoringAiConfiguration,
+} from "./authoring-ai-cloud-settings.js";
 import {
   AUTHORING_AI_PROVIDER_PROBE_MAX_TIMEOUT_MS,
   runAuthoringAiProviderProbe,
@@ -20,7 +25,6 @@ import {
   type AuthoringAiProviderProfile,
 } from "./authoring-ai-provider-profile.js";
 import type { AuthoringAiRegistryCommand } from "./authoring-ai-registry-commands.js";
-import { requireOperatorCapability } from "./operator-service.js";
 
 const PROBE_LEASE_MS = AUTHORING_AI_PROVIDER_PROBE_MAX_TIMEOUT_MS + 15_000;
 
@@ -76,6 +80,8 @@ export type AuthoringAiRegistryView = {
   current: ConfiguredProfile | null;
   fallback: ConfiguredProfile | null;
   roundSummary?: ConfiguredProfile;
+  managedProfiles?: ConfiguredProfile[];
+  settings?: CloudAiSettingsView;
   profiles: ReturnType<typeof publicRow>[];
 };
 
@@ -97,12 +103,27 @@ export class AuthoringAiRegistryService {
       allowLocalHttp: boolean;
     },
     private readonly probe = runAuthoringAiProviderProbe,
+    private readonly managed?: AuthoringAiCloudSettingsService,
   ) {}
 
   private probeConfiguration(
     profile: AuthoringAiProviderProfile,
+    managed?: ManagedAuthoringAiConfiguration,
   ):
     { input: AuthoringAiProviderProbeInput; block?: never } | { input?: never; block: ProbeBlock } {
+    if (managed) {
+      if (!managed.apiKey) return { block: "credential_unavailable" };
+      const input: AuthoringAiProviderProbeInput = {
+        endpoint: profile.endpoint,
+        model: profile.model,
+        apiKey: managed.apiKey,
+        allowLocalHttp: false,
+        cloudAiProviderId: managed.cloudAiProviderId,
+      };
+      return supportsAuthoringAiProviderProbe(input)
+        ? { input }
+        : { block: "unsupported_configuration" };
+    }
     const legacyKey = profile === this.config.profile ? this.config.probeApiKey : undefined;
     if (!profile.structuredOutput) return { block: "structured_output_disabled" };
     if (!profile.credentialRef && legacyKey) return { block: "unsupported_configuration" };
@@ -133,6 +154,7 @@ export class AuthoringAiRegistryService {
   private async describeConfiguredProfile(
     profile: AuthoringAiProviderProfile | undefined,
     rows: AuthoringAiRegistryRow[],
+    managed?: ManagedAuthoringAiConfiguration,
   ): Promise<ConfiguredProfile | null> {
     if (!profile) return null;
     const { id, revision } = profile;
@@ -147,7 +169,7 @@ export class AuthoringAiRegistryService {
       configured.test?.result === "passed"
         ? configured.fingerprint
         : undefined;
-    const probe = this.probeConfiguration(profile);
+    const probe = this.probeConfiguration(profile, managed);
     return {
       profile: publicProfile(profile),
       state: profile.status,
@@ -166,41 +188,42 @@ export class AuthoringAiRegistryService {
       this.config.roundSummaryProfile,
       rows,
     );
+    const managedState = await this.managed?.read();
+    const managedProfiles: ConfiguredProfile[] = [];
+    if (this.managed && managedState) {
+      for (const config of this.managed.configurations(managedState)) {
+        const described = await this.describeConfiguredProfile(config.profile, rows, config);
+        if (described) managedProfiles.push(described);
+      }
+    }
     return {
       requireApproval: this.config.requireApproval,
       ...(this.config.localGemini ? { localGemini: this.config.localGemini } : {}),
       current,
       fallback,
       ...(roundSummary ? { roundSummary } : {}),
+      ...(managedState && this.managed
+        ? { managedProfiles, settings: this.managed.describe(managedState) }
+        : {}),
       profiles: rows.map(publicRow),
     };
   }
 
-  private async authorize(
-    repository: PlatformRepository,
-    context: OperatorContext,
-    capability: string,
+  private configuredProfile(
+    { id, revision }: AuthoringAiRegistryCommand,
+    configurations: ManagedAuthoringAiConfiguration[],
   ) {
-    const current = await repository.getOperatorSession(context.tokenHash);
-    if (
-      !current ||
-      current.session.id !== context.session.id ||
-      current.session.operatorId !== context.operator.id
-    )
-      throw new OperatorError(401, "UNAUTHORIZED", "Operator session was revoked or expired");
-    const verified = { ...context, operator: current.operator, session: current.session };
-    requireFreshOperator(verified);
-    requireOperatorCapability(verified, capability);
-  }
-
-  private configuredProfile({ id, revision }: AuthoringAiRegistryCommand) {
+    const managed = configurations.find(
+      ({ profile }) => profile.id === id && profile.revision === revision,
+    );
     const profile = [
+      managed?.profile,
       this.config.profile,
       this.config.fallbackProfile,
       this.config.roundSummaryProfile,
     ].find((candidate) => candidate?.id === id && candidate.revision === revision);
     if (!profile) throw conflict("Select the currently configured provider revision.");
-    return { profile, fingerprint: fingerprintAuthoringAiProvider(profile) };
+    return { profile, fingerprint: fingerprintAuthoringAiProvider(profile), managed };
   }
 
   private async registered(
@@ -220,91 +243,107 @@ export class AuthoringAiRegistryService {
       command.action === "ai-providers.approve" || command.action === "ai-providers.revoke"
         ? "ai-providers.approve"
         : "ai-providers.test";
+    const targetsManaged = Boolean(this.managed && command.id.startsWith("managed-cloud-"));
+    if (targetsManaged && command.action === "ai-providers.test")
+      await this.managed?.authorizeProbe(context);
     const actor = { actorId: context.operator.id, reason: command.reason, requestId };
-    const start = await this.registry.withOperatorTransaction(async (registry, platform) => {
-      await this.authorize(platform, context, capability);
-      // Use the same alphabetical field order as earlier command receipts.
-      const requestHash = createHash("sha256")
-        .update(
-          JSON.stringify({
-            action: command.action,
-            expectedVersion: "expectedVersion" in command ? command.expectedVersion : undefined,
-            id: command.id,
+    const start = await this.registry.withOperatorTransaction(
+      async (registry, platform, settings) => {
+        await authorizeCloudAiOperator(platform, context, capability);
+        const configurations = targetsManaged
+          ? this.managed!.configurations(await settings.get())
+          : [];
+        if (configurations.some(({ apiKey }) => apiKey && actor.reason.includes(apiKey)))
+          throw new OperatorError(
+            422,
+            "VALIDATION_ERROR",
+            "Use an audit reason without credential material",
+          );
+        // Use the same alphabetical field order as earlier command receipts.
+        const requestHash = createHash("sha256")
+          .update(
+            JSON.stringify({
+              action: command.action,
+              expectedVersion: "expectedVersion" in command ? command.expectedVersion : undefined,
+              id: command.id,
+              idempotencyKey: command.idempotencyKey,
+              reason: command.reason,
+              revision: command.revision,
+            }),
+          )
+          .digest("hex");
+        const { receipt, created } = await platform
+          .beginCommand({
+            actorId: actor.actorId,
             idempotencyKey: command.idempotencyKey,
-            reason: command.reason,
-            revision: command.revision,
-          }),
-        )
-        .digest("hex");
-      const { receipt, created } = await platform
-        .beginCommand({
-          actorId: actor.actorId,
-          idempotencyKey: command.idempotencyKey,
-          requestHash,
-          leaseMs: command.action === "ai-providers.test" ? PROBE_LEASE_MS : undefined,
-        })
-        .catch((error: unknown) => {
-          if (error instanceof PlatformError && error.code === "IDEMPOTENCY_CONFLICT")
+            requestHash,
+            leaseMs: command.action === "ai-providers.test" ? PROBE_LEASE_MS : undefined,
+          })
+          .catch((error: unknown) => {
+            if (error instanceof PlatformError && error.code === "IDEMPOTENCY_CONFLICT")
+              throw new OperatorError(
+                409,
+                "IDEMPOTENCY_CONFLICT",
+                "This command key has different input",
+              );
+            throw error;
+          });
+        if (!created) {
+          if (receipt.state === "running")
+            throw new OperatorError(409, "COMMAND_PENDING", "This command is already in progress.");
+          if (receipt.state === "failed")
             throw new OperatorError(
               409,
-              "IDEMPOTENCY_CONFLICT",
-              "This command key has different input",
+              "COMMAND_FAILED",
+              "The previous command did not complete. Review and retry.",
             );
-          throw error;
-        });
-      if (!created) {
-        if (receipt.state === "running")
-          throw new OperatorError(409, "COMMAND_PENDING", "This command is already in progress.");
-        if (receipt.state === "failed")
-          throw new OperatorError(
-            409,
-            "COMMAND_FAILED",
-            "The previous command did not complete. Review and retry.",
-          );
-        return { result: receipt.result };
-      }
-
-      let outcome: AuthoringAiRegistryRow | null;
-      if (command.action === "ai-providers.register") {
-        const { profile, fingerprint } = this.configuredProfile(command);
-        outcome = await registry.register({
-          ...actor,
-          profile: publicProfile(profile),
-          fingerprint,
-        });
-      } else if (command.action === "ai-providers.revoke") {
-        await this.registered(registry, command);
-        outcome = await registry.revoke({ ...command, ...actor });
-      } else {
-        const { profile, fingerprint } = this.configuredProfile(command);
-        const row = await this.registered(registry, command, fingerprint);
-        const { input: probeInput } = this.probeConfiguration(profile);
-        if (!probeInput)
-          throw conflict("Synthetic testing is unavailable for this provider configuration.");
-        if (command.action === "ai-providers.test") {
-          if (row.status === "approved")
-            throw conflict("Revoke this approval before testing again.");
-          if (!receipt.lease) throw new Error("Provider test receipt requires a lease");
-          return { probeInput, receiptId: receipt.id, leaseToken: receipt.lease.token };
+          return { result: receipt.result };
         }
-        if (row.status !== "tested" || row.test?.result !== "passed")
-          throw conflict("Run a passing synthetic test before requesting approval.");
-        if (row.test.actorId === actor.actorId)
-          throw conflict("A different operator must approve the passing synthetic test.");
-        outcome = await registry.approve({ ...command, ...actor });
-      }
-      if (!outcome) throw conflict();
-      const result = publicRow(outcome);
-      await platform.completeCommand(receipt.id, result);
-      return { result };
-    });
+
+        let outcome: AuthoringAiRegistryRow | null;
+        if (command.action === "ai-providers.register") {
+          const { profile, fingerprint } = this.configuredProfile(command, configurations);
+          outcome = await registry.register({
+            ...actor,
+            profile: publicProfile(profile),
+            fingerprint,
+          });
+        } else if (command.action === "ai-providers.revoke") {
+          await this.registered(registry, command);
+          outcome = await registry.revoke({ ...command, ...actor });
+        } else {
+          const { profile, fingerprint, managed } = this.configuredProfile(command, configurations);
+          const row = await this.registered(registry, command, fingerprint);
+          const { input: probeInput } = this.probeConfiguration(profile, managed);
+          if (!probeInput)
+            throw conflict("Synthetic testing is unavailable for this provider configuration.");
+          if (command.action === "ai-providers.test") {
+            if (row.status === "approved")
+              throw conflict("Revoke this approval before testing again.");
+            if (!receipt.lease) throw new Error("Provider test receipt requires a lease");
+            return { probeInput, receiptId: receipt.id, leaseToken: receipt.lease.token };
+          }
+          if (row.status !== "tested" || row.test?.result !== "passed")
+            throw conflict("Run a passing synthetic test before requesting approval.");
+          if (row.test.actorId === actor.actorId)
+            throw conflict("A different operator must approve the passing synthetic test.");
+          outcome = await registry.approve({ ...command, ...actor });
+        }
+        if (!outcome) throw conflict();
+        const result = publicRow(outcome);
+        await platform.completeCommand(receipt.id, result);
+        return { result };
+      },
+    );
     if (!start.probeInput || command.action !== "ai-providers.test") return start.result;
 
     try {
       // Release the operator transaction during network I/O and recheck authority before writing evidence.
       const result = await this.probe(start.probeInput);
-      return await this.registry.withOperatorTransaction(async (registry, platform) => {
-        await this.authorize(platform, context, capability);
+      return await this.registry.withOperatorTransaction(async (registry, platform, settings) => {
+        await authorizeCloudAiOperator(platform, context, capability);
+        if (targetsManaged)
+          this.configuredProfile(command, this.managed!.configurations(await settings.get()));
         const outcome = await registry.recordTest({ ...command, ...actor, result });
         if (!outcome) throw conflict();
         const publicResult = publicRow(outcome);

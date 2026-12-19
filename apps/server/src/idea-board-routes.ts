@@ -40,7 +40,7 @@ import type { StorageService } from "./storage.js";
 import type { MetricsService } from "./metrics.js";
 import { completeMediaFinalization, MediaFinalizationConflictError } from "./media-finalization.js";
 import { sendRoundBriefResultPaused } from "./round-brief-access.js";
-import { localRoundBriefProvider } from "./round-brief-generation.js";
+import { configuredRoundBriefProvider } from "./round-brief-generation.js";
 import {
   assertRoundBriefStarterCurrent,
   RoundBriefCatalogStaleError,
@@ -110,7 +110,7 @@ function sourceDraftAllowance(
   const { plan, rules, sessionCreation, organization, licensed, offerEntitlements } = policy;
   const features = featureResolver(rules, config, plan, workspaceId);
   if (
-    !localRoundBriefProvider(config) ||
+    !configuredRoundBriefProvider(config) ||
     !features.enabled("builderV2") ||
     !features.enabled("ideaBoards")
   )

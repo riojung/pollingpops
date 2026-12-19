@@ -8,7 +8,11 @@ import {
   PromptSurveyBriefModelOutputSchema,
   RoundBriefGenerationRequestSchema,
   RoundBriefGenerationSchema,
+  SourcePresentationBriefProposalSchema,
+  applyPrivatePresentationTemplateSceneStyle,
+  applyPrivatePresentationTemplateStyle,
   createSourcePresentationBriefDraft,
+  createSourcePresentationBriefSlideScene,
   ideaBoardBriefProposalRevision,
   isSourceIdeaBoardBriefTurn,
   isSourcePresentationBriefTurn,
@@ -17,6 +21,7 @@ import {
   reviewedBriefInputDigest,
   roundBriefGenerationMatchesInput,
   sourcePresentationBriefSourceDigest,
+  sourcePresentationBriefRecommendedTheme,
   surveyBriefProposalRevision,
   type RoundBrief,
 } from "../src/index.js";
@@ -50,6 +55,70 @@ const resolvedCatalog = {
 };
 const base = { prompt: brief.objective, language: brief.language, excerpts: [] };
 const proposalMetadata = { provider: "ollama", model: "qwen3:8b" };
+
+it("saves the recommended editable compositions and applies a private template after layout", () => {
+  const approvedSlides = [
+    { ...modelSlide, title: "A better watering rota", citations: [] },
+    {
+      ...modelSlide,
+      title: "Compare available shifts",
+      body: "• Check the morning rota\n• Check the evening rota",
+      citations: [],
+    },
+    {
+      ...modelSlide,
+      title: "Pick a test week",
+      citations: [],
+      interaction: { prompt: "Which week?", choices: ["This week", "Next week"] },
+    },
+  ];
+  const proposal = SourcePresentationBriefProposalSchema.parse({
+    ...proposalMetadata,
+    basis: "reviewed-brief",
+    sourceDigest: reviewedBriefInputDigest(brief),
+    slides: approvedSlides,
+  });
+  const theme = sourcePresentationBriefRecommendedTheme(proposal.slides);
+  expect(theme).toBe("sunset");
+  const draft = createSourcePresentationBriefDraft(brief, proposal, [2, 0, 1], randomUUID);
+  const template = {
+    experiencePreset: { id: "midnight", version: 1 },
+    sceneDesign: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
+  } as const;
+  const styled = applyPrivatePresentationTemplateStyle(draft, template);
+  const layouts = ["opening", "columns", "focus"];
+  const frames: unknown[] = [];
+  for (const [index, block] of draft.blocks.entries()) {
+    if (block.kind !== "content" || !block.scene) throw new Error("Missing native slide");
+    const ids = block.scene.nodes.map(({ id }) => id).values();
+    const { scene, layout } = createSourcePresentationBriefSlideScene(
+      proposal.slides[index]!,
+      {
+        index,
+        slideCount: approvedSlides.length,
+        theme,
+        language: brief.language,
+      },
+      () => ids.next().value!,
+    );
+    expect(layout).toBe(layouts[index]);
+    expect(scene).toEqual(block.scene);
+    expect({
+      ...block,
+      scene: applyPrivatePresentationTemplateSceneStyle(scene, template),
+    }).toEqual(styled.blocks[index]);
+    expect(scene.design?.theme).toBe("sunset");
+    frames.push(scene.nodes[0]?.type === "text" ? scene.nodes[0].frame : null);
+    if (layout === "columns") {
+      expect(scene.nodes).toMatchObject([
+        { role: "title", text: approvedSlides[index]!.title },
+        { role: "body", text: "• Check the morning rota" },
+        { role: "body", text: "• Check the evening rota" },
+      ]);
+    }
+  }
+  expect(new Set(frames.map((frame) => JSON.stringify(frame))).size).toBe(3);
+});
 
 describe.each([
   {

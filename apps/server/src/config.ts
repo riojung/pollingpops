@@ -4,6 +4,7 @@ import { z } from "zod";
 import { LOCALE_COOKIE_NAME, PRODUCT_BRAND } from "@openround/contracts";
 import {
   AuthoringAiCredentialMapEnvSchema,
+  resolveLocalGeminiEnvironment,
   isLoopbackHttpOrigin,
   OptionalAuthoringAiProviderProfileSchema,
   parseCatalog,
@@ -242,6 +243,7 @@ const configSchema = z
         .optional(),
     ),
     AUTHORING_AI_MODE: z.enum(["disabled", "openai_compatible"]).default("disabled"),
+    LOCAL_GEMINI_ENABLED: z.boolean(),
     AUTHORING_AI_ENDPOINT: optionalUrl,
     AUTHORING_AI_API_KEY: optionalSecret,
     AUTHORING_AI_MODEL: z.string().trim().min(1).max(200).default(defaultAuthoringModel),
@@ -819,7 +821,10 @@ const configSchema = z
     }
   });
 
-export const ConfigSchema = z.preprocess(resolveLocalAuthoringDefault, configSchema);
+export const ConfigSchema = z.preprocess(
+  (input, context) => resolveLocalAuthoringDefault(resolveLocalGeminiEnvironment(input, context)),
+  configSchema,
+);
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
 

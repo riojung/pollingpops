@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import {
+  roundBriefGoogleProvider,
   sourceIdeaBoardBriefSources,
   sourceSurveyBriefSources,
   type RoundBrief,
@@ -15,6 +16,7 @@ import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefExcerptCopy } from "../../../lib/i18n/round-brief-excerpt-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
+import { roundBriefGoogleConsent } from "../../../lib/i18n/round-brief-google-consent";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
@@ -72,6 +74,7 @@ export function RoundBriefInputReview({
   briefLocale,
   approved,
   generate,
+  provider,
   boardBrief,
   briefOnly,
   hasPresentationChartSources,
@@ -92,6 +95,7 @@ export function RoundBriefInputReview({
   briefLocale: SupportedLocale;
   approved: boolean;
   generate: boolean;
+  provider?: typeof roundBriefGoogleProvider;
   boardBrief?: RoundBrief;
   briefOnly?: true;
   hasPresentationChartSources?: boolean;
@@ -140,17 +144,19 @@ export function RoundBriefInputReview({
         {rewriteQuestion ? rewriteCopy.reviewTitle : brief ? draftCopy.reviewInputs : copy.review}
       </h3>
       <p className="muted">
-        {rewriteQuestion
-          ? rewriteCopy.consent
-          : brief
-            ? consent
-            : approved
-              ? copy.approved
-              : revision
-                ? revisionCopy.consent
-                : generate
-                  ? generationCopy.consent
-                  : copy.reviewDescription}
+        {!approved && generate && provider === roundBriefGoogleProvider
+          ? roundBriefGoogleConsent[locale]
+          : rewriteQuestion
+            ? rewriteCopy.consent
+            : brief
+              ? consent
+              : approved
+                ? copy.approved
+                : revision
+                  ? revisionCopy.consent
+                  : generate
+                    ? generationCopy.consent
+                    : copy.reviewDescription}
       </p>
       {!approved && generate && inputs && !brief ? (
         <p className="muted">{copy.catalogConsent}</p>

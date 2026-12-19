@@ -2,6 +2,11 @@ import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  hasSafeLocalGeminiTransport,
+  localGeminiEndpoint,
+  localGeminiModel,
+} from "./local-gemini-provider.js";
+import {
   hasAuthoringAiProxyConfiguration,
   isRoundSummaryHttpsEndpoint,
   localOllamaLoopbackEndpoint,
@@ -88,6 +93,9 @@ function probeEndpoint(input: AuthoringAiProviderProbeInput): URL | null {
   if (input.operation === "round_summary") {
     return isRoundSummaryProbeEndpoint(input, endpoint) ? endpoint : null;
   }
+  if (input.endpoint === localGeminiEndpoint && input.model === localGeminiModel) {
+    return hasSafeLocalGeminiTransport(input.apiKey) ? endpoint : null;
+  }
   if (endpoint.protocol === "https:") return endpoint;
   if (!input.allowLocalHttp || input.apiKey) return null;
 
@@ -151,6 +159,7 @@ function summaryProbeRequest(model: string, nativeOllama: boolean) {
 }
 
 function creatorSourceProbeRequest(model: string, endpoint: URL) {
+  const localGemini = endpoint.href === localGeminiEndpoint && model === localGeminiModel;
   const localOllama =
     endpoint.protocol === "http:" &&
     endpoint.port === "11434" &&
@@ -159,7 +168,20 @@ function creatorSourceProbeRequest(model: string, endpoint: URL) {
   return {
     ...openAiCompatibleChatRequest({
       model,
-      maxOutputTokens: 64,
+      maxOutputTokens: localGemini ? 512 : 64,
+      ...(localGemini
+        ? {
+            responseSchema: {
+              name: "reviewed_draft_probe",
+              schema: {
+                type: "object",
+                properties: { ok: { type: "boolean" } },
+                required: ["ok"],
+                additionalProperties: false,
+              },
+            },
+          }
+        : {}),
       stream: false,
       messages: [
         { role: "system", content: "Return JSON and nothing else." },
@@ -167,6 +189,7 @@ function creatorSourceProbeRequest(model: string, endpoint: URL) {
       ],
     }),
     ...(localOllama ? { reasoning_effort: "none" } : {}),
+    ...(localGemini ? { reasoning_effort: "low" } : {}),
   };
 }
 

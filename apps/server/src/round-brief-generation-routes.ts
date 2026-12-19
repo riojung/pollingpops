@@ -6,6 +6,7 @@ import {
   ideaBoardBriefProposalRevision,
   isSourceIdeaBoardBriefCatalogSafe,
   isSourceIdeaBoardBriefTurn,
+  aiCreationIntentAccept,
   isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
   isSourceSurveyBriefCatalogSafe,
@@ -17,6 +18,7 @@ import {
   sourceSurveyBriefProposalReviewAccept,
   surveyBriefProposalRevision,
   type RoundBrief,
+  roundBriefProviderHeader,
   type RoundBriefGenerationRequest,
   type RoundBriefJob,
 } from "@openround/contracts";
@@ -49,7 +51,7 @@ import {
   RoundBriefCatalogStaleError,
 } from "./round-brief-catalog.js";
 import {
-  localRoundBriefProvider,
+  configuredRoundBriefProvider,
   roundBriefContextViolation,
   roundBriefProviderInput,
 } from "./round-brief-generation.js";
@@ -286,8 +288,12 @@ export function registerRoundBriefGenerationRoutes(
         };
       } else if (!output.proposal && !output.questionRewrite) {
         const expiry = job.updatedAt.getTime() + historyLifetimeMs;
+        const { creationIntent, ...briefResult } = output;
+        const includeIntent = request.headers.accept === aiCreationIntentAccept;
+        if (includeIntent) reply.type(aiCreationIntentAccept);
         view.result = {
-          ...output,
+          ...briefResult,
+          ...(includeIntent && creationIntent ? { creationIntent } : {}),
           historyReceipt: `${expiry}.${historyMac(historyKey, expiry, job, job.turnDigest, output.brief)}`,
         };
       } else view.result = output;
@@ -309,9 +315,10 @@ export function registerRoundBriefGenerationRoutes(
           : request.headers.accept === sourcePresentationBriefProposalReviewAccept
             ? "presentation"
             : "round";
+    const provider = configuredRoundBriefProvider(config);
     return {
       enabled:
-        Boolean(localRoundBriefProvider(config)) &&
+        Boolean(provider) &&
         canEditRoundBrief(creator) &&
         (await monthlyLimit(creator)) !== 0 &&
         (await roundBriefWorkspaceEligible(repository, config, creator, purpose)) &&
@@ -320,6 +327,7 @@ export function registerRoundBriefGenerationRoutes(
           creator.workspaceId,
           purpose === "presentation",
         )) === "allowed",
+      ...(provider?.publicProvider ? { provider: provider.publicProvider } : {}),
     };
   });
 
@@ -342,7 +350,12 @@ export function registerRoundBriefGenerationRoutes(
       const expected = expectedIdentity.safeParse(request.query);
       if (!expected.success) return invalidRequest(reply);
       if (!matchesIdentity(creator, expected.data)) return identityChanged(reply);
-      if (!localRoundBriefProvider(config) || !canEditRoundBrief(creator))
+      const provider = configuredRoundBriefProvider(config);
+      if (
+        !provider ||
+        !canEditRoundBrief(creator) ||
+        request.headers[roundBriefProviderHeader] !== provider.publicProvider
+      )
         return unavailable(reply);
       const input = CreateRoundBriefJobSchema.safeParse(request.body);
       if (!input.success) return invalidRequest(reply);
@@ -431,7 +444,7 @@ export function registerRoundBriefGenerationRoutes(
           presentation: sourcePresentation,
         });
         if (dispatch === "identity_changed") return identityChanged(reply);
-        if (dispatch !== "allowed" || !localRoundBriefProvider(config)) return unavailable(reply);
+        if (dispatch !== "allowed" || !configuredRoundBriefProvider(config)) return unavailable(reply);
         const approvedTurnDigest = turnDigest(turn);
         const rewriteParent = rewrite
           ? await readRoundQuestionRewriteParent(
@@ -472,6 +485,7 @@ export function registerRoundBriefGenerationRoutes(
         const payload = {
           ...turn,
           ...(history ? { history: { prompt: history.prompt, brief: history.brief } } : {}),
+          ...(provider.deployment ? { providerFingerprint: provider.deployment.fingerprint } : {}),
         };
         const violation = roundBriefContextViolation(
           roundBriefProviderInput(payload, catalog, rewriteParent?.question),
@@ -482,14 +496,14 @@ export function registerRoundBriefGenerationRoutes(
             reply,
             422,
             "ROUND_BRIEF_HISTORY_TOO_LARGE",
-            "The revision exceeds the local model context with the previous turn included",
+            "The revision exceeds the model context with the previous turn included",
           );
         if (violation === "input")
           return generationError(
             reply,
             422,
             "ROUND_BRIEF_INPUT_TOO_LARGE",
-            "Shorten the prompt or select fewer inputs to fit the local model context",
+            "Shorten the prompt or select fewer inputs to fit the model context",
           );
         if (request.raw.aborted || reply.raw.destroyed) return unavailable(reply);
 

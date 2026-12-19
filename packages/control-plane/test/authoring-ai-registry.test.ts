@@ -444,7 +444,11 @@ describe("operator authoring AI provider registry", () => {
     );
     expect(await operators.view(tester, "ai-providers")).toMatchObject({
       current: { probeAvailable: true },
-      fallback: { registration: "registered", probeAvailable: false },
+      fallback: {
+        registration: "registered",
+        probeAvailable: false,
+        probeBlock: "credential_unavailable",
+      },
     });
     await expect(
       operators.command(tester, command("ai-providers.test", 1, fallback), requestId),

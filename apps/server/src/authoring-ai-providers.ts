@@ -26,7 +26,10 @@ import {
   presentationTextAssistanceProviderAvailable,
   type PresentationTextAssistanceProvider,
 } from "./presentation-text-assistance-provider.js";
-import { localRoundBriefProvider, roundBriefMaxInputTokens } from "./round-brief-generation.js";
+import {
+  configuredRoundBriefProvider,
+  roundBriefMaxInputTokens,
+} from "./round-brief-generation.js";
 
 type Overrides = {
   authoringAssistant?: AuthoringAssistant | null;
@@ -88,9 +91,9 @@ export function configureAuthoringAiProviders(
     presentationQuestionSuggestionsProviderAvailable,
     structuredPrimaryArgs,
   );
-  const brief = localRoundBriefProvider(config);
+  const brief = configuredRoundBriefProvider(config);
   const executionBudget = createAuthoringAiExecutionBudget(repository, config);
-  // The local model reports token usage even when the operator has no billing profile.
+  // The development presets can report tokens before the operator supplies billing rates.
   const meteredRoundBriefBudget =
     brief && !executionBudget.usage
       ? {
@@ -100,7 +103,9 @@ export function configureAuthoringAiProviders(
               endpoint: brief.endpoint,
               provider: brief.providerName,
               model: brief.modelName,
-              billingAccount: "local-ollama",
+              billingAccount: brief.deployment
+                ? `local-gemini-${brief.deployment.revision}`
+                : "local-ollama",
               inputTokenLimit: roundBriefMaxInputTokens,
             },
             fallback: undefined,

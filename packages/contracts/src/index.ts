@@ -110,6 +110,8 @@ import {
   PRESENTATION_MOTION_BACKGROUND_DOCUMENT_SCHEMA_VERSION,
   PRESENTATION_MOTION_BACKGROUND_SCENE_SCHEMA_VERSION,
   PresentationSceneDesignSchema,
+  type PresentationSceneDesign,
+  type PresentationSceneDraft,
   type PresentationSceneNode,
 } from "./presentation-scene";
 import {
@@ -555,7 +557,14 @@ export const roundBriefSummaryLimits = {
   pointCharacters: 400,
 } as const;
 
+export const AiCreationIntentSchema = z.strictObject({
+  format: z.enum(["round", "presentation", "survey", "board"]),
+  followUpSurvey: z.string().trim().min(1).max(roundBriefLimits.objective).optional(),
+});
+export type AiCreationIntent = z.infer<typeof AiCreationIntentSchema>;
+
 export const RoundBriefGenerationSchema = z.strictObject({
+  creationIntent: AiCreationIntentSchema.optional(),
   brief: RoundBriefSchema,
   summary: z
     .array(
@@ -583,6 +592,7 @@ export type RoundBriefGeneration = z.infer<typeof RoundBriefGenerationSchema>;
 
 /** The API attaches the receipt after validating the model's response. */
 // Older clients parse the exact job result shape. Apply-aware clients opt into the revision.
+export const aiCreationIntentAccept = "application/json;profile=pollingpops-ai-creation-intent-v1";
 export const roundQuestionProposalReviewAccept =
   "application/json;profile=pollingpops-round-proposal-review-v1";
 export const sourcePresentationBriefProposalReviewAccept =
@@ -591,6 +601,8 @@ export const sourceSurveyBriefProposalReviewAccept =
   "application/json;profile=pollingpops-source-survey-brief-v1";
 export const sourceIdeaBoardBriefProposalReviewAccept =
   "application/json;profile=pollingpops-source-idea-board-brief-v1";
+export const roundBriefProviderHeader = "x-authoring-ai-provider";
+export const roundBriefGoogleProvider = "google_gemini";
 
 export const RoundBriefGenerationResponseSchema = RoundBriefGenerationSchema.extend({
   historyReceipt: RoundBriefHistoryReceiptSchema.optional(),
@@ -665,6 +677,8 @@ export function roundBriefGenerationMatchesInput(
 ): boolean {
   if (
     result.brief.language !== input.language ||
+    (result.creationIntent &&
+      (input.questionBrief || input.presentationBrief || input.surveyBrief || input.boardBrief)) ||
     !approvedPresentationVisualSourcesMatchExcerpts(input)
   )
     return false;
@@ -7223,6 +7237,115 @@ export const SourcePresentationBriefProposalSchema = z
   });
 export type SourcePresentationBriefProposal = z.infer<typeof SourcePresentationBriefProposalSchema>;
 
+type SourcePresentationSlide = SourcePresentationBriefProposal["slides"][number];
+export type SourcePresentationBriefTheme = Extract<
+  PresentationSceneDesign["theme"],
+  "paper" | "ocean" | "sunset"
+>;
+type SourcePresentationVisual =
+  { chart: SourcePresentationBriefChart } | { diagram: SourcePresentationBriefDiagram };
+export type SourcePresentationBriefLayout =
+  "opening" | "columns" | "focus" | "text" | "chart" | "diagram";
+
+export function sourcePresentationBriefRecommendedTheme(
+  slides: readonly SourcePresentationSlide[],
+): SourcePresentationBriefTheme {
+  if (slides.some(({ chart, diagram, citations }) => chart || diagram || citations.length))
+    return "ocean";
+  return slides.some(({ interaction }) => interaction) ? "sunset" : "paper";
+}
+
+function presentationBriefColumns(body: string) {
+  const paragraphs = body.split(/\r?\n[\t ]*\r?\n/u);
+  const lines = body.split(/\r?\n/u);
+  const parts =
+    paragraphs.length > 1
+      ? paragraphs
+      : lines.every((line) => /^\s*(?:[-*•]|\d{1,2}[.)、])\s+/u.test(line))
+        ? lines
+        : [];
+  return parts.length >= 2 &&
+    parts.length <= 3 &&
+    parts.every((part) => part.trim() && part.length <= (parts.length === 3 ? 105 : 150))
+    ? parts
+    : [];
+}
+
+/** Native editable frames shared by the proposal preview, draft creation, and insertion. */
+export function createSourcePresentationBriefSlideScene(
+  slide: ReviewedBriefPresentationSlide,
+  {
+    index,
+    slideCount,
+    theme,
+    language,
+    visual,
+  }: {
+    index: number;
+    slideCount: number;
+    theme: SourcePresentationBriefTheme;
+    language: SupportedLocale;
+    visual?: SourcePresentationVisual;
+  },
+  id: () => string,
+): { scene: PresentationSceneDraft; layout: SourcePresentationBriefLayout } {
+  const titleId = id();
+  const bodyId = id();
+  const scene = createReviewedBriefPresentationScene(
+    slide,
+    titleId,
+    bodyId,
+    language,
+    visual && ("chart" in visual ? { ...visual, chartId: id() } : { ...visual, diagramId: id }),
+  );
+  const design = { theme, font: "sans", spacing: "relaxed" } as const;
+  if (visual)
+    return { scene: { ...scene, design }, layout: "chart" in visual ? "chart" : "diagram" };
+
+  const parts = presentationBriefColumns(slide.body);
+  const short = slide.title.length <= 48 && slide.body.length <= 150 && !/[\r\n]/u.test(slide.body);
+  const layout = parts.length
+    ? "columns"
+    : short && index === 0
+      ? "opening"
+      : short && index === slideCount - 1
+        ? "focus"
+        : "text";
+  const nodes = scene.nodes.flatMap<PresentationSceneNode>((node) => {
+    if (node.type !== "text") return [node];
+    if (layout === "opening")
+      return [
+        {
+          ...node,
+          frame:
+            node.role === "title"
+              ? { x: 11, y: 23, width: 78, height: 31 }
+              : { x: 11, y: 57, width: 72, height: 33 },
+        },
+      ];
+    if (layout === "focus")
+      return [
+        {
+          ...node,
+          frame:
+            node.role === "title"
+              ? { x: 9, y: 30, width: 38, height: 50 }
+              : { x: 52, y: 33, width: 40, height: 53 },
+        },
+      ];
+    if (layout !== "columns" || node.role !== "body") return [node];
+    const gap = 5;
+    const width = (86 - gap * (parts.length - 1)) / parts.length;
+    return parts.map((part, partIndex) => ({
+      ...node,
+      id: partIndex === 0 ? bodyId : id(),
+      text: part,
+      frame: { x: 7 + partIndex * (width + gap), y: 33, width, height: 59 },
+    }));
+  });
+  return { scene: { ...scene, design, nodes, readingOrder: nodes.map(({ id }) => id) }, layout };
+}
+
 type SourcePresentationBriefSource = Pick<RoundBriefExcerptSection, "id" | "locator" | "text">;
 
 export function isSourcePresentationBriefCatalogSafe(catalog: RoundBriefInputs) {
@@ -7407,6 +7530,7 @@ export function createSourcePresentationBriefDraft(
     provider: proposal.provider,
     model: proposal.model,
   };
+  const theme = sourcePresentationBriefRecommendedTheme(proposal.slides);
   return PresentationDraftSchema.parse({
     title: brief.title,
     description: brief.objective,
@@ -7435,13 +7559,17 @@ export function createSourcePresentationBriefDraft(
         speakerNotes: slide.speakerNotes,
         citations,
         sourceDisclosure,
-        scene: createReviewedBriefPresentationScene(
+        scene: createSourcePresentationBriefSlideScene(
           slide,
-          id(),
-          id(),
-          brief.language,
-          chart ? { chart, chartId: id() } : diagram ? { diagram, diagramId: id } : undefined,
-        ),
+          {
+            index,
+            slideCount: proposal.slides.length,
+            theme,
+            language: brief.language,
+            visual: chart ? { chart } : diagram ? { diagram } : undefined,
+          },
+          id,
+        ).scene,
       };
       const interaction = slide.interaction;
       if (!interaction || !selectedInteractions.has(index)) return [content];

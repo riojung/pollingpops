@@ -32,6 +32,15 @@ const localInput = {
   },
 };
 const ollamaContextTokens = 16_384;
+const geminiInput = {
+  ...localInput,
+  operation: "round_brief" as const,
+  endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  apiKey: "synthetic-gemini-key",
+  modelName: "gemini-3.5-flash-lite",
+  providerName: "Google Gemini",
+  useGemini: true as const,
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -39,6 +48,46 @@ afterEach(() => {
 });
 
 describe("authoring AI transport", () => {
+  it("keeps Gemini requests schema-bound and accounts for compatible API usage", async () => {
+    const output = { title: "Reviewed Round brief" };
+    const observeUsage = vi.fn();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 200, completion_tokens: 111, total_tokens: 311 },
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    await expect(requestAuthoringAiOutput({ ...geminiInput, observeUsage })).resolves.toEqual(
+      output,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [endpoint, request] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe(geminiInput.endpoint);
+    expect(request).toMatchObject({ redirect: "error", credentials: "omit" });
+    expect(request?.headers).toMatchObject({ authorization: `Bearer ${geminiInput.apiKey}` });
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      model: geminiInput.modelName,
+      reasoning_effort: "low",
+      stream: false,
+      response_format: { type: "json_schema", json_schema: geminiInput.responseSchema },
+    });
+    expect(observeUsage).toHaveBeenCalledExactlyOnceWith({ inputTokens: 200, outputTokens: 111 });
+  });
+
+  it.each([
+    { endpoint: "https://other.example/v1/chat/completions" },
+    { apiKey: undefined },
+    { responseSchema: undefined },
+  ])("blocks misconfigured Gemini requests before fetch: %j", async (override) => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(requestAuthoringAiOutput({ ...geminiInput, ...override })).rejects.toMatchObject({
+      failure: "provider_unavailable",
+      sent: false,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("requests the explicit context and structured output on native local Ollama", async () => {
     const output = { title: "Reviewed Round brief" };
     const fetcher = vi

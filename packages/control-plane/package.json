@@ -7,6 +7,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./authoring-ai-provider-profile-schema": {
+      "types": "./src/authoring-ai-provider-profile-schema.ts",
+      "import": "./src/authoring-ai-provider-profile-schema.ts"
     }
   },
   "scripts": {

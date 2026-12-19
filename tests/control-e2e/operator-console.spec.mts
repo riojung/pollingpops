@@ -1,9 +1,14 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { test, expect, type BrowserContext } from "@playwright/test";
-import { MemoryRepository, createPlatformRepository } from "../../packages/db/src/index.js";
+import {
+  MemoryRepository,
+  createAuthoringAiRegistryRepository,
+  createPlatformRepository,
+} from "../../packages/db/src/index.js";
 import { allowedViews, viewDetails } from "../../apps/control/app/console-views.js";
 import {
+  AuthoringAiRegistryService,
   loadControlConfig,
   ManagedOperatorOidcProvider,
   OperatorAuthService,
@@ -206,7 +211,15 @@ async function harness(context: BrowserContext) {
     capabilities: [],
     active: true,
   });
-  const service = new OperatorService(platform);
+  const service = new OperatorService(
+    platform,
+    undefined,
+    undefined,
+    new AuthoringAiRegistryService(createAuthoringAiRegistryRepository(repository), {
+      requireApproval: true,
+      allowLocalHttp: false,
+    }),
+  );
   let loseGrantReceipt = true;
   const commandKeys: string[] = [];
   const navigationOrigins: (string | undefined)[] = [];
@@ -576,4 +589,64 @@ test("readonly operator sees permitted views and server rejects a forged credit 
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Operations", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\?view=operations$/);
+});
+
+test("AI settings prepares a paused provider profile without submitting credential metadata", async ({
+  page,
+  context,
+}) => {
+  loginSubject = "founder";
+  const fixture = await harness(context);
+  const submittedDrafts: string[] = [];
+  page.on("request", (request) => {
+    if (request.postData()?.includes("synthetic-slot")) submittedDrafts.push(request.url());
+  });
+  await page.goto("/?view=ai-providers");
+  await page.getByRole("link", { name: "Sign in with operator identity" }).click();
+  await expect(page.getByRole("heading", { name: "AI settings", exact: true })).toBeVisible();
+  await page.getByText("Prepare an OpenAI-compatible profile", { exact: true }).click();
+  await page.getByLabel("Profile ID", { exact: true }).fill("approved-primary");
+  await page.getByLabel("Provider name", { exact: true }).fill("Synthetic provider");
+  await page
+    .getByLabel("HTTPS chat completions endpoint", { exact: true })
+    .fill("https://provider.example.test/v1/chat/completions");
+  await page.getByLabel("Model", { exact: true }).fill("synthetic-model");
+  await page.getByLabel("Model version", { exact: true }).fill("2026-12-01");
+  await page.getByLabel("Processing region", { exact: true }).fill("canada-central");
+  await page.getByLabel("Storage region", { exact: true }).fill("canada-central");
+  await page.getByLabel("Credential slot", { exact: true }).fill("synthetic-slot");
+  await page.getByLabel("Credential version", { exact: true }).fill("qualification-1");
+  const roundBriefs = page.getByRole("checkbox", { name: "Round briefs", exact: true });
+  await expect(roundBriefs).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Round source drafts", exact: true }).check();
+  await page.getByRole("button", { name: "Prepare profile", exact: true }).click();
+  const primary = page.getByRole("textbox", { name: "AUTHORING_AI_PROVIDER_PROFILE", exact: true });
+  await expect(primary).toBeVisible();
+  expect(JSON.parse(await primary.inputValue())).toMatchObject({
+    model: "synthetic-model",
+    operations: ["round_source"],
+    credentialRef: "synthetic-slot",
+    status: "paused",
+  });
+  const route = page.getByRole("combobox", { name: "Route", exact: true });
+  await route.selectOption("fallback");
+  await expect(roundBriefs).toHaveCount(0);
+  await expect(
+    page.getByRole("checkbox", { name: "Round source drafts", exact: true }),
+  ).toBeVisible();
+  await route.selectOption("round-summary");
+  await expect(primary).toHaveCount(0);
+  await page.getByRole("button", { name: "Prepare profile", exact: true }).click();
+  const summary = page.getByRole("textbox", {
+    name: "AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE",
+    exact: true,
+  });
+  await expect(summary).toBeVisible();
+  expect(JSON.parse(await summary.inputValue())).toMatchObject({
+    operations: ["round_summary"],
+    dataClass: "approved_report_aggregates",
+  });
+  expect(fixture.commandKeys).toEqual([]);
+  expect(submittedDrafts).toEqual([]);
+  await expect(page).toHaveURL(/\?view=ai-providers$/);
 });

@@ -470,6 +470,53 @@ section {
   outline: 3px solid var(--ui-focus);
   outline-offset: 3px;
 }
+.ai-provider-setup-details > summary {
+  color: var(--ui-text);
+  font-weight: 550;
+  margin-bottom: 0.6rem;
+}
+.ai-provider-setup-details code {
+  overflow-wrap: anywhere;
+}
+.ai-provider-setup-details form {
+  max-width: none;
+  margin-top: 1rem;
+}
+.ai-provider-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 0.9rem 1.2rem;
+}
+.ai-provider-endpoint {
+  grid-column: 1 / -1;
+}
+.ai-provider-operation-fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 0.6rem 1.2rem;
+  margin: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 5px;
+  padding: 0.85rem;
+  min-width: 0;
+}
+.ai-provider-operation-fieldset legend {
+  padding: 0 0.25rem;
+  color: var(--ui-muted);
+}
+.ai-provider-draft {
+  margin-top: 1rem;
+  padding: 0.85rem;
+  border: 1px solid var(--ui-border);
+  border-radius: 5px;
+}
+.ai-provider-draft label {
+  margin-top: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.ai-provider-draft textarea {
+  font-family: var(--ui-mono, monospace);
+}
 .workspace {
   display: flex;
   align-items: center;

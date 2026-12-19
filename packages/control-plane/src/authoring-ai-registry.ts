@@ -58,16 +58,21 @@ function publicRow({ profile, version, status, test, approved }: AuthoringAiRegi
   return { profile, version, status, test, approved };
 }
 
+type ProbeBlock =
+  "structured_output_disabled" | "credential_unavailable" | "unsupported_configuration";
+
 type ConfiguredProfile = {
   profile: AuthoringAiRegistryProfile;
   state: AuthoringAiProviderProfile["status"];
   registration: "unregistered" | "registered" | "conflict";
   probeAvailable: boolean;
+  probeBlock?: ProbeBlock;
   approvedFingerprint?: string;
 };
 
 export type AuthoringAiRegistryView = {
   requireApproval: boolean;
+  localGemini?: { selected: boolean; model: string };
   current: ConfiguredProfile | null;
   fallback: ConfiguredProfile | null;
   roundSummary?: ConfiguredProfile;
@@ -86,6 +91,7 @@ export class AuthoringAiRegistryService {
       fallbackProfile?: AuthoringAiProviderProfile;
       roundSummaryProfile?: AuthoringAiProviderProfile;
       requireApproval: boolean;
+      localGemini?: AuthoringAiRegistryView["localGemini"];
       probeApiKey?: string;
       probeCredentials?: AuthoringAiCredentialMap;
       allowLocalHttp: boolean;
@@ -93,17 +99,23 @@ export class AuthoringAiRegistryService {
     private readonly probe = runAuthoringAiProviderProbe,
   ) {}
 
-  private probeInput(profile: AuthoringAiProviderProfile) {
+  private probeConfiguration(
+    profile: AuthoringAiProviderProfile,
+  ):
+    { input: AuthoringAiProviderProbeInput; block?: never } | { input?: never; block: ProbeBlock } {
     const legacyKey = profile === this.config.profile ? this.config.probeApiKey : undefined;
-    if (!profile.structuredOutput || (!profile.credentialRef && legacyKey)) return null;
+    if (!profile.structuredOutput) return { block: "structured_output_disabled" };
+    if (!profile.credentialRef && legacyKey) return { block: "unsupported_configuration" };
     const credential = resolveAuthoringAiCredential(
       profile,
       this.config.probeCredentials ?? {},
       legacyKey,
     );
-    if (!credential) return null;
+    if (!credential) return { block: "credential_unavailable" };
     const summary = profile.dataClass === "approved_report_aggregates";
-    if (summary && profile.credentialRef === "AUTHORING_AI_API_KEY") return null;
+    if (summary && profile.credentialRef === "AUTHORING_AI_API_KEY") {
+      return { block: "unsupported_configuration" };
+    }
     const deployment = {
       endpoint: profile.endpoint,
       model: profile.model,
@@ -113,7 +125,9 @@ export class AuthoringAiRegistryService {
     const input: AuthoringAiProviderProbeInput = summary
       ? { ...deployment, operation: "round_summary", provider: profile.provider }
       : deployment;
-    return supportsAuthoringAiProviderProbe(input) ? input : null;
+    return supportsAuthoringAiProviderProbe(input)
+      ? { input }
+      : { block: "unsupported_configuration" };
   }
 
   private async describeConfiguredProfile(
@@ -133,11 +147,13 @@ export class AuthoringAiRegistryService {
       configured.test?.result === "passed"
         ? configured.fingerprint
         : undefined;
+    const probe = this.probeConfiguration(profile);
     return {
       profile: publicProfile(profile),
       state: profile.status,
       registration: configured ? (matches ? "registered" : "conflict") : "unregistered",
-      probeAvailable: Boolean(this.probeInput(profile)),
+      probeAvailable: Boolean(probe.input),
+      ...(probe.block ? { probeBlock: probe.block } : {}),
       ...(approvedFingerprint ? { approvedFingerprint } : {}),
     };
   }
@@ -152,6 +168,7 @@ export class AuthoringAiRegistryService {
     );
     return {
       requireApproval: this.config.requireApproval,
+      ...(this.config.localGemini ? { localGemini: this.config.localGemini } : {}),
       current,
       fallback,
       ...(roundSummary ? { roundSummary } : {}),
@@ -261,7 +278,7 @@ export class AuthoringAiRegistryService {
       } else {
         const { profile, fingerprint } = this.configuredProfile(command);
         const row = await this.registered(registry, command, fingerprint);
-        const probeInput = this.probeInput(profile);
+        const { input: probeInput } = this.probeConfiguration(profile);
         if (!probeInput)
           throw conflict("Synthetic testing is unavailable for this provider configuration.");
         if (command.action === "ai-providers.test") {

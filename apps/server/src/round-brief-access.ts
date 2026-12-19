@@ -22,7 +22,7 @@ import {
   resolveRoundBriefCatalog,
   RoundBriefCatalogStaleError,
 } from "./round-brief-catalog.js";
-import { localRoundBriefProvider } from "./round-brief-generation.js";
+import { configuredRoundBriefProvider } from "./round-brief-generation.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 export function canEditRoundBrief(creator: CreatorContext) {
@@ -147,7 +147,7 @@ export async function readRoundBriefReadyResult(
       : job.output?.presentationProposal
         ? "presentation"
         : "round";
-  if (!localRoundBriefProvider(config)) return { state: "denied" };
+  if (!configuredRoundBriefProvider(config)) return { state: "denied" };
   if (purpose === "survey" || purpose === "board") {
     const decision = await roundBriefTurnGenerationDecision(services, workspaceId, false);
     if (decision === "denied") return { state: "denied" };

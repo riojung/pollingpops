@@ -10,6 +10,7 @@ import {
 import {
   AuthoringAiRegistryService,
   loadControlConfig,
+  localGeminiModel,
   ManagedOperatorOidcProvider,
   OperatorAuthService,
   OperatorService,
@@ -29,6 +30,7 @@ function buildRuntime() {
     fallbackProfile: config.AUTHORING_AI_FALLBACK_PROVIDER_PROFILE,
     roundSummaryProfile: config.AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE,
     requireApproval: config.AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL,
+    localGemini: { selected: config.LOCAL_GEMINI_ENABLED, model: localGeminiModel },
     probeApiKey: config.AUTHORING_AI_PROBE_API_KEY,
     probeCredentials: config.AUTHORING_AI_PROBE_CREDENTIALS,
     allowLocalHttp:

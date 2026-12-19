@@ -94,8 +94,9 @@ describe("Round brief provider catalog context", () => {
       { ...input, catalog: { round: roundRef } },
       { round: longRound },
     );
-    expect(roundBriefContextViolation(roundBriefProviderInput(input), 2_000)).toBeNull();
-    expect(roundBriefContextViolation(catalogInput, 2_000)).toBe("input");
+    const contextBudget = 4_000;
+    expect(roundBriefContextViolation(roundBriefProviderInput(input), contextBudget)).toBeNull();
+    expect(roundBriefContextViolation(catalogInput, contextBudget)).toBe("input");
     expect(validateRoundBriefOutput({ brief, summary: [] }, catalogInput)).toEqual({
       brief,
       summary: [],

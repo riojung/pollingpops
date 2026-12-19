@@ -64,6 +64,28 @@ function respondWith(output: unknown) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Round brief generation", () => {
+  it("retains a structured draft recommendation and explicit follow-up from the planning turn", async () => {
+    const creationIntent = {
+      format: "presentation",
+      followUpSurvey: "Find out which product improvements facilitators want.",
+    };
+    const fetcher = respondWith({ brief, summary: [], creationIntent });
+    const input = {
+      ...approved,
+      prompt: "Build a deck on using Polling Pops, followed by a survey on improvements.",
+      excerpts: [],
+    };
+    await expect(generateRoundBrief(provider, input)).resolves.toMatchObject({ creationIntent });
+    const sent = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+    expect(sent.format.properties.creationIntent.properties.format.enum).toEqual([
+      "round",
+      "presentation",
+      "survey",
+      "board",
+    ]);
+    expect(sent.messages[0].content).toContain("concise subject title");
+  });
+
   it.each([{ choiceCounts: [2] }, { choiceCounts: [2, 4] }])(
     "generates standalone template questions with $choiceCounts choices in order",
     async ({ choiceCounts }) => {

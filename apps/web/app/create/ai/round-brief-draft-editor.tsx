@@ -6,6 +6,7 @@ import {
   RoundBriefSchema,
   SupportedLocaleSchema,
   roundBriefLimits,
+  type AiCreationIntent,
   type CreateRoundBriefDraft,
   type RoundBrief,
   type SupportedLocale,
@@ -13,7 +14,9 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useLocale } from "../../../components/locale-provider";
 import { ApiClientError, apiFetch } from "../../../lib/api";
+import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { localeOptions } from "../../../lib/i18n/config";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
@@ -22,6 +25,7 @@ import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefInputCopy } from "../../../lib/i18n/round-brief-input-copy";
 import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
+import { workspaceDiscoveryCopy } from "../../../lib/i18n/workspace-discovery-messages";
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./round-brief.module.css";
 
@@ -31,12 +35,17 @@ export function RoundBriefDraftEditor({
   actorId,
   brief,
   children,
+  direction,
+  formatAvailability,
+  followUpSurveyActionButtonRef,
   locale,
+  previewOnly,
   objectiveIsExcerpt,
   onBriefChange,
   onDiscard,
   onIdentityChanged,
   onReviewIdeaBoard,
+  onReviewFollowUpSurvey,
   onReviewPresentation,
   onReviewQuestions,
   onReviewSurvey,
@@ -58,12 +67,17 @@ export function RoundBriefDraftEditor({
   actorId: string;
   brief: RoundBrief;
   children?: ReactNode;
+  direction?: AiCreationIntent;
+  formatAvailability: Record<AiCreationIntent["format"], boolean>;
+  followUpSurveyActionButtonRef: Ref<HTMLButtonElement>;
+  previewOnly: boolean;
   locale: SupportedLocale;
   objectiveIsExcerpt: boolean;
   onBriefChange?: () => void;
   onDiscard: () => void;
   onIdentityChanged: () => void;
   onReviewIdeaBoard?: (brief: RoundBrief) => void;
+  onReviewFollowUpSurvey?: (brief: RoundBrief) => void;
   onReviewPresentation?: (brief: RoundBrief) => void;
   onReviewQuestions?: (brief: RoundBrief) => void;
   onReviewSurvey?: (brief: RoundBrief) => void;
@@ -83,6 +97,15 @@ export function RoundBriefDraftEditor({
   workspaceId: string;
 }) {
   const router = useRouter();
+  const { t } = useLocale();
+  const directionCopy = aiCreationDirectionCopy(locale);
+  const discovery = workspaceDiscoveryCopy(locale);
+  const formatLabel = {
+    round: t("common.round"),
+    presentation: t("common.presentation"),
+    survey: discovery.survey,
+    board: discovery.ideaBoard,
+  };
   const copy = roundBriefCopy(locale);
   const inputCopy = roundBriefInputCopy(locale);
   const proposalCopy = roundQuestionProposalCopy(locale);
@@ -103,6 +126,7 @@ export function RoundBriefDraftEditor({
     onReviewIdeaBoard ||
     onReviewPresentation ||
     onReviewSurvey ||
+    onReviewFollowUpSurvey ||
     (onReviewQuestions && !onViewProposals)
       ? RoundBriefSchema.safeParse({ ...fields, durationMinutes: Number(duration) }).data
       : undefined;
@@ -191,6 +215,14 @@ export function RoundBriefDraftEditor({
 
   return (
     <>
+      {previewOnly ? <p className={styles.inputCard}>{directionCopy.previewOnly}</p> : null}
+      {direction ? (
+        <div className={styles.recommendation}>
+          <span>{directionCopy.recommended}</span>
+          <strong>{formatLabel[direction.format]}</strong>
+          {!formatAvailability[direction.format] ? <p>{directionCopy.unavailable}</p> : null}
+        </div>
+      ) : null}
       <fieldset
         className={styles.briefFields}
         disabled={locked || questionReviewPending}
@@ -306,11 +338,13 @@ export function RoundBriefDraftEditor({
             </div>
           ) : (
             <>
-              <p className={`${styles.status} muted`}>{copy.draftGuide}</p>
+              {!direction || (direction.format === "round" && !onReviewQuestions) ? (
+                <p className={`${styles.status} muted`}>{copy.draftGuide}</p>
+              ) : null}
               <div className={styles.actions}>
                 {onReviewPresentation ? (
                   <button
-                    className="button-quiet"
+                    className={direction?.format === "presentation" ? "button" : "button-quiet"}
                     disabled={locked || questionReviewPending || !validBrief}
                     onClick={() => validBrief && onReviewPresentation(validBrief)}
                     ref={presentationActionButtonRef}
@@ -321,7 +355,7 @@ export function RoundBriefDraftEditor({
                 ) : null}
                 {onReviewSurvey ? (
                   <button
-                    className="button-quiet"
+                    className={direction?.format === "survey" ? "button" : "button-quiet"}
                     disabled={locked || questionReviewPending || !validBrief}
                     onClick={() => validBrief && onReviewSurvey(validBrief)}
                     ref={surveyActionButtonRef}
@@ -332,7 +366,7 @@ export function RoundBriefDraftEditor({
                 ) : null}
                 {onReviewIdeaBoard ? (
                   <button
-                    className="button-quiet"
+                    className={direction?.format === "board" ? "button" : "button-quiet"}
                     disabled={locked || questionReviewPending || !validBrief || boardTitleInvalid}
                     onClick={() =>
                       validBrief && !boardTitleInvalid && onReviewIdeaBoard(validBrief)
@@ -348,7 +382,7 @@ export function RoundBriefDraftEditor({
                     aria-describedby={
                       questionReviewBlocked ? "round-question-catalog-error" : undefined
                     }
-                    className="button-quiet"
+                    className={direction?.format === "round" ? "button" : "button-quiet"}
                     disabled={
                       locked || questionReviewBlocked || questionReviewPending || !questionAction
                     }
@@ -364,7 +398,11 @@ export function RoundBriefDraftEditor({
                   </button>
                 ) : null}
                 <button
-                  className="button"
+                  className={
+                    direction && (direction.format !== "round" || onReviewQuestions)
+                      ? "button-quiet"
+                      : "button"
+                  }
                   disabled={saving || questionReviewPending || !title.trim()}
                   onClick={saveDraft}
                   type="button"
@@ -391,6 +429,30 @@ export function RoundBriefDraftEditor({
                   {copy.discard}
                 </button>
               </div>
+              {direction?.followUpSurvey ? (
+                <div className={styles.inputCard}>
+                  <h3>{directionCopy.followUpSurvey}</h3>
+                  <p lang={brief.language}>{direction.followUpSurvey}</p>
+                  <p>
+                    {formatAvailability.survey
+                      ? directionCopy.followUpGuide
+                      : directionCopy.unavailable}
+                  </p>
+                  {onReviewFollowUpSurvey ? (
+                    <div className={styles.actions}>
+                      <button
+                        className="button-quiet"
+                        disabled={locked || questionReviewPending || !validBrief}
+                        onClick={() => validBrief && onReviewFollowUpSurvey(validBrief)}
+                        ref={followUpSurveyActionButtonRef}
+                        type="button"
+                      >
+                        {directionCopy.followUpSurvey}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           )}
         </div>

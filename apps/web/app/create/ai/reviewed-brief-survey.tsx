@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
+import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
@@ -346,6 +347,7 @@ export function ReviewedBriefSurvey({
           {copy.review}
         </h2>
         <p>{copy.guide}</p>
+        {!source ? <p>{aiCreationDirectionCopy(locale).previewOnly}</p> : null}
         {source ? (
           <p>
             {source.basis === "reviewed-brief"

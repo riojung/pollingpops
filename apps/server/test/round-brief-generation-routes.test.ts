@@ -4,8 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PresentationDraftSchema,
   QuizContentSchema,
+  aiCreationIntentAccept,
   roundBriefExcerptLimits,
+  roundBriefGoogleProvider,
   roundBriefLimits,
+  roundBriefProviderHeader,
   roundQuestionRevisionLimits,
   roundQuestionProposalReviewAccept,
   sourceIdeaBoardBriefProposalReviewAccept as boardAccept,
@@ -15,8 +18,10 @@ import {
   type RoundBriefJob,
   type RoundTemplateSeedMode,
 } from "@openround/contracts";
+import { fingerprintAuthoringAiProvider } from "@openround/control-plane";
 import {
   createAuthoringAiAttemptRepository,
+  createAuthoringAiRegistryRepository,
   createPlatformRepository,
   createPresentationRepository,
   createRoundBriefJobRepository,
@@ -108,7 +113,7 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
   const repository = new MemoryRepository({ initialWorkspaceId: workspaceId });
   const provider = vi.fn<typeof fetch>(async () => providerResponse(output));
   vi.stubGlobal("fetch", provider);
-  const config = ConfigSchema.parse({
+  const environment = {
     NODE_ENV: "test",
     OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
     ALLOW_IN_MEMORY: "true",
@@ -123,7 +128,8 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
     UX_BETA_WORKSPACE_ALLOWLIST: workspaceId,
     LOG_LEVEL: "silent",
     ...overrides,
-  });
+  };
+  let config = ConfigSchema.parse(environment);
   async function startServer() {
     const result = await buildApp(config, {
       repository,
@@ -138,8 +144,9 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
     return result;
   }
   let runtime = await startServer();
-  async function restart() {
+  async function restart(nextEnvironment?: Record<string, string>) {
     await runtime.app.close();
+    if (nextEnvironment) config = ConfigSchema.parse({ ...environment, ...nextEnvironment });
     runtime = await startServer();
   }
   let ownerCount = 0;
@@ -212,6 +219,9 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
       return runtime.app;
     },
     repository,
+    get config() {
+      return config;
+    },
     provider,
     owner,
     signIn,
@@ -225,6 +235,74 @@ async function fixture(overrides: Record<string, string> = {}, workspaceId = ran
     restart,
   };
 }
+
+describe("local development with Google Gemini", () => {
+  it("requires the approved route and fresh Gemini disclosure before dispatching", async () => {
+    const runtime = await fixture();
+    const { repository, provider, owner, status, submit, runOnce, job, restart } = runtime;
+    const ollamaJob = await submit();
+    expect(ollamaJob.statusCode, ollamaJob.body).toBe(202);
+
+    await restart({
+      AUTHORING_AI_MODE: "local_gemini_default",
+      AUTHORING_AI_ENDPOINT: "",
+      AUTHORING_AI_MODEL: "operator-configured",
+      AUTHORING_AI_PROVIDER_NAME: "operator",
+      LOCAL_GEMINI_ENABLED: "true",
+      AUTHORING_AI_CREDENTIALS: '{"gemini-local":{"version":"1","apiKey":"synthetic-key"}}',
+    });
+    const profile = runtime.config.AUTHORING_AI_PROVIDER_PROFILE!;
+    const registry = createAuthoringAiRegistryRepository(repository);
+    const action = {
+      id: profile.id,
+      revision: profile.revision,
+      actorId: "synthetic-tester",
+      reason: "Verify the configured Gemini profile",
+      requestId: "gemini-qualification",
+    };
+    const disclosed = {
+      ...owner,
+      headers: { ...owner.headers, [roundBriefProviderHeader]: roundBriefGoogleProvider },
+    };
+    expect((await status()).json()).toEqual({ enabled: false, provider: roundBriefGoogleProvider });
+    expect((await submit(undefined, disclosed)).statusCode).not.toBe(202);
+    expect(provider).not.toHaveBeenCalled();
+
+    await registry.register({
+      ...action,
+      profile,
+      fingerprint: fingerprintAuthoringAiProvider(profile),
+    });
+    await registry.recordTest({ ...action, expectedVersion: 1, result: "passed" });
+    await registry.approve({ ...action, actorId: "synthetic-approver", expectedVersion: 2 });
+
+    expect((await status()).json()).toEqual({ enabled: true, provider: roundBriefGoogleProvider });
+    expect(await runOnce()).toBe("failed");
+    expect((await job(ollamaJob.json<RoundBriefJob>().id)).json<RoundBriefJob>().status).toBe(
+      "failed",
+    );
+    expect((await submit()).statusCode).not.toBe(202);
+    expect(provider).not.toHaveBeenCalled();
+    const admitted = await submit(undefined, disclosed);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id } = admitted.json<RoundBriefJob>();
+    provider.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 240, completion_tokens: 98, total_tokens: 338 },
+      }),
+    );
+    expect(await runOnce()).toBe("completed");
+    expect((await job(id)).json<RoundBriefJob>().status).toBe("ready");
+    expect(provider).toHaveBeenCalledExactlyOnceWith(profile.endpoint, expect.anything());
+
+    const queued = await submit(undefined, disclosed);
+    expect(queued.statusCode, queued.body).toBe(202);
+    await registry.revoke({ ...action, actorId: "synthetic-approver", expectedVersion: 3 });
+    expect(await runOnce()).toBe("retry_scheduled");
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("artifact generation from only the reviewed brief", () => {
   const brief = output.brief;
@@ -288,6 +366,30 @@ describe("artifact generation from only the reviewed brief", () => {
       workspaceId,
     );
   }
+
+  it("returns planning format and follow-up guidance only with the creation-intent profile", async () => {
+    const f = await fixture();
+    const creationIntent = {
+      format: "presentation",
+      followUpSurvey: "Find out which part of the fraction walkthrough needs more explanation.",
+    };
+    f.provider.mockResolvedValueOnce(providerResponse({ ...output, creationIntent }));
+    const generated = await f.generate({ prompt, language, excerpts });
+    expect(generated.statusCode, generated.body).toBe(200);
+    const { id } = generated.json<RoundBriefJob>();
+    const requested = await f.job(id, f.owner, false, aiCreationIntentAccept);
+    expect(requested.statusCode, requested.body).toBe(200);
+    expect(requested.headers["content-type"]).toMatch(
+      /profile="?pollingpops-ai-creation-intent-v1"?/u,
+    );
+    expect(requested.json<RoundBriefJob>().result?.creationIntent).toEqual(creationIntent);
+
+    const legacy = await f.job(id, f.owner, false, "application/json");
+    expect(legacy.statusCode, legacy.body).toBe(200);
+    expect(legacy.json<RoundBriefJob>().result).toMatchObject(output);
+    expect(legacy.json<RoundBriefJob>().result).not.toHaveProperty("creationIntent");
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
 
   it.each(artifactCases)(
     "uses only $field, then replays generation and Apply without another provider attempt",
@@ -362,6 +464,87 @@ describe("artifact generation from only the reviewed brief", () => {
       expect(f.provider).toHaveBeenCalledOnce();
     },
   );
+
+  it("creates and inserts approved editable column layouts from a prompt-only proposal", async () => {
+    const f = await artifactFixture("FEATURE_PRESENTATIONS");
+    const slides = Array.from({ length: 3 }, (_, index) => ({
+      title: `Step ${index + 1}`,
+      body: index === 2 ? "• Find a common denominator\n• Compare the numerators" : "Make a plan.",
+      speakerNotes: "Ask pairs to share.",
+    }));
+    f.provider.mockResolvedValueOnce(providerResponse({ slides }));
+    const submitted = await f.submit(
+      { ...input, presentationBrief: brief },
+      f.owner,
+      presentationAccept,
+    );
+    expect(submitted.statusCode, submitted.body).toBe(202);
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(
+      submitted.json<RoundBriefJob>().id,
+      f.owner,
+      false,
+      presentationAccept,
+    );
+    const job = ready.json<RoundBriefJob>();
+    expect(job).toMatchObject({
+      status: "ready",
+      result: {
+        presentationProposal: {
+          basis: "reviewed-brief",
+          slides: slides.map((slide) => ({ ...slide, citations: [] })),
+        },
+      },
+    });
+
+    const approval = {
+      creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+      jobId: job.id,
+      proposalRevision: job.result?.presentationProposalRevision,
+      slideIndices: [2],
+      reviewed: true,
+    };
+    const created = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentations/source-brief-drafts",
+      headers: f.owner.headers,
+      payload: { ...approval, creationRequestId: randomUUID() },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { presentation: response } = created.json<{ presentation: { id: string } }>();
+    const presentations = createPresentationRepository(f.repository);
+    const read = () => presentations.getPresentation(f.owner.workspaceId, response.id);
+    const original = await read();
+    if (!original) throw new Error("Missing approved presentation");
+    const [slide] = original.draft.blocks;
+    const expectedSlide = {
+      kind: "content",
+      scene: {
+        design: { theme: "paper" },
+        nodes: [
+          { text: "Step 3" },
+          { text: "• Find a common denominator" },
+          { text: "• Compare the numerators" },
+        ],
+      },
+    };
+    expect(slide).toMatchObject(expectedSlide);
+    const inserted = await f.server.inject({
+      method: "POST",
+      url: `/v1/presentations/${original.id}/blocks/source-brief-proposals`,
+      headers: f.owner.headers,
+      payload: {
+        ...approval,
+        mutationId: randomUUID(),
+        expectedRevision: original.draftRevision,
+        afterBlockId: slide!.id,
+      },
+    });
+    expect(inserted.statusCode, inserted.body).toBe(200);
+    const presentation = await read();
+    expect(presentation?.draft.blocks).toHaveLength(2);
+    expect(presentation?.draft.blocks[1]).toMatchObject(expectedSlide);
+  });
 
   it.each(artifactCases)(
     "requires the existing $field capability and rejects mixed source or history approvals",

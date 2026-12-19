@@ -3,6 +3,7 @@ import {
   runAuthoringAiProviderProbe,
   supportsAuthoringAiProviderProbe,
 } from "../src/authoring-ai-probe.js";
+import { localGeminiEndpoint, localGeminiModel } from "../src/local-gemini-provider.js";
 
 const probeInput = {
   endpoint: "https://provider.example/v1/chat/completions",
@@ -16,6 +17,24 @@ function completion(content: unknown = '{"ok":true}') {
 }
 
 describe("authoring AI provider probe", () => {
+  it("probes Gemini using the same structured request format as reviewed turns", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(completion());
+    const input = { ...probeInput, endpoint: localGeminiEndpoint, model: localGeminiModel };
+    await expect(runAuthoringAiProviderProbe(input, fetcher)).resolves.toBe("passed");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [endpoint, request] = fetcher.mock.calls[0]!;
+    expect(endpoint).toBe(localGeminiEndpoint);
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      model: localGeminiModel,
+      reasoning_effort: "low",
+      response_format: { type: "json_schema", json_schema: { name: "reviewed_draft_probe" } },
+    });
+    expect(request?.body).not.toContain(input.apiKey);
+    await expect(
+      runAuthoringAiProviderProbe({ ...input, apiKey: undefined }, fetcher),
+    ).resolves.toBe("unreachable");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it("sends a bounded synthetic structured completion over HTTPS", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(completion());
 

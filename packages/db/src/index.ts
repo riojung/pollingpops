@@ -32,6 +32,14 @@ export * from "./audience-scope-types.js";
 export * from "./audience-scopes.js";
 export * from "./scoped-qna.js";
 export * from "./surveys.js";
+export {
+  PrivateSurveyTemplateError,
+  type PrivateSurveyTemplateScope,
+  type PrivateSurveyTemplateSummary,
+  type PrivateSurveyTemplateRecord,
+  type SavePrivateSurveyTemplateInput,
+  type UsePrivateSurveyTemplateInput,
+} from "./private-survey-templates.js";
 export * from "./recovery-pack-types.js";
 export { recoveryPackTextOnlyLiveEligible } from "./recovery-pack-live-metadata.js";
 export * from "./recovery-packs.js";

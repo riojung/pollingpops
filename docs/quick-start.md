@@ -940,6 +940,25 @@ edit its questions, options, order, and descriptions before publishing. The draf
 **Retry draft creation** in the same tab to recover the saved Survey. Previewing and saving
 the questions uses zero additional AI jobs.
 
+### Save and reuse a private Survey template
+
+Save a titled Survey with at least one question, then choose **Save as private template** in the
+editor. Review the saved questions, required responses, and page order before confirming. An
+unpublished or published Survey can be the source. If it changes while the review is open, open
+the latest saved version and review it again.
+
+Go to **Templates → Surveys → My Survey templates** to preview, reuse, or remove the template.
+Review the title and description before creating a new Survey draft. The new draft keeps the
+questions, options, required settings, and page layout. The source keeps its runs, responses,
+publication, and AI provenance. Preview and reuse use zero AI jobs.
+
+Only the template author can see it in the workspace where it was saved, while they have editing
+access. Reusing a paged template requires Survey page authoring. Conditional Surveys are outside
+this workflow. Removing a template leaves any drafts already created from it in the Library.
+Use the retry in the same tab to recover an unconfirmed save or draft creation.
+
+Apply migration `153_private_survey_templates.sql` through the normal database migration workflow.
+
 ### Generate cited Survey questions
 
 With an approved Create with AI provider, prepare a brief with approved sources. Use selected excerpts from

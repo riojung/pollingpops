@@ -91,7 +91,7 @@ vi.mock("../../../components/workspace/workspace-provider", () => ({
   useWorkspace: () => mocked.workspace,
 }));
 vi.mock("../../../components/workspace/workspace-shell", () => ({
-  WorkspaceShell: ({ children }: { children: ReactNode }) => {
+  WorkspaceShell: ({ children, actions }: { children: ReactNode; actions?: ReactNode }) => {
     const { loading, error, creator, refreshAccount } = mocked.workspace;
     if (loading || error || !creator)
       return (
@@ -108,7 +108,12 @@ vi.mock("../../../components/workspace/workspace-shell", () => ({
           )}
         </main>
       );
-    return <main>{children}</main>;
+    return (
+      <main>
+        {actions}
+        {children}
+      </main>
+    );
   },
 }));
 vi.mock("../../../components/navigation-guard", () => ({
@@ -282,6 +287,7 @@ describe("Survey editor schema reader boundary", () => {
     expect(markup).toContain("Page 1 of 4");
     expect(markup).not.toContain("Publish Survey");
     expect(markup).not.toContain("Save draft");
+    expect(markup).not.toContain("Save as private template");
     expect(markup).not.toContain("Duplicate");
     expect(markup).not.toContain("Create sharing link");
     expect(markup).not.toContain("Loading Survey");
@@ -290,6 +296,15 @@ describe("Survey editor schema reader boundary", () => {
     expect(mocked.request).toHaveBeenCalledOnce();
     mocked.workspace.error = "Refresh failed";
     expect(view.render()).not.toContain("data-survey-branching-readonly");
+  });
+  it("offers private template review for saved pages while Survey page authoring is paused", async () => {
+    const view = harness();
+    view.render();
+    await settle();
+    expect(view.render()).toContain("data-survey-pages-readonly");
+    expect(view.button("Save as private template").disabled).toBeFalsy();
+    view.button("Save as private template").onClick();
+    expect(view.render()).toContain("Review private Survey template");
   });
   it("renders a failed initial workspace load with Retry and loads the editor only after account recovery", async () => {
     mocked.workspace.creator = null;

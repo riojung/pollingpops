@@ -144,7 +144,7 @@ import { nativeControlsCopy } from "./native-controls-copy";
 import { assistanceCopy } from "./assistance-copy";
 import { textAssistanceCopy, textAssistanceFeedback } from "./text-assistance-copy";
 import { PresentationActivitySlide } from "./presentation-activity-slide";
-import { PrivatePresentationTemplateReview } from "./private-presentation-template-review";
+import { PrivateTemplateSaveReview } from "../workspace/private-template-save-review";
 import { PresentationStageRehearsal } from "./presentation-stage-rehearsal";
 import { PresentationTransitionControl } from "./presentation-transition-control";
 import { SpeakerNotesEditor, PresenterNotesPanel } from "./presentation-speaker-notes";
@@ -3243,7 +3243,8 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
       </header>
 
       {canReviewTemplate && creator ? (
-        <PrivatePresentationTemplateReview
+        <PrivateTemplateSaveReview
+          kind="presentation"
           key={`${creator.userId}:${creator.workspaceId}:${presentationId}`}
           source={{
             id: presentationId,

@@ -16,6 +16,7 @@ import {
   type Plan,
 } from "@openround/contracts";
 import {
+  copySurveyDraftWithIds,
   CreateReviewedBriefSurveySchema,
   CreateSourceSurveyBriefDraftSchema,
   createReviewedBriefSurveyDraft,
@@ -56,6 +57,7 @@ import { STARTER_CONTENT_VERSION, surveyCreationCopy } from "./starter-localizat
 import { StarterLocaleRequestSchema } from "./starter-locale-request.js";
 import { HistoryDateRangeQuery, HistoryPaginationQuery, historyCursor } from "./history-query.js";
 import { sendRoundBriefResultPaused } from "./round-brief-access.js";
+import { registerPrivateSurveyTemplateRoutes } from "./private-survey-template-routes.js";
 import {
   assertRoundBriefStarterCurrent,
   RoundBriefCatalogStaleError,
@@ -182,6 +184,7 @@ export async function registerSurveyRoutes(
     scoped.addHook("onRequest", async (_request, reply) => {
       reply.header("cache-control", "private, no-store");
     });
+    registerPrivateSurveyTemplateRoutes(scoped, deps);
     const creator = async (
       request: Parameters<AuthService["requireCreator"]>[0],
       reply: Parameters<AuthService["requireCreator"]>[1],
@@ -308,26 +311,10 @@ export async function registerSurveyRoutes(
         if (draft.schemaVersion !== 3) draft.schemaVersion = 2;
         draft.title = `${draft.title.slice(0, 150)} ${copy.copy}`;
       }
-      const questionIds = new Map(
-        draft.items.map((item, index) => [
-          item.question.id,
-          stableId(`${input.idempotencyKey}:question:${index}`),
-        ]),
+      // Stable IDs make a lost creation response retryable.
+      draft = copySurveyDraftWithIds(draft, (suffix) =>
+        stableId(`${input.idempotencyKey}:${suffix}`),
       );
-      // Stable IDs make a lost creation response retryable without exposing credentials.
-      for (const [index, item] of draft.items.entries()) {
-        item.question.id = stableId(`${input.idempotencyKey}:question:${index}`);
-        if ("choices" in item.question)
-          item.question.choices.forEach((choice, offset) => {
-            choice.id = stableId(`${input.idempotencyKey}:choice:${index}:${offset}`);
-          });
-      }
-      if (draft.schemaVersion === 3)
-        draft.pages = draft.pages.map((page, index) => ({
-          ...page,
-          id: stableId(`${input.idempotencyKey}:page:${index}`),
-          questionIds: page.questionIds.map((id) => questionIds.get(id)!),
-        }));
       const survey = await deps.surveys.create(
         actor.workspaceId,
         input.idempotencyKey,

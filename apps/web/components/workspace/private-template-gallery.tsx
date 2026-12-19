@@ -11,12 +11,19 @@ import {
   PrivateRoundTemplateUseSchema,
   type SupportedLocale,
 } from "@openround/contracts";
+import {
+  PrivateSurveyTemplateDetailResponseSchema,
+  PrivateSurveyTemplateListResponseSchema,
+  PrivateSurveyTemplateUseResponseSchema,
+  PrivateSurveyTemplateUseSchema,
+} from "@openround/contracts/surveys";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { pluralCategory } from "../../lib/i18n/format";
 import { privatePresentationTemplateCopy } from "../../lib/i18n/private-presentation-template-copy";
 import { privateRoundTemplateCopy } from "../../lib/i18n/private-round-template-copy";
+import { privateSurveyTemplateCopy } from "../../lib/i18n/private-survey-template-copy";
 import { starterPreviewCopy } from "../../lib/i18n/starter-preview-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../lib/idle-session";
 import {
@@ -56,6 +63,16 @@ const formats = {
     identityChanged: "PRESENTATION_TEMPLATE_IDENTITY_CHANGED",
     notFound: "PRESENTATION_TEMPLATE_NOT_FOUND",
   },
+  survey: {
+    copy: privateSurveyTemplateCopy,
+    listSchema: PrivateSurveyTemplateListResponseSchema,
+    detailSchema: PrivateSurveyTemplateDetailResponseSchema,
+    useSchema: PrivateSurveyTemplateUseSchema,
+    draftHref: (result: unknown) =>
+      `/surveys/${encodeURIComponent(PrivateSurveyTemplateUseResponseSchema.parse(result).survey.id)}`,
+    identityChanged: "SURVEY_TEMPLATE_IDENTITY_CHANGED",
+    notFound: "SURVEY_TEMPLATE_NOT_FOUND",
+  },
 };
 type Format = keyof typeof formats;
 type Summary = ReturnType<(typeof formats)[Format]["listSchema"]["parse"]>["templates"][number];
@@ -91,7 +108,11 @@ export function PrivateTemplateGallery({ kind }: { kind: Format }) {
           kind={kind}
           actorId={creator.userId}
           workspaceId={creator.workspaceId}
-          canCreate={kind === "round" || Boolean(productFeatures?.presentations)}
+          creationEnabled={
+            kind === "round" ||
+            Boolean(productFeatures?.[kind === "survey" ? "surveys" : "presentations"])
+          }
+          surveyPages={Boolean(productFeatures?.surveyPages)}
         />
       ) : (
         <p role="status">{copy.unavailable}</p>
@@ -104,12 +125,14 @@ function PrivateTemplateCatalog({
   kind,
   actorId,
   workspaceId,
-  canCreate,
+  creationEnabled,
+  surveyPages,
 }: {
   kind: Format;
   actorId: string;
   workspaceId: string;
-  canCreate: boolean;
+  creationEnabled: boolean;
+  surveyPages: boolean;
 }) {
   const { locale, t } = useLocale();
   const format = formats[kind];
@@ -124,12 +147,27 @@ function PrivateTemplateCatalog({
   const [detail, setDetail] = useState<Detail | "loading" | "error" | "missing">("loading");
   const [defaults, setDefaults] = useState<DraftDefaults>({ title: "", description: "" });
   const [busy, setBusy] = useState<"copy" | "remove" | null>(null);
-  const [error, setError] = useState<"unconfirmed" | "copyUnavailable" | "removeFailed" | null>(
-    null,
-  );
+  const [error, setError] = useState<
+    "unconfirmed" | "copyUnavailable" | "pagedUnavailable" | "removeFailed" | null
+  >(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const restoreRemoveFocus = useRef(false);
+  const focusCancellation = useCallback(
+    (element: HTMLButtonElement | null) => element?.focus(),
+    [],
+  );
+  const focusRemoval = useCallback((element: HTMLButtonElement | null) => {
+    if (element && restoreRemoveFocus.current) {
+      restoreRemoveFocus.current = false;
+      element.focus();
+    }
+  }, []);
   const [removed, setRemoved] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const ready = typeof detail === "object";
+  const draft = ready ? detail.draft : undefined;
+  const pagesUnavailable = Boolean(draft && "pages" in draft && kind === "survey" && !surveyPages);
+  const canCreate = creationEnabled && !pagesUnavailable;
   const access = useRef(false);
   const listRequest = useRef<AbortController | null>(null);
   const detailRequest = useRef<AbortController | null>(null);
@@ -160,7 +198,7 @@ function PrivateTemplateCatalog({
 
   useLayoutEffect(() => {
     access.current = true;
-    if (kind === "presentation") {
+    if (kind !== "round") {
       attempts.current = readPrivateTemplateUseIntents(
         kind,
         actorId,
@@ -215,6 +253,7 @@ function PrivateTemplateCatalog({
     setDetail("loading");
     setError(pending ? "unconfirmed" : null);
     setConfirmRemove(false);
+    restoreRemoveFocus.current = false;
     setRemoved(false);
     try {
       const { template } = format.detailSchema.parse(
@@ -227,8 +266,21 @@ function PrivateTemplateCatalog({
       setDetail(template);
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
-      if (denied(caught, format.identityChanged)) invalidate();
-      else setDetail("error");
+      if (denied(caught, format.identityChanged)) {
+        invalidate();
+      } else if (
+        kind === "survey" &&
+        caught instanceof ApiClientError &&
+        caught.code === format.notFound
+      ) {
+        setDetail("missing");
+        if (!pending) setError("copyUnavailable");
+        setTemplates((current) =>
+          Array.isArray(current) ? current.filter((template) => template.id !== item.id) : current,
+        );
+      } else {
+        setDetail("error");
+      }
     }
   }
 
@@ -286,17 +338,20 @@ function PrivateTemplateCatalog({
         invalidate();
       } else if (
         caught instanceof ApiClientError &&
+        caught.code !== "SURVEY_TEMPLATE_POLICY_CHANGED" &&
         [400, 403, 404, 409, 410].includes(caught.status)
       ) {
         attempts.current.delete(id);
         clearPrivateTemplateIntent(key);
-        if (kind === "presentation" && caught.code === format.notFound) {
+        if (kind !== "round" && caught.code === format.notFound) {
           setDetail("missing");
           setTemplates((current) =>
             Array.isArray(current) ? current.filter((item) => item.id !== id) : current,
           );
         }
-        setError("copyUnavailable");
+        setError(
+          caught.code === "SURVEY_PAGES_NOT_ENABLED" ? "pagedUnavailable" : "copyUnavailable",
+        );
       } else {
         setError("unconfirmed");
       }
@@ -375,12 +430,10 @@ function PrivateTemplateCatalog({
     );
   }
 
-  const ready = typeof detail === "object";
   const attempt = summary ? attempts.current.get(summary.id) : undefined;
   const locked = Boolean(busy || attempt);
-  const draft = ready ? detail.draft : undefined;
   const missingAttempts =
-    kind === "presentation"
+    kind !== "round"
       ? [...attempts.current].filter(([id]) => !templates.some((item) => item.id === id))
       : [];
   return (
@@ -456,7 +509,9 @@ function PrivateTemplateCatalog({
             draft
               ? "blocks" in draft
                 ? { kind: "presentation", draft }
-                : { kind: "round", draft }
+                : "items" in draft
+                  ? { kind: "survey", draft, nativePreview: true }
+                  : { kind: "round", draft }
               : undefined
           }
           uiLocale={locale}
@@ -504,7 +559,15 @@ function PrivateTemplateCatalog({
             ) : undefined
           }
           onUse={canCreate || attempt ? () => void createDraft() : undefined}
-          useNote={canCreate || attempt ? undefined : t("templateLibrary.presentationUnavailable")}
+          useNote={
+            canCreate || attempt
+              ? undefined
+              : kind === "survey"
+                ? creationEnabled
+                  ? privateSurveyTemplateCopy(locale).pagedUnavailable
+                  : t("templateLibrary.surveyUnavailable")
+                : t("templateLibrary.presentationUnavailable")
+          }
           recoveryWithoutPreview={Boolean(attempt && (detail === "error" || detail === "missing"))}
           useDisabled={Boolean(busy || confirmRemove || (!attempt && !defaults.title.trim()))}
           useLabel={
@@ -518,7 +581,13 @@ function PrivateTemplateCatalog({
           }
           actionNotice={
             <>
-              {error ? <p role="alert">{copy[error]}</p> : null}
+              {error ? (
+                <p role="alert">
+                  {error === "pagedUnavailable"
+                    ? privateSurveyTemplateCopy(locale).pagedUnavailable
+                    : copy[error]}
+                </p>
+              ) : null}
               {ready && !attempt ? (
                 confirmRemove ? (
                   <>
@@ -528,7 +597,11 @@ function PrivateTemplateCatalog({
                         className="button-quiet"
                         disabled={Boolean(busy)}
                         type="button"
-                        onClick={() => setConfirmRemove(false)}
+                        ref={focusCancellation}
+                        onClick={() => {
+                          restoreRemoveFocus.current = true;
+                          setConfirmRemove(false);
+                        }}
                       >
                         {t("pages.folders.cancel")}
                       </button>
@@ -547,6 +620,7 @@ function PrivateTemplateCatalog({
                     className="button-quiet"
                     disabled={Boolean(busy)}
                     type="button"
+                    ref={focusRemoval}
                     onClick={() => setConfirmRemove(true)}
                   >
                     {copy.remove}

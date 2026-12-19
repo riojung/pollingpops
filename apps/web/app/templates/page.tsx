@@ -28,6 +28,10 @@ import {
   privatePresentationTemplateCopy,
   privatePresentationTemplatesHref,
 } from "../../lib/i18n/private-presentation-template-copy";
+import {
+  privateSurveyTemplateCopy,
+  privateSurveyTemplatesHref,
+} from "../../lib/i18n/private-survey-template-copy";
 import { workspaceBlankCreationHref } from "../../components/workspace/workspace-creation-model";
 import { publicTemplateContext } from "../../lib/public-examples";
 
@@ -112,13 +116,23 @@ function TemplatesWorkspace() {
   );
   const privateRoundCopy = privateRoundTemplateCopy(locale);
   const privatePresentationCopy = privatePresentationTemplateCopy(locale);
-  if ((type === "rounds" || type === "presentations") && searchParams.get("scope") === "private") {
-    const privateCopy = type === "rounds" ? privateRoundCopy : privatePresentationCopy;
+  const privateSurveyCopy = privateSurveyTemplateCopy(locale);
+  const privateLibraries = {
+    rounds: { kind: "round", href: privateRoundTemplatesHref, copy: privateRoundCopy },
+    presentations: {
+      kind: "presentation",
+      href: privatePresentationTemplatesHref,
+      copy: privatePresentationCopy,
+    },
+    surveys: { kind: "survey", href: privateSurveyTemplatesHref, copy: privateSurveyCopy },
+  } as const;
+  if (type !== "designs" && searchParams.get("scope") === "private") {
+    const { kind, copy } = privateLibraries[type];
     return (
       <WorkspaceShell
         actions={
           <Link className="button-quiet" href={`/templates?type=${type}`}>
-            {privateCopy.back}
+            {copy.back}
           </Link>
         }
         eyebrow={t("templateLibrary.eyebrow")}
@@ -126,7 +140,7 @@ function TemplatesWorkspace() {
         translationLevel="full"
       >
         <div className={styles.panel}>
-          <PrivateTemplateGallery kind={type === "rounds" ? "round" : "presentation"} />
+          <PrivateTemplateGallery kind={kind} />
         </div>
       </WorkspaceShell>
     );
@@ -260,14 +274,9 @@ function TemplatesWorkspace() {
                         : t(`templateLibrary.${value}Description`)}
                     </p>
                   </div>
-                  {value === "rounds" && canEdit ? (
-                    <Link className="button-quiet" href={privateRoundTemplatesHref}>
-                      {privateRoundCopy.title}
-                    </Link>
-                  ) : null}
-                  {value === "presentations" && canEdit ? (
-                    <Link className="button-quiet" href={privatePresentationTemplatesHref}>
-                      {privatePresentationCopy.title}
+                  {value !== "designs" && canEdit ? (
+                    <Link className="button-quiet" href={privateLibraries[value].href}>
+                      {privateLibraries[value].copy.title}
                     </Link>
                   ) : null}
                 </div>

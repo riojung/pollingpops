@@ -3,7 +3,11 @@ import {
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateSourceResponseSchema,
 } from "@openround/contracts";
-import Link from "next/link";
+import {
+  PrivateSurveyTemplateSaveResponseSchema,
+  PrivateSurveyTemplateSaveSchema,
+  PrivateSurveyTemplateSourceResponseSchema,
+} from "@openround/contracts/surveys";
 import {
   useCallback,
   useEffect,
@@ -19,6 +23,10 @@ import {
   privatePresentationTemplatesHref,
 } from "../../lib/i18n/private-presentation-template-copy";
 import {
+  privateSurveyTemplateCopy,
+  privateSurveyTemplatesHref,
+} from "../../lib/i18n/private-survey-template-copy";
+import {
   clearPrivateTemplateIntent,
   privateTemplateIntentKey,
   readPrivateTemplateIntent,
@@ -27,39 +35,55 @@ import {
 import { clientUuid } from "../../lib/uuid";
 import { RoundWorkspaceDialog } from "../editor/round-workspace-dialog";
 import { useLocale } from "../locale-provider";
-import { PresentationTemplateSlides } from "../workspace/presentation-template-preview";
+import { GuardedLink } from "../navigation-guard";
+import { PresentationTemplateSlides } from "./presentation-template-preview";
+import { SurveyTemplateQuestions } from "./survey-template-questions";
+
+const formats = {
+  presentation: {
+    copy: privatePresentationTemplateCopy,
+    href: privatePresentationTemplatesHref,
+    source: PrivatePresentationTemplateSourceResponseSchema,
+    save: PrivatePresentationTemplateSaveSchema,
+    response: PrivatePresentationTemplateSaveResponseSchema,
+  },
+  survey: {
+    copy: privateSurveyTemplateCopy,
+    href: privateSurveyTemplatesHref,
+    source: PrivateSurveyTemplateSourceResponseSchema,
+    save: PrivateSurveyTemplateSaveSchema,
+    response: PrivateSurveyTemplateSaveResponseSchema,
+  },
+};
+type Format = keyof typeof formats;
 
 type Source = { id: string; actorId: string; workspaceId: string; revision: number };
-type Projection = ReturnType<typeof PrivatePresentationTemplateSourceResponseSchema.parse>;
-type Intent = ReturnType<typeof PrivatePresentationTemplateSaveSchema.parse>;
+type Projection = ReturnType<(typeof formats)[Format]["source"]["parse"]>;
+type Intent = ReturnType<(typeof formats)[Format]["save"]["parse"]>;
 type Failure = "accessChanged" | "unavailable" | "stale" | "limit";
 type Review =
   | { kind: "loading" | "previewFailed" | "saved" | Failure }
   | { kind: "preview"; projection: Projection }
   | { kind: "attempt"; projection?: Projection; saving: boolean };
 
-function terminalFailure(error: unknown): Failure | undefined {
+function terminalFailure(error: unknown, kind: Format): Failure | undefined {
+  const codePrefix = `${kind.toUpperCase()}_TEMPLATE_`;
   if (!(error instanceof ApiClientError)) return;
   if (
     [401, 403].includes(error.status) ||
-    error.code === "PRESENTATION_TEMPLATE_IDENTITY_CHANGED" ||
+    error.code === `${codePrefix}IDENTITY_CHANGED` ||
     error.code === "NOT_FOUND"
   )
     return "accessChanged";
-  if (
-    error.code === "PRESENTATION_TEMPLATE_SOURCE_CHANGED" ||
-    error.code === "IDEMPOTENCY_CONFLICT"
-  )
+  if (error.code === `${codePrefix}SOURCE_CHANGED` || error.code === "IDEMPOTENCY_CONFLICT")
     return "stale";
-  if (error.code === "PRESENTATION_TEMPLATE_LIMIT") return "limit";
-  if (
-    error.code === "PRESENTATION_TEMPLATE_SOURCE_UNAVAILABLE" ||
-    [400, 404].includes(error.status)
-  )
+  if (error.code === `${codePrefix}LIMIT`) return "limit";
+  if (error.code === `${codePrefix}SOURCE_UNAVAILABLE` || [400, 404].includes(error.status))
     return "unavailable";
 }
 
-export function PrivatePresentationTemplateReview({
+export function PrivateTemplateSaveReview({
+  kind,
   source,
   saved,
   allowNewSave,
@@ -68,6 +92,7 @@ export function PrivatePresentationTemplateReview({
   onPendingChange,
   onGalleryNavigate,
 }: {
+  kind: Format;
   source: Source;
   saved: boolean;
   allowNewSave: boolean;
@@ -77,7 +102,9 @@ export function PrivatePresentationTemplateReview({
   onGalleryNavigate?: MouseEventHandler<HTMLAnchorElement>;
 }) {
   const { locale, t } = useLocale();
-  const copy = privatePresentationTemplateCopy(locale);
+  const format = formats[kind];
+  const copy = format.copy(locale);
+  const endpoint = `/v1/${kind}-templates`;
   const [review, setReview] = useState<Review>({ kind: "loading" });
   const active = useRef(false);
   const previewRequest = useRef<AbortController | null>(null);
@@ -86,7 +113,7 @@ export function PrivatePresentationTemplateReview({
   const savedRevision = useRef<number | null>(null);
   const sourceId = source.id.toLowerCase();
   const intentKey = privateTemplateIntentKey(
-    "presentation",
+    kind,
     "save",
     source.actorId,
     source.workspaceId,
@@ -99,7 +126,7 @@ export function PrivatePresentationTemplateReview({
 
   useLayoutEffect(() => {
     active.current = true;
-    const intent = readPrivateTemplateIntent(intentKey, PrivatePresentationTemplateSaveSchema);
+    const intent = readPrivateTemplateIntent(intentKey, format.save);
     if (intent?.sourceId === sourceId) {
       pending.current = intent;
       setReview({ kind: "attempt", saving: false });
@@ -122,7 +149,7 @@ export function PrivatePresentationTemplateReview({
       saveRequest.current?.abort();
       for (const event of events) window.removeEventListener(event, invalidate);
     };
-  }, [intentKey, sourceId]);
+  }, [format, intentKey, sourceId]);
 
   const hasPendingSave = review.kind === "attempt";
   useEffect(() => {
@@ -135,14 +162,11 @@ export function PrivatePresentationTemplateReview({
     previewRequest.current = request;
     setReview({ kind: "loading" });
     try {
-      const projection = PrivatePresentationTemplateSourceResponseSchema.parse(
-        await apiFetch(
-          `/v1/presentation-templates/source/${encodeURIComponent(sourceId)}?${scope}`,
-          {
-            cache: "no-store",
-            signal: request.signal,
-          },
-        ),
+      const projection = format.source.parse(
+        await apiFetch(`${endpoint}/source/${encodeURIComponent(sourceId)}?${scope}`, {
+          cache: "no-store",
+          signal: request.signal,
+        }),
       );
       if (request.signal.aborted) return;
       setReview(
@@ -152,13 +176,13 @@ export function PrivatePresentationTemplateReview({
       );
     } catch (error) {
       if (request.signal.aborted) return;
-      const failure = terminalFailure(error);
+      const failure = terminalFailure(error, kind);
       if (failure === "accessChanged") active.current = false;
       setReview({ kind: failure ?? "previewFailed" });
     } finally {
       if (previewRequest.current === request) previewRequest.current = null;
     }
-  }, [allowNewSave, scope, sourceId, source.revision]);
+  }, [allowNewSave, endpoint, format, kind, scope, sourceId, source.revision]);
 
   useEffect(() => {
     if (!open || !active.current || saveRequest.current || pending.current) return;
@@ -200,8 +224,8 @@ export function PrivatePresentationTemplateReview({
       setReview({ kind: "attempt", projection, saving: false });
     }, 15_000);
     try {
-      const { template } = PrivatePresentationTemplateSaveResponseSchema.parse(
-        await apiFetch(`/v1/presentation-templates?${scope}`, {
+      const { template } = format.response.parse(
+        await apiFetch(`${endpoint}?${scope}`, {
           method: "POST",
           body: JSON.stringify(intent),
           cache: "no-store",
@@ -216,7 +240,7 @@ export function PrivatePresentationTemplateReview({
       setReview({ kind: "saved" });
     } catch (error) {
       if (request.signal.aborted) return;
-      const failure = terminalFailure(error);
+      const failure = terminalFailure(error, kind);
       if (failure) {
         pending.current = null;
         clearPrivateTemplateIntent(intentKey);
@@ -267,11 +291,19 @@ export function PrivatePresentationTemplateReview({
                   {current.draft.description}
                 </p>
               ) : null}
-              <PresentationTemplateSlides
-                key={current.sourceRevision}
-                draft={current.draft}
-                contentLocale={locale}
-              />
+              {"items" in current.draft ? (
+                <SurveyTemplateQuestions
+                  key={current.sourceRevision}
+                  draft={current.draft}
+                  locale={locale}
+                />
+              ) : (
+                <PresentationTemplateSlides
+                  key={current.sourceRevision}
+                  draft={current.draft}
+                  contentLocale={locale}
+                />
+              )}
             </>
           ) : null}
           {review.kind === "attempt" && !saving ? (
@@ -295,13 +327,9 @@ export function PrivatePresentationTemplateReview({
               ) : (
                 <p role="alert">{copy.save.limit}</p>
               )}
-              <Link
-                className="button-quiet"
-                href={privatePresentationTemplatesHref}
-                onClick={onGalleryNavigate}
-              >
+              <GuardedLink className="button-quiet" href={format.href} onClick={onGalleryNavigate}>
                 {copy.title}
-              </Link>
+              </GuardedLink>
             </>
           ) : null}
         </>

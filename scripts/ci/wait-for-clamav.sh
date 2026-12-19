@@ -2,6 +2,9 @@
 set -euo pipefail
 
 compose=(docker compose -f compose.yaml -f compose.media.yaml)
+if (($# > 0)); then
+  compose=(docker compose "$@")
+fi
 deadline=$((SECONDS + 90))
 next_reload=0
 scanner_metrics=

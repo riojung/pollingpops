@@ -7,6 +7,7 @@ on:
       - "infra/aws*/**"
       - "compose.aws-*.yaml"
       - "scripts/ops/aws-*.mjs"
+      - "scripts/ci/wait-for-clamav.sh"
       - "scripts/ops/lib.mjs"
       - "scripts/ops/product-build.mjs"
       - "scripts/ops/deploy.mjs"
@@ -45,6 +46,11 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm aws:staging build
       - run: pnpm aws:staging start
+      - name: Wait for fresh active ClamAV signatures
+        timeout-minutes: 2
+        run: >-
+          bash scripts/ci/wait-for-clamav.sh
+          --project-name pollingpops-aws-staging --file compose.aws-staging.yaml
       - run: pnpm aws:staging verify
       - name: Upload synthetic rehearsal evidence
         if: success()

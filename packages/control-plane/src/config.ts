@@ -4,6 +4,7 @@ import {
   OptionalAuthoringAiProviderProfileSchema,
   validateAuthoringAiRoutes,
 } from "./authoring-ai-provider-profile.js";
+import { resolveLocalGeminiEnvironment } from "./local-gemini-provider.js";
 
 const configuredList = z
   .string()
@@ -133,6 +134,7 @@ const configSchema = z
       }),
     OPERATOR_CREDENTIAL_KEY: optionalValue,
     INTEGRATION_SECRET_KEY: optionalValue,
+    LOCAL_GEMINI_ENABLED: z.boolean(),
     AUTHORING_AI_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_FALLBACK_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
     AUTHORING_AI_ROUND_SUMMARY_PROVIDER_PROFILE: OptionalAuthoringAiProviderProfileSchema,
@@ -310,7 +312,9 @@ const configSchema = z
         });
   });
 
-export type ControlConfig = z.infer<typeof configSchema>;
+const controlConfigSchema = z.preprocess(resolveLocalGeminiEnvironment, configSchema);
+
+export type ControlConfig = z.infer<typeof controlConfigSchema>;
 export function isLocalControlDevelopment(config: ControlConfig): boolean {
   if (
     !config.CONTROL_ENABLED ||
@@ -329,7 +333,7 @@ export function isLocalControlDevelopment(config: ControlConfig): boolean {
 export function loadControlConfig(
   environment: Record<string, string | undefined> = process.env,
 ): ControlConfig {
-  const parsed = configSchema.parse(environment);
+  const parsed = controlConfigSchema.parse(environment);
   return {
     ...parsed,
     ...(parsed.CONTROL_ENABLED && parsed.CONTROL_PUBLIC_ORIGIN

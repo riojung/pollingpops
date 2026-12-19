@@ -1,5 +1,6 @@
 import type { AuthoringAiRegistryView } from "@openround/control-plane";
 import type { AuthoringAiProbeResult, AuthoringAiRegistryProfile } from "@openround/db";
+import AiProviderSetup from "./ai-provider-setup";
 
 type RegisteredProfile = AuthoringAiRegistryView["profiles"][number];
 type ConfiguredProfile = NonNullable<AuthoringAiRegistryView["current"]>;
@@ -28,6 +29,12 @@ const probeLabels = {
   unreachable: "Provider unreachable",
   timed_out: "Timed out",
 } satisfies Record<AuthoringAiProbeResult, string>;
+
+const probeBlockLabels: Record<NonNullable<ConfiguredProfile["probeBlock"]>, string> = {
+  structured_output_disabled: "Enable structured output in a new profile revision to run a probe.",
+  credential_unavailable: "Load the matching probe credential in Control and restart it.",
+  unsupported_configuration: "Check the profile endpoint and credential configuration.",
+};
 
 function ProfileDetails({
   profile,
@@ -85,7 +92,7 @@ function ConfiguredProfilePanel({
   busy: boolean;
   onReview: (command: AiProviderCommand) => void;
 }) {
-  const { profile, state, registration, probeAvailable } = configured;
+  const { profile, state, registration, probeAvailable, probeBlock } = configured;
   const { id, revision } = profile;
   const revisionLabel = `${id}, revision ${revision}`;
   const requests = role === "Round summary" ? "Round summary requests" : "creator-source requests";
@@ -93,9 +100,12 @@ function ConfiguredProfilePanel({
     <article className="ai-provider-revision">
       <div className="ai-provider-revision-heading">
         <h3>{role} profile</h3>
-        <span className={`status-pill ${state === "paused" ? "warning" : "positive"}`}>
-          {state === "paused" ? "Deployment paused" : "Deployment active"}
-        </span>
+        <div className="ai-provider-badges">
+          <span className={`status-pill${state === "paused" ? " warning" : ""}`}>
+            {state === "paused" ? "Deployment paused" : "Profile active"}
+          </span>
+          {hasApproval && <span className="status-pill positive">Revision approved</span>}
+        </div>
       </div>
       {state === "paused" && <p className="notice">This profile is paused for {requests}.</p>}
       {requireApproval && !hasApproval && (
@@ -130,7 +140,10 @@ function ConfiguredProfilePanel({
         </div>
       )}
       {registration !== "conflict" && !probeAvailable && (
-        <p className="note">A synthetic probe is unavailable for the configured profile.</p>
+        <p className="note">
+          A synthetic probe is unavailable for the configured profile.
+          {probeBlock && <> {probeBlockLabels[probeBlock]}</>}
+        </p>
       )}
     </article>
   );
@@ -145,7 +158,7 @@ function ActorDetails({ record }: { record: NonNullable<RegisteredProfile["appro
 }
 
 export default function AiProvidersPanel({
-  data: { current, fallback, roundSummary, profiles, requireApproval },
+  data: { current, fallback, localGemini, roundSummary, profiles, requireApproval },
   operatorId,
   canTest,
   canApprove,
@@ -176,7 +189,10 @@ export default function AiProvidersPanel({
     <>
       <section aria-labelledby="ai-provider-configured">
         <div className="section-heading">
-          <h2 id="ai-provider-configured">Configured profiles</h2>
+          <div>
+            <h2 id="ai-provider-configured">Configured profiles</h2>
+            <p>Profile settings loaded by Control. Apply matching settings to API and jobs.</p>
+          </div>
           {(current || fallback) && (
             <div className="ai-provider-badges">
               <span className={`status-pill${requireApproval ? " warning" : ""}`}>
@@ -220,6 +236,7 @@ export default function AiProvidersPanel({
         )}
         {current && !fallback && <p className="note">No fallback profile is configured.</p>}
       </section>
+      <AiProviderSetup canTest={canTest} localGemini={localGemini} />
       <section aria-labelledby="ai-provider-revisions">
         <div className="section-heading">
           <div>

@@ -126,9 +126,11 @@ describe("default local management console", () => {
       composeFile("compose.local-control.yaml"),
       composeFile("compose.single-vm.yaml"),
     ]);
-    for (const service of ["server", "jobs"]) {
+    for (const service of ["server", "jobs", "control"]) {
       const environment = local.services[service].environment;
-      expect(environment.AUTHORING_AI_MODE).toBe("${AUTHORING_AI_MODE:-local_ollama_default}");
+      expect(environment.AUTHORING_AI_MODE).toBe("${AUTHORING_AI_MODE:-local_gemini_default}");
+      expect(environment.LOCAL_GEMINI_ENABLED).toBe("${LOCAL_GEMINI_ENABLED:-false}");
+      expect(environment.LOCAL_GEMINI_PROFILE_REVISION).toBe("${LOCAL_GEMINI_PROFILE_REVISION:-1}");
       for (const setting of [
         "AUTHORING_AI_ENDPOINT",
         "AUTHORING_AI_API_KEY",

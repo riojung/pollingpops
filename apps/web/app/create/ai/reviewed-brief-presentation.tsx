@@ -7,13 +7,16 @@ import {
   applyPrivatePresentationTemplateSceneStyle,
   createReviewedBriefPresentationChartNode,
   createReviewedBriefPresentationScene,
+  createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
+  sourcePresentationBriefRecommendedTheme,
   type PrivatePresentationTemplateStyle,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
   type RoundBriefGenerationResponse,
   type SourcePresentationBriefChart,
   type SourcePresentationBriefDiagram,
+  type SourcePresentationBriefTheme,
   type SupportedLocale,
 } from "@openround/contracts";
 import Link from "next/link";
@@ -23,8 +26,10 @@ import { NativeSceneDataView } from "../../../components/presentation/native-sce
 import { NativeSceneFitFeedback } from "../../../components/presentation/native-scene-fit-feedback";
 import { NativeSceneView } from "../../../components/presentation/native-scene-view";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
+import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
+import { reviewedPresentationDesignCopy } from "../../../lib/i18n/reviewed-presentation-design-copy";
 import { reviewedPresentationInsertionCopy } from "../../../lib/i18n/reviewed-presentation-insertion-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
@@ -77,6 +82,9 @@ function SlidePreview({
   diagram,
   locale,
   language,
+  index,
+  slideCount,
+  theme,
   templateStyle,
 }: {
   slide: ReviewedBriefPresentationSlide;
@@ -84,21 +92,29 @@ function SlidePreview({
   diagram?: SourcePresentationBriefDiagram;
   locale: SupportedLocale;
   language: SupportedLocale;
+  index: number;
+  slideCount: number;
+  theme?: SourcePresentationBriefTheme;
   templateStyle?: PrivatePresentationTemplateStyle;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.25);
-  const scene = useMemo(() => {
-    let nextDiagramId = 0;
-    const visual = chart
-      ? { chart, chartId: "chart" }
-      : diagram
-        ? { diagram, diagramId: () => `diagram-${nextDiagramId++}` }
-        : undefined;
-    const scene = createReviewedBriefPresentationScene(slide, "title", "body", language, visual);
-    return applyPrivatePresentationTemplateSceneStyle(scene, templateStyle);
-  }, [chart, diagram, language, slide, templateStyle]);
+  const { scene, layout } = useMemo(() => {
+    if (!theme)
+      return { scene: createReviewedBriefPresentationScene(slide, "title", "body", language) };
+    let nextNode = 0;
+    const visual = chart ? { chart } : diagram ? { diagram } : undefined;
+    const recommended = createSourcePresentationBriefSlideScene(
+      slide,
+      { index, slideCount, theme, language, visual },
+      () => `node-${nextNode++}`,
+    );
+    return {
+      layout: recommended.layout,
+      scene: applyPrivatePresentationTemplateSceneStyle(recommended.scene, templateStyle),
+    };
+  }, [chart, diagram, index, language, slide, slideCount, templateStyle, theme]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -124,6 +140,11 @@ function SlidePreview({
         </div>
       </div>
       <NativeSceneFitFeedback root={root} scene={scene} locale={locale} />
+      {layout ? (
+        <p className={styles.layoutNote}>
+          {reviewedPresentationDesignCopy(locale).layouts[layout]}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -156,6 +177,7 @@ export function ReviewedBriefPresentation({
   source,
   onBack,
   onIdentityChanged,
+  onReviewFollowUpSurvey,
 }: {
   actorId: string;
   workspaceId: string;
@@ -165,9 +187,11 @@ export function ReviewedBriefPresentation({
   source?: SourcePresentationSlideReview;
   onBack: () => void;
   onIdentityChanged: () => void;
+  onReviewFollowUpSurvey?: (savedPresentationId: string) => void;
 }) {
   const router = useRouter();
   const copy = reviewedPresentationCopy(locale);
+  const designCopy = reviewedPresentationDesignCopy(locale);
   const insertionCopy = reviewedPresentationInsertionCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const sourceCopy = sourcePresentationCopy(locale);
@@ -199,6 +223,7 @@ export function ReviewedBriefPresentation({
     onIdentityChanged,
   });
   const templateStyle = insertionOpen ? undefined : (styleReview.style ?? undefined);
+  const theme = source && sourcePresentationBriefRecommendedTheme(source.slides);
   const canCreate = canSave && Boolean(attempt || !source || !styleReview.choice || templateStyle);
   const errors: Record<DraftError, string> = {
     draftInvalid: briefCopy.draftInvalid,
@@ -324,7 +349,8 @@ export function ReviewedBriefPresentation({
         return;
       }
       setSavedId(id.data);
-      router.replace(`/presentation/${id.data}`);
+      if (!onReviewFollowUpSurvey || pending.presentationId)
+        router.replace(`/presentation/${id.data}`);
     } catch (caught) {
       if (requestRef.current !== request || !availability.current) return;
       if (caught instanceof ApiClientError) {
@@ -409,6 +435,7 @@ export function ReviewedBriefPresentation({
           {copy.review}
         </h2>
         <p id="reviewed-presentation-guide">{copy.guide}</p>
+        {!source ? <p>{aiCreationDirectionCopy(locale).previewOnly}</p> : null}
         {source ? (
           <p>
             {source.basis === "reviewed-brief"
@@ -427,6 +454,11 @@ export function ReviewedBriefPresentation({
           <dd lang={brief.language}>{brief.objective}</dd>
         </div>
       </dl>
+      {theme && !templateStyle?.sceneDesign ? (
+        <p className={styles.themeNote}>
+          <strong>{designCopy.suggestedTheme}</strong> · {designCopy.themes[theme]}
+        </p>
+      ) : null}
       {source && available && !insertionOpen ? (
         <ReviewedPresentationStylePicker
           review={styleReview}
@@ -484,6 +516,9 @@ export function ReviewedBriefPresentation({
                 diagram={diagramSelected ? diagram : undefined}
                 locale={locale}
                 language={brief.language}
+                index={index}
+                slideCount={slides.length}
+                theme={theme}
                 templateStyle={templateStyle}
               />
               <p className={styles.text} lang={brief.language}>
@@ -656,6 +691,15 @@ export function ReviewedBriefPresentation({
                     : copy.createDraft}
               </button>
             )}
+            {savedId && onReviewFollowUpSurvey ? (
+              <button
+                className="button-quiet"
+                type="button"
+                onClick={() => onReviewFollowUpSurvey(savedId)}
+              >
+                {aiCreationDirectionCopy(locale).followUpSurvey}
+              </button>
+            ) : null}
             {source && !savedId ? (
               <button
                 className="button-quiet"

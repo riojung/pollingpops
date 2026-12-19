@@ -32,7 +32,7 @@ import {
   RoundBriefCatalogStaleError,
 } from "./round-brief-catalog.js";
 import {
-  localRoundBriefProvider,
+  configuredRoundBriefProvider,
   requestRoundBriefOutput,
   roundBriefContextViolation,
   roundBriefProviderInput,
@@ -70,6 +70,12 @@ export function createRoundBriefWorker({
         ? ("retry_scheduled" as const)
         : ("superseded" as const);
     const approvalExpired = () => job.historyExpiresAt && job.historyExpiresAt <= currentTime();
+    const providerForApprovedTurn = () => {
+      const provider = configuredRoundBriefProvider(config);
+      return provider?.deployment?.fingerprint === job.payload.providerFingerprint
+        ? provider
+        : null;
+    };
     const dispatchIdentity = {
       sessionId: job.sessionId,
       actorId: job.actorId,
@@ -126,7 +132,7 @@ export function createRoundBriefWorker({
     const beforeSend = async () => {
       if (!(await jobs.isClaimCurrent(job, currentTime()))) return "superseded" as const;
       if (approvalExpired()) return fail(stale);
-      if (!localRoundBriefProvider(config)) return fail(unavailable);
+      if (!providerForApprovedTurn()) return fail(unavailable);
       const authorization = await sessionAuthorization();
       if (!authorization) return fail(unavailable);
       featurePolicyRevision = authorization.featurePolicyRevision;
@@ -176,11 +182,15 @@ export function createRoundBriefWorker({
       defer,
       route: () => executionBudget.primaryRoute,
       send: async (usage) => {
-        const provider = localRoundBriefProvider(config);
+        const provider = providerForApprovedTurn();
         const grant =
           provider && featurePolicyRevision !== undefined && !approvalExpired()
             ? await jobs
-                .beginDispatch(job, currentTime, { featurePolicyRevision, catalog })
+                .beginDispatch(job, currentTime, {
+                  featurePolicyRevision,
+                  catalog,
+                  provider: provider.deployment,
+                })
                 .catch(() => null)
             : null;
         if (!provider || !grant) {
@@ -193,7 +203,7 @@ export function createRoundBriefWorker({
             currentTime().getTime(),
             grant.checkedAt.getTime() + (performance.now() - grant.checkStartedAt),
           );
-          if (now >= grant.expiresAt.getTime() || !localRoundBriefProvider(config)) {
+          if (now >= grant.expiresAt.getTime() || !providerForApprovedTurn()) {
             unsentFailure =
               job.historyExpiresAt && job.historyExpiresAt.getTime() <= now ? stale : unavailable;
             throw new AuthoringAiProviderError("provider_unavailable", false);
@@ -205,7 +215,7 @@ export function createRoundBriefWorker({
           result,
           providerInput,
           rewriteParent ?? undefined,
-          localRoundBriefProvider(config) ?? undefined,
+          providerForApprovedTurn() ?? undefined,
         ),
     });
 
@@ -229,7 +239,7 @@ export function createRoundBriefWorker({
     }
     const authorization = await sessionAuthorization();
     if (
-      !localRoundBriefProvider(config) ||
+      !providerForApprovedTurn() ||
       !authorization ||
       (await turnDecision()) !== "allowed" ||
       (await readRoundBriefDispatchState(repository, {
@@ -265,7 +275,7 @@ export function createRoundBriefWorker({
     const currentTime = () => new Date(now.getTime() + Math.max(0, performance.now() - started));
     try {
       await jobs.expire(now);
-      if (!localRoundBriefProvider(config)) return "idle";
+      if (!configuredRoundBriefProvider(config)) return "idle";
       const job = await jobs.claim(now, new Date(now.getTime() + config.AUTHORING_WORKER_LEASE_MS));
       return job ? await execute(job, currentTime) : "idle";
     } catch {

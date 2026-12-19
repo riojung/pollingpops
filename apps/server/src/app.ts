@@ -1,7 +1,7 @@
 import { SURVEY_READER_HEADER } from "@openround/contracts/surveys";
 import { registerPresentationInsightsRoutes } from "./presentation-insights-routes.js";
 import { registerPresentationQnaTranscriptRoutes } from "./presentation-qna-transcript-routes.js";
-import type { Plan } from "@openround/contracts";
+import { roundBriefProviderHeader, type Plan } from "@openround/contracts";
 import type { Socket } from "node:net";
 import { resolveWorkspaceFeatures, workspaceFeatureEnabled } from "./feature-policy.js";
 import Fastify from "fastify";
@@ -113,7 +113,7 @@ import {
   roundBriefWorkspaceAccess,
 } from "./round-brief-access.js";
 import { registerRoundBriefGenerationRoutes } from "./round-brief-generation-routes.js";
-import { localRoundBriefProvider } from "./round-brief-generation.js";
+import { configuredRoundBriefProvider } from "./round-brief-generation.js";
 import { createRoundBriefWorker } from "./round-brief-worker.js";
 import { registerRecoveryPackRoutes } from "./recovery-pack-routes.js";
 import { registerRecoveryPackPortabilityRoutes } from "./recovery-pack-portability-routes.js";
@@ -309,6 +309,7 @@ export async function buildApp(
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: [
       SURVEY_READER_HEADER,
+      roundBriefProviderHeader,
       "content-type",
       "authorization",
       "x-request-id",
@@ -674,7 +675,7 @@ export async function buildApp(
     config,
     surveys: createSurveyRepository(repository),
     sourceBriefGenerationDecision: (workspaceId) =>
-      localRoundBriefProvider(config)
+      configuredRoundBriefProvider(config)
         ? roundBriefRouteServices.generationDecision(workspaceId)
         : Promise.resolve("denied"),
     consumeAdmission: cache.consumeRateLimit.bind(cache),
@@ -740,7 +741,7 @@ export async function buildApp(
     reviewedBriefWorkspaceAccess: (creator) =>
       roundBriefWorkspaceAccess(repository, config, creator),
     sourceBriefGenerationDecision: (workspaceId) =>
-      localRoundBriefProvider(config)
+      configuredRoundBriefProvider(config)
         ? roundBriefTurnGenerationDecision(roundBriefRouteServices, workspaceId, true)
         : Promise.resolve("denied"),
     productEvents,

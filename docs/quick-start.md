@@ -589,9 +589,49 @@ report and requires author-reviewed reading text. It does not require an AI prov
 
 ## Optional: enable source-grounded authoring
 
-The development profiles use [Qwen3 8B](https://ollama.com/library/qwen3%3A8b) on
-[local Ollama](https://ollama.com/download) for source-grounded authoring and Presentation
-assistance. Start Ollama on the host and make the model available before using the assistant.
+### Enable Google Gemini in development
+
+The development stack defaults to the Google Gemini preset for reviewed **Create with AI** turns.
+With the preset enabled, each approved turn sends the reviewed inputs to the
+[Google Gemini API](https://ai.google.dev/gemini-api/docs/openai#structured-output) using
+[Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite).
+Use synthetic or public sample data for local development. Google handles prompts and responses
+under its [Gemini API terms](https://ai.google.dev/gemini-api/docs/terms), and API calls may incur
+charges under the project's billing plan.
+
+1. Store the key in your local secret manager or the checkout's ignored `.env` file. Restrict the
+   file to your account with `chmod 600 .env`. For local development with sample data, you can
+   supply your existing Gemini API key to both credential maps. A separate scoped probe key for
+   the same Google project can be stored in the Control map.
+
+   ```dotenv
+   AUTHORING_AI_MODE=local_gemini_default
+   LOCAL_GEMINI_ENABLED=true
+   AUTHORING_AI_CREDENTIALS='{"gemini-local":{"version":"1","apiKey":"YOUR_GEMINI_API_KEY"}}'
+   AUTHORING_AI_PROBE_CREDENTIALS='{"gemini-local":{"version":"1","apiKey":"YOUR_GEMINI_API_KEY"}}'
+   ```
+
+2. Run `pnpm service development start --profile core` with your existing Docker context. For
+   direct host processes, set
+   `OPENROUND_DEPLOYMENT_ENVIRONMENT=development` and use the same preset in API, jobs, and Control.
+   Leave custom creator endpoint, model, and profile settings unset when using the preset.
+3. In Control, open **AI settings** and register `google-gemini-local` revision 1. Run the
+   synthetic probe and have a different authorized operator approve the revision. Use the
+   [local operator setup](#local-admin-access) to provision accounts if needed.
+4. Open **Create → Create with AI** in a workspace with the beta builder enabled. Check the
+   Google Gemini disclosure and review the inputs before sending a turn.
+
+To rotate credentials, update both credential maps and set `LOCAL_GEMINI_PROFILE_REVISION` to the
+next number. Use the same number as a string for both credential versions. Register, test, and
+approve that revision. The preset uses a single approved provider. Set `AUTHORING_AI_MODE=disabled`
+and reapply the development profile to turn off generation.
+
+### Use Ollama in development
+
+Set `AUTHORING_AI_MODE=local_ollama_default` in the development stack to use
+[Qwen3 8B](https://ollama.com/library/qwen3%3A8b) on [local Ollama](https://ollama.com/download)
+for source-grounded authoring and Presentation assistance. Start Ollama on the host and make the
+model available before using the assistant.
 
 ```bash
 ollama pull qwen3:8b
@@ -742,33 +782,35 @@ original draft.
 
 ### Generate editable drafts from a short prompt
 
-In **Create → Create with AI**, describe what you want to create and review the brief.
-In an eligible workspace with local Ollama generation enabled, choose **Review question inputs**
-for a Round, **Review Presentation inputs**, **Review Survey inputs**, or **Review Idea Board
-inputs**. Review the exact brief again before you choose Generate. This generation uses one
-shared authoring job. Creating a draft from the approved selection uses no additional job.
+In **Create → Create with AI**, describe the outcome you want, who it is for, and any content or
+follow-up to include. Review the editable brief and the recommended format. You can still choose
+another available format. In a workspace with an approved provider, review the inputs for that
+format and choose **Generate** to request editable content. Each generation uses one shared
+authoring job. Saving an approved selection uses no additional job.
 
 When you approve a brief without sources, the model receives only the brief shown in input
-review. No source citation is attached to the proposal. Check the suggested wording, factual
-claims, and choices before saving. **Preview in this browser** gives you a starter for a
-Presentation, Survey, or Idea Board without a generation job. The browser preview is available
-when AI generation is disabled and your workspace can create the format.
+review and the proposal has no source citations. Check the suggested wording, factual claims,
+and choices before saving. Use the source-backed workflows below when the draft needs citations
+to a specific document, Library Round, or starter.
 
-Rounds open in the Round editor with the selected questions. Presentations, Surveys, and Idea
-Boards use their normal editors after you choose which slides, questions, or setup suggestions
-to keep. Use the source-backed workflows below when the draft needs citations to a specific
-document, Library Round, or starter.
+**Preview in this browser** gives you editable starter content without sending a generation
+request. The preview identifies itself as browser-generated. You can use it for a Presentation,
+Survey, or Idea Board when your workspace can create that format. A brief-only Round draft has
+no generated questions. For an AI-generated Round, review and approve the question proposals.
 
 ### Create a Presentation from a reviewed brief
 
-With the beta builder and Presentations enabled, open **Create → Create with AI** and prepare
-a brief from a prompt. Review the title, objective, language, audience, and duration, then
-choose **Review Presentation slides**, or use **Preview in this browser** during input review.
-Review the opening, discussion, and next-steps slides
-and their private facilitator cues. Select the slides to keep, then choose **Create Presentation
-draft**. The unpublished draft opens in the regular Presentation editor and appears in
-**Library → My workspace → Presentations**. You can edit each title, text box, and speaker note
-there. The handoff uses zero additional AI jobs.
+With the beta builder and Presentations enabled, prepare a brief and choose **Review
+Presentation inputs**. Prompt-only generation can propose up to three editable slides, with
+native arrangements for the opening, short parallel points, or a closing activity. Review
+the slides, visual design, private facilitator cues, and any proposed live polls. Choose which
+items to keep before saving a private draft. You can edit the saved content in **Library → My
+workspace → Presentations**.
+
+If the request includes a separate feedback Survey, save the Presentation and choose **Review
+follow-up Survey**. Check the feedback objective and approve its own generation request before
+reviewing the proposed Survey questions. The Presentation and Survey are separate private
+drafts. Publish and share the Survey separately when ready.
 
 If the save response is interrupted, use **Retry draft creation** in the same tab to recover the
 original draft. Recovery remains available if the beta builder turns off and you still have
@@ -777,7 +819,7 @@ language into the editor and audience views.
 
 ### Generate cited Presentation slides from reviewed sources
 
-In the local Ollama pilot, prepare a brief with a Library Round from **My workspace**, a built-in
+With an approved Create with AI provider, prepare a brief with a Library Round from **My workspace**, a built-in
 starter, or selected pasted or scanned excerpts. You can combine sources in one turn. Choose
 **Review Presentation inputs** to check the edited brief, selected excerpts, and each selected
 item's title and description. A starter can also show its audience and estimated minutes.
@@ -878,7 +920,7 @@ the questions uses zero additional AI jobs.
 
 ### Generate cited Survey questions
 
-In the local Ollama pilot, prepare a brief with approved sources. Use selected excerpts from
+With an approved Create with AI provider, prepare a brief with approved sources. Use selected excerpts from
 pasted text or a scanned document, a Library Round in **My workspace**, or a built-in starter.
 Choose **Review Survey inputs** to check the edited brief and the exact source text for this
 turn. **Generate Survey questions** spends one shared authoring job.
@@ -949,8 +991,8 @@ and workspace. With PostgreSQL, use matching web, API, and worker versions after
 
 ### Configure other source-grounded authoring
 
-When upgrading a development checkout, remove old authoring example values from `.env` to inherit
-the local Ollama settings. Saved provider settings require explicit activation with
+When upgrading a development checkout, remove old authoring example values from `.env` to use
+the Gemini preset. Custom provider settings require explicit activation with
 `AUTHORING_AI_MODE=openai_compatible`. Rebuild the shared API and jobs image with
 `pnpm service development start --profile core --component server`. Append
 `--docker-context colima` if you use that context. To opt out, use `AUTHORING_AI_MODE=disabled`
@@ -1058,7 +1100,7 @@ usage. Apply migration 133 before updating the API and jobs processes.
    slots below. Control requires HTTPS for authenticated probes. Credential-free local Ollama
    probes are available through an explicitly enabled development Control instance. Deploy
    matching API, jobs, and Control versions with these settings.
-3. In Control, open **AI providers** and register the configured revision. A founder or operations
+3. In Control, open **AI settings** and register the configured revision. A founder or operations
    operator can run the synthetic probe. It sends a fixed structured-output request and records
    only a result category, timestamp, and operator. The audit view records each state change.
 4. A different operator with approval permission reviews the result and the profile and

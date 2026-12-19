@@ -67,6 +67,62 @@ describe("authoring AI usage configuration", () => {
   });
 });
 
+describe("local Gemini authoring default", () => {
+  const local = {
+    NODE_ENV: "test",
+    OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+    AUTHORING_AI_MODE: "local_gemini_default",
+  };
+
+  it("requires explicit Gemini opt-in even when a credential is present", () => {
+    const config = ConfigSchema.parse({
+      ...local,
+      AUTHORING_AI_CREDENTIALS: '{"gemini-local":{"version":"1","apiKey":"synthetic-key"}}',
+    });
+    expect(config.AUTHORING_AI_MODE).toBe("disabled");
+    expect(config.AUTHORING_AI_ENDPOINT).toBeUndefined();
+  });
+
+  it("installs a credential-versioned approved profile on the fixed Google endpoint", () => {
+    const config = ConfigSchema.parse({
+      ...local,
+      LOCAL_GEMINI_ENABLED: "true",
+      LOCAL_GEMINI_PROFILE_REVISION: "2",
+    });
+    expect(config).toMatchObject({
+      AUTHORING_AI_MODE: "openai_compatible",
+      AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: true,
+      AUTHORING_AI_ENDPOINT:
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      AUTHORING_AI_MODEL: "gemini-3.5-flash-lite",
+      AUTHORING_AI_PROVIDER_PROFILE: {
+        id: "google-gemini-local",
+        revision: 2,
+        credentialRef: "gemini-local",
+        credentialVersion: "2",
+      },
+    });
+    expect(config.AUTHORING_AI_API_KEY).toBeUndefined();
+  });
+
+  it("rejects the preset outside development and conflicts with a custom destination", () => {
+    expect(() =>
+      ConfigSchema.parse({
+        ...local,
+        OPENROUND_DEPLOYMENT_ENVIRONMENT: "staging",
+        LOCAL_GEMINI_ENABLED: "true",
+      }),
+    ).toThrow(/AUTHORING_AI_MODE/);
+    expect(() =>
+      ConfigSchema.parse({
+        ...local,
+        LOCAL_GEMINI_ENABLED: "true",
+        AUTHORING_AI_ENDPOINT: "https://example.test/v1/chat/completions",
+      }),
+    ).toThrow(/AUTHORING_AI_MODE/);
+  });
+});
+
 describe("production configuration", () => {
   it("accepts the explicit local development environment and loopback console origin", () => {
     const config = ConfigSchema.parse({

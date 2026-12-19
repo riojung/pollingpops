@@ -62,6 +62,62 @@ function renderRegistry({
 }
 
 describe("AI provider registry presentation", () => {
+  it("offers provider configuration, versioned credentials and budget instructions in AI settings", () => {
+    const markup = renderRegistry();
+    expect(markup).toContain("Provider setup");
+    expect(markup).toContain("Local Gemini preset");
+    expect(markup).toContain("OpenAI-compatible");
+    expect(markup).toContain("Credential slot");
+    expect(markup).toContain("AUTHORING_AI_CREDENTIALS");
+    expect(markup).toContain("AUTHORING_AI_PROBE_CREDENTIALS");
+    expect(markup).toContain("Execution budgets");
+    expect(markup).not.toContain('type="password"');
+    expect(markup).toContain('value="round_source"');
+    expect(markup).not.toContain('value="round_brief"');
+    expect(renderRegistry({ canTest: false, canApprove: false })).not.toContain("Prepare profile");
+  });
+
+  it("reports the selected local model and a missing probe credential without exposing values", () => {
+    const markup = renderRegistry({
+      data: {
+        requireApproval: true,
+        localGemini: { selected: true, model: "gemini-local-model" },
+        current: {
+          ...current,
+          probeAvailable: false,
+          probeBlock: "credential_unavailable",
+        },
+        fallback: null,
+        profiles: [tested],
+      },
+    });
+    expect(markup).toContain("Selected in Control");
+    expect(markup).toContain("gemini-local-model");
+    expect(markup).toContain("matching probe credential");
+    expect(markup).not.toContain("Run synthetic probe");
+  });
+
+  it("shows the local Gemini Round briefs operation and offers qualification", () => {
+    const geminiProfile: RegistryRow["profile"] = {
+      ...profile,
+      id: "google-gemini-local",
+      provider: "Google Gemini",
+      operations: ["round_brief"],
+    };
+    const markup = renderRegistry({
+      data: {
+        requireApproval: true,
+        localGemini: { selected: true, model: geminiProfile.model },
+        current: { ...current, state: "active", profile: geminiProfile },
+        fallback: null,
+        profiles: [{ ...tested, profile: geminiProfile }],
+      },
+    });
+    expect(markup).toContain("<dd>round_brief</dd>");
+    expect(markup).toContain('Run synthetic probe<span class="sr-only"> for google-gemini-local');
+    expect(markup).toContain('Approve revision<span class="sr-only"> for google-gemini-local');
+  });
+
   it("shows approval and aggregate scope for a Round summary provider independently of creator settings", () => {
     const summaryProfile: RegistryRow["profile"] = {
       ...profile,

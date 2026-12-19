@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch } from "../../../lib/api";
+import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { boardLaunchErrorKey } from "../../../lib/board-launch-availability";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
@@ -304,6 +305,7 @@ export function ReviewedBriefIdeaBoard({
           {copy.review}
         </h2>
         <p>{copy.guide}</p>
+        {!source ? <p>{aiCreationDirectionCopy(locale).previewOnly}</p> : null}
         {source ? (
           <p>
             {source === "reviewed-brief"

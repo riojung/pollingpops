@@ -1,7 +1,11 @@
 import type { AuthoringAiOperation } from "@openround/contracts";
 import {
   hasAuthoringAiProxyConfiguration,
+  hasSafeLocalGeminiTransport,
   isRoundSummaryHttpsEndpoint,
+  localGeminiEndpoint,
+  localGeminiModel,
+  localGeminiProvider,
   localOllamaLoopbackEndpoint,
   localOllamaNativeEndpoint,
   nativeOllamaChatRequest,
@@ -210,6 +214,7 @@ export async function requestAuthoringAiOutput(
     responseSchema?: AuthoringAiResponseSchema;
     compactResponseSchema?: AuthoringAiResponseSchema;
     ollamaContextTokens?: number;
+    useGemini?: true;
     beforeFetch?: () => void;
   } & Partial<AuthoringAiUsageContext>,
 ): Promise<unknown> {
@@ -223,6 +228,7 @@ export async function requestAuthoringAiOutput(
     responseSchema,
     compactResponseSchema,
     ollamaContextTokens,
+    useGemini,
     observeUsage,
     clientRequestId,
     beforeFetch,
@@ -231,6 +237,17 @@ export async function requestAuthoringAiOutput(
   const signal = AbortSignal.timeout(limits.timeoutMs);
   const useNativeOllama = ollamaContextTokens !== undefined;
   try {
+    if (
+      useGemini &&
+      (endpoint !== localGeminiEndpoint ||
+        modelName !== localGeminiModel ||
+        providerName !== localGeminiProvider ||
+        !responseSchema ||
+        !hasSafeLocalGeminiTransport(apiKey) ||
+        useNativeOllama)
+    ) {
+      throw new AuthoringAiProviderError("provider_unavailable", false);
+    }
     if (
       operation === "round_summary" &&
       (hasAuthoringAiProxyConfiguration() ||
@@ -271,12 +288,13 @@ export async function requestAuthoringAiOutput(
       const serialize = (schema: AuthoringAiResponseSchema | undefined) =>
         JSON.stringify({
           ...localOptions,
+          ...(useGemini ? { reasoning_effort: "low" } : {}),
           ...openAiCompatibleChatRequest({
             model: modelName,
             messages,
             maxOutputTokens: limits.maxOutputTokens,
             responseSchema: schema,
-            ...(operation === "round_summary" ? { stream: false } : {}),
+            ...(operation === "round_summary" || useGemini ? { stream: false } : {}),
           }),
         });
       body = serialize(responseSchema);
@@ -291,6 +309,7 @@ export async function requestAuthoringAiOutput(
     const response = await fetch(useNativeOllama ? localOllamaNativeEndpoint : endpoint, {
       method: "POST",
       redirect: "error",
+      credentials: "omit",
       headers: {
         "content-type": "application/json",
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),

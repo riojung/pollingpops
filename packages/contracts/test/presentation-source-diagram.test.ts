@@ -9,8 +9,8 @@ import {
   SourcePresentationBriefChartModelOutputSchema,
   SourcePresentationBriefModelOutputSchema,
   SourcePresentationBriefProposalSchema,
-  createReviewedBriefPresentationScene,
   createSourcePresentationBriefDraft,
+  createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
   preparePresentationPublication,
   presentationBriefProposalRevision,
@@ -261,16 +261,19 @@ describe("source-backed Presentation sequence diagram", () => {
         to: { nodeId: node.id, anchor: "top" },
       })),
     );
-    const diagramIds = nodes
-      .slice(2)
-      .map(({ id }) => id)
-      .values();
-    expect(block.scene).toEqual(
-      createReviewedBriefPresentationScene(slide, nodes[0]!.id, nodes[1]!.id, brief.language, {
-        diagram,
-        diagramId: () => diagramIds.next().value!,
-      }),
+    const ids = nodes.map(({ id }) => id).values();
+    const preview = createSourcePresentationBriefSlideScene(
+      slide,
+      {
+        index: 0,
+        slideCount: proposal.slides.length,
+        theme: "ocean",
+        language: brief.language,
+        visual: { diagram },
+      },
+      () => ids.next().value!,
     );
+    expect(preview).toEqual({ scene: block.scene, layout: "diagram" });
     const published = PresentationContentSchema.parse(preparePresentationPublication(approved));
     const [publishedBlock] = published.blocks;
     if (publishedBlock?.kind !== "content") throw new Error("Missing native content");

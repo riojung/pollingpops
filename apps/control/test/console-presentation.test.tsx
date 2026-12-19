@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { productFeatureCatalog } from "@openround/contracts";
-import { allowedViews, apiView, initialView } from "../app/console-views";
+import { allowedViews, apiView, initialView, viewDetails } from "../app/console-views";
 import AuthoringAiAttempts from "../app/authoring-ai-attempts";
 import FeaturesPanel from "../app/features-panel";
 import OverviewPanel, { ServiceControls } from "../app/overview-panel";
@@ -42,7 +42,8 @@ describe("operator area access", () => {
     expect(initialView(["organizations.read", "operators.write"], "staff")).toBe("organizations");
   });
 
-  it("requires registry read access for the AI providers area and its deep link", () => {
+  it("shows AI settings at the existing registry deep link and requires read access", () => {
+    expect(viewDetails["ai-providers"].title).toBe("AI settings");
     expect(apiView("ai-providers")).toBe("ai-providers");
     expect(allowedViews(["ai-providers.test", "ai-providers.approve"])).toEqual([]);
     expect(initialView(["operations.read", "ai-providers.read"], "ai-providers")).toBe(

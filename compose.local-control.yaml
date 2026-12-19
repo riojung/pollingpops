@@ -3,7 +3,9 @@
 services:
   server:
     environment:
-      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_ollama_default}
+      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_gemini_default}
+      LOCAL_GEMINI_ENABLED: ${LOCAL_GEMINI_ENABLED:-false}
+      LOCAL_GEMINI_PROFILE_REVISION: ${LOCAL_GEMINI_PROFILE_REVISION:-1}
       OPENROUND_DEPLOYMENT_ENVIRONMENT: development
       CONTROL_ENABLED: "false"
       CONTROL_AUTH_MODE: oidc
@@ -16,10 +18,15 @@ services:
       server:
         condition: service_healthy
     environment:
-      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_ollama_default}
+      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_gemini_default}
+      LOCAL_GEMINI_ENABLED: ${LOCAL_GEMINI_ENABLED:-false}
+      LOCAL_GEMINI_PROFILE_REVISION: ${LOCAL_GEMINI_PROFILE_REVISION:-1}
       OPENROUND_DEPLOYMENT_ENVIRONMENT: development
   control:
     environment:
+      AUTHORING_AI_MODE: ${AUTHORING_AI_MODE:-local_gemini_default}
+      LOCAL_GEMINI_ENABLED: ${LOCAL_GEMINI_ENABLED:-false}
+      LOCAL_GEMINI_PROFILE_REVISION: ${LOCAL_GEMINI_PROFILE_REVISION:-1}
       CONTROL_ENABLED: "true"
       CONTROL_AUTH_MODE: password
       CONTROL_LOCAL_DEVELOPMENT: "true"

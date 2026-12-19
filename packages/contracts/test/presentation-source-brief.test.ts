@@ -10,8 +10,8 @@ import {
   SourcePresentationBriefChartSlidesOnlyModelOutputSchema,
   SourcePresentationBriefModelOutputSchema,
   SourcePresentationBriefProposalSchema,
-  createReviewedBriefPresentationScene,
   createSourcePresentationBriefDraft,
+  createSourcePresentationBriefSlideScene,
   isSourcePresentationBriefCatalogSafe,
   isSourcePresentationBriefTurn,
   parseSourcePresentationChart,
@@ -688,12 +688,19 @@ describe("source-backed Presentation comparison chart", () => {
     });
     if (block?.kind !== "content" || !block.scene) throw new Error("Missing native content");
     const [title, body, chart] = block.scene.nodes;
-    expect(block.scene).toEqual(
-      createReviewedBriefPresentationScene(slides[0]!, title!.id, body!.id, brief.language, {
-        chart: comparisonCitation,
-        chartId: chart!.id,
-      }),
+    const ids = block.scene.nodes.map(({ id }) => id).values();
+    const preview = createSourcePresentationBriefSlideScene(
+      offered.slides[0]!,
+      {
+        index: 0,
+        slideCount: offered.slides.length,
+        theme: "ocean",
+        language: brief.language,
+        visual: { chart: comparisonCitation },
+      },
+      () => ids.next().value!,
     );
+    expect(preview).toEqual({ scene: block.scene, layout: "chart" });
     expect(block.scene.readingOrder).toEqual([title!.id, body!.id, chart!.id]);
     expect(() =>
       PresentationContentSchema.parse(preparePresentationPublication(included)),

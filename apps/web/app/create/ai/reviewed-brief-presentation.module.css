@@ -36,6 +36,16 @@
   font-weight: 650;
 }
 
+.themeNote {
+  font-size: 0.875rem;
+}
+
+.review .layoutNote {
+  margin-block-start: 0.375rem;
+  color: var(--ui-text-muted);
+  font-size: 0.875rem;
+}
+
 .templateStyle {
   display: grid;
   gap: 0.375rem;

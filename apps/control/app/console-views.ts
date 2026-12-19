@@ -68,8 +68,8 @@ export const viewDetails: Record<ConsoleView, { title: string; description: stri
     description: "Control product availability and choose which plans include each feature.",
   },
   "ai-providers": {
-    title: "AI providers",
-    description: "Review, test, and approve AI provider profiles for creator requests.",
+    title: "AI settings",
+    description: "Configure providers and models, qualify revisions, and manage access to AI.",
   },
   operations: {
     title: "Operations",

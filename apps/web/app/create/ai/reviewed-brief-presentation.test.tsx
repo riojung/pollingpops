@@ -1,4 +1,5 @@
 import {
+  roundBriefGoogleProvider,
   supportedLocales,
   type PrivatePresentationTemplateStyleResponseSchema,
   type RoundBrief,
@@ -301,6 +302,45 @@ describe("Presentation review from an edited brief", () => {
     expect(markup.match(/<summary>Facilitator cues<\/summary>/g)).toHaveLength(3);
     expect(markup).not.toContain('checked=""');
     expect(markup).toMatch(/<button[^>]+disabled=""[^>]*>Create Presentation draft<\/button>/);
+    expect(markup).not.toContain("Suggested theme");
+  });
+
+  it("shows distinct editable layouts and saves the last slide and its approved poll", async () => {
+    const before = sourceProposal.slides[0]!;
+    const after = sourceProposal.slides[1]!;
+    const source: SourcePresentationSlideReview = {
+      ...sourceProposal,
+      basis: "reviewed-brief",
+      slides: [
+        { ...before, citations: [] },
+        {
+          ...before,
+          title: "Compare locations",
+          body: "• South deck\n• North deck",
+          citations: [],
+        },
+        {
+          ...after,
+          citations: [],
+          interaction: { prompt: "Which would you pick?", choices: ["A", "B"] },
+        },
+      ],
+    };
+    const controls = reviewControls(source);
+    const markup = controls.markup();
+    expect(markup).toContain("Suggested theme");
+    expect(markup.match(/data-native-theme="sunset"/g)).toHaveLength(3);
+    expect(markup).toContain("Opening slide");
+    expect(markup).toContain("Side-by-side points");
+    expect(markup).toContain("Closing focus");
+    controls.includeSlide(2);
+    controls.setCheckbox(3, true);
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[0]?.[1].body)).toMatchObject({
+      slideIndices: [2],
+      interactionIndices: [2],
+    });
   });
 
   it("renders the native scene with the brief's canonical text language", () => {
@@ -462,6 +502,26 @@ describe("Private template styles for generated Presentation slides", () => {
 });
 
 describe("Presentation review from a source-backed proposal", () => {
+  it("names Google Gemini in the approval when it receives the reviewed brief", () => {
+    const props = {
+      approved: false,
+      briefLocale: brief.language,
+      briefOnly: true as const,
+      excerpts: null,
+      generate: true,
+      locale: reviewProps.locale,
+      presentationBrief: brief,
+      prompt: brief.objective,
+      revision: false,
+    };
+    const gemini = renderToStaticMarkup(
+      <RoundBriefInputReview {...props} provider={roundBriefGoogleProvider} />,
+    );
+    expect(gemini).toContain("sends the reviewed inputs shown here to Google Gemini");
+    expect(gemini).not.toContain("Ollama");
+    expect(renderToStaticMarkup(<RoundBriefInputReview {...props} />)).toContain("local Ollama");
+  });
+
   it("explains diagram availability when the selected excerpts include eligible steps", () => {
     const props = {
       approved: false,

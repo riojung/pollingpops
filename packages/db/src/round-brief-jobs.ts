@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AuthoringContentHashSchema,
   RoundBriefCatalogRefsSchema,
   RoundBriefGenerationRequestFieldsSchema,
   RoundBriefGenerationSchema,
@@ -30,11 +31,13 @@ import {
 import type { PoolClient } from "pg";
 import { upcastRoundDraft } from "./artifact-schemas.js";
 import {
+  memoryAuthoringProviderApproved,
   readMemoryRoundBriefDispatchState,
   readPostgresRoundBriefDispatchState,
   roundBriefDispatchAvailableSql,
   roundBriefDispatchSessionSql,
   roundBriefPresentationAvailableSql,
+  type AuthoringAiDeployment,
 } from "./authoring-ai-registry.js";
 import { summarizeAuthoringAiQueue } from "./authoring-ai-queue.js";
 import {
@@ -121,6 +124,7 @@ export interface SurveyBriefProposalAccess extends CitedBriefProposalAccess {
 
 export type RoundBriefJobPayload = Omit<RoundBriefGenerationRequest, "history"> & {
   history?: RoundBriefHistory;
+  providerFingerprint?: string;
 };
 
 export interface RoundBriefJobIdentity {
@@ -188,6 +192,7 @@ type RoundBriefDispatchGrant = {
 type RoundBriefDispatchApproval = {
   featurePolicyRevision: number;
   catalog?: RoundBriefInputs;
+  provider?: AuthoringAiDeployment;
 };
 
 export interface RoundBriefJobRepository {
@@ -229,6 +234,7 @@ export interface RoundBriefJobRepository {
 const ttlMs = 10 * 60_000;
 const payloadSchema = RoundBriefGenerationRequestFieldsSchema.omit({ history: true }).extend({
   history: RoundBriefHistorySchema.optional(),
+  providerFingerprint: AuthoringContentHashSchema.optional(),
 });
 
 function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
@@ -930,7 +936,7 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
   async beginDispatch(
     claim: RoundBriefJobClaim,
     currentTime: () => Date,
-    { featurePolicyRevision, catalog }: RoundBriefDispatchApproval,
+    { featurePolicyRevision, catalog, provider }: RoundBriefDispatchApproval,
   ) {
     return this.memoryStore.read(() => {
       const checkStartedAt = performance.now();
@@ -951,6 +957,11 @@ class MemoryRoundBriefJobs implements RoundBriefJobRepository, MemoryRepositoryL
       const policy = this.memoryStore.getSync<ProductFeaturePolicy>("feature_policy", "global");
       if ((policy?.revision ?? 0) !== featurePolicyRevision) return null;
       if (!job.payload || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
+      if (
+        job.payload.providerFingerprint !== provider?.fingerprint ||
+        (provider && !memoryAuthoringProviderApproved(this.memoryStore, provider, "round_brief"))
+      )
+        return null;
       if (!this.hasLiveRewriteParent(job, now)) return null;
       const pin = job.payload.catalog?.privateTemplate;
       if (
@@ -1540,7 +1551,7 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
   async beginDispatch(
     claim: RoundBriefJobClaim,
     currentTime: () => Date,
-    { featurePolicyRevision, catalog }: RoundBriefDispatchApproval,
+    { featurePolicyRevision, catalog, provider }: RoundBriefDispatchApproval,
   ) {
     return this.repository.systemTransaction(
       async (client) => {
@@ -1561,7 +1572,12 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
            FOR NO KEY UPDATE`,
           [...identityValues(claim), claim.leaseToken],
         );
-        if (!job || !matchesCatalogRefs(job.payload.catalog, catalog)) return null;
+        if (
+          !job ||
+          !matchesCatalogRefs(job.payload.catalog, catalog) ||
+          job.payload.providerFingerprint !== provider?.fingerprint
+        )
+          return null;
         if (!(await this.lockRewriteParent(client, claim, job))) return null;
         const pin = job.payload.catalog?.privateTemplate;
         if (
@@ -1609,10 +1625,24 @@ class PostgresRoundBriefJobs implements RoundBriefJobRepository {
              AND job.session_id = dispatch_session.id
              AND dispatch_session.expires_at > dispatch_clock.sampled_at
              AND ${roundBriefFeaturePolicyRevisionSql} = $7::bigint
+             ${
+               provider
+                 ? `AND EXISTS (
+               SELECT 1 FROM authoring_ai_provider_registry
+               WHERE id = $8 AND revision = $9 AND fingerprint = $10
+                 AND status = 'approved' AND 'round_brief' = ANY(operations)
+             )`
+                 : ""
+             }
              ${pin && pin.mode !== "structure" ? `AND ${roundBriefExperiencesEnabledSql}` : ""}
            RETURNING least(job.expires_at, job.lease_until, job.history_expires_at,
              dispatch_session.expires_at) AS "expiresAt", dispatch_clock.sampled_at AS "checkedAt"`,
-          [...this.fenceValues(claim, currentTime()), claim.sessionId, featurePolicyRevision],
+          [
+            ...this.fenceValues(claim, currentTime()),
+            claim.sessionId,
+            featurePolicyRevision,
+            ...(provider ? [provider.id, provider.revision, provider.fingerprint] : []),
+          ],
         );
         return grant ? { ...grant, checkStartedAt } : null;
       },

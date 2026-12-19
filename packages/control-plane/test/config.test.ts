@@ -54,6 +54,33 @@ const providerEnv = {
 };
 
 describe("authoring AI route configuration", () => {
+  it("loads the local Gemini profile from the development preset with only its probe credential", () => {
+    const config = loadControlConfig({
+      OPENROUND_DEPLOYMENT_ENVIRONMENT: "development",
+      AUTHORING_AI_MODE: "local_gemini_default",
+      LOCAL_GEMINI_ENABLED: "true",
+      LOCAL_GEMINI_PROFILE_REVISION: "3",
+      AUTHORING_AI_CREDENTIALS: "generation credentials do not belong to Control",
+      AUTHORING_AI_PROBE_CREDENTIALS:
+        '{"gemini-local":{"version":"3","apiKey":"synthetic-probe-key"}}',
+    });
+    expect(config).toMatchObject({
+      LOCAL_GEMINI_ENABLED: true,
+      AUTHORING_AI_REQUIRE_REGISTRY_APPROVAL: true,
+      AUTHORING_AI_PROVIDER_PROFILE: {
+        id: "google-gemini-local",
+        revision: 3,
+        credentialRef: "gemini-local",
+        credentialVersion: "3",
+        operations: ["round_brief"],
+      },
+      AUTHORING_AI_PROBE_CREDENTIALS: {
+        "gemini-local": { version: "3", apiKey: "synthetic-probe-key" },
+      },
+    });
+    expect(config).not.toHaveProperty("AUTHORING_AI_CREDENTIALS");
+  });
+
   it("loads both revisions and only the scoped probe credentials into Control", () => {
     const probeCredentials = {
       "east-standby": { version: "rotation-2", apiKey: "synthetic-probe-key" },

@@ -168,9 +168,11 @@ test("an author can generate through the queue without optional browser APIs", a
   expect(requestIds).toEqual([]);
   expect(statusChecks).toEqual([]);
   await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Round brief queued…" })).toBeVisible();
   await expect(
-    page.getByRole("status").filter({ hasText: "Generating the Round brief…" }),
+    page.getByRole("status").filter({ hasText: "Creation brief queued…" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Generating the creation brief…" }),
   ).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
   expect(requestIds).toHaveLength(1);
@@ -250,8 +252,8 @@ test("an author can recover a paused ready result without another approval", asy
   await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
   await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "Your Round brief is ready." }),
-  ).toHaveText("Your Round brief is ready. Check the status again when AI access resumes.");
+    page.getByRole("alert").filter({ hasText: "Your creation brief is ready." }),
+  ).toHaveText("Your creation brief is ready. Check the status again when AI access resumes.");
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toBeHidden();
   await page.getByRole("button", { name: "Check generation status", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(brief.title);
@@ -280,7 +282,7 @@ test("a lost status response is recovered with a read and expiration needs a new
   ).toHaveText("Couldn’t confirm the generation status. Check again or cancel generation.");
   await page.getByRole("button", { name: "Check generation status", exact: true }).click();
   await expect(
-    page.getByText("The Round brief request expired. Try again.", { exact: true }),
+    page.getByText("The creation brief request expired. Try again.", { exact: true }),
   ).toBeVisible();
   expect(requestIds).toHaveLength(1);
   expect(statusChecks).toEqual([requestIds[0], requestIds[0]]);
@@ -306,7 +308,9 @@ test("automatic polling stops after the wait limit and leaves cancellation avail
     .fill(firstPrompt);
   await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
   await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Round brief queued…" })).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Creation brief queued…" }),
+  ).toBeVisible();
 
   await page.clock.fastForward(60_000);
   await expect(
@@ -1001,6 +1005,144 @@ for (const format of ["Presentation", "Survey", "Idea Board"] as const) {
   });
 }
 
+test("the recommended Presentation can be saved before reviewing a distinct feedback Survey", async ({
+  page,
+}) => {
+  const deckBrief = {
+    ...brief,
+    title: "Getting started with Polling Pops",
+    objective: "Walk through planning a Round, then gather requests for improvements.",
+  };
+  const feedbackObjective = "Find out which improvements new facilitators want.";
+  const feedbackBrief = {
+    ...deckBrief,
+    title: `${deckBrief.title} · Feedback`,
+    objective: feedbackObjective,
+    durationMinutes: 5,
+  };
+  const presentationProposal = {
+    basis: "reviewed-brief" as const,
+    sourceDigest: reviewedBriefInputDigest(deckBrief),
+    provider: "fixture",
+    model: "synthetic",
+    slides: [
+      {
+        title: "Set your facilitation goal",
+        body: "Pick a topic. Write one question that checks understanding.",
+        speakerNotes: "Give authors one minute to choose a topic.",
+        citations: [],
+      },
+    ],
+  };
+  const surveyProposal = {
+    basis: "reviewed-brief" as const,
+    sourceDigest: reviewedBriefInputDigest(feedbackBrief),
+    provider: "fixture",
+    model: "synthetic",
+    questions: [
+      {
+        question: {
+          type: "poll" as const,
+          prompt: "Which part of your first session needs the most improvement?",
+          choices: ["Creating activities", "Running the session", "Reviewing results"],
+        },
+        required: false,
+        citations: [],
+      },
+    ],
+  };
+  const { posts } = await stubGeneration(
+    page,
+    {
+      brief: deckBrief,
+      summary: [],
+      creationIntent: { format: "presentation", followUpSurvey: feedbackObjective },
+    },
+    {
+      brief: deckBrief,
+      summary: [],
+      presentationProposal,
+      presentationProposalRevision: presentationBriefProposalRevision(presentationProposal),
+    },
+    {
+      brief: feedbackBrief,
+      summary: [],
+      surveyProposal,
+      surveyProposalRevision: surveyBriefProposalRevision(surveyProposal),
+    },
+  );
+  const savedPresentation = randomUUID();
+  let saved: unknown;
+  await page.route("**/v1/presentations/source-brief-drafts", async (route) => {
+    const headers = {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-headers": "content-type",
+      "access-control-allow-methods": "OPTIONS, POST",
+      "access-control-allow-origin": new URL(page.url()).origin,
+    };
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    saved = route.request().postDataJSON();
+    await route.fulfill({
+      status: 201,
+      headers,
+      json: { presentation: { id: savedPresentation } },
+    });
+  });
+  await signInBeta(page, undefined, { returnTo: "/create" });
+  await specialistLocale(page, "en-CA");
+  await page.goto("/create/ai");
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create" })
+    .fill(
+      "Create a presentation about using Polling Pops, then add a survey about feature improvements.",
+    );
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+
+  const plan = page.getByRole("region", { name: "Creation brief", exact: true });
+  await expect(plan.getByText("Recommended format", { exact: true })).toBeVisible();
+  await expect(plan.getByText("Presentation", { exact: true })).toBeVisible();
+  const recommended = plan.getByRole("button", { name: "Review Presentation inputs", exact: true });
+  await expect(recommended).toHaveClass("button");
+  await expect(plan.getByText(feedbackObjective, { exact: true })).toBeVisible();
+  await recommended.click();
+  await page.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
+
+  const presentation = page.getByRole("region", {
+    name: "Review Presentation slides",
+    exact: true,
+  });
+  await presentation.getByRole("checkbox", { name: /Set your facilitation goal/ }).check();
+  await presentation
+    .getByRole("button", { name: "Create Presentation draft", exact: true })
+    .click();
+  await expect(presentation.getByRole("link", { name: "Open Presentation draft" })).toHaveAttribute(
+    "href",
+    `/presentation/${savedPresentation}`,
+  );
+  expect(saved).toMatchObject({ reviewed: true, slideIndices: [0] });
+  expect(posts).toHaveLength(2);
+  await presentation.getByRole("button", { name: "Review follow-up Survey" }).click();
+
+  const inputs = page.getByRole("region", { name: "Review Survey inputs", exact: true });
+  await expect(inputs.getByText(feedbackBrief.title, { exact: true })).toBeVisible();
+  await expect(inputs.getByText(feedbackObjective, { exact: true })).toBeVisible();
+  expect(posts).toHaveLength(2);
+  await inputs.getByRole("button", { name: "Generate Survey questions", exact: true }).click();
+  const survey = page.getByRole("region", { name: "Review Survey questions", exact: true });
+  await expect(
+    survey.getByText(surveyProposal.questions[0].question.prompt, { exact: true }).first(),
+  ).toBeVisible();
+  expect(posts[2].body).toMatchObject({
+    surveyBrief: feedbackBrief,
+    briefOnly: true,
+    excerpts: [],
+  });
+});
+
 test("a prompt-only author can choose the browser preview without a second job", async ({
   page,
 }) => {
@@ -1056,7 +1198,7 @@ const revisedGenerationWithChangedExcerpt = {
   ],
 };
 
-async function generateBriefWithSource(page: Page) {
+async function generateBriefWithSource(page: Page, prompt = firstPrompt) {
   await signInBeta(page, undefined, { returnTo: "/create" });
   await specialistLocale(page, "en-CA");
   await page.goto("/create/ai");
@@ -1064,7 +1206,7 @@ async function generateBriefWithSource(page: Page) {
   await expect(review).toBeVisible();
   await page
     .getByRole("textbox", { name: "Describe what you want to create", exact: true })
-    .fill(firstPrompt);
+    .fill(prompt);
   await selectTreeExcerpt(page, firstExcerpt.locator);
   await review.click();
   await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
@@ -1080,6 +1222,42 @@ async function selectTreeExcerpt(page: Page, locator: string) {
   await page.getByRole("button", { name: "Inspect text", exact: true }).click();
   await page.getByRole("checkbox", { name: locator, exact: true }).check();
 }
+
+test("a cited Survey and a separate follow-up Survey keep their own inputs and focus", async ({
+  page,
+}) => {
+  const feedbackObjective = "Ask volunteers which inspection steps need clearer instructions.";
+  const { posts } = await stubGeneration(page, {
+    ...firstGeneration,
+    creationIntent: { format: "presentation", followUpSurvey: feedbackObjective },
+  });
+  await generateBriefWithSource(
+    page,
+    "Create a presentation on inspecting young trees, then add a survey about the instructions.",
+  );
+
+  const plan = page.getByRole("region", { name: "Creation brief", exact: true });
+  const standard = plan.getByRole("button", { name: "Review Survey inputs", exact: true });
+  const followUp = plan.getByRole("button", { name: "Review follow-up Survey", exact: true });
+  await expect(standard).toBeVisible();
+  await expect(followUp).toBeVisible();
+
+  const review = page.getByRole("region", { name: "Review Survey inputs", exact: true });
+  const back = review.getByRole("button", { name: "Back to brief", exact: true });
+  await standard.click();
+  await expect(review.getByText(brief.title, { exact: true })).toBeVisible();
+  await expect(review.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
+  await expect(review.getByText(secondExcerpt.text, { exact: true })).toBeHidden();
+  await back.click();
+  await expect(standard).toBeFocused();
+
+  await followUp.click();
+  await expect(review.getByText(feedbackObjective, { exact: true })).toBeVisible();
+  await expect(review.getByText(firstExcerpt.text, { exact: true })).toBeHidden();
+  await back.click();
+  await expect(followUp).toBeFocused();
+  expect(posts).toHaveLength(1);
+});
 
 test("a follow-up approves exact history and preserves local edits after failure and cancel", async ({
   page,
@@ -1145,7 +1323,7 @@ test("a follow-up approves exact history and preserves local edits after failure
 
   await approve.press("Enter");
   await expect(
-    page.getByRole("alert").filter({ hasText: "Couldn’t generate the Round brief. Try again." }),
+    page.getByRole("alert").filter({ hasText: "Couldn’t generate the creation brief. Try again." }),
   ).toBeVisible();
   expect(posts).toHaveLength(2);
   await review.getByRole("button", { name: "Back to inputs", exact: true }).press("Enter");
@@ -1241,7 +1419,7 @@ test("an author explicitly cancels a running revision and keeps local edits", as
   const approve = page.getByRole("button", { name: "Approve and generate revision", exact: true });
   await approve.click();
   await expect(
-    page.getByRole("status").filter({ hasText: "Generating the Round brief…" }),
+    page.getByRole("status").filter({ hasText: "Generating the creation brief…" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Back to inputs", exact: true })).toBeDisabled();
   expect(cancellations).toEqual([]);

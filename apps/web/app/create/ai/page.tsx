@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ApplyRoundQuestionProposalResponseSchema,
+  aiCreationIntentAccept,
   CreateRoundBriefJobSchema,
   RoundBriefInputsSchema,
   RoundBriefJobSchema,
@@ -21,7 +22,9 @@ import {
   reviseRoundQuestionProposal,
   roundBriefCatalogRefs,
   roundBriefGenerationMatchesInput,
+  roundBriefGoogleProvider,
   roundBriefLimits,
+  roundBriefProviderHeader,
   roundQuestionProposalReviewAccept,
   selectRoundQuestionProposalDraft,
   sourceIdeaBoardBriefProposalReviewAccept,
@@ -45,9 +48,15 @@ import {
 import { useLocale } from "../../../components/locale-provider";
 import { useWorkspace, WorkspaceProvider } from "../../../components/workspace/workspace-provider";
 import { WorkspaceShell } from "../../../components/workspace/workspace-shell";
+import {
+  browserBriefSubject,
+  creationDirection,
+  followUpSurveyBrief,
+} from "../../../lib/ai-creation-direction";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { toggleLinkedQuestionSelection } from "../../../lib/authoring-proposals";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
+import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { creationGoalMessages } from "../../../lib/i18n/creation-goal-messages";
 import {
   privateRoundTemplateCopy,
@@ -62,6 +71,7 @@ import { roundBriefRevisionCopy } from "../../../lib/i18n/round-brief-revision-c
 import { roundQuestionImageCopy } from "../../../lib/i18n/round-question-image-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { roundQuestionRewriteCopy } from "../../../lib/i18n/round-question-rewrite-copy";
+import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
 import { canPreviewRoundBrief, previewRoundBrief } from "../../../lib/round-brief";
 import type { RoundBriefExcerptSelection } from "../../../lib/round-brief-excerpts";
@@ -206,7 +216,8 @@ type BriefSourceSelection = {
   catalog: RoundBriefSourceSelection;
   excerptIds: ReadonlySet<string>;
 };
-type SourceAccess = { turn: TurnInputs; enabled: boolean };
+type GenerationAvailability = { enabled: boolean; provider?: typeof roundBriefGoogleProvider };
+type SourceAccess = GenerationAvailability & { turn: TurnInputs };
 
 const generationPath = "/v1/authoring/round-brief/generation";
 const generationWaitMs = 60_000;
@@ -216,7 +227,9 @@ function generationHeaders(input: RoundBriefGenerationRequest) {
   if (input.boardBrief) return { accept: sourceIdeaBoardBriefProposalReviewAccept };
   if (input.surveyBrief) return { accept: sourceSurveyBriefProposalReviewAccept };
   if (input.presentationBrief) return { accept: sourcePresentationBriefProposalReviewAccept };
-  return { accept: roundQuestionProposalReviewAccept };
+  return {
+    accept: input.questionBrief ? roundQuestionProposalReviewAccept : aiCreationIntentAccept,
+  };
 }
 
 function usesArtifactSources(input: RoundBriefGenerationRequest) {
@@ -334,6 +347,7 @@ function RoundBriefPreview({
     brief: RoundBrief;
     source?: SourcePresentationSlideReview;
   } | null>(null);
+  const [savedFollowUpPresentation, setSavedFollowUpPresentation] = useState<string | null>(null);
   const [surveyReview, setSurveyReview] = useState<{
     brief: RoundBrief;
     source?: SourceSurveyQuestionReview;
@@ -353,6 +367,8 @@ function RoundBriefPreview({
     null,
   );
   const [generationEnabled, setGenerationEnabled] = useState<boolean | null>(null);
+  const [generationProvider, setGenerationProvider] =
+    useState<GenerationAvailability["provider"]>();
   const [sourcePresentationAccess, setSourcePresentationAccess] = useState<SourceAccess | null>(
     null,
   );
@@ -369,6 +385,8 @@ function RoundBriefPreview({
   const questionActionButton = useRef<HTMLButtonElement>(null);
   const presentationActionButton = useRef<HTMLButtonElement>(null);
   const surveyActionButton = useRef<HTMLButtonElement>(null);
+  const followUpSurveyActionButton = useRef<HTMLButtonElement>(null);
+  const surveyReviewOrigin = useRef<"standard" | "follow-up">("standard");
   const ideaBoardActionButton = useRef<HTMLButtonElement>(null);
   const restorePromptFocus = useRef(false);
   const restoreReviseButtonFocus = useRef(false);
@@ -386,6 +404,13 @@ function RoundBriefPreview({
   const presentationBrief = review?.presentationBrief;
   const surveyBrief = review?.surveyBrief;
   const boardBrief = review?.boardBrief;
+  const reviewedGenerationProvider = boardBrief
+    ? sourceIdeaBoardAccess?.provider
+    : surveyBrief
+      ? sourceSurveyAccess?.provider
+      : presentationBrief
+        ? sourcePresentationAccess?.provider
+        : generationProvider;
   const visibleQuestionProposal =
     questionProposal && questionProposal.view !== "brief" ? questionProposal : null;
   const questionRevisions =
@@ -438,6 +463,10 @@ function RoundBriefPreview({
   );
   const displayedReview =
     review?.turn ?? (!revisionDraft && accepted?.reviewed ? accepted.turn : null);
+  const direction =
+    accepted && creationDirection(accepted.turn.prompt, accepted.result.creationIntent);
+  const followUpObjective = direction?.followUpSurvey;
+  const directionCopy = aiCreationDirectionCopy(locale);
   const composerVisible = !review && (!accepted || Boolean(revisionDraft));
   const composerPrompt = revisionDraft?.prompt ?? prompt;
   const composerSelection = revisionDraft?.selection ?? selection;
@@ -502,6 +531,9 @@ function RoundBriefPreview({
     accepted &&
     !surveyGenerationChecking &&
     (!surveyHasSources || (sourceSurveyEnabled && !revisionDraft)),
+  );
+  const canReviewFollowUpSurvey = Boolean(
+    followUpObjective && surveysEnabled && !surveyGenerationChecking && !revisionDraft,
   );
   const boardHasSources = Boolean(
     boardSelection.roundId || boardSelection.starterId || boardExcerptIds.size,
@@ -616,7 +648,9 @@ function RoundBriefPreview({
   useEffect(() => {
     if (pending || surveyBrief || surveyReview || !restoreSurveyReviewFocus.current) return;
     restoreSurveyReviewFocus.current = false;
-    (surveyActionButton.current ?? previewHeading.current)?.focus();
+    const actionButton =
+      surveyReviewOrigin.current === "follow-up" ? followUpSurveyActionButton : surveyActionButton;
+    (actionButton.current ?? previewHeading.current)?.focus();
   }, [pending, surveyBrief, surveyReview]);
   useEffect(() => {
     if (pending || boardBrief || reviewingIdeaBoard || !restoreIdeaBoardReviewFocus.current) return;
@@ -630,13 +664,16 @@ function RoundBriefPreview({
       request.abort();
       setGenerationEnabled(false);
     }, 8_000);
-    void apiFetch<{ enabled: boolean }>(generationEndpoint, {
+    void apiFetch<GenerationAvailability>(generationEndpoint, {
       cache: "no-store",
       signal,
     })
       .then(
         (availability) => {
-          if (!signal.aborted) setGenerationEnabled(availability?.enabled === true);
+          if (!signal.aborted) {
+            setGenerationEnabled(availability?.enabled === true);
+            setGenerationProvider(availability?.provider);
+          }
         },
         (error: unknown) => {
           if (signal.aborted) return;
@@ -661,7 +698,7 @@ function RoundBriefPreview({
       accept: string,
       setAccess: (value: SourceAccess) => void,
     ) {
-      return apiFetch<{ enabled: boolean }>(generationEndpoint, {
+      return apiFetch<GenerationAvailability>(generationEndpoint, {
         headers: { accept },
         cache: "no-store",
         signal,
@@ -671,6 +708,7 @@ function RoundBriefPreview({
             setAccess({
               turn,
               enabled: !signal.aborted && availability?.enabled === true,
+              provider: availability?.provider,
             });
         },
         (error: unknown) => {
@@ -710,6 +748,7 @@ function RoundBriefPreview({
   ]);
 
   function showResult(turn: TurnInputs, result: RoundBriefGenerationResponse, reviewed: boolean) {
+    setSavedFollowUpPresentation(null);
     setAccepted((previous) => ({ key: (previous?.key ?? 0) + 1, turn, result, reviewed }));
     setQuestionProposal(null);
     setQuestionRewriteDraft(null);
@@ -731,7 +770,12 @@ function RoundBriefPreview({
       assumptions: [defaults.reviewDefaults, defaults.checkFacts],
     });
     if (!nextBrief) return;
-    showResult(turn, { brief: nextBrief, summary: [] }, reviewed);
+    const subject = browserBriefSubject(turn.prompt);
+    showResult(
+      turn,
+      { brief: subject ? { ...nextBrief, title: subject } : nextBrief, summary: [] },
+      reviewed,
+    );
   }
 
   function buildPreview(event: FormEvent<HTMLFormElement>) {
@@ -1119,7 +1163,12 @@ function RoundBriefPreview({
           apiFetch(generationEndpoint, {
             method: "POST",
             body: JSON.stringify(body),
-            headers: generationHeaders(attempt.input),
+            headers: {
+              ...generationHeaders(attempt.input),
+              ...(reviewedGenerationProvider === roundBriefGoogleProvider
+                ? { [roundBriefProviderHeader]: roundBriefGoogleProvider }
+                : {}),
+            },
             cache: "no-store",
             signal,
           }),
@@ -1396,6 +1445,7 @@ function RoundBriefPreview({
 
   function startSurveyReview(brief: RoundBrief) {
     if (!canReviewSurvey || activeRequest.current || generationAttempt.current) return;
+    surveyReviewOrigin.current = "standard";
     if (!surveyHasSources && !sourceSurveyEnabled) {
       setSurveyReview({ brief });
       return;
@@ -1422,6 +1472,37 @@ function RoundBriefPreview({
         surveySourcesChanged,
       );
     } else reviewSurveyTurn();
+  }
+
+  function startFollowUpSurvey(brief: RoundBrief, savedPresentationId?: string) {
+    if (
+      !followUpObjective ||
+      !canReviewFollowUpSurvey ||
+      activeRequest.current ||
+      generationAttempt.current
+    )
+      return;
+    if (savedPresentationId) {
+      setSavedFollowUpPresentation(savedPresentationId);
+      setPresentationReview(null);
+    }
+
+    // This second approval covers only the feedback brief.
+    surveyReviewOrigin.current = "follow-up";
+    setError(null);
+    const surveyBrief = followUpSurveyBrief(brief, followUpObjective, directionCopy.feedback);
+    if (sourceSurveyEnabled) {
+      setReview({
+        turn: {
+          prompt: surveyBrief.objective,
+          locale: surveyBrief.language,
+          excerpts: null,
+          generate: true,
+        },
+        surveyBrief,
+        briefOnly: true,
+      });
+    } else setSurveyReview({ brief: surveyBrief });
   }
 
   function startIdeaBoardReview(brief: RoundBrief) {
@@ -1991,6 +2072,7 @@ function RoundBriefPreview({
     if (!closeReview()) return;
     restorePromptFocus.current = true;
     setAccepted(null);
+    setSavedFollowUpPresentation(null);
     setQuestionProposal(null);
     setQuestionRewriteDraft(null);
     setQuestionSourcesStale(false);
@@ -2115,6 +2197,7 @@ function RoundBriefPreview({
         {displayedReview ? (
           <RoundBriefInputReview
             approved={!review}
+            provider={reviewedGenerationProvider}
             boardBrief={boardBrief}
             briefOnly={review?.briefOnly}
             briefLocale={displayedReview.locale}
@@ -2407,6 +2490,14 @@ function RoundBriefPreview({
             brief={accepted.result.brief}
             key={accepted.key}
             locale={locale}
+            direction={direction || undefined}
+            formatAvailability={{
+              round: true,
+              presentation: presentationsEnabled,
+              survey: surveysEnabled,
+              board: Boolean(onReviewIdeaBoard),
+            }}
+            previewOnly={!accepted.turn.generate}
             objectiveIsExcerpt={
               !accepted.turn.generate && accepted.result.brief.objective !== accepted.turn.prompt
             }
@@ -2423,6 +2514,7 @@ function RoundBriefPreview({
             }
             onReviewQuestions={generationEnabled ? startQuestionReview : undefined}
             onReviewSurvey={canReviewSurvey ? startSurveyReview : undefined}
+            onReviewFollowUpSurvey={canReviewFollowUpSurvey ? startFollowUpSurvey : undefined}
             onRevise={accepted.turn.generate ? startRevision : undefined}
             onViewProposals={questionProposal ? () => openQuestionProposal("review") : undefined}
             questionActionButtonRef={questionActionButton}
@@ -2435,11 +2527,17 @@ function RoundBriefPreview({
             reviseButtonRef={focusReviseButton}
             revising={Boolean(revisionDraft)}
             surveyActionButtonRef={surveyActionButton}
+            followUpSurveyActionButtonRef={followUpSurveyActionButton}
             surveyActionLabel={sourceSurveyEnabled ? surveyCopy.reviewInputs : undefined}
             ideaBoardActionButtonRef={ideaBoardActionButton}
             ideaBoardActionLabel={sourceIdeaBoardEnabled ? boardCopy.reviewInputs : undefined}
             workspaceId={workspaceId}
           >
+            {savedFollowUpPresentation ? (
+              <Link className="button-quiet" href={`/presentation/${savedFollowUpPresentation}`}>
+                {reviewedPresentationCopy(locale).openDraft}
+              </Link>
+            ) : null}
             {sourceRecovery && !revisionDraft ? (
               <>
                 <RoundBriefSourcePicker
@@ -2488,6 +2586,11 @@ function RoundBriefPreview({
           brief={presentationReview.brief}
           locale={locale}
           onBack={backToPresentationBrief}
+          onReviewFollowUpSurvey={
+            canReviewFollowUpSurvey
+              ? (id) => startFollowUpSurvey(presentationReview.brief, id)
+              : undefined
+          }
           onIdentityChanged={onIdentityChanged}
           source={presentationReview.source}
           workspaceId={workspaceId}
@@ -2711,7 +2814,7 @@ function CreateAiShell({ children, locale }: { children: ReactNode; locale: Supp
           {creationGoalMessages(locale).allGoals}
         </Link>
       }
-      description={copy.description}
+      description={aiCreationDirectionCopy(locale).description}
       eyebrow={copy.beta}
       title={copy.create}
       translationLevel="full"

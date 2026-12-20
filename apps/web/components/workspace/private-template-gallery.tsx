@@ -1,6 +1,10 @@
 "use client";
 
 import {
+  PrivateIdeaBoardTemplateDetailResponseSchema,
+  PrivateIdeaBoardTemplateListResponseSchema,
+  PrivateIdeaBoardTemplateUseResponseSchema,
+  PrivateIdeaBoardTemplateUseSchema,
   PrivatePresentationTemplateDetailResponseSchema,
   PrivatePresentationTemplateListResponseSchema,
   PrivatePresentationTemplateUseResponseSchema,
@@ -20,6 +24,12 @@ import {
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../lib/api";
+import {
+  boardLaunchErrorKey,
+  boardLaunchUnavailableKey,
+  type BoardLaunchNoticeKey,
+} from "../../lib/board-launch-availability";
+import { privateIdeaBoardTemplateCopy } from "../../lib/i18n/private-idea-board-template-copy";
 import { pluralCategory } from "../../lib/i18n/format";
 import { privatePresentationTemplateCopy } from "../../lib/i18n/private-presentation-template-copy";
 import { privateRoundTemplateCopy } from "../../lib/i18n/private-round-template-copy";
@@ -40,6 +50,16 @@ import styles from "./template-gallery.module.css";
 import { useWorkspace } from "./workspace-provider";
 
 const formats = {
+  "idea-board": {
+    copy: privateIdeaBoardTemplateCopy,
+    listSchema: PrivateIdeaBoardTemplateListResponseSchema,
+    detailSchema: PrivateIdeaBoardTemplateDetailResponseSchema,
+    useSchema: PrivateIdeaBoardTemplateUseSchema,
+    draftHref: (result: unknown) =>
+      `/boards/${encodeURIComponent(PrivateIdeaBoardTemplateUseResponseSchema.parse(result).board.id)}`,
+    identityChanged: "IDEA_BOARD_TEMPLATE_IDENTITY_CHANGED",
+    notFound: "IDEA_BOARD_TEMPLATE_NOT_FOUND",
+  },
   round: {
     copy: (locale: SupportedLocale) => {
       const copy = privateRoundTemplateCopy(locale);
@@ -91,10 +111,13 @@ function denied(error: unknown, identityChanged: string) {
 }
 
 export function PrivateTemplateGallery({ kind }: { kind: Format }) {
-  const { locale } = useLocale();
+  const { locale, t } = useLocale();
   const { creator, canEdit, loading, error, productFeatures } = useWorkspace();
   const copy = formats[kind].copy(locale);
   const heading = `my-${kind}-templates`;
+  const boardLaunchUnavailable = boardLaunchUnavailableKey(
+    productFeatures?.ideaBoardsLaunchUnavailableReason,
+  );
   return (
     <section aria-labelledby={heading}>
       <h2 id={heading} className={styles.sectionTitle}>
@@ -110,7 +133,14 @@ export function PrivateTemplateGallery({ kind }: { kind: Format }) {
           workspaceId={creator.workspaceId}
           creationEnabled={
             kind === "round" ||
-            Boolean(productFeatures?.[kind === "survey" ? "surveys" : "presentations"])
+            (kind === "idea-board"
+              ? productFeatures?.ideaBoards === true && !boardLaunchUnavailable
+              : Boolean(productFeatures?.[kind === "survey" ? "surveys" : "presentations"]))
+          }
+          boardUnavailable={
+            kind === "idea-board"
+              ? t(boardLaunchUnavailable ?? "boards.creation.workshopUnavailable")
+              : undefined
           }
           surveyPages={Boolean(productFeatures?.surveyPages)}
         />
@@ -126,12 +156,14 @@ function PrivateTemplateCatalog({
   actorId,
   workspaceId,
   creationEnabled,
+  boardUnavailable,
   surveyPages,
 }: {
   kind: Format;
   actorId: string;
   workspaceId: string;
   creationEnabled: boolean;
+  boardUnavailable?: string;
   surveyPages: boolean;
 }) {
   const { locale, t } = useLocale();
@@ -150,6 +182,7 @@ function PrivateTemplateCatalog({
   const [error, setError] = useState<
     "unconfirmed" | "copyUnavailable" | "pagedUnavailable" | "removeFailed" | null
   >(null);
+  const [launchDenial, setLaunchDenial] = useState<BoardLaunchNoticeKey>();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const restoreRemoveFocus = useRef(false);
   const focusCancellation = useCallback(
@@ -252,6 +285,7 @@ function PrivateTemplateCatalog({
     setSummary(item);
     setDetail("loading");
     setError(pending ? "unconfirmed" : null);
+    setLaunchDenial(undefined);
     setConfirmRemove(false);
     restoreRemoveFocus.current = false;
     setRemoved(false);
@@ -269,7 +303,7 @@ function PrivateTemplateCatalog({
       if (denied(caught, format.identityChanged)) {
         invalidate();
       } else if (
-        kind === "survey" &&
+        (kind === "survey" || kind === "idea-board") &&
         caught instanceof ApiClientError &&
         caught.code === format.notFound
       ) {
@@ -311,6 +345,7 @@ function PrivateTemplateCatalog({
     mutation.current = request;
     setBusy("copy");
     setError(null);
+    setLaunchDenial(undefined);
     const timeout = setTimeout(() => {
       if (!access.current || request.signal.aborted || mutation.current !== request) return;
       request.abort();
@@ -334,8 +369,13 @@ function PrivateTemplateCatalog({
       opening = true;
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
+      const launchDenialKey = kind === "idea-board" ? boardLaunchErrorKey(caught) : undefined;
       if (denied(caught, format.identityChanged)) {
         invalidate();
+      } else if (launchDenialKey) {
+        attempts.current.delete(id);
+        clearPrivateTemplateIntent(key);
+        setLaunchDenial(launchDenialKey);
       } else if (
         caught instanceof ApiClientError &&
         caught.code !== "SURVEY_TEMPLATE_POLICY_CHANGED" &&
@@ -455,16 +495,18 @@ function PrivateTemplateCatalog({
                   {item.description}
                 </p>
               ) : null}
-              <p>
-                {t(
-                  "blockCount" in item
-                    ? "templateLibrary.blockCount"
-                    : `pages.home.authoring.questionCount.${
-                        pluralCategory(locale, item.questionCount) === "one" ? "one" : "other"
-                      }`,
-                  { count: "blockCount" in item ? item.blockCount : item.questionCount },
-                )}
-              </p>
+              {"blockCount" in item || "questionCount" in item ? (
+                <p>
+                  {t(
+                    "blockCount" in item
+                      ? "templateLibrary.blockCount"
+                      : `pages.home.authoring.questionCount.${
+                          pluralCategory(locale, item.questionCount) === "one" ? "one" : "other"
+                        }`,
+                    { count: "blockCount" in item ? item.blockCount : item.questionCount },
+                  )}
+                </p>
+              ) : null}
               <div className={styles.cardActions}>
                 <button className="button-quiet" type="button" onClick={() => void preview(item)}>
                   {copy.preview ?? t("starter.preview")}
@@ -487,6 +529,7 @@ function PrivateTemplateCatalog({
                     setSummary({ id, title, description });
                     setDetail("missing");
                     setError("unconfirmed");
+                    setLaunchDenial(undefined);
                     setConfirmRemove(false);
                     setRemoved(false);
                   }}
@@ -511,7 +554,9 @@ function PrivateTemplateCatalog({
                 ? { kind: "presentation", draft }
                 : "items" in draft
                   ? { kind: "survey", draft, nativePreview: true }
-                  : { kind: "round", draft }
+                  : "identityMode" in draft
+                    ? { kind: "idea-board", draft }
+                    : { kind: "round", draft }
               : undefined
           }
           uiLocale={locale}
@@ -524,10 +569,10 @@ function PrivateTemplateCatalog({
           metadata={
             ready && (canCreate || attempt) ? (
               <>
-                {kind === "round" ? (
+                {kind === "round" && draft && "questions" in draft ? (
                   <p>
                     {t("live.experience.presetLabel")} ·{" "}
-                    {t(`live.experience.preset.${draft?.experiencePreset?.id ?? "focus"}.name`)}
+                    {t(`live.experience.preset.${draft.experiencePreset?.id ?? "focus"}.name`)}
                   </p>
                 ) : null}
                 <label className="field">
@@ -547,7 +592,7 @@ function PrivateTemplateCatalog({
                     className="textarea"
                     dir="auto"
                     disabled={locked || confirmRemove}
-                    maxLength={1000}
+                    maxLength={kind === "idea-board" ? 2000 : 1000}
                     onChange={(event) =>
                       setDefaults({ ...defaults, description: event.target.value })
                     }
@@ -560,13 +605,15 @@ function PrivateTemplateCatalog({
           }
           onUse={canCreate || attempt ? () => void createDraft() : undefined}
           useNote={
-            canCreate || attempt
-              ? undefined
-              : kind === "survey"
-                ? creationEnabled
-                  ? privateSurveyTemplateCopy(locale).pagedUnavailable
-                  : t("templateLibrary.surveyUnavailable")
-                : t("templateLibrary.presentationUnavailable")
+            kind === "idea-board"
+              ? privateIdeaBoardTemplateCopy(locale).copyNote
+              : canCreate || attempt
+                ? undefined
+                : kind === "survey"
+                  ? creationEnabled
+                    ? privateSurveyTemplateCopy(locale).pagedUnavailable
+                    : t("templateLibrary.surveyUnavailable")
+                  : t("templateLibrary.presentationUnavailable")
           }
           recoveryWithoutPreview={Boolean(attempt && (detail === "error" || detail === "missing"))}
           useDisabled={Boolean(busy || confirmRemove || (!attempt && !defaults.title.trim()))}
@@ -581,6 +628,10 @@ function PrivateTemplateCatalog({
           }
           actionNotice={
             <>
+              {launchDenial ? <p role="alert">{t(launchDenial)}</p> : null}
+              {kind === "idea-board" && !canCreate && !attempt ? (
+                <p role="status">{boardUnavailable}</p>
+              ) : null}
               {error ? (
                 <p role="alert">
                   {error === "pagedUnavailable"

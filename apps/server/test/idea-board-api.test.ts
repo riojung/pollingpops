@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CreateReviewedBriefIdeaBoardResponseSchema,
   IdeaBoardGuestViewSchema,
+  IdeaBoardHostViewSchema,
   IdeaBoardViewSchema,
   IdeaBoardCanvasSchema,
   sourceIdeaBoardBriefProposalReviewAccept,
@@ -121,7 +122,7 @@ async function host(
     payload,
   });
   expect(response.statusCode, response.body).toBe(200);
-  return { board: IdeaBoardViewSchema.parse(response.json().board), response, payload };
+  return { board: IdeaBoardHostViewSchema.parse(response.json().board), response, payload };
 }
 function guestHeaders(): Headers {
   return { authorization: `Bearer ${randomBytes(32).toString("hex")}` };
@@ -2272,5 +2273,147 @@ describe("independent idea board APIs", () => {
       (await app.inject({ method: "GET", url: `/v1/idea-boards/${board.id}`, headers: refreshed }))
         .statusCode,
     ).toBe(404);
+  });
+});
+
+describe("private Idea Board templates", () => {
+  it("reviews a retained workshop and recovers one independent draft after removal and pause", async () => {
+    const { app, headers, repository } = await fixture();
+    const input = await reviewedBoardInput(app, headers);
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/idea-boards/reviewed-brief-drafts",
+      headers,
+      payload: input,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = created.json().board.id;
+    await host(app, id, headers, { type: "collect" });
+    const guest = guestHeaders();
+    await join(app, id, guest);
+    const contribution = await app.inject({
+      method: "POST",
+      url: `/v1/idea-boards/${id}/ideas`,
+      headers: guest,
+      payload: { body: "Contribution from a real workshop attendee", idempotencyKey: randomUUID() },
+    });
+    expect(contribution.statusCode, contribution.body).toBe(200);
+    const { board: source } = await host(app, id, headers, { type: "close" });
+    expect(source.ideas).toHaveLength(1);
+
+    const endpoint = "/v1/idea-board-templates";
+    const query = new URLSearchParams({
+      expectedActorId: input.setupContext.userId,
+      expectedWorkspaceId: input.setupContext.workspaceId,
+    });
+    const send = (suffix = "", method: "GET" | "POST" | "DELETE" = "GET", payload?: object) =>
+      app.inject({ method, url: `${endpoint}${suffix}?${query}`, headers, payload });
+    const reviewed = await send(`/source/${id}`);
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    expect(reviewed.headers["cache-control"]).toBe("private, no-store");
+    expect(reviewed.json()).toEqual({
+      sourceRevision: source.revision,
+      draft: {
+        title: input.title,
+        description: input.description,
+        identityMode: "anonymous",
+        moderationEnabled: true,
+        voteBudget: 3,
+        facilitatorNotes: { ...input.notes, language: input.language },
+      },
+    });
+    const save = { id: randomUUID(), sourceId: id, sourceRevision: source.revision };
+    const stale = await send("", "POST", { ...save, sourceRevision: source.revision - 1 });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("IDEA_BOARD_TEMPLATE_SOURCE_CHANGED");
+    const saved = await send("", "POST", save);
+    expect(saved.statusCode, saved.body).toBe(201);
+    expect((await send("", "POST", save)).statusCode).toBe(200);
+    const details = await send(`/${save.id}`);
+    expect(details.json().template.draft).toEqual(reviewed.json().draft);
+
+    const edited = {
+      requestId: randomUUID(),
+      title: "Another workshop",
+      description: "New prompt",
+    };
+    const used = await send(`/${save.id}/use`, "POST", edited);
+    expect(used.statusCode, used.body).toBe(201);
+    const newId = used.json().board.id;
+    expect(newId).not.toBe(id);
+    const draft = await app.inject({ url: `/v1/idea-boards/${newId}`, headers });
+    expect(draft.json().board).toMatchObject({
+      title: edited.title,
+      description: edited.description,
+      status: "draft",
+      ideasVisible: false,
+      groups: [],
+      ideas: [],
+      roundHistory: [],
+      totalIdeas: 0,
+      facilitatorSetup: {
+        ...input.notes,
+        source: "private_template",
+        version: 1,
+        language: input.language,
+      },
+    });
+    const publicDraft = await app.inject({ url: `/v1/idea-boards/${newId}/public` });
+    expect(publicDraft.body).not.toContain(input.notes.agenda);
+    repository.operationalFeatures.sessionCreation = false;
+    const paused = await send(`/${save.id}/use`, "POST", {
+      ...edited,
+      requestId: randomUUID(),
+    });
+    expect(paused.statusCode, paused.body).toBe(409);
+    expect(paused.json().error.details).toEqual({
+      boardLaunchUnavailableReason: "operational_pause",
+    });
+    expect((await send(`/${save.id}`)).statusCode).toBe(200);
+    expect((await send(`/${save.id}`, "DELETE")).statusCode).toBe(204);
+    const retry = await send(`/${save.id}/use`, "POST", edited);
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json()).toEqual(used.json());
+  });
+
+  it("rejects stale account context and does not disclose a private template to a second editor", async () => {
+    const { app, headers } = await fixture();
+    const { setupContext } = await reviewedBoardInput(app, headers);
+    const { board } = await createBoard(app, headers);
+    const ownerQuery = new URLSearchParams({
+      expectedActorId: setupContext.userId,
+      expectedWorkspaceId: setupContext.workspaceId,
+    });
+    const id = randomUUID();
+    const created = await app.inject({
+      method: "POST",
+      url: `/v1/idea-board-templates?${ownerQuery}`,
+      headers,
+      payload: { id, sourceId: board.id, sourceRevision: board.revision },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const editor = await member(app, headers, "editor");
+    const stale = await app.inject({
+      url: `/v1/idea-board-templates/${id}?${ownerQuery}`,
+      headers: editor,
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("IDEA_BOARD_TEMPLATE_IDENTITY_CHANGED");
+    const account = await app.inject({ url: "/v1/auth/me", headers: editor });
+    const editorQuery = new URLSearchParams({
+      expectedActorId: account.json().creator.userId,
+      expectedWorkspaceId: setupContext.workspaceId,
+    });
+    const listing = await app.inject({
+      url: `/v1/idea-board-templates?${editorQuery}`,
+      headers: editor,
+    });
+    expect(listing.json()).toEqual({ templates: [] });
+    const details = await app.inject({
+      url: `/v1/idea-board-templates/${id}?${editorQuery}`,
+      headers: editor,
+    });
+    expect(details.statusCode).toBe(404);
+    expect(details.json().error.code).toBe("IDEA_BOARD_TEMPLATE_NOT_FOUND");
   });
 });

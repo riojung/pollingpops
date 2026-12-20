@@ -40,6 +40,10 @@ import { useBoardLibrary, type BoardLibraryScope } from "./use-board-library";
 import { BoardLibraryToolbar } from "./board-library-toolbar";
 import { useLocale } from "../locale-provider";
 import { useWorkspace } from "../workspace/workspace-provider";
+import {
+  privateIdeaBoardTemplateCopy,
+  privateIdeaBoardTemplatesHref,
+} from "../../lib/i18n/private-idea-board-template-copy";
 import { WorkspaceShell } from "../workspace/workspace-shell";
 import styles from "./boards.module.css";
 import canvasStyles from "../canvas-boards/canvas.module.css";
@@ -464,6 +468,13 @@ export function BoardLibrary() {
       description={t("canvas.description")}
       requireBeta={false}
       translationLevel="full"
+      actions={
+        canEdit ? (
+          <Link className="button-quiet" href={privateIdeaBoardTemplatesHref}>
+            {privateIdeaBoardTemplateCopy(locale).title}
+          </Link>
+        ) : null
+      }
     >
       {canCreate && teamEnabled ? (
         <CanvasTemplateStrip

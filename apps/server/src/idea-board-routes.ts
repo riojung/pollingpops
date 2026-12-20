@@ -19,6 +19,7 @@ import {
 import {
   IdeaBoardError,
   IdeaBoardBriefProposalError,
+  PrivateIdeaBoardTemplateError,
   PlatformError,
   type CreatorContext,
   type IdeaBoardRepository,
@@ -41,6 +42,7 @@ import type { MetricsService } from "./metrics.js";
 import { completeMediaFinalization, MediaFinalizationConflictError } from "./media-finalization.js";
 import type { AuthoringAiGenerationDecision } from "./authoring-ai-policy.js";
 import { sendRoundBriefResultPaused } from "./round-brief-access.js";
+import { registerPrivateIdeaBoardTemplateRoutes } from "./private-idea-board-template-routes.js";
 import {
   assertRoundBriefStarterCurrent,
   RoundBriefCatalogStaleError,
@@ -108,26 +110,40 @@ function sourceDraftAllowance(
   policy: IdeaBoardSourcePolicy,
   decision: AuthoringAiGenerationDecision,
 ) {
-  const { plan, rules, sessionCreation, organization, licensed, offerEntitlements } = policy;
+  const { plan, rules, organization, licensed } = policy;
   const features = featureResolver(rules, config, plan, workspaceId);
   if (decision === "denied" || !features.enabled("builderV2") || !features.enabled("ideaBoards"))
     throw new IdeaBoardBriefProposalError("UNAVAILABLE");
   if (decision === "paused") throw new IdeaBoardBriefProposalError("SOURCE_PAUSED");
   if (!config.COMMUNITY_MODE && organization?.licenseUnit === "user" && !licensed)
     throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+  requireBoardDraftLaunch(config, policy);
+  return boardDraftLimits(config, policy);
+}
+
+function requireBoardDraftLaunch(
+  config: AppConfig,
+  { sessionCreation, organization }: IdeaBoardSourcePolicy,
+) {
   if (!sessionCreation)
     throw new BoardLaunchUnavailableError(
       "ROOM_CLOSED",
       "New board launches are temporarily paused",
       "operational_pause",
     );
-  const commercial = ideaBoardLaunchRequiresActiveOrganization(config);
-  if (commercial && organization?.status !== "active")
+  if (ideaBoardLaunchRequiresActiveOrganization(config) && organization?.status !== "active")
     throw new BoardLaunchUnavailableError(
       "ROOM_CLOSED",
       "New board launches are paused for this workspace",
       "organization_restricted",
     );
+}
+
+function boardDraftLimits(
+  config: AppConfig,
+  { plan, licensed, offerEntitlements }: IdeaBoardSourcePolicy,
+) {
+  const commercial = ideaBoardLaunchRequiresActiveOrganization(config);
   const limits =
     commercial && licensed
       ? subscriptionRoomEntitlements(plan, config, offerEntitlements)
@@ -216,6 +232,23 @@ export async function registerIdeaBoardRoutes(
       reply.header("cache-control", "private, no-store");
       if (!(await deps.consumeAdmission(`idea-board-ip:${request.ip}`, 10_000, 60_000)))
         throw new IdeaBoardError("RATE_LIMITED", "Too many requests. Wait a minute and retry");
+    });
+    registerPrivateIdeaBoardTemplateRoutes(routes, {
+      auth: deps.auth,
+      boards: deps.boards,
+      policy: (workspaceId, purpose) => ({
+        communityMode: deps.config.COMMUNITY_MODE,
+        authorize: (current) => {
+          if (
+            !featureResolver(current.rules, deps.config, current.plan, workspaceId).enabled(
+              "ideaBoards",
+            )
+          )
+            throw new PrivateIdeaBoardTemplateError("AUTHORING_UNAVAILABLE");
+          if (purpose === "use") requireBoardDraftLaunch(deps.config, current);
+          return boardDraftLimits(deps.config, current);
+        },
+      }),
     });
     const creator = async (request: FastifyRequest, reply: FastifyReply, write = false) => {
       const actor = await deps.auth.requireCreator(request, reply);

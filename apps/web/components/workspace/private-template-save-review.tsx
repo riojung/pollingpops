@@ -1,4 +1,7 @@
 import {
+  PrivateIdeaBoardTemplateSaveResponseSchema,
+  PrivateIdeaBoardTemplateSaveSchema,
+  PrivateIdeaBoardTemplateSourceResponseSchema,
   PrivatePresentationTemplateSaveResponseSchema,
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateSourceResponseSchema,
@@ -19,6 +22,10 @@ import {
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../lib/idle-session";
 import {
+  privateIdeaBoardTemplateCopy,
+  privateIdeaBoardTemplatesHref,
+} from "../../lib/i18n/private-idea-board-template-copy";
+import {
   privatePresentationTemplateCopy,
   privatePresentationTemplatesHref,
 } from "../../lib/i18n/private-presentation-template-copy";
@@ -34,12 +41,20 @@ import {
 } from "../../lib/private-template-intent";
 import { clientUuid } from "../../lib/uuid";
 import { RoundWorkspaceDialog } from "../editor/round-workspace-dialog";
+import { PrivateIdeaBoardTemplatePreview } from "../idea-boards/private-idea-board-template-preview";
 import { useLocale } from "../locale-provider";
 import { GuardedLink } from "../navigation-guard";
 import { PresentationTemplateSlides } from "./presentation-template-preview";
 import { SurveyTemplateQuestions } from "./survey-template-questions";
 
 const formats = {
+  "idea-board": {
+    copy: privateIdeaBoardTemplateCopy,
+    href: privateIdeaBoardTemplatesHref,
+    source: PrivateIdeaBoardTemplateSourceResponseSchema,
+    save: PrivateIdeaBoardTemplateSaveSchema,
+    response: PrivateIdeaBoardTemplateSaveResponseSchema,
+  },
   presentation: {
     copy: privatePresentationTemplateCopy,
     href: privatePresentationTemplatesHref,
@@ -67,12 +82,12 @@ type Review =
   | { kind: "attempt"; projection?: Projection; saving: boolean };
 
 function terminalFailure(error: unknown, kind: Format): Failure | undefined {
-  const codePrefix = `${kind.toUpperCase()}_TEMPLATE_`;
+  const codePrefix = `${kind.toUpperCase().replaceAll("-", "_")}_TEMPLATE_`;
   if (!(error instanceof ApiClientError)) return;
   if (
     [401, 403].includes(error.status) ||
     error.code === `${codePrefix}IDENTITY_CHANGED` ||
-    error.code === "NOT_FOUND"
+    (kind !== "idea-board" && error.code === "NOT_FOUND")
   )
     return "accessChanged";
   if (error.code === `${codePrefix}SOURCE_CHANGED` || error.code === "IDEMPOTENCY_CONFLICT")
@@ -291,7 +306,12 @@ export function PrivateTemplateSaveReview({
                   {current.draft.description}
                 </p>
               ) : null}
-              {"items" in current.draft ? (
+              {"identityMode" in current.draft ? (
+                <>
+                  <PrivateIdeaBoardTemplatePreview draft={current.draft} />
+                  <p>{privateIdeaBoardTemplateCopy(locale).copyNote}</p>
+                </>
+              ) : "items" in current.draft ? (
                 <SurveyTemplateQuestions
                   key={current.sourceRevision}
                   draft={current.draft}

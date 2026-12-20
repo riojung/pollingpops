@@ -1009,6 +1009,24 @@ confirmation is interrupted, use **Retry** on the Board to recover that attachme
 tab attaches a canvas first, choose **Open workshop canvas** in the message on the Board.
 For a blank layout, choose **Add canvas view**.
 
+### Save and reuse a private Idea Board template
+
+Open a saved Idea Board and choose **Save as private template**. Review its contribution
+prompt, identity mode, moderation setting, vote budget, and any private facilitator notes.
+You can use a closed workshop while its Board is still retained. If the Board changes
+during review, check the latest saved setup before confirming.
+
+Open **My Idea Board templates** from **Boards** or **Templates**. Preview a template and
+review the new title and contribution prompt. **Create Idea Board draft** opens an
+independent workshop with editable setup and its own collection window. Participant ideas,
+groups, votes, media, and canvases stay on the original Board. Use **Explore templates** on
+the new Board to add a built-in canvas layout when Canvas Boards are enabled.
+
+The template is private to its author in that workspace and can be removed without
+affecting existing copies. Preview and reuse use zero AI jobs. If confirmation is lost,
+use the exact retry in the same tab. Apply migration `154_private_idea_board_templates.sql`
+for PostgreSQL deployments.
+
 ### Generate Idea Board setup with citations
 
 In the local AI pilot, select pasted or scanned excerpts, a Library Round, or a built-in

@@ -108,7 +108,12 @@ vi.mock("../workspace/workspace-provider", () => ({
   }),
 }));
 vi.mock("../workspace/workspace-shell", () => ({
-  WorkspaceShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
+  WorkspaceShell: ({ children, actions }: { children: ReactNode; actions?: ReactNode }) => (
+    <main>
+      {actions}
+      {children}
+    </main>
+  ),
 }));
 vi.mock("../brand", () => ({ Brand: () => <span>Polling Pops</span> }));
 vi.mock("../../lib/idea-board-client", async (importOriginal) => ({
@@ -225,6 +230,48 @@ describe("idea board async state", () => {
     ).props as { disabled: boolean; onClick: () => void };
   }
 
+  it("allows template reuse from a retained Board but blocks unsaved draft setup", async () => {
+    fixtures.hostRead.mockResolvedValue(plannedBoard);
+    fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+
+    const saveControl = (markup: string) =>
+      markup.match(/<button[^>]*>Save as private template<\/button>/)?.[0];
+    expect(saveControl(host.render())).toBeDefined();
+    expect(saveControl(host.render())).not.toContain("disabled");
+    const editor = setupEditor(host);
+    editor.onChange({ ...editor.fields, title: "Unsaved title" });
+    expect(saveControl(host.render())).toContain("disabled");
+    editor.onDiscard();
+    expect(saveControl(host.render())).not.toContain("disabled");
+    fixtures.hostCanEdit = false;
+    expect(saveControl(host.render())).toBeUndefined();
+    host.unmount();
+  });
+
+  it("identifies the private template origin in a remixed draft setup", async () => {
+    fixtures.hostRead.mockResolvedValue({
+      ...plannedBoard,
+      facilitatorSetup: {
+        ...plannedBoard.facilitatorSetup,
+        language: undefined,
+        source: "private_template",
+      },
+    });
+    const host = harness(() => BoardHost({ id: boardId }));
+    host.render();
+    host.mount();
+    await settle();
+    const markup = host.render();
+    expect(markup).toContain("This setup came from a private Idea Board template.");
+    expect(markup).toContain("Save draft setup");
+    expect(setupEditor(host).editable).toBe(true);
+    host.unmount();
+  });
+
   it("keeps draft edits private across a same-workspace actor or permission change", async () => {
     fixtures.hostRead.mockResolvedValue(plannedBoard);
     const host = harness(() => BoardHost({ id: boardId }));
@@ -266,6 +313,7 @@ describe("idea board async state", () => {
     const html = host.render();
     expect(html).toContain("Facilitator-only warm-up");
     expect(html).toContain("Trial a shared calendar");
+    expect(html).toContain("Save as private template");
     expect(html).toContain(english["boards.startVoting"]);
     expect(html).not.toContain("Save draft setup");
     host.unmount();

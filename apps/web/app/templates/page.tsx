@@ -21,6 +21,10 @@ import {
 } from "../../lib/template-collections";
 import { templateCollectionCopy } from "../../lib/i18n/template-collection-copy";
 import {
+  privateIdeaBoardTemplateCopy,
+  privateIdeaBoardTemplatesHref,
+} from "../../lib/i18n/private-idea-board-template-copy";
+import {
   privateRoundTemplateCopy,
   privateRoundTemplatesHref,
 } from "../../lib/i18n/private-round-template-copy";
@@ -126,17 +130,25 @@ function TemplatesWorkspace() {
     },
     surveys: { kind: "survey", href: privateSurveyTemplatesHref, copy: privateSurveyCopy },
   } as const;
-  if (type !== "designs" && searchParams.get("scope") === "private") {
-    const { kind, copy } = privateLibraries[type];
+  const privateBoardLibrary = requestedType === "boards";
+  if ((privateBoardLibrary || type !== "designs") && searchParams.get("scope") === "private") {
+    const library = type === "designs" ? privateLibraries.rounds : privateLibraries[type];
+    const { kind, copy } = privateBoardLibrary
+      ? { kind: "idea-board" as const, copy: privateIdeaBoardTemplateCopy(locale) }
+      : library;
     return (
       <WorkspaceShell
         actions={
-          <Link className="button-quiet" href={`/templates?type=${type}`}>
+          <Link
+            className="button-quiet"
+            href={privateBoardLibrary ? "/templates" : `/templates?type=${type}`}
+          >
             {copy.back}
           </Link>
         }
         eyebrow={t("templateLibrary.eyebrow")}
         title={t("templateLibrary.title")}
+        requireBeta={!privateBoardLibrary}
         translationLevel="full"
       >
         <div className={styles.panel}>
@@ -149,11 +161,18 @@ function TemplatesWorkspace() {
   return (
     <WorkspaceShell
       actions={
-        blankHref ? (
-          <Link className="button" href={blankHref}>
-            {t("templateLibrary.startBlank")}
-          </Link>
-        ) : null
+        <>
+          {canEdit ? (
+            <Link className="button-quiet" href={privateIdeaBoardTemplatesHref}>
+              {privateIdeaBoardTemplateCopy(locale).title}
+            </Link>
+          ) : null}
+          {blankHref ? (
+            <Link className="button" href={blankHref}>
+              {t("templateLibrary.startBlank")}
+            </Link>
+          ) : null}
+        </>
       }
       description={t("templateLibrary.description")}
       eyebrow={t("templateLibrary.eyebrow")}

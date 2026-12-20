@@ -9947,6 +9947,10 @@ export class PostgresRepository implements Repository {
     await client.query("DELETE FROM private_presentation_templates WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM private_survey_templates WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM private_survey_template_uses WHERE actor_id = $1", [userId]);
+    await client.query("DELETE FROM private_idea_board_templates WHERE actor_id = $1", [userId]);
+    await client.query("DELETE FROM private_idea_board_template_uses WHERE actor_id = $1", [
+      userId,
+    ]);
     await client.query("DELETE FROM authoring_jobs WHERE created_by = $1", [userId]);
     await client.query("DELETE FROM round_brief_jobs WHERE actor_id = $1", [userId]);
     await client.query("DELETE FROM round_brief_cancellations WHERE actor_id = $1", [userId]);

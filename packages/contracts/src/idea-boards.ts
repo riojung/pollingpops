@@ -225,11 +225,19 @@ export const IdeaBoardFacilitatorNotesSchema = z.strictObject({
   starterIdeas: z.array(plain(300)).max(3),
 });
 export type IdeaBoardFacilitatorNotes = z.infer<typeof IdeaBoardFacilitatorNotesSchema>;
-export const IdeaBoardFacilitatorSetupSchema = IdeaBoardFacilitatorNotesSchema.extend({
+const reviewedBriefIdeaBoardSetup = IdeaBoardFacilitatorNotesSchema.extend({
   source: z.literal("reviewed_brief"),
   version: z.literal(1),
   language: SupportedLocaleSchema,
 });
+export const IdeaBoardFacilitatorSetupSchema = z.discriminatedUnion("source", [
+  reviewedBriefIdeaBoardSetup,
+  IdeaBoardFacilitatorNotesSchema.extend({
+    source: z.literal("private_template"),
+    version: z.literal(1),
+    language: SupportedLocaleSchema.optional(),
+  }),
+]);
 export type IdeaBoardFacilitatorSetup = z.infer<typeof IdeaBoardFacilitatorSetupSchema>;
 const ideaBoardSetupMutation = z.strictObject({
   idempotencyKey: id,
@@ -315,7 +323,7 @@ export const IdeaBoardHostViewSchema = IdeaBoardViewSchema.extend({
 });
 export type IdeaBoardHostView = z.infer<typeof IdeaBoardHostViewSchema>;
 export const CreateReviewedBriefIdeaBoardResponseSchema = z.strictObject({
-  board: IdeaBoardHostViewSchema.required({ facilitatorSetup: true }),
+  board: IdeaBoardHostViewSchema.extend({ facilitatorSetup: reviewedBriefIdeaBoardSetup }),
 });
 export const IdeaBoardReceiptSchema = z
   .object({
@@ -462,6 +470,74 @@ export const IdeaBoardStoredSchema = IdeaBoardPublicInfoSchema.extend({
     .max(IDEA_BOARD_MAX_RECEIPTS),
 }).strict();
 export type IdeaBoardStored = z.infer<typeof IdeaBoardStoredSchema>;
+
+export const privateIdeaBoardTemplateLimit = 100;
+const templateId = id.toLowerCase();
+const templateTitle = plain(160);
+const templateDescription = plain(2_000, 0);
+const templateRevision = z.number().int().nonnegative();
+const templateNotes = IdeaBoardFacilitatorNotesSchema.extend({
+  language: SupportedLocaleSchema.optional(),
+});
+const privateIdeaBoardTemplateDraftSchema = z.strictObject({
+  title: templateTitle,
+  description: templateDescription,
+  identityMode: IdeaBoardCreateSchema.shape.identityMode.unwrap(),
+  moderationEnabled: z.boolean(),
+  voteBudget: IdeaBoardCreateSchema.shape.voteBudget.unwrap(),
+  facilitatorNotes: templateNotes.optional(),
+});
+export type PrivateIdeaBoardTemplateDraft = z.infer<typeof privateIdeaBoardTemplateDraftSchema>;
+
+const templateSummary = z.object({
+  id: templateId,
+  title: templateTitle,
+  description: templateDescription,
+  createdAt: z.iso.datetime(),
+});
+
+export const PrivateIdeaBoardTemplateListResponseSchema = z.object({
+  templates: z.array(templateSummary).max(privateIdeaBoardTemplateLimit),
+});
+export const PrivateIdeaBoardTemplateSourceResponseSchema = z.object({
+  sourceRevision: templateRevision,
+  draft: privateIdeaBoardTemplateDraftSchema,
+});
+export const PrivateIdeaBoardTemplateDetailResponseSchema = z.object({
+  template: templateSummary.extend({ draft: privateIdeaBoardTemplateDraftSchema }),
+});
+export const PrivateIdeaBoardTemplateSaveSchema = z.strictObject({
+  id: templateId,
+  sourceId: templateId,
+  sourceRevision: templateRevision,
+});
+export const PrivateIdeaBoardTemplateSaveResponseSchema = z.object({ template: templateSummary });
+export const PrivateIdeaBoardTemplateUseSchema = z.strictObject({
+  requestId: templateId,
+  title: templateTitle,
+  description: templateDescription,
+});
+export const PrivateIdeaBoardTemplateUseResponseSchema = z.object({
+  board: z.object({ id: templateId }),
+});
+
+/** Project workshop setup only. Participant content and canvas state belong to the original Board. */
+export function privateIdeaBoardTemplateDraft(row: IdeaBoardStored): PrivateIdeaBoardTemplateDraft {
+  const { title, description, identityMode, moderationEnabled, voteBudget, facilitatorSetup } = row;
+  return privateIdeaBoardTemplateDraftSchema.parse({
+    title,
+    description,
+    identityMode,
+    moderationEnabled,
+    voteBudget,
+    facilitatorNotes: facilitatorSetup && {
+      agenda: facilitatorSetup.agenda,
+      suggestedGroups: facilitatorSetup.suggestedGroups,
+      starterIdeas: facilitatorSetup.starterIdeas,
+      language: facilitatorSetup.language,
+    },
+  });
+}
 
 /** Explicit projection prevents guest credentials, linkable identities and ballots escaping. */
 export function ideaBoardProjection(

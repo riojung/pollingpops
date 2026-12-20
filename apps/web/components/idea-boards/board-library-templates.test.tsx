@@ -80,7 +80,12 @@ vi.mock("../workspace/workspace-provider", () => ({
   }),
 }));
 vi.mock("../workspace/workspace-shell", () => ({
-  WorkspaceShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
+  WorkspaceShell: ({ children, actions }: { children: ReactNode; actions?: ReactNode }) => (
+    <main>
+      {actions}
+      {children}
+    </main>
+  ),
 }));
 vi.mock("./use-board-library", () => ({
   useBoardLibrary: () => ({
@@ -237,6 +242,14 @@ afterEach(() => {
 });
 
 describe("board library starter creation", () => {
+  it("offers private Idea Board templates to editors even when creation is disabled", () => {
+    const view = harness();
+    mocked.features = { canvasBoards: false, ideaBoards: false };
+    expect(view.render()).toContain('href="/templates?type=boards&amp;scope=private"');
+    mocked.canEdit = false;
+    expect(view.render()).not.toContain("My Idea Board templates");
+  });
+
   it.each(["editor", "viewer", "loading"] as const)(
     "shows confirmed creation denials on the library only when the account can edit (%s)",
     (account) => {

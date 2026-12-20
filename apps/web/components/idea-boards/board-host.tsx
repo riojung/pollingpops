@@ -24,6 +24,8 @@ import {
 } from "../../lib/idea-board-client";
 import { clientUuid } from "../../lib/uuid";
 import { formatDateTime } from "../../lib/i18n/format";
+import { privateIdeaBoardTemplateCopy } from "../../lib/i18n/private-idea-board-template-copy";
+import { PrivateTemplateSaveReview } from "../workspace/private-template-save-review";
 import { ideaBoardSetupCopy } from "../../lib/i18n/idea-board-setup-copy";
 import { useLocale } from "../locale-provider";
 import { useWorkspace } from "../workspace/workspace-provider";
@@ -152,6 +154,49 @@ function BoardDeletionDialog({
         </button>
       </div>
     </dialog>
+  );
+}
+
+function BoardPrivateTemplateSave({
+  id,
+  actorId,
+  workspaceId,
+  revision,
+  saved,
+  disabled,
+}: {
+  id: string;
+  actorId: string;
+  workspaceId: string;
+  revision: number;
+  saved: boolean;
+  disabled: boolean;
+}) {
+  const { locale } = useLocale();
+  const copy = privateIdeaBoardTemplateCopy(locale);
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+
+  return (
+    <>
+      <button
+        className="button-quiet"
+        type="button"
+        disabled={!pending && (disabled || !saved)}
+        onClick={() => setOpen(true)}
+      >
+        {copy.save.start}
+      </button>
+      <PrivateTemplateSaveReview
+        kind="idea-board"
+        source={{ id, actorId, workspaceId, revision }}
+        saved={saved}
+        allowNewSave
+        open={open}
+        onClose={() => setOpen(false)}
+        onPendingChange={setPending}
+      />
+    </>
   );
 }
 
@@ -588,6 +633,17 @@ export function BoardHost({ id }: { id: string }) {
               onLaunchDenialChange={setCanvasLaunchDenial}
             />
           ) : null}
+          {board && canEdit && actorId && workspaceId ? (
+            <BoardPrivateTemplateSave
+              key={boardScope}
+              id={board.id}
+              actorId={actorId}
+              workspaceId={workspaceId}
+              revision={board.revision}
+              saved={edits === null}
+              disabled={locked}
+            />
+          ) : null}
           <Link className="button-quiet" href="/boards">
             {t("boards.back")}
           </Link>
@@ -618,6 +674,7 @@ export function BoardHost({ id }: { id: string }) {
           {savedSetup ? (
             <IdeaBoardSetupEditor
               fields={edits?.fields ?? savedSetup}
+              fromPrivateTemplate={board.facilitatorSetup?.source === "private_template"}
               phase={setupPhase}
               editable={board.status === "draft"}
               disabled={commandLocked}

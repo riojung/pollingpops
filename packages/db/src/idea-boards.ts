@@ -15,9 +15,13 @@ import {
   IdeaBoardStoredSchema,
   IdeaBoardVoteSchema,
   IdeaBoardRichContentSchema,
+  PrivateIdeaBoardTemplateSaveSchema,
+  PrivateIdeaBoardTemplateUseSchema,
   UpdateIdeaBoardSetupSchema,
   ideaBoardRichContent,
   ideaBoardProjection,
+  privateIdeaBoardTemplateDraft,
+  privateIdeaBoardTemplateLimit,
   type CreateSourceIdeaBoardBriefDraft,
   type Entitlements,
   type ProductFeatureRules,
@@ -32,6 +36,10 @@ import {
   type RoundBriefCatalogRefs,
   type UpdateIdeaBoardSetup,
 } from "@openround/contracts";
+import {
+  isMemoryAuthoringWorkspaceActive,
+  lockActivePostgresAuthoringWorkspace,
+} from "./authoring-workspace-state.js";
 import { MemoryRepository, type MemoryRepositoryLifecycleContext } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { assertAudienceAdmissionInMemory, getMemoryPlatformRepository } from "./platform-memory.js";
@@ -43,6 +51,16 @@ import {
 } from "./platform-postgres.js";
 import { PlatformService } from "./platform-service.js";
 import type { OrganizationRecord, PlatformRepository } from "./platform-types.js";
+import {
+  MemoryPrivateIdeaBoardTemplates,
+  postgresPrivateIdeaBoardTemplates,
+  privateIdeaBoardTemplateRecord,
+  PrivateIdeaBoardTemplateError,
+  type PrivateIdeaBoardTemplateScope,
+  type PrivateIdeaBoardTemplateStore,
+  type SavePrivateIdeaBoardTemplateInput,
+  type UsePrivateIdeaBoardTemplateInput,
+} from "./private-idea-board-templates.js";
 import {
   assertIdeaBoardBriefCreationUnexpired,
   IdeaBoardBriefProposalError,
@@ -90,10 +108,11 @@ export interface IdeaBoardSourcePolicy {
   licensed: boolean;
   offerEntitlements?: Entitlements;
 }
-type SourceDraftPolicy = {
+export interface PrivateIdeaBoardTemplatePolicy {
   communityMode: boolean;
   authorize: (policy: IdeaBoardSourcePolicy) => SourceDraftAllowance;
-};
+}
+type SourceDraftPolicy = PrivateIdeaBoardTemplatePolicy;
 type SourceBriefSession = Pick<IdeaBoardBriefProposalAccess, "actorId" | "sessionId"> & {
   clock: Clock;
   policy: SourceDraftPolicy;
@@ -114,6 +133,11 @@ interface Transaction {
   ): Promise<
     Awaited<ReturnType<typeof readPostgresIdeaBoardBriefForCreation>> & SourceDraftAllowance
   >;
+  privateTemplates?: {
+    store: PrivateIdeaBoardTemplateStore;
+    now(): Promise<Date>;
+    authorize(policy: PrivateIdeaBoardTemplatePolicy, now: Date): Promise<SourceDraftAllowance>;
+  };
   remove(id: string, now?: Date): Promise<void>;
   admission(workspaceId: string): Promise<void>;
   isBoardMedia?(mediaId: string): Promise<boolean>;
@@ -136,7 +160,7 @@ type Run = <T>(
   workspaceId: string | null,
   boardId: string | null,
   work: (tx: Transaction) => Promise<T>,
-  sourceSession?: SourceBriefSession,
+  scope?: { sourceSession?: SourceBriefSession; privateTemplate?: PrivateIdeaBoardTemplateScope },
 ) => Promise<T>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const instant = (clock: Clock) => (typeof clock === "function" ? clock() : clock);
@@ -147,7 +171,7 @@ async function readSourceDraftPolicy(
   policy: SourceDraftPolicy,
   now: Date,
   getPlan: () => Plan | Promise<Plan>,
-  sessionCreation: boolean,
+  sessionCreation: () => boolean,
 ) {
   const features = await platform.getFeaturePolicy();
   const organization = policy.communityMode
@@ -163,7 +187,7 @@ async function readSourceDraftPolicy(
     allowance: policy.authorize({
       plan,
       rules: features?.features ?? {},
-      sessionCreation,
+      sessionCreation: sessionCreation(),
       organization,
       licensed,
       offerEntitlements: offer?.entitlements,
@@ -303,9 +327,206 @@ const setupChangesSchema = UpdateIdeaBoardSetupSchema.pick({
   notes: true,
 });
 
+function retainedTemplateBoard(
+  row: IdeaBoardStored | null,
+  now: Date,
+  missing: "SOURCE_UNAVAILABLE" | "IMPORT_TARGET_UNAVAILABLE",
+) {
+  if (!row || Date.parse(row.expiresAt) <= +now) throw new PrivateIdeaBoardTemplateError(missing);
+  return row;
+}
+
+function privateTemplateSourceDraft(row: IdeaBoardStored) {
+  try {
+    return privateIdeaBoardTemplateDraft(row);
+  } catch {
+    throw new PrivateIdeaBoardTemplateError("SOURCE_UNAVAILABLE");
+  }
+}
+
 /** Both stores execute the same bounded state machine under one serialized board transaction. */
 export class IdeaBoardRepository {
   constructor(private readonly run: Run) {}
+
+  private withPrivateTemplates<T>(
+    scope: PrivateIdeaBoardTemplateScope,
+    work: (templates: NonNullable<Transaction["privateTemplates"]>, tx: Transaction) => Promise<T>,
+  ) {
+    return this.run(
+      scope.workspaceId,
+      null,
+      (tx) => {
+        if (!tx.privateTemplates) throw new Error("Missing Idea Board template scope");
+        return work(tx.privateTemplates, tx);
+      },
+      { privateTemplate: scope },
+    );
+  }
+
+  listPrivateIdeaBoardTemplates(scope: PrivateIdeaBoardTemplateScope) {
+    return this.withPrivateTemplates(scope, ({ store }) =>
+      store.list(privateIdeaBoardTemplateLimit),
+    );
+  }
+
+  getPrivateIdeaBoardTemplate(scope: PrivateIdeaBoardTemplateScope, id: string) {
+    return this.withPrivateTemplates(scope, async ({ store }) => {
+      const row = await store.get(id.toLowerCase());
+      return row?.draft ? privateIdeaBoardTemplateRecord(row.id, row.draft, row.createdAt) : null;
+    });
+  }
+
+  deletePrivateIdeaBoardTemplate(scope: PrivateIdeaBoardTemplateScope, id: string) {
+    return this.withPrivateTemplates(scope, ({ store }) => store.remove(id.toLowerCase()));
+  }
+
+  getPrivateIdeaBoardTemplateSource(
+    scope: PrivateIdeaBoardTemplateScope,
+    sourceId: string,
+    policy: PrivateIdeaBoardTemplatePolicy,
+  ) {
+    return this.withPrivateTemplates(scope, async (templates, tx) => {
+      await templates.authorize(policy, await templates.now());
+      const source = retainedTemplateBoard(
+        await tx.get(sourceId.toLowerCase()),
+        await templates.now(),
+        "SOURCE_UNAVAILABLE",
+      );
+      return { sourceRevision: source.revision, draft: privateTemplateSourceDraft(source) };
+    });
+  }
+
+  savePrivateIdeaBoardTemplate(
+    input: SavePrivateIdeaBoardTemplateInput,
+    policy: PrivateIdeaBoardTemplatePolicy,
+  ) {
+    return this.withPrivateTemplates(input, async (templates, tx) => {
+      const { store } = templates;
+      const { id, sourceId, sourceRevision } = PrivateIdeaBoardTemplateSaveSchema.parse({
+        id: input.id,
+        sourceId: input.sourceId,
+        sourceRevision: input.sourceRevision,
+      });
+      const requestHash = hash(["private-idea-board-template-save-v1", sourceId, sourceRevision]);
+      const prior = await store.get(id);
+      if (prior) {
+        if (prior.requestHash !== requestHash)
+          throw new PrivateIdeaBoardTemplateError("IDEMPOTENCY_CONFLICT");
+        if (!prior.draft) throw new PrivateIdeaBoardTemplateError("TEMPLATE_UNAVAILABLE");
+        return {
+          status: "replayed" as const,
+          template: privateIdeaBoardTemplateRecord(id, prior.draft, prior.createdAt),
+        };
+      }
+      await templates.authorize(policy, await templates.now());
+      const sourceRow = await tx.get(sourceId);
+      const source = retainedTemplateBoard(sourceRow, await templates.now(), "SOURCE_UNAVAILABLE");
+      if (source.revision !== sourceRevision)
+        throw new PrivateIdeaBoardTemplateError("SOURCE_CHANGED");
+      if ((await store.list(privateIdeaBoardTemplateLimit)).length >= privateIdeaBoardTemplateLimit)
+        throw new PrivateIdeaBoardTemplateError("TEMPLATE_LIMIT");
+      const draft = privateTemplateSourceDraft(source);
+      const createdAt = await templates.now();
+      await store.insert({ id, requestHash, draft, createdAt });
+      retainedTemplateBoard(source, await templates.now(), "SOURCE_UNAVAILABLE");
+      return {
+        status: "created" as const,
+        template: privateIdeaBoardTemplateRecord(id, draft, createdAt),
+      };
+    });
+  }
+
+  usePrivateIdeaBoardTemplate(
+    input: UsePrivateIdeaBoardTemplateInput,
+    policy: PrivateIdeaBoardTemplatePolicy,
+  ) {
+    return this.withPrivateTemplates(input, async (templates, tx) => {
+      const { store } = templates;
+      const { workspaceId, actorId } = input;
+      const id = input.id.toLowerCase();
+      const use = PrivateIdeaBoardTemplateUseSchema.safeParse({
+        requestId: input.requestId,
+        title: input.title,
+        description: input.description,
+      });
+      if (!use.success)
+        throw new IdeaBoardError("VALIDATION_ERROR", "Check the new Idea Board's title and prompt");
+      const { requestId, title, description } = use.data;
+      const requestHash = hash(["private-idea-board-template-use-v1", id, title, description]);
+      const prior = await store.getUse(requestId);
+      if (prior) {
+        if (prior.requestHash !== requestHash)
+          throw new PrivateIdeaBoardTemplateError("IDEMPOTENCY_CONFLICT");
+        retainedTemplateBoard(
+          await tx.get(prior.boardId),
+          await templates.now(),
+          "IMPORT_TARGET_UNAVAILABLE",
+        );
+        return { status: "replayed" as const, boardId: prior.boardId };
+      }
+      const { participantLimit, reportRetentionDays } = await templates.authorize(
+        policy,
+        await templates.now(),
+      );
+      const template = await store.get(id);
+      if (!template?.draft) throw new PrivateIdeaBoardTemplateError("TEMPLATE_UNAVAILABLE");
+      const { identityMode, moderationEnabled, voteBudget, facilitatorNotes } = template.draft;
+      const draft = IdeaBoardCreateSchema.parse({
+        title,
+        description,
+        identityMode,
+        moderationEnabled,
+        voteBudget,
+        ideasVisible: false,
+      });
+      const setup = IdeaBoardFacilitatorSetupSchema.parse({
+        agenda: "",
+        suggestedGroups: [],
+        starterIdeas: [],
+        ...facilitatorNotes,
+        source: "private_template",
+        version: 1,
+      });
+      const boardId = randomUUID();
+      const now = await templates.now();
+      const closesAt = +now + draft.windowDays * 86_400_000;
+      await this.insertDraft(
+        tx,
+        workspaceId,
+        boardId,
+        draft,
+        randomUUID(),
+        requestHash,
+        {
+          participantLimit,
+          closesAt: new Date(closesAt).toISOString(),
+          expiresAt: new Date(closesAt + reportRetentionDays * 86_400_000).toISOString(),
+        },
+        now,
+        setup,
+        {
+          id: randomUUID(),
+          workspaceId,
+          actorId,
+          action: "idea_board.created",
+          targetType: "idea_board",
+          targetId: boardId,
+          requestId: input.auditRequestId ?? requestId,
+          metadata: { source: "private_idea_board_template" },
+          createdAt: now,
+        },
+      );
+      await store.recordUse(requestId, { requestHash, boardId });
+      const commitAllowance = await templates.authorize(policy, await templates.now());
+      if (
+        participantLimit !== commitAllowance.participantLimit ||
+        reportRetentionDays !== commitAllowance.reportRetentionDays
+      )
+        throw new PrivateIdeaBoardTemplateError("POLICY_CHANGED");
+      return { status: "created" as const, boardId };
+    });
+  }
+
   async create(
     workspaceId: string,
     id: string,
@@ -448,7 +669,7 @@ export class IdeaBoardRepository {
         );
         return { status: "created" as const, board };
       },
-      { actorId, sessionId, clock, policy },
+      { sourceSession: { actorId, sessionId, clock, policy } },
     );
   }
 
@@ -1071,6 +1292,9 @@ export class IdeaBoardRepository {
 class MemoryIdeaBoards {
   readonly rows = new Map<string, IdeaBoardStored>();
   private readonly creationIds = new Map<string, string>();
+  private readonly templates = new MemoryPrivateIdeaBoardTemplates();
+  private readonly erasedTemplateActors = new Set<string>();
+  private readonly erasedTemplateWorkspaces = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly parent: MemoryRepository) {}
   saveFromCanvas(row: IdeaBoardStored) {
@@ -1156,20 +1380,41 @@ class MemoryIdeaBoards {
     this.rows.delete(id);
     this.creationIds.delete(`${row.workspaceId}:${row.creationKey}`);
   }
-  run: Run = (workspaceId, _boardId, work, sourceSession) => {
+  private assertPrivateTemplateAccess({ actorId, workspaceId }: PrivateIdeaBoardTemplateScope) {
+    const actor = this.parent.users.get(actorId);
+    const member = this.parent.workspaceMembers.get(`${workspaceId}:${actorId}`);
+    if (
+      !actor ||
+      actor.deletedAt ||
+      (member?.role !== "owner" && member?.role !== "editor") ||
+      !this.parent.workspaces.has(workspaceId) ||
+      this.erasedTemplateActors.has(actorId) ||
+      this.erasedTemplateWorkspaces.has(workspaceId)
+    )
+      throw new PrivateIdeaBoardTemplateError("FORBIDDEN");
+    if (!isMemoryAuthoringWorkspaceActive(this.parent, workspaceId))
+      throw new PrivateIdeaBoardTemplateError("AUTHORING_UNAVAILABLE");
+  }
+  run: Run = (workspaceId, _boardId, work, { sourceSession, privateTemplate } = {}) => {
+    const platform = getMemoryPlatformRepository(this.parent);
     const execute = async () => {
       let approval: IdeaBoardBriefProposalAccess | undefined;
+      const templateStage = privateTemplate && this.templates.stage(privateTemplate);
+      let templateDraft: IdeaBoardStored | undefined;
+      const templateAudit: AuditEventRecord[] = [];
+      const currentPolicy = (id: string, policy: SourceDraftPolicy, now: Date) =>
+        readSourceDraftPolicy(
+          platform,
+          id,
+          policy,
+          now,
+          () => this.parent.getPlanSync(id),
+          () => this.parent.operationalFeatures.sessionCreation,
+        );
       const sourcePolicy = (now: Date) => {
         if (!sourceSession || !workspaceId)
           throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
-        return readSourceDraftPolicy(
-          getMemoryPlatformRepository(this.parent),
-          workspaceId,
-          sourceSession.policy,
-          now,
-          () => this.parent.getPlanSync(workspaceId),
-          this.parent.operationalFeatures.sessionCreation,
-        );
+        return currentPolicy(workspaceId, sourceSession.policy, now);
       };
       const assertSourceEditor = () => {
         if (!sourceSession) return;
@@ -1186,6 +1431,7 @@ class MemoryIdeaBoards {
           throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
       };
       assertSourceEditor();
+      if (privateTemplate) this.assertPrivateTemplateAccess(privateTemplate);
       const tx: Transaction = {
         get: async (id) => {
           const row = this.rows.get(id);
@@ -1203,6 +1449,13 @@ class MemoryIdeaBoards {
             .filter((row) => !workspaceId || row.workspaceId === workspaceId)
             .map((row) => IdeaBoardStoredSchema.parse(structuredClone(row))),
         put: async (row, insert, audit) => {
+          if (privateTemplate) {
+            if (!insert || !audit || templateDraft)
+              throw new Error("A private Idea Board template can only insert one audited draft");
+            templateDraft = row;
+            await this.parent.recordAudit(audit, templateAudit, audit.createdAt, audit.id);
+            return;
+          }
           if (!audit) {
             this.save(row, insert);
             return;
@@ -1232,6 +1485,13 @@ class MemoryIdeaBoards {
           approval = { ...input, featurePolicyRevision };
           return { ...readMemoryIdeaBoardBriefForCreation(this.parent, approval), ...allowance };
         },
+        privateTemplates: privateTemplate &&
+          templateStage && {
+            store: templateStage.store,
+            now: async () => new Date(),
+            authorize: async (policy, now) =>
+              (await currentPolicy(privateTemplate.workspaceId, policy, now)).allowance,
+          },
         remove: async (id, now) => {
           const row = this.rows.get(id);
           if (row && (!workspaceId || row.workspaceId === workspaceId)) this.remove(id, now);
@@ -1273,11 +1533,28 @@ class MemoryIdeaBoards {
       // Mutators edit detached documents and commit only after all validation succeeds.
       const result = await work(tx);
       if (!approval) assertSourceEditor();
+      if (privateTemplate) {
+        this.assertPrivateTemplateAccess(privateTemplate);
+        if (templateDraft) this.save(templateDraft, true);
+        templateStage!.commit();
+        this.parent.audits.push(...templateAudit);
+      }
       return result;
     };
-    const task = this.queue.then(() =>
-      getMemoryPlatformRepository(this.parent).withTransaction(execute),
-    );
+    const task = this.queue.then(async () => {
+      if (!privateTemplate) return platform.withTransaction(execute);
+      // The staged transaction has no writes on failure. Preserve access changes made
+      // by concurrent memory operations instead of rolling back their workspace state.
+      const outcome = await platform.withTransaction(async () => {
+        try {
+          return { result: await execute() } as const;
+        } catch (error) {
+          return { error } as const;
+        }
+      });
+      if ("error" in outcome) throw outcome.error;
+      return outcome.result;
+    });
     this.queue = task.catch(() => undefined);
     return task;
   };
@@ -1292,7 +1569,10 @@ class MemoryIdeaBoards {
         .map((row) => ideaBoardAccountExport(row, now)),
     };
   }
-  deleteAccount({ ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+  deleteAccount({ userId, ownedWorkspaceIds }: MemoryRepositoryLifecycleContext) {
+    this.erasedTemplateActors.add(userId);
+    for (const workspaceId of ownedWorkspaceIds) this.erasedTemplateWorkspaces.add(workspaceId);
+    this.templates.erase(userId, ownedWorkspaceIds);
     for (const [id, row] of this.rows) if (ownedWorkspaceIds.has(row.workspaceId)) this.remove(id);
   }
   purgeExpired(now: Date) {
@@ -1306,20 +1586,18 @@ class MemoryIdeaBoards {
   }
 }
 function postgresRun(repository: PostgresRepository): Run {
-  return async (workspaceId, boardId, work, sourceSession) => {
+  return async (workspaceId, boardId, work, { sourceSession, privateTemplate } = {}) => {
     const client = await repository.pool.connect();
     try {
       await client.query("BEGIN");
-      if (sourceSession) {
+      const actorId = sourceSession?.actorId ?? privateTemplate?.actorId;
+      if (actorId) {
         // Match account erasure and policy writers: policy, actor, then workspace.
         await lockPostgresPlatformScope(client, "operator", "shared");
-        await client.query("SELECT set_config('app.system_access','on',true)");
-        const actor = await client.query(
-          "SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-          [sourceSession.actorId],
-        );
-        await client.query("SELECT set_config('app.system_access','',true)");
-        if (!actor.rowCount) throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
+        if (!(await repository.lockAuthoringActors(client, [actorId])).length)
+          throw privateTemplate
+            ? new PrivateIdeaBoardTemplateError("FORBIDDEN")
+            : new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
       }
       await client.query("SELECT set_config($1,$2,true)", [
         workspaceId ? "app.workspace_id" : "app.system_access",
@@ -1339,26 +1617,58 @@ function postgresRun(repository: PostgresRepository): Run {
       let sessionExpiresAt: Date | undefined;
       let approval: Awaited<ReturnType<typeof readPostgresIdeaBoardBriefForCreation>> | undefined;
       let sourceAllowance: SourceDraftAllowance | undefined;
-      const sourcePolicy = async (now: Date) => {
+      const clockNow = async () => {
+        const { rows } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+        return rows[0]!.now;
+      };
+      const currentPolicy = async (id: string, policy: SourceDraftPolicy, now: Date) => {
+        await client.query("SELECT set_config('app.system_access','on',true)");
+        try {
+          const {
+            rows: [operational],
+          } = await client.query<{ session_creation_enabled: boolean }>(
+            "SELECT session_creation_enabled FROM operational_settings WHERE id='global' FOR SHARE",
+          );
+          return await readSourceDraftPolicy(
+            new PlatformService(new PostgresPlatformStore(null, client)),
+            id,
+            policy,
+            now,
+            () => repository.getPlan(id, { client, now }),
+            () => operational?.session_creation_enabled !== false,
+          );
+        } finally {
+          await client.query("SELECT set_config('app.system_access','',true)");
+        }
+      };
+      const sourcePolicy = (now: Date) => {
         if (!sourceSession || !workspaceId)
           throw new IdeaBoardBriefProposalError("SOURCE_NOT_FOUND");
-        await client.query("SELECT set_config('app.system_access','on',true)");
-        const {
-          rows: [operational],
-        } = await client.query<{ session_creation_enabled: boolean }>(
-          "SELECT session_creation_enabled FROM operational_settings WHERE id='global' FOR SHARE",
-        );
-        const result = await readSourceDraftPolicy(
-          new PlatformService(new PostgresPlatformStore(null, client)),
-          workspaceId,
-          sourceSession.policy,
-          now,
-          () => repository.getPlan(workspaceId, { client, now }),
-          operational?.session_creation_enabled !== false,
-        );
-        await client.query("SELECT set_config('app.system_access','',true)");
-        return result;
+        return currentPolicy(workspaceId, sourceSession.policy, now);
       };
+      const lockOrganizationPolicy = async () => {
+        const {
+          rows: [scope],
+        } = await client.query<{ organization_id: string | null }>(
+          "SELECT organization_id FROM workspaces WHERE id=$1",
+          [workspaceId],
+        );
+        // A license writer can hold the organization scope while waiting for this workspace.
+        return (
+          !scope?.organization_id ||
+          tryLockPostgresPlatformScopeShared(client, `org:${scope.organization_id}`)
+        );
+      };
+      if (privateTemplate) {
+        const { workspaceId, actorId } = privateTemplate;
+        if (!(await repository.lockAuthoringEditors(client, workspaceId, [actorId])).has(actorId))
+          throw new PrivateIdeaBoardTemplateError("FORBIDDEN");
+        if (!(await lockOrganizationPolicy()))
+          throw new PrivateIdeaBoardTemplateError("POLICY_CHANGED");
+        if (!(await lockActivePostgresAuthoringWorkspace(client, workspaceId)))
+          throw new PrivateIdeaBoardTemplateError("AUTHORING_UNAVAILABLE");
+        await client.query("SELECT set_config('app.user_id',$1,true)", [actorId]);
+      }
       if (sourceSession) {
         const { actorId, sessionId, clock } = sourceSession;
         const member = await client.query(
@@ -1388,9 +1698,10 @@ function postgresRun(repository: PostgresRepository): Run {
       }
       const tx: Transaction = {
         get: async (id) => {
-          const result = await client.query("SELECT data FROM idea_boards WHERE id=$1 FOR UPDATE", [
-            id,
-          ]);
+          const result = await client.query(
+            "SELECT data FROM idea_boards WHERE id=$1 AND ($2::uuid IS NULL OR workspace_id=$2) FOR UPDATE",
+            [id, workspaceId],
+          );
           return result.rows[0] ? IdeaBoardStoredSchema.parse(result.rows[0].data) : null;
         },
         getByCreationKey: async (key) => {
@@ -1429,20 +1740,9 @@ function postgresRun(repository: PostgresRepository): Run {
         },
         readSourceBrief: async (input) => {
           await lockPostgresPlatformScope(client, "write:worker_control", "shared");
-          const {
-            rows: [scope],
-          } = await client.query<{ organization_id: string | null }>(
-            "SELECT organization_id FROM workspaces WHERE id=$1",
-            [workspaceId],
-          );
           // Billing and license writes share the organization scope. Lock any legacy
           // subscription row too. The workspace lock fences its first insertion.
-          // A license writer can already hold the organization scope and be waiting for
-          // membership rows locked by this transaction. Retry instead of waiting on it.
-          if (
-            scope?.organization_id &&
-            !(await tryLockPostgresPlatformScopeShared(client, `org:${scope.organization_id}`))
-          )
+          if (!(await lockOrganizationPolicy()))
             throw new IdeaBoardError(
               "POLICY_BUSY",
               "Board creation settings are changing. Retry the same request",
@@ -1450,10 +1750,7 @@ function postgresRun(repository: PostgresRepository): Run {
           await client.query("SELECT 1 FROM subscriptions WHERE workspace_id=$1 FOR SHARE", [
             workspaceId,
           ]);
-          const {
-            rows: [clock],
-          } = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
-          const now = clock!.now;
+          const now = await clockNow();
           const { featurePolicyRevision, allowance } = await sourcePolicy(now);
           sourceAllowance = allowance;
           approval = await readPostgresIdeaBoardBriefForCreation(client, {
@@ -1462,6 +1759,16 @@ function postgresRun(repository: PostgresRepository): Run {
             now,
           });
           return { ...approval, ...allowance };
+        },
+        privateTemplates: privateTemplate && {
+          store: postgresPrivateIdeaBoardTemplates(client, privateTemplate),
+          now: clockNow,
+          authorize: async (policy, now) => {
+            await client.query("SELECT 1 FROM subscriptions WHERE workspace_id=$1 FOR SHARE", [
+              privateTemplate.workspaceId,
+            ]);
+            return (await currentPolicy(privateTemplate.workspaceId, policy, now)).allowance;
+          },
         },
         remove: async (id) => {
           await client.query("DELETE FROM idea_boards WHERE id=$1", [id]);

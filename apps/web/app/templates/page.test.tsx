@@ -155,6 +155,17 @@ afterEach(() => {
 });
 
 describe("Template library sections", () => {
+  it("links to My Idea Board templates from the main Templates workspace", () => {
+    const view = harness();
+    view.render();
+    expect(view.markup()).toContain('href="/templates?type=boards&amp;scope=private"');
+    mocked.search = "?type=boards&scope=private";
+    view.render();
+    expect(view.markup()).toContain("My Idea Board templates");
+    expect(view.markup()).toContain('href="/templates"');
+    expect(view.markup()).not.toContain("Round content gallery");
+  });
+
   it("links to a separate private Presentation gallery and back to built-in templates", () => {
     mocked.search = "?type=presentations";
     const view = harness();

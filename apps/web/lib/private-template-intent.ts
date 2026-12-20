@@ -1,4 +1,5 @@
 export const privateTemplateIntentPrefixes = {
+  "idea-board": "pollingpops:private-idea-board-template:v1:",
   round: "pollingpops:private-round-template:v1:",
   presentation: "pollingpops:private-presentation-template:v1:",
   survey: "pollingpops:private-survey-template:v1:",

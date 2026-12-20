@@ -24,6 +24,9 @@ const mocked = vi.hoisted(() => ({
   uuid: vi.fn(),
   presentations: true,
   surveyPages: true,
+  ideaBoards: true,
+  ideaBoardLaunchUnavailable: undefined as "operational_pause" | undefined,
+  canEdit: true,
 }));
 vi.mock("react", async (original) => {
   const { hookReact } = await import("../canvas-artifact-links/test-support");
@@ -40,12 +43,14 @@ vi.mock("../locale-provider", () => ({
 }));
 vi.mock("./workspace-provider", () => ({
   useWorkspace: () => ({
-    canEdit: true,
+    canEdit: mocked.canEdit,
     creator: { userId: ids.actor, workspaceId: ids.workspace },
     productFeatures: {
       presentations: mocked.presentations,
       surveys: true,
       surveyPages: mocked.surveyPages,
+      ideaBoards: mocked.ideaBoards,
+      ideaBoardsLaunchUnavailableReason: mocked.ideaBoardLaunchUnavailable,
     },
   }),
 }));
@@ -112,6 +117,9 @@ beforeEach(() => {
   mocked.uuid.mockReset().mockReturnValue(ids.request);
   mocked.presentations = true;
   mocked.surveyPages = true;
+  mocked.ideaBoards = true;
+  mocked.ideaBoardLaunchUnavailable = undefined;
+  mocked.canEdit = true;
   storage = new Map();
   vi.stubGlobal(
     "window",
@@ -594,5 +602,183 @@ describe("private Survey templates", () => {
       expect.objectContaining({ method: "DELETE" }),
     );
     expect(renderToStaticMarkup(catalog.render())).toContain("Template removed.");
+  });
+});
+
+describe("private Idea Board templates", () => {
+  const boardBase = "/v1/idea-board-templates";
+  const boardDraft = {
+    title: "Workshop retrospective",
+    description: "What should we change?",
+    identityMode: "alias",
+    moderationEnabled: true,
+    voteBudget: 7,
+    facilitatorNotes: {
+      agenda: "Warm-up",
+      suggestedGroups: ["Tools"],
+      starterIdeas: ["Rotate the facilitator"],
+    },
+  };
+  const boardSummary = {
+    id: ids.template,
+    title: boardDraft.title,
+    description: boardDraft.description,
+    createdAt: summary.createdAt,
+  };
+  const boardDetail = { template: { ...boardSummary, draft: boardDraft } };
+
+  it("reviews the saved settings and private notes, then posts only the reviewed revision", async () => {
+    const editor = review("idea-board");
+    editor.setSaved(false);
+    editor.render();
+    expect(mocked.fetch).not.toHaveBeenCalled();
+    editor.setSaved(true);
+    mocked.uuid.mockReturnValue(ids.template);
+    mocked.fetch
+      .mockResolvedValueOnce({ sourceRevision: editor.source.revision, draft: boardDraft })
+      .mockResolvedValueOnce({ template: boardSummary });
+    editor.render();
+    await flushPromises();
+    const preview = editor.render();
+    const markup = renderToStaticMarkup(preview);
+    for (const content of [
+      boardDraft.title,
+      boardDraft.description,
+      "boards.alias",
+      "7",
+      "Warm-up",
+      "Tools",
+      "Rotate the facilitator",
+      "Participant activity",
+      "attached sources",
+    ]) {
+      expect(markup).toContain(content);
+    }
+    expect(mocked.fetch.mock.calls[0]![0]).toBe(`${boardBase}/source/${ids.source}?${scope}`);
+    click(preview, "Save private template");
+    await flushPromises();
+    expect(mocked.fetch).toHaveBeenLastCalledWith(
+      `${boardBase}?${scope}`,
+      expect.objectContaining({
+        body: JSON.stringify({
+          id: ids.template,
+          sourceId: ids.source,
+          sourceRevision: editor.source.revision,
+        }),
+      }),
+    );
+    expect(renderToStaticMarkup(editor.render())).toContain("My Idea Board templates");
+  });
+
+  it("does not mount a private catalog for viewers", () => {
+    mocked.canEdit = false;
+    expect(
+      elements(PrivateTemplateGallery({ kind: "idea-board" })).some(
+        ({ props }) => "actorId" in props,
+      ),
+    ).toBe(false);
+    expect(mocked.fetch).not.toHaveBeenCalled();
+  });
+
+  it("preserves edited defaults when a fresh use is blocked by a Board launch pause", async () => {
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [boardSummary] })
+      .mockResolvedValueOnce(boardDetail)
+      .mockRejectedValueOnce(
+        new ApiClientError("Paused", "ROOM_CLOSED", 409, undefined, {
+          boardLaunchUnavailableReason: "operational_pause",
+        }),
+      )
+      .mockResolvedValueOnce({ board: { id: ids.presentation } });
+    const catalog = gallery("idea-board");
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    const description = "Workshop with amended timing";
+    const prompt = elements(catalog.dialog().metadata).find(({ type }) => type === "textarea")!;
+    (prompt.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: description },
+    });
+    catalog.dialog().onUse?.();
+    await flushPromises();
+
+    const paused = catalog.dialog();
+    expect(renderToStaticMarkup(paused.actionNotice)).toContain("boards.launch.operationalPause");
+    expect(paused.useLabel).toBe("Create Idea Board draft");
+    const keptPrompt = elements(paused.metadata).find(({ type }) => type === "textarea")!;
+    expect(keptPrompt.props.value).toBe(description);
+    expect(keptPrompt.props.disabled).toBe(false);
+    expect(storage.size).toBe(0);
+
+    mocked.uuid.mockReturnValue(ids.source);
+    paused.onUse?.();
+    await flushPromises();
+    expect(JSON.parse(mocked.fetch.mock.calls[3]![1].body)).toEqual({
+      requestId: ids.source,
+      title: boardDraft.title,
+      description,
+    });
+    expect(mocked.push).toHaveBeenCalledExactlyOnceWith(`/boards/${ids.presentation}`);
+  });
+
+  it("recovers a committed use while fresh Board creation is paused", async () => {
+    mocked.ideaBoardLaunchUnavailable = "operational_pause";
+    const attempt = { requestId: ids.request, title: "Changed", description: "Retained prompt" };
+    storage.set(
+      `pollingpops:private-idea-board-template:v1:${ids.actor}:${ids.workspace}:use:${ids.template}`,
+      JSON.stringify(attempt),
+    );
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [boardSummary] })
+      .mockResolvedValueOnce(boardDetail)
+      .mockResolvedValueOnce({ board: { id: ids.presentation } });
+    const catalog = gallery("idea-board");
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+
+    expect(catalog.dialog().useLabel).toBe("Retry creating draft");
+    catalog.dialog().onUse?.();
+    await flushPromises();
+    expect(mocked.fetch.mock.calls[2]![1].body).toBe(JSON.stringify(attempt));
+    expect(mocked.push).toHaveBeenCalledExactlyOnceWith(`/boards/${ids.presentation}`);
+    expect(storage.size).toBe(0);
+  });
+
+  it("keeps a long edited prompt and retries the exact request after a lost response", async () => {
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [boardSummary] })
+      .mockResolvedValueOnce(boardDetail)
+      .mockRejectedValueOnce(new TypeError("connection lost"))
+      .mockResolvedValueOnce({ board: { id: ids.presentation } });
+    const catalog = gallery("idea-board");
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    const preview = catalog.dialog();
+    expect(renderToStaticMarkup(<StarterTemplatePreview {...preview} />)).toContain("Warm-up");
+    const field = elements(preview.metadata).find(({ type }) => type === "textarea")!;
+    expect(field.props.maxLength).toBe(2000);
+    const description = "a".repeat(1900);
+    (field.props.onChange as (event: { target: { value: string } }) => void)({
+      target: { value: description },
+    });
+    catalog.dialog().onUse?.();
+    await flushPromises();
+    const retry = catalog.dialog();
+    expect(retry.useLabel).toBe("Retry creating draft");
+    retry.onUse?.();
+    await flushPromises();
+    expect(mocked.fetch.mock.calls[2]![0]).toBe(`${boardBase}/${ids.template}/use?${scope}`);
+    expect(JSON.parse(mocked.fetch.mock.calls[2]![1].body)).toEqual({
+      requestId: ids.request,
+      title: boardDraft.title,
+      description,
+    });
+    expect(mocked.fetch.mock.calls[3]![1].body).toBe(mocked.fetch.mock.calls[2]![1].body);
+    expect(mocked.push).toHaveBeenCalledExactlyOnceWith(`/boards/${ids.presentation}`);
   });
 });

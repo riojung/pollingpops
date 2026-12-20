@@ -1,6 +1,7 @@
 "use client";
 
 import type { IdeaBoardFacilitatorNotes } from "@openround/contracts";
+import { privateIdeaBoardTemplateCopy } from "../../lib/i18n/private-idea-board-template-copy";
 import { ideaBoardSetupCopy } from "../../lib/i18n/idea-board-setup-copy";
 import { useLocale } from "../locale-provider";
 import styles from "./boards.module.css";
@@ -19,6 +20,7 @@ const indexes = [0, 1, 2] as const;
 
 export function IdeaBoardSetupEditor({
   fields,
+  fromPrivateTemplate,
   phase,
   editable,
   disabled,
@@ -29,6 +31,7 @@ export function IdeaBoardSetupEditor({
   onReload,
 }: {
   fields: IdeaBoardSetupFields;
+  fromPrivateTemplate?: boolean;
   phase: IdeaBoardSetupPhase;
   editable: boolean;
   disabled: boolean;
@@ -40,6 +43,9 @@ export function IdeaBoardSetupEditor({
 }) {
   const { locale, t } = useLocale();
   const copy = ideaBoardSetupCopy(locale);
+  const privateDescription = fromPrivateTemplate
+    ? privateIdeaBoardTemplateCopy(locale).notesFromTemplate
+    : copy.privateDescription;
   const waitingForReceipt = phase === "saving" || phase === "uncertain";
   const showForm = editable || waitingForReceipt || hasEdits;
   const inputsDisabled = disabled || waitingForReceipt || !editable || phase === "conflict";
@@ -93,7 +99,7 @@ export function IdeaBoardSetupEditor({
           </fieldset>
           <fieldset className={setupStyles.fields} disabled={inputsDisabled}>
             <legend>{copy.notes}</legend>
-            <p className={styles.muted}>{copy.privateDescription}</p>
+            <p className={styles.muted}>{privateDescription}</p>
             <label>
               {copy.agenda}
               <textarea
@@ -174,7 +180,7 @@ export function IdeaBoardSetupEditor({
         </form>
       ) : (
         <div className={setupStyles.fields}>
-          <p className={styles.muted}>{copy.privateDescription}</p>
+          <p className={styles.muted}>{privateDescription}</p>
           {agenda ? (
             <div>
               <h3>{copy.agenda}</h3>

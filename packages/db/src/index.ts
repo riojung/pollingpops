@@ -63,6 +63,14 @@ export * from "./session-summaries.js";
 export * from "./round-summary-approvals.js";
 export * from "./operator-founder.js";
 export * from "./idea-boards.js";
+export {
+  PrivateIdeaBoardTemplateError,
+  type PrivateIdeaBoardTemplateScope,
+  type PrivateIdeaBoardTemplateSummary,
+  type PrivateIdeaBoardTemplateRecord,
+  type SavePrivateIdeaBoardTemplateInput,
+  type UsePrivateIdeaBoardTemplateInput,
+} from "./private-idea-board-templates.js";
 
 export * from "./canvas-board-types.js";
 export * from "./canvas-boards.js";

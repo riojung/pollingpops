@@ -6,11 +6,13 @@ import { SurveyPagedReader } from "../survey-paged-reader";
 import {
   questionTypeDefinition,
   type PresentationDraft,
+  type PrivateIdeaBoardTemplateDraft,
   type QuizDraft,
   type StarterGuide,
   type SupportedLocale,
 } from "@openround/contracts";
 import type { SurveyDraft } from "@openround/contracts/surveys";
+import { PrivateIdeaBoardTemplatePreview } from "../idea-boards/private-idea-board-template-preview";
 import { templateGuideCopy } from "../../lib/i18n/template-guide-copy";
 import { starterPreviewCopy } from "../../lib/i18n/starter-preview-copy";
 import { handleModalKeyDown } from "../presentation/presentation-modal-focus";
@@ -51,7 +53,10 @@ export function StarterTemplatePreview({
   reveal = false,
 }: {
   id: string;
-  content?: StarterPreviewContent | { kind: "presentation"; draft: PresentationDraft };
+  content?:
+    | StarterPreviewContent
+    | { kind: "idea-board"; draft: PrivateIdeaBoardTemplateDraft }
+    | { kind: "presentation"; draft: PresentationDraft };
   guide?: StarterGuide;
   contentLocale: SupportedLocale;
   uiLocale: SupportedLocale;
@@ -103,6 +108,9 @@ export function StarterTemplatePreview({
     heading.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
   }, [mode, id, reveal]);
   const headingId = `starter-preview-title-${id}`;
+  const boardText = content?.kind === "idea-board";
+  const headingLanguage = boardText ? "" : contentLocale;
+  const headingDirection = boardText ? "auto" : undefined;
   const body = (
     <>
       <header className={styles.header}>
@@ -111,12 +119,15 @@ export function StarterTemplatePreview({
           <h2
             ref={heading}
             id={headingId}
-            lang={contentLocale}
+            lang={headingLanguage}
+            dir={headingDirection}
             tabIndex={mode === "panel" ? -1 : undefined}
           >
             {content?.draft.title ?? title}
           </h2>
-          <p lang={contentLocale}>{content?.draft.description ?? description}</p>
+          <p lang={headingLanguage} dir={headingDirection}>
+            {content?.draft.description ?? description}
+          </p>
           {metadata}
         </div>
         {mode === "dialog" ? (
@@ -178,7 +189,9 @@ export function StarterTemplatePreview({
           {guide ? (
             <TemplateGuide guide={guide} uiLocale={uiLocale} contentLocale={contentLocale} />
           ) : null}
-          {content?.kind === "presentation" ? (
+          {content?.kind === "idea-board" ? (
+            <PrivateIdeaBoardTemplatePreview draft={content.draft} />
+          ) : content?.kind === "presentation" ? (
             <PresentationTemplateSlides
               key={id}
               draft={content.draft}

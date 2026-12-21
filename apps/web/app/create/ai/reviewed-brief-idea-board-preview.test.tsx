@@ -33,8 +33,18 @@ function renderReview(ids: string[]) {
         save: vi.fn(),
         saving: false,
         select: vi.fn(),
+        selectTemplate: vi.fn(),
         selected: new Set(ids),
         source: "citations",
+        template: {
+          choice: null,
+          templates: [],
+          projection: undefined,
+          reload: vi.fn(),
+          select: vi.fn(),
+          retryProjection: vi.fn(),
+          rejectProjection: vi.fn(),
+        },
         suggestions: [
           { id: "0", kind: "starter", text: "Send a volunteer survey" },
           { id: "1", kind: "group", text: "Garden access" },

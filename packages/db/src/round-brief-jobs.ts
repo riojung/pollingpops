@@ -101,7 +101,7 @@ export class SurveyBriefProposalError extends Error {
 }
 
 export class IdeaBoardBriefProposalError extends Error {
-  constructor(readonly code: CitedBriefProposalErrorCode) {
+  constructor(readonly code: CitedBriefProposalErrorCode | "TEMPLATE_SETTINGS_UNAVAILABLE") {
     super("The reviewed Idea Board proposal is unavailable");
     this.name = "IdeaBoardBriefProposalError";
   }

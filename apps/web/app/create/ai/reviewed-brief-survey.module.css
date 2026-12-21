@@ -35,25 +35,6 @@
   padding-inline-start: 1.5rem;
 }
 
-.template {
-  display: grid;
-  gap: 0.5rem;
-  min-inline-size: 0;
-  padding: 0.75rem;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--radius);
-  background: var(--ui-surface-raised);
-}
-
-.template p {
-  margin: 0;
-}
-
-.template select {
-  min-inline-size: 0;
-  max-inline-size: 100%;
-}
-
 .question {
   min-inline-size: 0;
   margin: 0;

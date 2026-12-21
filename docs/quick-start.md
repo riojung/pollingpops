@@ -1023,9 +1023,9 @@ view. The preview updates as you change your selections.
 Select **Create Idea Board draft**. Before you open collection, you can edit the title,
 contribution prompt, and notes in the Board setup. Save or discard any pending setup edits
 before opening collection. If confirmation is interrupted, select **Retry saving setup** to retry
-the original save. The draft starts with anonymous participation and moderation enabled. When you are
-ready, use **Open collection** and the usual moderation and voting controls. Starter ideas stay
-in facilitator notes and do not enter the ballot.
+the original save. By default, the draft starts with anonymous participation and moderation
+enabled. When you are ready, use **Open collection** and the usual moderation and voting
+controls. Starter ideas stay in facilitator notes and do not enter the ballot.
 
 If confirmation is interrupted, use **Retry draft creation** in the same tab to recover
 the saved Board. Recovery stays available for that account and workspace if new Board
@@ -1077,6 +1077,18 @@ If a source changes or the proposal expires, return to the brief and review the 
 again. **Retry draft creation** recovers an interrupted confirmation for the same account
 and workspace. With PostgreSQL, use matching web, API, and worker versions after
 [applying migration 141](runbooks/upgrade.md#source-backed-idea-board-briefs).
+
+### Reuse private Idea Board template settings in Create with AI
+
+After generating setup from a brief or approved sources, choose a **Private Idea Board
+template** in **Review Idea Board setup**. Check the participant identity mode, moderation,
+and votes per participant before creating the draft. The Board uses the current brief title
+and the prompt and facilitator notes you approve in this review. Template text, activity,
+deadlines, media, and canvas stay with the original workshop.
+
+Choose **No template** to use the default settings, or pick another template if the selected
+one becomes unavailable. Reuse uses zero additional AI jobs. **Retry draft creation** can
+recover a committed draft even if its template was removed.
 
 ### Configure other source-grounded authoring
 

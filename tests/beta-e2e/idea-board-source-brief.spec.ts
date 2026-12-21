@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
-import type { RoundBrief } from "../../packages/contracts/src/index.ts";
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import {
+  PrivateIdeaBoardTemplateSettingsResponseSchema,
+  type PrivateIdeaBoardTemplateSettingsRef,
+  type RoundBrief,
+} from "../../packages/contracts/src/index.ts";
 import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
@@ -76,10 +80,16 @@ test.afterAll(async () => {
     );
 });
 
-test("cited Idea Board review applies only selected setup and recovers the same save @mobile", async ({
+test("cited Idea Board review applies only selected setup and recovers the same save @mobile", ({
   browser,
   page,
-}) => {
+}) => reviewAndSaveBoard(browser, page, false));
+test("cited Idea Board review applies private template settings and recovers after removal @mobile", ({
+  browser,
+  page,
+}) => reviewAndSaveBoard(browser, page, true));
+
+async function reviewAndSaveBoard(browser: Browser, page: Page, reuseTemplate: boolean) {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 320, height: 740 });
   const title = `Weekend volunteering ${randomUUID().slice(0, 8)}`;
@@ -114,6 +124,43 @@ test("cited Idea Board review applies only selected setup and recovers the same 
   await signInBeta(page, undefined, { returnTo: "/create/ai" });
   await specialistLocale(page, "en-CA");
   await page.reload();
+  const templateTitle = `Private workshop setup ${randomUUID().slice(0, 8)}`;
+  const templatePrompt = "Which private garden project should we start?";
+  const templateId = randomUUID();
+  let templateSettings: PrivateIdeaBoardTemplateSettingsRef | undefined;
+  let templateSettingsUrl: string | undefined;
+  if (reuseTemplate) {
+    const account = await page.request.get(`${api}/v1/auth/me`);
+    expect(account.ok()).toBe(true);
+    const { creator } = await account.json();
+    const source = await page.request.post(`${api}/v1/idea-boards`, {
+      data: {
+        idempotencyKey: randomUUID(),
+        setupContext: { userId: creator.userId, workspaceId: creator.workspaceId },
+        title: templateTitle,
+        description: templatePrompt,
+        identityMode: "alias",
+        moderationEnabled: false,
+        voteBudget: 6,
+      },
+    });
+    expect(source.status(), await source.text()).toBe(201);
+    const { board } = await source.json();
+    const scope = new URLSearchParams({
+      expectedActorId: creator.userId,
+      expectedWorkspaceId: creator.workspaceId,
+    });
+    const endpoint = `${api}/v1/idea-board-templates`;
+    const saved = await page.request.post(`${endpoint}?${scope}`, {
+      data: { id: templateId, sourceId: board.id, sourceRevision: board.revision },
+    });
+    expect(saved.status(), await saved.text()).toBe(201);
+    templateSettingsUrl = `${endpoint}/${templateId}?${scope}`;
+    const projection = await page.request.get(`${endpoint}/${templateId}/settings?${scope}`);
+    expect(projection.status(), await projection.text()).toBe(200);
+    templateSettings = PrivateIdeaBoardTemplateSettingsResponseSchema.parse(await projection.json())
+      .settings.ref;
+  }
   await page
     .getByRole("textbox", { name: "Describe what you want to create", exact: true })
     .fill(objective);
@@ -193,6 +240,8 @@ test("cited Idea Board review applies only selected setup and recovers the same 
     ]),
   });
   expect(JSON.stringify(delivered.at(-1))).not.toContain(omitted);
+  expect(JSON.stringify(delivered.at(-1))).not.toContain(templateTitle);
+  expect(JSON.stringify(delivered.at(-1))).not.toContain(templatePrompt);
 
   const create = review.getByRole("button", { name: "Create Idea Board draft", exact: true });
   const checks = review.getByRole("checkbox");
@@ -223,6 +272,18 @@ test("cited Idea Board review applies only selected setup and recovers the same 
   await expect(facilitatorPreview.getByText(suggestions[1]!.text, { exact: true })).toHaveCount(0);
   await expect(facilitatorPreview.getByText(suggestions[2]!.text, { exact: true })).toHaveCount(0);
   await expect(participantPreview.getByText(quote, { exact: true })).toHaveCount(0);
+  const picker = review.getByRole("combobox", { name: "Private Idea Board template", exact: true });
+  if (reuseTemplate) {
+    await picker.selectOption({ label: templateTitle });
+    await expect(review.getByText("Board nickname", { exact: true })).toBeVisible();
+    await expect(review.getByText("Disabled", { exact: true })).toBeVisible();
+    await expect(review.getByText("6", { exact: true })).toBeVisible();
+    await expect(review.getByText(templatePrompt, { exact: true })).toHaveCount(0);
+    const settingsAccessibility = await new AxeBuilder({ page })
+      .include('section[aria-labelledby="reviewed-idea-board-heading"]')
+      .analyze();
+    expect(settingsAccessibility.violations).toEqual([]);
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
   expect(saves).toHaveLength(0);
   await create.click();
@@ -230,6 +291,10 @@ test("cited Idea Board review applies only selected setup and recovers the same 
   await expect(retry).toBeFocused();
   await expect(checks.first()).toBeDisabled();
   await expect(review.getByRole("button", { name: "Back to brief", exact: true })).toBeDisabled();
+  if (templateSettingsUrl) {
+    await expect(picker).toBeDisabled();
+    expect((await page.request.delete(templateSettingsUrl)).status()).toBe(204);
+  }
   await retry.click();
   await expect(page).toHaveURL(/\/boards\/[0-9a-f-]{36}$/u);
   expect(saves).toEqual([saves[0], saves[0]]);
@@ -239,6 +304,7 @@ test("cited Idea Board review applies only selected setup and recovers the same 
     jobId: generation.requestId,
     proposalRevision: expect.any(String),
     selection: [0, 3],
+    ...(templateSettings ? { templateSettings } : {}),
   });
   const boardId = new URL(page.url()).pathname.split("/").at(-1)!;
   expect(boardIds).toEqual([boardId, boardId]);
@@ -253,6 +319,9 @@ test("cited Idea Board review applies only selected setup and recovers the same 
     ideas: [],
     groups: [],
     totalIdeas: 0,
+    identityMode: reuseTemplate ? "alias" : "anonymous",
+    moderationEnabled: !reuseTemplate,
+    voteBudget: reuseTemplate ? 6 : 3,
     facilitatorSetup: {
       agenda: "",
       suggestedGroups: [],
@@ -260,6 +329,7 @@ test("cited Idea Board review applies only selected setup and recovers the same 
     },
   });
   expect(JSON.stringify(hostRead)).not.toContain(quote);
+  expect(JSON.stringify(hostRead)).not.toContain(templatePrompt);
 
   const guest = await browser.newContext();
   try {
@@ -273,4 +343,4 @@ test("cited Idea Board review applies only selected setup and recovers the same 
   } finally {
     await guest.close();
   }
-});
+}

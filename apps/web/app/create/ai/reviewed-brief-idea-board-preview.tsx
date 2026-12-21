@@ -1,6 +1,11 @@
-import type { IdeaBoardFacilitatorNotes, SupportedLocale } from "@openround/contracts";
+import type {
+  IdeaBoardFacilitatorNotes,
+  PrivateIdeaBoardTemplateSettings,
+  SupportedLocale,
+} from "@openround/contracts";
 import guestStyles from "../../../components/idea-boards/board-guest.module.css";
 import boardStyles from "../../../components/idea-boards/boards.module.css";
+import { IdeaBoardTemplateSettingsSummary } from "../../../components/idea-boards/private-idea-board-template-preview";
 import { useLocale } from "../../../components/locale-provider";
 import { ideaBoardSetupCopy } from "../../../lib/i18n/idea-board-setup-copy";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
@@ -12,12 +17,14 @@ export function ReviewedBriefIdeaBoardPreview({
   title,
   description,
   notes,
+  settings,
 }: {
   locale: SupportedLocale;
   language: SupportedLocale;
   title: string;
   description: string;
   notes: IdeaBoardFacilitatorNotes;
+  settings?: PrivateIdeaBoardTemplateSettings;
 }) {
   const { t } = useLocale();
   const copy = reviewedIdeaBoardCopy(locale);
@@ -60,6 +67,7 @@ export function ReviewedBriefIdeaBoardPreview({
             <h4 id="idea-board-facilitator-preview-heading">{copy.facilitatorPreview}</h4>
             <p className={boardStyles.muted}>{setupCopy.notes}</p>
           </header>
+          {settings ? <IdeaBoardTemplateSettingsSummary settings={settings} /> : null}
           {agenda ? (
             <div className={styles.field}>
               <h5>{setupCopy.agenda}</h5>

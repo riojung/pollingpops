@@ -1,5 +1,16 @@
-import type { PrivateIdeaBoardTemplateDraft } from "@openround/contracts";
+import { createHash } from "node:crypto";
+import type {
+  PrivateIdeaBoardTemplateDraft,
+  PrivateIdeaBoardTemplateSettings,
+} from "@openround/contracts";
 import type { PoolClient } from "pg";
+import { stablePlatformJson } from "./platform-service.js";
+
+export function privateIdeaBoardTemplateSettingsDigest(settings: PrivateIdeaBoardTemplateSettings) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-idea-board-template-settings-v1", settings]))
+    .digest("hex");
+}
 
 export interface PrivateIdeaBoardTemplateScope {
   workspaceId: string;

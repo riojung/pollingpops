@@ -66,6 +66,7 @@ export * from "./operator-founder.js";
 export * from "./idea-boards.js";
 export {
   PrivateIdeaBoardTemplateError,
+  privateIdeaBoardTemplateSettingsDigest,
   type PrivateIdeaBoardTemplateScope,
   type PrivateIdeaBoardTemplateSummary,
   type PrivateIdeaBoardTemplateRecord,

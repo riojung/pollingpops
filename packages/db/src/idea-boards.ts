@@ -22,6 +22,7 @@ import {
   ideaBoardProjection,
   privateIdeaBoardTemplateDraft,
   privateIdeaBoardTemplateLimit,
+  privateIdeaBoardTemplateSettings,
   type CreateSourceIdeaBoardBriefDraft,
   type Entitlements,
   type ProductFeatureRules,
@@ -33,6 +34,7 @@ import {
   type IdeaBoardReceipt,
   type IdeaBoardStored,
   type IdeaBoardRichContent,
+  type PrivateIdeaBoardTemplateDraft,
   type RoundBriefCatalogRefs,
   type UpdateIdeaBoardSetup,
 } from "@openround/contracts";
@@ -55,6 +57,7 @@ import {
   MemoryPrivateIdeaBoardTemplates,
   postgresPrivateIdeaBoardTemplates,
   privateIdeaBoardTemplateRecord,
+  privateIdeaBoardTemplateSettingsDigest,
   PrivateIdeaBoardTemplateError,
   type PrivateIdeaBoardTemplateScope,
   type PrivateIdeaBoardTemplateStore,
@@ -119,7 +122,7 @@ type SourceBriefSession = Pick<IdeaBoardBriefProposalAccess, "actorId" | "sessio
 };
 type SourceBriefRequest = Omit<IdeaBoardBriefProposalAccess, "featurePolicyRevision">;
 type SourceBriefCreation = Omit<SourceBriefRequest, "now"> &
-  Pick<CreateSourceIdeaBoardBriefDraft, "idempotencyKey" | "selection"> & {
+  Pick<CreateSourceIdeaBoardBriefDraft, "idempotencyKey" | "selection" | "templateSettings"> & {
     requestId: string;
     policy: SourceDraftPolicy;
   };
@@ -133,6 +136,7 @@ interface Transaction {
   ): Promise<
     Awaited<ReturnType<typeof readPostgresIdeaBoardBriefForCreation>> & SourceDraftAllowance
   >;
+  readSourceTemplateDraft?(id: string): Promise<PrivateIdeaBoardTemplateDraft | null>;
   privateTemplates?: {
     store: PrivateIdeaBoardTemplateStore;
     now(): Promise<Date>;
@@ -194,6 +198,18 @@ async function readSourceDraftPolicy(
     }),
   };
 }
+
+async function resolveSourceTemplateSettings(
+  tx: Transaction,
+  ref: NonNullable<SourceBriefCreation["templateSettings"]>,
+) {
+  const draft = await tx.readSourceTemplateDraft?.(ref.id);
+  const settings = draft && privateIdeaBoardTemplateSettings(draft);
+  if (!settings || privateIdeaBoardTemplateSettingsDigest(settings) !== ref.digest)
+    throw new IdeaBoardBriefProposalError("TEMPLATE_SETTINGS_UNAVAILABLE");
+  return settings;
+}
+
 function found(row: IdeaBoardStored | null, now: Date) {
   if (!row || Date.parse(row.expiresAt) <= now.getTime())
     throw new IdeaBoardError("NOT_FOUND", "Idea board not found or expired");
@@ -579,7 +595,8 @@ export class IdeaBoardRepository {
     clock: Clock,
     assertStarterCurrent: (starter: NonNullable<RoundBriefCatalogRefs["starter"]>) => void,
   ) {
-    const { workspaceId, actorId, sessionId, idempotencyKey, selection, policy } = input;
+    const { workspaceId, actorId, sessionId, idempotencyKey, selection, templateSettings, policy } =
+      input;
     validKey(idempotencyKey);
     const fingerprint = hash([
       "idea-board-source-brief-v1",
@@ -587,6 +604,8 @@ export class IdeaBoardRepository {
       input.jobId,
       input.proposalRevision,
       selection,
+      // Preserve the original fingerprint for receipts created without a template.
+      ...(templateSettings ? [[templateSettings.id, templateSettings.digest]] : []),
     ]);
     return this.run(
       workspaceId,
@@ -619,7 +638,11 @@ export class IdeaBoardRepository {
           throw new IdeaBoardBriefProposalError("SOURCE_CONFLICT");
         const selected = (kind: (typeof proposal.suggestions)[number]["kind"]) =>
           approved.flatMap((item) => (item?.kind === kind ? [item.text] : []));
+        const settings = templateSettings
+          ? await resolveSourceTemplateSettings(tx, templateSettings)
+          : undefined;
         const draft = IdeaBoardCreateSchema.parse({
+          ...settings,
           title: brief.title,
           description: selected("prompt")[0] ?? "",
         });
@@ -1399,6 +1422,7 @@ class MemoryIdeaBoards {
     const platform = getMemoryPlatformRepository(this.parent);
     const execute = async () => {
       let approval: IdeaBoardBriefProposalAccess | undefined;
+      let sourceTemplateRead = false;
       const templateStage = privateTemplate && this.templates.stage(privateTemplate);
       let templateDraft: IdeaBoardStored | undefined;
       const templateAudit: AuditEventRecord[] = [];
@@ -1472,6 +1496,13 @@ class MemoryIdeaBoards {
               featurePolicyRevision,
               now,
             });
+            // Account erasure can clear templates outside the Board queue.
+            if (
+              sourceTemplateRead &&
+              (this.erasedTemplateActors.has(sourceSession.actorId) ||
+                this.erasedTemplateWorkspaces.has(row.workspaceId))
+            )
+              throw new IdeaBoardBriefProposalError("TEMPLATE_SETTINGS_UNAVAILABLE");
             row.participantLimit = allowance.participantLimit;
             row.expiresAt = new Date(
               Date.parse(row.closesAt) + allowance.reportRetentionDays * 86_400_000,
@@ -1484,6 +1515,12 @@ class MemoryIdeaBoards {
           const { featurePolicyRevision, allowance } = await sourcePolicy(input.now);
           approval = { ...input, featurePolicyRevision };
           return { ...readMemoryIdeaBoardBriefForCreation(this.parent, approval), ...allowance };
+        },
+        readSourceTemplateDraft: async (id) => {
+          if (!sourceSession || !workspaceId) throw new Error("Missing reviewed Idea Board scope");
+          sourceTemplateRead = true;
+          const { store } = this.templates.stage({ workspaceId, actorId: sourceSession.actorId });
+          return (await store.get(id))?.draft ?? null;
         },
         privateTemplates: privateTemplate &&
           templateStage && {
@@ -1759,6 +1796,17 @@ function postgresRun(repository: PostgresRepository): Run {
             now,
           });
           return { ...approval, ...allowance };
+        },
+        readSourceTemplateDraft: async (id) => {
+          if (!sourceSession || !workspaceId) throw new Error("Missing reviewed Idea Board scope");
+          const { actorId } = sourceSession;
+          // The transaction already holds the actor and workspace locks used by
+          // template mutations and account erasure.
+          await client.query("SELECT set_config('app.user_id',$1,true)", [actorId]);
+          return (
+            (await postgresPrivateIdeaBoardTemplates(client, { workspaceId, actorId }).get(id))
+              ?.draft ?? null
+          );
         },
         privateTemplates: privateTemplate && {
           store: postgresPrivateIdeaBoardTemplates(client, privateTemplate),

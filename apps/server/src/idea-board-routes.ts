@@ -479,6 +479,15 @@ export async function registerIdeaBoardRoutes(
           if (code === "SOURCE_PAUSED") return sendRoundBriefResultPaused(reply);
           if (code === "UNAVAILABLE" || code === "SOURCE_NOT_FOUND")
             throw new IdeaBoardError("NOT_FOUND", "Reviewed Idea Board creation is unavailable");
+          if (code === "TEMPLATE_SETTINGS_UNAVAILABLE") {
+            return reply.code(409).send({
+              error: {
+                code: "IDEA_BOARD_TEMPLATE_SETTINGS_UNAVAILABLE",
+                message: "Review another private Idea Board template or use the default settings.",
+                requestId: request.id,
+              },
+            });
+          }
           const expired = code === "BRIEF_PROPOSAL_UNAVAILABLE";
           return reply.code(expired ? 410 : 409).send({
             error: {

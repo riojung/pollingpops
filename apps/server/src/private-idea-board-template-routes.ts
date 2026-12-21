@@ -3,12 +3,15 @@ import {
   PrivateIdeaBoardTemplateListResponseSchema,
   PrivateIdeaBoardTemplateSaveResponseSchema,
   PrivateIdeaBoardTemplateSaveSchema,
+  privateIdeaBoardTemplateSettings,
+  PrivateIdeaBoardTemplateSettingsResponseSchema,
   PrivateIdeaBoardTemplateSourceResponseSchema,
   PrivateIdeaBoardTemplateUseResponseSchema,
   PrivateIdeaBoardTemplateUseSchema,
 } from "@openround/contracts";
 import {
   PrivateIdeaBoardTemplateError,
+  privateIdeaBoardTemplateSettingsDigest,
   type IdeaBoardRepository,
   type PrivateIdeaBoardTemplatePolicy,
 } from "@openround/db";
@@ -155,6 +158,21 @@ export function registerPrivateIdeaBoardTemplateRoutes(
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
       return PrivateIdeaBoardTemplateDetailResponseSchema.parse({
         template: withIsoDate(template),
+      });
+    }),
+  );
+  app.get(
+    `${path}/:id/settings`,
+    scoped(async (request, reply, scope) => {
+      const { id } = params.parse(request.params);
+      const template = await boards.getPrivateIdeaBoardTemplate(scope, id);
+      if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      const settings = privateIdeaBoardTemplateSettings(template.draft);
+      return PrivateIdeaBoardTemplateSettingsResponseSchema.parse({
+        settings: {
+          ...settings,
+          ref: { id: template.id, digest: privateIdeaBoardTemplateSettingsDigest(settings) },
+        },
       });
     }),
   );

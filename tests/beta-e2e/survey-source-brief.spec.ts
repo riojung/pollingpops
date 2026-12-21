@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import {
+  expect,
+  test,
+  type PlaywrightTestArgs,
+  type PlaywrightTestOptions,
+} from "@playwright/test";
 import { surveyPagesCopy } from "../../apps/web/lib/i18n/survey-pages-copy";
 import {
   sourceSurveyBriefProposalReviewAccept,
   type RoundBrief,
 } from "../../packages/contracts/src/index.ts";
-import type { SurveyDraft } from "../../packages/contracts/src/surveys.ts";
+import {
+  PrivateSurveyTemplateStructureResponseSchema,
+  type SurveyDraft,
+} from "../../packages/contracts/src/surveys.ts";
 import { specialistLocale } from "./option-b-specialist-support";
 import { signInBeta } from "./sign-in";
 
@@ -98,11 +106,25 @@ test.afterAll(async () => {
     );
 });
 
-test("a source-backed Survey groups only approved questions into editable pages @mobile", async ({
+test("a source-backed Survey groups only approved questions into editable pages @mobile", ({
   browser,
   browserName,
   page,
-}) => {
+}) => reviewAndSaveSurvey({ browser, browserName, page }, false));
+test("a source-backed Survey reuses private template settings in review and on exact retry @mobile", ({
+  browser,
+  browserName,
+  page,
+}) => reviewAndSaveSurvey({ browser, browserName, page }, true));
+
+async function reviewAndSaveSurvey(
+  {
+    browser,
+    browserName,
+    page,
+  }: Pick<PlaywrightTestArgs & PlaywrightTestOptions, "browser" | "browserName" | "page">,
+  reuseTemplate: boolean,
+) {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 320, height: 740 });
   const title = `Jardin partagé ${randomUUID().slice(0, 8)}`;
@@ -141,8 +163,49 @@ test("a source-backed Survey groups only approved questions into editable pages 
   await page.reload();
   const account = await page.request.get(`${api}/v1/auth/me`);
   expect(account.ok()).toBe(true);
-  const { productFeatures } = await account.json();
+  const { productFeatures, creator } = await account.json();
   expect(productFeatures.surveyPages).toBe(true);
+  const privateTitle = "Private workshop structure";
+  const privatePrompt = "Which private handout needs revision?";
+  const creationContext = { actorId: creator.userId, workspaceId: creator.workspaceId };
+  const templateId = randomUUID();
+  const scope = new URLSearchParams({
+    expectedActorId: creator.userId,
+    expectedWorkspaceId: creator.workspaceId,
+  });
+  const templatePath = `${api}/v1/survey-templates/${templateId}`;
+  let templateStructure: { id: string; digest: string } | undefined;
+  if (reuseTemplate) {
+    const templateSource = await page.request.post(`${api}/v1/surveys/reviewed-brief-drafts`, {
+      data: {
+        creationRequestId: randomUUID(),
+        creationContext,
+        title: privateTitle,
+        description: "Private workshop description",
+        language: "en-CA",
+        reviewed: true,
+        pageBreaks: [1, 2],
+        items: [
+          privatePrompt,
+          "Which exercise was too short?",
+          "Which topic needs a follow-up?",
+        ].map((prompt, index) => ({
+          required: index === 0,
+          question: { type: "poll", prompt, choices: ["First resource", "Second resource"] },
+        })),
+      },
+    });
+    expect(templateSource.status(), await templateSource.text()).toBe(201);
+    const { survey } = await templateSource.json();
+    const savedTemplate = await page.request.post(`${api}/v1/survey-templates?${scope}`, {
+      data: { id: templateId, sourceId: survey.id, sourceRevision: survey.revision },
+    });
+    expect(savedTemplate.status(), await savedTemplate.text()).toBe(201);
+    const projection = await page.request.get(`${templatePath}/structure?${scope}`);
+    expect(projection.ok()).toBe(true);
+    templateStructure = PrivateSurveyTemplateStructureResponseSchema.parse(await projection.json())
+      .structure.ref;
+  }
   await page
     .getByRole("textbox", { name: "Describe what you want to create", exact: true })
     .fill(objective);
@@ -199,6 +262,8 @@ test("a source-backed Survey groups only approved questions into editable pages 
     ]),
   );
   expect(JSON.stringify(delivered)).not.toContain(omittedText);
+  expect(JSON.stringify(delivered)).not.toContain(privateTitle);
+  expect(JSON.stringify(delivered)).not.toContain(privatePrompt);
 
   const poll = review.getByRole("group", { name: pollPrompt, exact: true });
   const omitted = review.getByRole("group", { name: omittedPrompt, exact: true });
@@ -216,18 +281,30 @@ test("a source-backed Survey groups only approved questions into editable pages 
   await expect(rating.getByText("Pas du tout pratique", { exact: true })).toBeVisible();
   await expect(rating.getByText("Très pratique", { exact: true })).toBeVisible();
   await poll.getByRole("checkbox", include).check();
-  await poll.getByRole("combobox", { name: "Response", exact: true }).selectOption("required");
   await rating.getByRole("checkbox", include).check();
-  await rating.getByRole("combobox", { name: "Response", exact: true }).selectOption("optional");
   const breakLabel = { name: "Start a new page before this question", exact: true };
-  await expect(poll.getByRole("checkbox", breakLabel)).toHaveCount(0);
-  await expect(omitted.getByRole("checkbox", breakLabel)).toHaveCount(0);
   const pageBreak = rating.getByRole("checkbox", breakLabel);
-  await expect(pageBreak).toBeEnabled();
-  await expect(pageBreak).not.toBeChecked();
-  await expect(rating.getByText("Page 1", { exact: true })).toBeVisible();
-  await pageBreak.press("Space");
-  await expect(pageBreak).toBeChecked();
+  const picker = review.getByRole("combobox", { name: "Private Survey template", exact: true });
+  if (reuseTemplate) {
+    await picker.selectOption({ label: privateTitle });
+    await expect(poll.getByRole("combobox", { name: "Response", exact: true })).toHaveValue(
+      "required",
+    );
+    await expect(rating.getByRole("combobox", { name: "Response", exact: true })).toHaveValue(
+      "optional",
+    );
+    await expect(review.getByText(privatePrompt, { exact: true })).toHaveCount(0);
+  } else {
+    await poll.getByRole("combobox", { name: "Response", exact: true }).selectOption("required");
+    await rating.getByRole("combobox", { name: "Response", exact: true }).selectOption("optional");
+    await expect(poll.getByRole("checkbox", breakLabel)).toHaveCount(0);
+    await expect(omitted.getByRole("checkbox", breakLabel)).toHaveCount(0);
+    await expect(pageBreak).toBeEnabled();
+    await expect(pageBreak).not.toBeChecked();
+    await expect(rating.getByText("Page 1", { exact: true })).toBeVisible();
+    await pageBreak.press("Space");
+    await expect(pageBreak).toBeChecked();
+  }
   await expect(poll.getByText("Page 1", { exact: true })).toBeVisible();
   await expect(rating.getByText("Page 2", { exact: true })).toBeVisible();
   await expect(review.getByText("About 1 minute", { exact: true })).toBeVisible();
@@ -266,7 +343,8 @@ test("a source-backed Survey groups only approved questions into editable pages 
     .getByRole("button", { name: "Back to question review", exact: true })
     .press("Enter");
   await expect(openPreview).toBeFocused();
-  await expect(pageBreak).toBeChecked();
+  if (reuseTemplate) await expect(picker).toHaveValue(templateId);
+  else await expect(pageBreak).toBeChecked();
   expect(savings).toEqual([]);
   expect(providerInputs).toHaveLength(providerBefore + 1);
 
@@ -274,7 +352,10 @@ test("a source-backed Survey groups only approved questions into editable pages 
   const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });
   await expect(retry).toBeEnabled();
   await expect(poll.getByRole("checkbox", include)).toBeDisabled();
-  await expect(pageBreak).toBeDisabled();
+  if (reuseTemplate) {
+    await expect(picker).toBeDisabled();
+    expect((await page.request.delete(`${templatePath}?${scope}`)).status()).toBe(204);
+  } else await expect(pageBreak).toBeDisabled();
   await retry.click();
   await expect(page).toHaveURL(/\/surveys\/[0-9a-f-]+$/u);
   expect(savings).toEqual([savings[0], savings[0]]);
@@ -285,10 +366,10 @@ test("a source-backed Survey groups only approved questions into editable pages 
     jobId: generation.requestId,
     proposalRevision: expect.stringMatching(/^[0-9a-f]{64}$/u),
     selection: [
-      { index: 0, required: true },
-      { index: 2, required: false },
+      { index: 0, required: !reuseTemplate },
+      { index: 2, required: reuseTemplate },
     ],
-    pageBreaks: [1],
+    ...(reuseTemplate ? { templateStructure } : { pageBreaks: [1] }),
     reviewed: true,
   });
   expect(providerInputs).toHaveLength(providerBefore + 1);
@@ -363,4 +444,4 @@ test("a source-backed Survey groups only approved questions into editable pages 
   } finally {
     await context.close();
   }
-});
+}

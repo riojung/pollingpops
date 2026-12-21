@@ -9,14 +9,14 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 
 ## Delivery order
 
-| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                                                                       |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation, language selection and synthetic lifecycle validation. First-pass authoring results cover all twelve languages. Fluent review and hosted qualification remain open.                |
-| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                                                                    |
-| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                                                                        |
-| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | P1. Native visuals and previews are available across formats. All four formats support independent copies from private templates. Round templates can also seed reviewed question generation. More formats and generated images remain open. |
-| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                                                                                      |
-| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                                                                         |
+| Milestone                 | Customer outcome                                                                                                     | Items                                                                                                              | Status                                                                                                                                                                                                                        |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation, language selection and synthetic lifecycle validation. First-pass authoring results cover all twelve languages. Fluent review and hosted qualification remain open. |
+| First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                                                     |
+| Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                                                         |
+| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | P1. All four formats support private template copies. Create with AI supports template settings for Rounds, Presentations, and Surveys. Idea Board seeding and generated images remain open.                                  |
+| Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                                                                       |
+| Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                                                          |
 
 Sizes are relative review scope. **S** fits one reviewable change, **M** needs several coordinated
 changes, and **L** should ship as the listed checkpoints. Owners below are responsible roles.
@@ -816,6 +816,14 @@ provenance. Reads and an exact committed retry continue when new creation is pau
 copies require the page writer. Conditional Surveys remain outside template reuse.
 [Save and reuse a private Survey template](quick-start.md#save-and-reuse-a-private-survey-template)
 
+In Create with AI, authors can preview a private Survey template's page grouping and required
+settings on the first three positions of a provider-backed proposal. Approval stays tied to
+original proposal positions and omits empty pages. Only the template's settings are used at
+draft creation. Template wording stays outside inference and fresh creation rechecks the
+reviewed structure under the current owner and workspace. An exact retry recovers the saved
+draft after template removal.
+[Reuse private Survey template settings](quick-start.md#reuse-private-survey-template-settings-in-create-with-ai)
+
 Private Idea Board templates preserve the reviewed contribution prompt, workshop settings,
 and facilitator notes from a retained Board, including a closed workshop. Reuse opens a new
 editable draft with its own deadlines and an empty collection. Participant activity, provenance,
@@ -826,9 +834,9 @@ canvas layout through its normal authoring workflow.
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
 Presentation structure in Create with AI, including sections, interactions, and complex layouts.
-Review Survey and Idea Board template seeding in Create with AI and decide which authored canvas
-designs can be reused safely. Organization publishing depends on curator permissions and review
-for the chosen format.
+Review Idea Board template seeding in Create with AI and decide which authored canvas designs
+can be reused safely. Survey template pilots still need facilitator and respondent validation.
+Organization publishing depends on curator permissions and review for the chosen format.
 
 ### AI-20 Generated illustrations and asset review
 
@@ -900,7 +908,8 @@ remains open.
 AI-19 supports private Round, Presentation, Survey, and Idea Board template review, saving, reuse into new drafts, and removal.
 The Round review in Create with AI can seed new proposals with eligible structure and style.
 The Presentation review can apply a private template's eligible slide layouts, style, or both
-to a new draft.
+to a new draft. The Survey review can apply a private template's page grouping and required
+settings to generated questions.
 AI-12–AI-17 and AI-20 cover evidence follow-up, expanded assistance, rollout, and generated
 illustrations.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

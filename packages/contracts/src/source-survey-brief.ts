@@ -27,12 +27,22 @@ const distinctPrompts = (items: readonly { question: { prompt: string } }[]) =>
   distinctSurveyLabels(items.map(({ question }) => question.prompt));
 const metadataText = z.string().trim().min(1).max(120).refine(sourceBriefTextIsSafe);
 
+export const maxSourceSurveyBriefQuestions = 3;
+
 export const SourceSurveyBriefModelOutputSchema = z.strictObject({
-  questions: z.array(SurveyModelItemSchema).min(1).max(3).refine(distinctPrompts),
+  questions: z
+    .array(SurveyModelItemSchema)
+    .min(1)
+    .max(maxSourceSurveyBriefQuestions)
+    .refine(distinctPrompts),
 });
 
 export const PromptSurveyBriefModelOutputSchema = z.strictObject({
-  questions: z.array(PromptSurveyModelItemSchema).min(1).max(3).refine(distinctPrompts),
+  questions: z
+    .array(PromptSurveyModelItemSchema)
+    .min(1)
+    .max(maxSourceSurveyBriefQuestions)
+    .refine(distinctPrompts),
 });
 
 export const SourceSurveyBriefProposalSchema = z
@@ -40,7 +50,11 @@ export const SourceSurveyBriefProposalSchema = z
     sourceDigest: AuthoringContentHashSchema,
     provider: metadataText,
     model: metadataText,
-    questions: z.array(SurveyProposalItemSchema).min(1).max(3).refine(distinctPrompts),
+    questions: z
+      .array(SurveyProposalItemSchema)
+      .min(1)
+      .max(maxSourceSurveyBriefQuestions)
+      .refine(distinctPrompts),
     basis: z.literal("reviewed-brief").optional(),
   })
   .refine(({ questions, basis }) => sourceBriefCitationsMatchBasis(questions, basis));

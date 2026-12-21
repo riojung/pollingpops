@@ -1,11 +1,13 @@
 import type { RoundBrief, SourceSurveyBriefProposal, SupportedLocale } from "@openround/contracts";
 import {
+  applyPrivateSurveyTemplateStructure,
   createReviewedBriefSurveyDraft,
   CreateReviewedBriefSurveyResponseSchema,
   CreateReviewedBriefSurveySchema,
   CreateSourceSurveyBriefDraftSchema,
   reviewedBriefSurveyRatingRange,
   type CreateReviewedBriefSurvey,
+  type PrivateSurveyTemplateStructure,
   type SurveyDraft,
 } from "@openround/contracts/surveys";
 import Link from "next/link";
@@ -15,6 +17,7 @@ import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedSurveyCopy } from "../../../lib/i18n/reviewed-survey-copy";
+import { reviewedSurveyTemplateCopy } from "../../../lib/i18n/reviewed-survey-template-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundBriefGenerationCopy } from "../../../lib/i18n/round-brief-generation-copy";
@@ -25,6 +28,10 @@ import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-s
 import { clientUuid } from "../../../lib/uuid";
 import { ReviewedBriefSurveyPreview } from "./reviewed-brief-survey-preview";
 import styles from "./reviewed-brief-survey.module.css";
+import {
+  ReviewedSurveyTemplatePicker,
+  useReviewedSurveyTemplate,
+} from "./reviewed-survey-template-picker";
 import briefStyles from "./round-brief.module.css";
 
 type SurveyItem = CreateReviewedBriefSurvey["items"][number];
@@ -68,33 +75,48 @@ export function reviewedBriefSurveyItems({ title, language }: RoundBrief): Surve
 
 export function reviewedSurveyPageLayout(
   items: readonly Pick<ReviewItem, "included" | "startsPage">[],
+  templatePageBreaks?: readonly number[],
 ) {
   const pageBreaks: number[] = [];
   let approvedCount = 0;
   // Number the approved sequence, which can have gaps in the original proposal.
   const questionPages = items.map(({ included, startsPage }) => {
     if (!included) return null;
-    if (approvedCount > 0 && startsPage) pageBreaks.push(approvedCount);
+    const startsNewPage = templatePageBreaks?.includes(approvedCount) ?? startsPage;
+    if (approvedCount > 0 && startsNewPage) pageBreaks.push(approvedCount);
     approvedCount++;
     return pageBreaks.length + 1;
   });
   return { pageBreaks, questionPages };
 }
 
-export function reviewedSurveyPlan(brief: RoundBrief, items: readonly ReviewItem[]) {
+export function reviewedSurveyPlan(
+  brief: RoundBrief,
+  items: readonly ReviewItem[],
+  structure?: PrivateSurveyTemplateStructure,
+) {
   const selected = items.flatMap(({ included, question, required }, index) =>
     included ? [{ index, question, required }] : [],
   );
-  const { pageBreaks, questionPages } = reviewedSurveyPageLayout(items);
+  const selection = selected.map(({ index, required }) => ({ index, required }));
+  const templatePlan = structure && applyPrivateSurveyTemplateStructure(selection, structure);
+  const { pageBreaks, questionPages } = reviewedSurveyPageLayout(
+    items,
+    structure ? (templatePlan?.pageBreaks ?? []) : undefined,
+  );
   return {
     draftInput: {
       title: brief.title,
       description: brief.objective,
-      items: selected.map(({ required, question }) => ({ required, question })),
+      items: selected.map(({ required, question }, index) => ({
+        required: templatePlan?.selection[index]?.required ?? required,
+        question,
+      })),
       ...(pageBreaks.length ? { pageBreaks } : {}),
     },
-    selection: selected.map(({ index, required }) => ({ index, required })),
+    selection,
     questionPages,
+    templateMatchesSelection: Boolean(templatePlan),
   };
 }
 
@@ -121,6 +143,7 @@ export function ReviewedBriefSurvey({
 }) {
   const router = useRouter();
   const copy = reviewedSurveyCopy(locale);
+  const templateCopy = reviewedSurveyTemplateCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const pageCopy = surveyPagesCopy(locale);
   const [items, setItems] = useState<ReviewItem[]>(() =>
@@ -141,16 +164,31 @@ export function ReviewedBriefSurvey({
   const saveButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const previewButton = useRef<HTMLButtonElement>(null);
+  const templateInput = useRef<HTMLSelectElement>(null);
+  const focusTemplate = useRef(false);
   const returningFromPreview = useRef(false);
   const availability = useRef(available);
   availability.current = available;
-  const { draftInput, selection, questionPages } = reviewedSurveyPlan(brief, items);
+  const template = useReviewedSurveyTemplate({
+    actorId,
+    workspaceId,
+    enabled: available && Boolean(source),
+    onIdentityChanged,
+  });
+  const { structure } = template;
+  const { draftInput, selection, questionPages, templateMatchesSelection } = reviewedSurveyPlan(
+    brief,
+    items,
+    structure ?? undefined,
+  );
   const { pageBreaks } = draftInput;
   const grouped = Boolean(pageBreaks);
-  const pagesBlocked = grouped && !pagesEnabled && !attempt && !savedId;
-  const hasSelection = selection.length > 0;
-  const canSave = available && hasSelection && error !== "stale" && !pagesBlocked;
   const locked = Boolean(attempt || savedId);
+  const pagesBlocked = grouped && !pagesEnabled && !locked;
+  const hasSelection = selection.length > 0;
+  const templateReady = !template.choice || templateMatchesSelection;
+  const canReview = available && hasSelection && error !== "stale";
+  const canSave = canReview && (locked || (templateReady && !pagesBlocked));
   const displayError = !available
     ? "unavailable"
     : (error ?? (pagesBlocked ? "pagesUnavailable" : null));
@@ -171,9 +209,13 @@ export function ReviewedBriefSurvey({
     returningFromPreview.current = false;
   }, [previewDraft]);
   useEffect(() => {
-    if (error && !saving && available)
+    if (focusTemplate.current && !locked) {
+      focusTemplate.current = false;
+      templateInput.current?.focus();
+    } else if (error && !saving && available) {
       (error === "stale" || !canSave ? backButton.current : saveButton.current)?.focus();
-  }, [available, canSave, error, saving]);
+    }
+  }, [available, canSave, error, locked, saving, structure]);
   useEffect(() => {
     function stopRequest() {
       requestRef.current?.abort();
@@ -216,6 +258,7 @@ export function ReviewedBriefSurvey({
   }
 
   function openPreview() {
+    if (!canReview || !templateReady || locked) return;
     try {
       const input = source ? draftInput : parseReviewedBriefRequest(clientUuid()).data;
       if (!input) {
@@ -238,7 +281,7 @@ export function ReviewedBriefSurvey({
             creationRequestId: id,
             creationContext: { actorId, workspaceId },
             reviewed: true,
-            ...(grouped ? { pageBreaks } : {}),
+            ...(structure ? { templateStructure: structure.ref } : grouped ? { pageBreaks } : {}),
             jobId: source.jobId,
             proposalRevision: source.proposalRevision,
             selection,
@@ -273,6 +316,12 @@ export function ReviewedBriefSurvey({
       if (caught instanceof ApiClientError) {
         if (caught.status === 401 || caught.code === "SURVEY_BRIEF_IDENTITY_CHANGED") {
           onIdentityChanged();
+          return;
+        }
+        if (source && caught.code === "SURVEY_TEMPLATE_STRUCTURE_UNAVAILABLE") {
+          focusTemplate.current = true;
+          setAttempt(null);
+          template.rejectStructure();
           return;
         }
         if (
@@ -370,6 +419,18 @@ export function ReviewedBriefSurvey({
           </dd>
         </div>
       </dl>
+      {source ? (
+        <ReviewedSurveyTemplatePicker
+          review={template}
+          locale={locale}
+          disabled={locked || !available || error === "stale"}
+          inputRef={templateInput}
+          onSelect={(id) => {
+            template.select(id);
+            if (error === "pagesUnavailable") setError(null);
+          }}
+        />
+      ) : null}
       <ol className={styles.items}>
         {items.map(({ citations, included, question, required, startsPage }, index) => (
           <li key={question.prompt}>
@@ -432,7 +493,10 @@ export function ReviewedBriefSurvey({
                   <span>{copy.response}</span>
                   <select
                     className="select"
-                    value={required ? "required" : "optional"}
+                    disabled={Boolean(structure?.slots[index])}
+                    value={
+                      (structure?.slots[index]?.required ?? required) ? "required" : "optional"
+                    }
                     onChange={(event) =>
                       updateItem(index, { required: event.target.value === "required" })
                     }
@@ -442,7 +506,7 @@ export function ReviewedBriefSurvey({
                   </select>
                 </label>
               </div>
-              {included && (pagesEnabled || grouped) ? (
+              {included && (pagesEnabled || grouped || structure) ? (
                 <div className={styles.pagePlacement} lang={locale}>
                   <strong>
                     {pageCopy.untitledPage.replace(
@@ -450,7 +514,7 @@ export function ReviewedBriefSurvey({
                       formatNumber(locale, questionPages[index]!),
                     )}
                   </strong>
-                  {index !== selection[0]?.index && (pagesEnabled || startsPage) ? (
+                  {!structure && index !== selection[0]?.index && (pagesEnabled || startsPage) ? (
                     <label className={styles.check}>
                       <input
                         type="checkbox"
@@ -478,6 +542,11 @@ export function ReviewedBriefSurvey({
           </dl>
         ) : null}
       </div>
+      {hasSelection && structure && !templateMatchesSelection ? (
+        <p role="status" className="muted">
+          {templateCopy.noMatchingQuestions}
+        </p>
+      ) : null}
       {errorText ? (
         <p role="alert" className="error">
           {errorText}
@@ -502,7 +571,7 @@ export function ReviewedBriefSurvey({
             <button
               className="button-quiet"
               type="button"
-              disabled={!available || !hasSelection || error === "stale" || locked}
+              disabled={!canReview || !templateReady || locked}
               onClick={openPreview}
               ref={previewButton}
             >

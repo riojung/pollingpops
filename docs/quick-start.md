@@ -992,6 +992,21 @@ updated inputs before generating again. If a save confirmation is interrupted, u
 **Retry draft creation** to recover the saved Survey. With PostgreSQL, use matching web, API,
 and worker versions after [applying migration 140](runbooks/upgrade.md#source-backed-survey-briefs).
 
+### Reuse private Survey template settings in Create with AI
+
+After generating Survey questions from a prompt or approved sources, choose a
+**Private Survey template** in **Review Survey questions**. The template supplies page grouping
+and required-response settings for the first three question positions. Your generated proposal
+supplies the questions and choices. If you leave out a question, later questions keep their
+template positions and pages with no approved questions drop out. Questions beyond the template
+keep their reviewed response setting and follow the last included page.
+
+Choose **Preview Survey** to check what respondents will see before saving. A draft with
+multiple pages requires Survey page authoring. Choose **No template** to return to your own
+settings or pick another template if the reviewed one becomes unavailable. Template reuse uses
+zero additional AI jobs. The new Survey remains editable, and **Retry draft creation** can
+recover a committed draft after a lost response.
+
 ### Create an Idea Board from a reviewed brief
 
 With the beta builder and Idea Boards enabled, open **Create → Create with AI** and preview

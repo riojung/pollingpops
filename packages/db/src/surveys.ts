@@ -12,13 +12,16 @@ import {
   SurveyContentSchema,
   SurveyDraftSchema,
   SurveyResponsesSchema,
+  applyPrivateSurveyTemplateStructure,
   createSourceSurveyBriefDraft,
   copySurveyDraftWithIds,
   privateSurveyTemplateDraft,
   privateSurveyTemplateLimit,
+  privateSurveyTemplateStructure,
   surveyAggregate,
   validateSurveyResponses,
   type CreateSourceSurveyBriefDraft,
+  type PrivateSurveyTemplateStructureRef,
   type SurveyDraft,
   type SurveyResponses,
 } from "@openround/contracts/surveys";
@@ -39,6 +42,7 @@ import {
   PrivateSurveyTemplateError,
   postgresPrivateSurveyTemplates,
   privateSurveyTemplateRecord,
+  privateSurveyTemplateStructureDigest,
   type PrivateSurveyTemplateScope,
   type PrivateSurveyTemplateStore,
   type SavePrivateSurveyTemplateInput,
@@ -219,6 +223,7 @@ interface Transaction {
   ): Promise<void>;
   assertPrivateTemplatePolicy(featurePolicyRevision: number): Promise<void>;
   privateTemplates?: PrivateSurveyTemplateStore;
+  readReviewedBriefTemplateDraft(id: string): Promise<SurveyDraft | null>;
   readSourceBrief(
     input: SurveyBriefProposalAccess,
   ): ReturnType<typeof readPostgresSurveyBriefForCreation>;
@@ -301,7 +306,25 @@ interface ReviewedBriefSurveyCreation extends ReviewedSurveyCreationIdentity {
 }
 type SourceBriefSurveyCreation = ReviewedSurveyCreationIdentity &
   SurveyBriefSession &
-  Pick<CreateSourceSurveyBriefDraft, "jobId" | "proposalRevision" | "selection" | "pageBreaks">;
+  Pick<
+    CreateSourceSurveyBriefDraft,
+    "jobId" | "proposalRevision" | "selection" | "pageBreaks" | "templateStructure"
+  >;
+
+async function resolveReviewedBriefTemplateStructure(
+  tx: Transaction,
+  ref: PrivateSurveyTemplateStructureRef,
+  selection: SourceBriefSurveyCreation["selection"],
+) {
+  const draft = await tx.readReviewedBriefTemplateDraft(ref.id);
+  const structure = draft && privateSurveyTemplateStructure(draft);
+  const applied =
+    structure &&
+    privateSurveyTemplateStructureDigest(structure) === ref.digest &&
+    applyPrivateSurveyTemplateStructure(selection, structure);
+  if (!applied) throw new SurveyBriefProposalError("TEMPLATE_STRUCTURE_UNAVAILABLE");
+  return applied;
+}
 
 function requireSurveyWriter(
   content: SurveyReadableDraft,
@@ -609,11 +632,12 @@ export class SurveyRepository {
       proposalRevision: input.proposalRevision,
       selection: input.selection,
       pageBreaks: input.pageBreaks,
+      templateStructure: input.templateStructure,
       reviewed: true,
     });
     if (!approval.success || !Number.isFinite(now.getTime()))
       throw new SurveyBriefProposalError("SOURCE_CONFLICT");
-    const { jobId, proposalRevision, selection, pageBreaks } = approval.data;
+    const { jobId, proposalRevision, selection, pageBreaks, templateStructure } = approval.data;
     // Accepted flat creations predate page grouping and retain their original receipt hash.
     const intent = [
       "create_source_brief",
@@ -623,10 +647,12 @@ export class SurveyRepository {
       jobId,
       proposalRevision,
       selection,
+      ...(pageBreaks ? [pageBreaks] : []),
+      ...(templateStructure ? [{ templateStructure }] : []),
     ];
     return this.createReviewedDraft(
       input,
-      pageBreaks ? [...intent, pageBreaks] : intent,
+      intent,
       async (tx) => {
         if (!allowNewDraft) throw new SurveyBriefProposalError("UNAVAILABLE");
         const { brief, proposal, catalog } = await tx.readSourceBrief({
@@ -640,10 +666,19 @@ export class SurveyRepository {
           now,
         });
         if (catalog?.starter) assertStarterCurrent(catalog.starter);
+        const reviewed = templateStructure
+          ? await resolveReviewedBriefTemplateStructure(tx, templateStructure, selection)
+          : { selection, pageBreaks };
         const { basis, provider, model, sourceDigest } = proposal;
         const provenance = { version: 1 as const, language: brief.language, provider, model };
         return {
-          draft: createSourceSurveyBriefDraft(brief, proposal, selection, randomUUID, pageBreaks),
+          draft: createSourceSurveyBriefDraft(
+            brief,
+            proposal,
+            reviewed.selection,
+            randomUUID,
+            reviewed.pageBreaks,
+          ),
           provenance:
             basis === "reviewed-brief"
               ? { source: "reviewed_brief_ai", ...provenance, briefDigest: sourceDigest }
@@ -1270,6 +1305,7 @@ class MemorySurveyStore {
           );
       }
       let sourceApproval: SurveyBriefProposalAccess | undefined;
+      let reviewedTemplateRead = false;
       let privatePolicyRevision: number | undefined;
       const planApprovals: Array<Parameters<MemorySurveyStore["assertSurveyAuthoringPlan"]>> = [];
       const rollback =
@@ -1382,6 +1418,12 @@ class MemorySurveyStore {
           privatePolicyRevision = revision;
         },
         privateTemplates: templateStage?.store,
+        readReviewedBriefTemplateDraft: async (id) => {
+          if (!workspaceId || !reviewedBrief) throw new Error("Missing reviewed Survey scope");
+          reviewedTemplateRead = true;
+          const { store } = this.templates.stage({ workspaceId, actorId: reviewedBrief.actorId });
+          return (await store.get(id))?.draft ?? null;
+        },
         readSourceBrief: async (input) => {
           sourceApproval = input;
           return readMemorySurveyBriefForCreation(this.parent, input);
@@ -1397,6 +1439,13 @@ class MemorySurveyStore {
             reviewedBrief.featurePolicyRevision,
           );
           const { actorId, sourceSession } = reviewedBrief;
+          // Account erasure can clear private templates outside the Survey queue.
+          if (
+            reviewedTemplateRead &&
+            (this.erasedTemplateActors.has(actorId) ||
+              this.erasedTemplateWorkspaces.has(workspaceId!))
+          )
+            throw new SurveyBriefProposalError("TEMPLATE_STRUCTURE_UNAVAILABLE");
           // A job or source can change during an awaited draft or audit write.
           // Re-read the approved job immediately before publishing staged writes.
           if (sourceApproval) readMemorySurveyBriefForCreation(this.parent, sourceApproval);
@@ -1853,6 +1902,17 @@ function postgresRun(repository: PostgresRepository): Run {
         },
         privateTemplates:
           privateTemplate && postgresPrivateSurveyTemplates(client, privateTemplate),
+        readReviewedBriefTemplateDraft: async (id) => {
+          if (!workspaceId || !reviewedBrief) throw new Error("Missing reviewed Survey scope");
+          const { actorId } = reviewedBrief;
+          // The reviewed creation transaction already holds the workspace and actor
+          // locks, which also fence template removal and account erasure.
+          await client.query("SELECT set_config('app.user_id', $1, true)", [actorId]);
+          return (
+            (await postgresPrivateSurveyTemplates(client, { workspaceId, actorId }).get(id))
+              ?.draft ?? null
+          );
+        },
         readSourceBrief: async (input) => {
           // Direct worker-control writes use their own lock, while operator commands
           // already share the operator scope above.

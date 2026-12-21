@@ -34,6 +34,7 @@ export * from "./scoped-qna.js";
 export * from "./surveys.js";
 export {
   PrivateSurveyTemplateError,
+  privateSurveyTemplateStructureDigest,
   type PrivateSurveyTemplateScope,
   type PrivateSurveyTemplateSummary,
   type PrivateSurveyTemplateRecord,

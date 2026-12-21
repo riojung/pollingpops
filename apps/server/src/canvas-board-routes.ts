@@ -6,6 +6,8 @@ import {
   CanvasBoardShareGroupsSchema,
   CanvasBoardMutationSchema,
   MediaUploadRequestSchema,
+  WorkshopCanvasLayoutCatalogResponseSchema,
+  WorkshopCanvasLayoutResponseSchema,
   type ProductFeatureKey,
 } from "@openround/contracts";
 import {
@@ -36,6 +38,15 @@ const GrantParams = Id.extend({ userId: z.string().uuid() });
 const InvitationParams = Id.extend({ invitationId: z.string().uuid() });
 const MediaParams = Id.extend({ mediaId: z.string().uuid() });
 const GuestMediaParams = SourceId.extend({ mediaId: z.string().uuid() });
+const WorkshopLayoutContext = z.strictObject({
+  expectedActorId: z.uuid(),
+  expectedWorkspaceId: z.uuid(),
+});
+const WorkshopLayoutCatalogQuery = WorkshopLayoutContext.extend({
+  targetBoardId: z.uuid(),
+  cursor: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(50),
+});
 const CreateEnvelope = z
   .object({
     setupContext: z
@@ -64,6 +75,17 @@ const Presence = z
   })
   .strict();
 const routeOptions = { config: { rateLimit: { max: 10_000, timeWindow: 60_000 } } };
+function setupContextChanged(reply: FastifyReply) {
+  return reply.code(409).send({
+    error: {
+      code: "SETUP_CONTEXT_CHANGED",
+      message:
+        "Your account or workspace changed. Return to the account and workspace where this setup began, then retry.",
+      requestId: reply.request.id,
+    },
+  });
+}
+
 function metricAction(request: FastifyRequest) {
   const route = request.routeOptions.url ?? "";
   if (route.includes("/facilitation")) return "facilitation";
@@ -147,7 +169,9 @@ export async function registerCanvasBoardRoutes(
         const observation = observations.get(request);
         if (observation)
           observation.conflict =
-            error.code === "STALE_DRAFT" || error.code === "IDEMPOTENCY_CONFLICT";
+            error.code === "STALE_DRAFT" ||
+            error.code === "IDEMPOTENCY_CONFLICT" ||
+            error.code === "WORKSHOP_LAYOUT_UNAVAILABLE";
         const status =
           error.code === "NOT_FOUND"
             ? 404
@@ -213,6 +237,22 @@ export async function registerCanvasBoardRoutes(
           "NOT_FOUND",
           "This canvas capability is not enabled for the owning workspace",
         );
+    };
+    const authorizeWorkshopLayoutRead = async (
+      request: FastifyRequest,
+      reply: FastifyReply,
+      { expectedActorId, expectedWorkspaceId }: z.infer<typeof WorkshopLayoutContext>,
+    ) => {
+      const actor = await user(request);
+      if (
+        actor.userId !== expectedActorId ||
+        !(await activeCreationContext(request, expectedActorId, expectedWorkspaceId))
+      ) {
+        setupContextChanged(reply);
+        return null;
+      }
+      await requireFeature(expectedWorkspaceId, "canvasBoards");
+      return actor;
     };
     // Coalesce identical operator-policy reads for connections on this node.
     // This cache never contains an actor grant, seat, or authorization decision.
@@ -373,14 +413,17 @@ export async function registerCanvasBoardRoutes(
           setupContext &&
           (setupContext.userId !== actor.userId || setupContext.workspaceId !== input.workspaceId)
         )
-          return reply.code(409).send({
-            error: {
-              code: "SETUP_CONTEXT_CHANGED",
-              message:
-                "Your account or workspace changed. Return to the account and workspace where this setup began, then retry.",
-              requestId: request.id,
-            },
-          });
+          return setupContextChanged(reply);
+        let layoutSession: { sessionId: string } | undefined;
+        if ("workshopLayout" in input && input.workshopLayout) {
+          const session = await deps.auth.sessionFromRequest(request);
+          if (
+            session?.workspaceId !== input.workspaceId ||
+            !(await activeCreationContext(request, actor.userId, input.workspaceId))
+          )
+            return setupContextChanged(reply);
+          layoutSession = { sessionId: session.sessionId };
+        }
         if (
           !(await deps.cache.consumeIdempotentRateLimit(
             `canvas-create:${actor.userId}`,
@@ -394,11 +437,15 @@ export async function registerCanvasBoardRoutes(
             "Too many canvas creations. Wait a minute and retry",
           );
         const previous = await deps.canvases.getCreation(actor, input, clock);
-        if (previous)
-          return reply.code(201).send({
-            board: await freshBoard(request, actor.userId, previous.id),
-            outcome: "replayed",
-          });
+        if (previous) {
+          const board = await freshBoard(request, actor.userId, previous.id);
+          if (
+            layoutSession &&
+            !(await activeCreationContext(request, actor.userId, input.workspaceId))
+          )
+            return setupContextChanged(reply);
+          return reply.code(201).send({ board, outcome: "replayed" });
+        }
         await requireFeature(input.workspaceId, "canvasBoards");
         if (!(await deps.repository.getOperationalFeatures()).sessionCreation) {
           const message = "New canvas creation is temporarily paused";
@@ -408,7 +455,7 @@ export async function registerCanvasBoardRoutes(
         }
         const current = await sameUser(request, actor.userId);
         const { board, outcome } = await deps.canvases
-          .createWithOutcome(current, input, clock)
+          .createWithOutcome(current, input, clock, layoutSession)
           .catch(async (error: unknown) => {
             if (
               error instanceof CanvasBoardOrganizationRestrictedError &&
@@ -439,6 +486,43 @@ export async function registerCanvasBoardRoutes(
     routes.get("/v1/canvas-boards/:id", routeOptions, async (request) => {
       const actor = await user(request);
       return { board: await freshBoard(request, actor.userId, Id.parse(request.params).id) };
+    });
+    routes.get("/v1/canvas-boards/workshop-layouts", routeOptions, async (request, reply) => {
+      const query = WorkshopLayoutCatalogQuery.parse(request.query);
+      const actor = await authorizeWorkshopLayoutRead(request, reply, query);
+      if (!actor) return;
+      const { expectedWorkspaceId, targetBoardId, cursor, limit } = query;
+      const catalog = await deps.canvases.listWorkshopCanvasLayouts(
+        actor,
+        expectedWorkspaceId,
+        targetBoardId,
+        { cursor, limit },
+        clock,
+      );
+      if (!(await activeCreationContext(request, actor.userId, expectedWorkspaceId)))
+        return setupContextChanged(reply);
+      return WorkshopCanvasLayoutCatalogResponseSchema.parse(catalog);
+    });
+    routes.get("/v1/canvas-boards/:id/workshop-layout", routeOptions, async (request, reply) => {
+      const { id } = Id.parse(request.params);
+      const context = WorkshopLayoutContext.parse(request.query);
+      const actor = await authorizeWorkshopLayoutRead(request, reply, context);
+      if (!actor) return;
+      const { expectedWorkspaceId } = context;
+      const { layout, expiresAt } = await deps.canvases.getWorkshopCanvasLayout(
+        actor,
+        id,
+        expectedWorkspaceId,
+        clock,
+      );
+      if (!(await activeCreationContext(request, actor.userId, expectedWorkspaceId)))
+        return setupContextChanged(reply);
+      if (expiresAt <= clock().getTime())
+        throw new CanvasBoardError(
+          "WORKSHOP_LAYOUT_UNAVAILABLE",
+          "Review an available workshop layout from this workspace",
+        );
+      return WorkshopCanvasLayoutResponseSchema.parse({ layout });
     });
     routes.get("/v1/canvas-boards/workshop/:sourceBoardId", routeOptions, async (request) => {
       const actor = await user(request);

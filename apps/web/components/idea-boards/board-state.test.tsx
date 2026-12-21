@@ -1522,6 +1522,105 @@ describe("idea board async state", () => {
     view.unmount();
   });
 
+  it("reuses the reviewed workshop layout reference on an exact retry", async () => {
+    fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
+    fixtures.createAttachedCanvas
+      .mockRejectedValueOnce(new TypeError("Connection lost"))
+      .mockResolvedValueOnce({ board: { id: "copied-canvas" }, outcome: "replayed" });
+    const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
+    const view = harness(() =>
+      WorkshopCanvasLauncher({
+        board: plannedBoard,
+        attempt,
+        launchDenial: undefined,
+        onLaunchDenialChange: vi.fn(),
+      }),
+    );
+    view.render();
+    view.mount();
+    await settle();
+    view.render();
+    const reuse = view.find(
+      (element) =>
+        element.type === "button" && element.props.children === "Reuse a workshop layout",
+    );
+    (reuse.props.onClick as (event: { currentTarget: HTMLButtonElement }) => void)({
+      currentTarget: {} as HTMLButtonElement,
+    });
+    view.render();
+    const choose = view.find((element) => typeof element.props.onUse === "function");
+    const ref = { canvasId: "00000000-0000-4000-8000-000000000043", canvasSeq: 12 };
+    (choose.props.onUse as (layout: typeof ref) => void)(ref);
+    await settle();
+    expect(attempt.current?.input).toMatchObject({
+      sourceBoardId: plannedBoard.id,
+      workshopLayout: ref,
+    });
+    expect(attempt.current?.input).not.toHaveProperty("templateId");
+    view.render();
+    const retry = view.find(
+      (element) => element.type === "button" && element.props.children === english["boards.retry"],
+    );
+    (retry.props.onClick as () => void)();
+    await settle();
+    expect(fixtures.createAttachedCanvas).toHaveBeenCalledTimes(2);
+    expect(fixtures.createAttachedCanvas.mock.calls[1]![0]).toEqual(
+      fixtures.createAttachedCanvas.mock.calls[0]![0],
+    );
+    expect(fixtures.navigate).toHaveBeenCalledExactlyOnceWith("/canvas/copied-canvas");
+    view.unmount();
+  });
+
+  it("clears a stale workshop layout and starts again with an explicitly reviewed revision", async () => {
+    fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
+    fixtures.createAttachedCanvas
+      .mockRejectedValueOnce(new ApiClientError("Stale layout", "WORKSHOP_LAYOUT_UNAVAILABLE", 409))
+      .mockResolvedValueOnce({ board: { id: "copied-canvas" }, outcome: "created" });
+    const attempt: { current: WorkshopCanvasAttempt | null } = { current: null };
+    const view = harness(() =>
+      WorkshopCanvasLauncher({
+        board: plannedBoard,
+        attempt,
+        launchDenial: undefined,
+        onLaunchDenialChange: vi.fn(),
+      }),
+    );
+    view.render();
+    view.mount();
+    await settle();
+    const review = async (canvasSeq: number) => {
+      view.render();
+      const reuse = view.find(
+        (element) =>
+          element.type === "button" && element.props.children === "Reuse a workshop layout",
+      );
+      (reuse.props.onClick as (event: { currentTarget: HTMLButtonElement }) => void)({
+        currentTarget: {} as HTMLButtonElement,
+      });
+      view.render();
+      const choose = view.find((element) => typeof element.props.onUse === "function");
+      const ref = { canvasId: "00000000-0000-4000-8000-000000000043", canvasSeq };
+      (choose.props.onUse as (layout: typeof ref) => void)(ref);
+      await settle();
+    };
+
+    await review(12);
+    expect(view.render()).toContain("The workshop layout changed or is unavailable.");
+    expect(attempt.current).toBeNull();
+    expect(fixtures.createAttachedCanvas).toHaveBeenCalledTimes(1);
+    expect(fixtures.navigate).not.toHaveBeenCalled();
+
+    await review(13);
+    expect(fixtures.createAttachedCanvas.mock.calls[1]![0]).toMatchObject({
+      workshopLayout: { canvasSeq: 13 },
+    });
+    expect(fixtures.createAttachedCanvas.mock.calls[1]![0].operationId).not.toBe(
+      fixtures.createAttachedCanvas.mock.calls[0]![0].operationId,
+    );
+    expect(fixtures.navigate).toHaveBeenCalledExactlyOnceWith("/canvas/copied-canvas");
+    view.unmount();
+  });
+
   it("offers to open a competing Canvas attachment without leaving the board", async () => {
     fixtures.readAttachedCanvas.mockRejectedValue(new ApiClientError("Missing", "NOT_FOUND", 404));
     fixtures.createAttachedCanvas.mockResolvedValueOnce({

@@ -1039,6 +1039,20 @@ confirmation is interrupted, use **Retry** on the Board to recover that attachme
 tab attaches a canvas first, choose **Open workshop canvas** in the message on the Board.
 For a blank layout, choose **Add canvas view**.
 
+### Reuse a workshop canvas layout
+
+On a draft or collecting Idea Board without an attached canvas, choose **Reuse a workshop
+layout**. Select a retained workshop canvas you own in the current workspace. Preview its
+blank top-level frames, stickies, and simple shapes, then choose **Use workshop layout** to
+attach a new editable canvas. A reusable layout can have up to 24 eligible objects. The copy
+keeps their positions, sizes, and colors. Source wording, media, participant ideas, and votes
+stay with the original workshop.
+
+Copied objects start visible to the team. Publish the objects you want participants to see
+after filling in the new workshop content. If the source canvas changes during review,
+refresh the preview before using it. If the confirmation is interrupted, use **Retry** on the
+Idea Board. If another action attaches a canvas first, choose **Open workshop canvas**.
+
 ### Save and reuse a private Idea Board template
 
 Open a saved Idea Board and choose **Save as private template**. Review its contribution

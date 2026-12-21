@@ -10,6 +10,7 @@ import {
   type CanvasExportRegion,
   type CanvasTemplateId,
   type IdeaBoardView,
+  type WorkshopCanvasLayoutRef,
 } from "@openround/contracts";
 import { ApiClientError } from "../../lib/api";
 import {
@@ -18,6 +19,7 @@ import {
   type BoardLaunchNoticeKey,
 } from "../../lib/board-launch-availability";
 import { canvasTemplateBrowserMessages } from "../../lib/i18n/canvas-template-browser-messages";
+import { workshopLayoutCopy } from "../../lib/i18n/workshop-layout-copy";
 import { clientUuid } from "../../lib/uuid";
 import { CanvasTemplateBrowserDialog } from "../idea-boards/canvas-template-library";
 import { useLocale } from "../locale-provider";
@@ -31,6 +33,7 @@ import {
   watchGuestWorkshopCanvas,
 } from "./workshop-canvas-client";
 import guestStyles from "./workshop-canvas-guest.module.css";
+import { WorkshopLayoutDialog } from "./workshop-layout-dialog";
 
 export type WorkshopCanvasAttempt = { actorId: string; input: CanvasBoardCreate };
 
@@ -53,17 +56,22 @@ export function WorkshopCanvasLauncher({
   onLaunchDenialChange: (key: BoardLaunchNoticeKey | undefined) => void;
 }) {
   const { locale, t } = useLocale();
+  const layoutCopy = workshopLayoutCopy(locale);
   const { creator, canEdit, productFeatures } = useWorkspace();
   const router = useRouter();
   const [lookup, setLookup] = useState<
     (WorkshopCanvasLookup & { scope: WorkshopCanvasScope }) | null
   >(null);
   const [creating, setCreating] = useState<WorkshopCanvasScope | null>(null);
-  const [createFailure, setCreateFailure] = useState<WorkshopCanvasScope | null>(null);
+  const [createFailure, setCreateFailure] = useState<{
+    scope: WorkshopCanvasScope;
+    layoutUnavailable: boolean;
+  } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [browser, setBrowser] = useState<{
     scope: WorkshopCanvasScope;
     opener: HTMLButtonElement;
+    kind: "starter" | "layout";
   } | null>(null);
   const active = useRef<{
     scope: WorkshopCanvasScope;
@@ -71,6 +79,7 @@ export function WorkshopCanvasLauncher({
     inFlight: boolean;
   } | null>(null);
   const launchButton = useRef<HTMLButtonElement>(null);
+  const reuseButton = useRef<HTMLButtonElement>(null);
   const attachedCanvasLink = useRef<HTMLAnchorElement>(null);
   const focusAfterLaunch = useRef<WorkshopCanvasScope | null>(null);
   const launchNoticeId = useId();
@@ -144,7 +153,11 @@ export function WorkshopCanvasLauncher({
 
   useEffect(() => {
     if (focusAfterLaunch.current !== scope || busy) return;
-    const target = alreadyAttached ? attachedCanvasLink.current : launchButton.current;
+    const target = alreadyAttached
+      ? attachedCanvasLink.current
+      : createFailure?.layoutUnavailable
+        ? reuseButton.current
+        : launchButton.current;
     if (!target) return;
     focusAfterLaunch.current = null;
     if (document.activeElement === document.body) target.focus();
@@ -156,7 +169,10 @@ export function WorkshopCanvasLauncher({
     setBrowser(null);
   }
 
-  async function open(templateId?: CanvasTemplateId | null) {
+  async function open(selection?: {
+    templateId?: CanvasTemplateId | null;
+    workshopLayout?: WorkshopCanvasLayoutRef;
+  }) {
     const request = active.current;
     if (
       !creator ||
@@ -168,7 +184,7 @@ export function WorkshopCanvasLauncher({
     )
       return;
     const retained = matchingAttempt();
-    if (templateId !== undefined && (!view.current.canBrowse || retained)) return;
+    if (selection && (!view.current.canBrowse || retained)) return;
     const { controller } = request;
     const isCurrent = () => !controller.signal.aborted && activeScope.current === scope;
     request.inFlight = true;
@@ -186,7 +202,8 @@ export function WorkshopCanvasLauncher({
           boardType: "workshop",
           sourceBoardId: board.id,
           operationId: clientUuid(),
-          ...(templateId ? { templateId } : {}),
+          ...(selection?.templateId ? { templateId: selection.templateId } : {}),
+          ...(selection?.workshopLayout ? { workshopLayout: selection.workshopLayout } : {}),
         } satisfies CanvasBoardCreate);
       attempt.current = { actorId: creator.userId, input };
       const { board: canvas, outcome } = await createCanvasWithOutcome(input, controller.signal, {
@@ -206,7 +223,12 @@ export function WorkshopCanvasLauncher({
         attempt.current = null;
       const launchError = boardLaunchErrorKey(error);
       if (launchError) onLaunchDenialChange(launchError);
-      else setCreateFailure(scope);
+      else
+        setCreateFailure({
+          scope,
+          layoutUnavailable:
+            error instanceof ApiClientError && error.code === "WORKSHOP_LAYOUT_UNAVAILABLE",
+        });
     } finally {
       request.inFlight = false;
       if (isCurrent()) setCreating(null);
@@ -238,17 +260,31 @@ export function WorkshopCanvasLauncher({
               {t(previousAttempt ? "boards.retry" : "canvas.workshop.add")}
             </button>
             {canBrowse ? (
-              <button
-                className="button-quiet"
-                type="button"
-                aria-haspopup="dialog"
-                onClick={(event) => {
-                  if (activeScope.current === scope && view.current.canBrowse)
-                    setBrowser({ scope, opener: event.currentTarget });
-                }}
-              >
-                {canvasTemplateBrowserMessages(locale).explore}
-              </button>
+              <>
+                <button
+                  className="button-quiet"
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    if (activeScope.current === scope && view.current.canBrowse)
+                      setBrowser({ scope, opener: event.currentTarget, kind: "starter" });
+                  }}
+                >
+                  {canvasTemplateBrowserMessages(locale).explore}
+                </button>
+                <button
+                  ref={reuseButton}
+                  className="button-quiet"
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    if (activeScope.current === scope && view.current.canBrowse)
+                      setBrowser({ scope, opener: event.currentTarget, kind: "layout" });
+                  }}
+                >
+                  {layoutCopy.open}
+                </button>
+              </>
             ) : null}
           </div>
           {launchNotice ? (
@@ -256,9 +292,11 @@ export function WorkshopCanvasLauncher({
               {t(launchNotice)}
             </p>
           ) : null}
-          {current?.status === "failed" || createFailure === scope ? (
+          {current?.status === "failed" || createFailure?.scope === scope ? (
             <p className="error" role="alert">
-              {t("canvas.workshop.loadError")}
+              {createFailure?.scope === scope && createFailure.layoutUnavailable
+                ? layoutCopy.stale
+                : t("canvas.workshop.loadError")}
               {current?.status === "failed" ? (
                 <button
                   type="button"
@@ -271,7 +309,7 @@ export function WorkshopCanvasLauncher({
               ) : null}
             </p>
           ) : null}
-          {openBrowser ? (
+          {openBrowser?.kind === "starter" ? (
             <CanvasTemplateBrowserDialog
               returnFocus={openBrowser.opener}
               onClose={closeBrowser}
@@ -279,7 +317,22 @@ export function WorkshopCanvasLauncher({
                 if (view.current.openBrowser !== openBrowser) return;
                 closeBrowser();
                 focusAfterLaunch.current = scope;
-                void open(templateId);
+                void open({ templateId });
+              }}
+            />
+          ) : null}
+          {openBrowser?.kind === "layout" && creator ? (
+            <WorkshopLayoutDialog
+              userId={creator.userId}
+              workspaceId={creator.workspaceId}
+              targetBoardId={board.id}
+              returnFocus={openBrowser.opener}
+              onClose={closeBrowser}
+              onUse={(workshopLayout) => {
+                if (view.current.openBrowser !== openBrowser) return;
+                closeBrowser();
+                focusAfterLaunch.current = scope;
+                void open({ workshopLayout });
               }}
             />
           ) : null}

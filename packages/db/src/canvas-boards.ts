@@ -21,7 +21,9 @@ import {
   CanvasGuestFacilitationViewSchema,
   canvasContentCoordinateV4Schema,
   ideaBoardProjection,
+  instantiateWorkshopCanvasLayout,
   instantiateCanvasTemplate,
+  projectWorkshopCanvasLayout,
   type CanvasBoardCreate,
   type CanvasBoardCreationOutcome,
   type CanvasBoardEvent,
@@ -63,9 +65,17 @@ import type {
   CanvasHistoryHeads,
   CanvasRecentMetadata,
 } from "./canvas-board-types.js";
-import { canvasBoardRole as roleFor, canvasMetadataRole } from "./canvas-metadata.js";
+import {
+  canvasBoardRole as roleFor,
+  canvasMetadataRole,
+  canvasWorkspaceVisible,
+} from "./canvas-metadata.js";
 
-import { CanvasBoardError, CanvasBoardOrganizationRestrictedError } from "./canvas-board-error.js";
+import {
+  CanvasBoardError,
+  CanvasBoardOrganizationRestrictedError,
+  canvasSetupContextChanged,
+} from "./canvas-board-error.js";
 import { canvasHistoryHeads } from "./canvas-snapshot.js";
 import {
   canvasFacilitation,
@@ -132,7 +142,18 @@ function currentSeat(access: CanvasAccessContext, userId: string, now: Date) {
 const ideaColumns = 4;
 const ideaColumnStride = 280;
 
-function placeWorkshopTemplate(objects: CanvasObjectCreate[], source: IdeaBoardStored) {
+function workshopLayoutUnavailable() {
+  return new CanvasBoardError(
+    "WORKSHOP_LAYOUT_UNAVAILABLE",
+    "Review an available workshop layout from this workspace",
+  );
+}
+
+function placeWorkshopTemplate(
+  objects: CanvasObjectCreate[],
+  source: IdeaBoardStored,
+  requireClearPlacement = false,
+) {
   const rightOfIdeas = ideaColumns * ideaColumnStride;
   const gap = 40;
   const width = Math.max(...objects.map((object) => object.x + object.width));
@@ -148,16 +169,17 @@ function placeWorkshopTemplate(objects: CanvasObjectCreate[], source: IdeaBoardS
     .sort((a, b) => Math.abs(a) - Math.abs(b) || b - a);
   // Keep starters beside the automatic idea grid so later approvals have space.
   // Search along approved submission edges if both sides of the grid are occupied.
-  const offset =
-    [rightOfIdeas, leftOfIdeas, ...spatialEdges].find(
-      (x) =>
-        (x >= rightOfIdeas || x <= leftOfIdeas) &&
-        canvasContentCoordinateV4Schema.safeParse(x).success &&
-        canvasContentCoordinateV4Schema.safeParse(x + width).success &&
-        explicitPositions.every(
-          (canvas) => x >= canvas.x + canvas.width + gap || x <= canvas.x - width - gap,
-        ),
-    ) ?? rightOfIdeas;
+  const clearOffset = [rightOfIdeas, leftOfIdeas, ...spatialEdges].find(
+    (x) =>
+      (x >= rightOfIdeas || x <= leftOfIdeas) &&
+      canvasContentCoordinateV4Schema.safeParse(x).success &&
+      canvasContentCoordinateV4Schema.safeParse(x + width).success &&
+      explicitPositions.every(
+        (canvas) => x >= canvas.x + canvas.width + gap || x <= canvas.x - width - gap,
+      ),
+  );
+  if (requireClearPlacement && clearOffset === undefined) throw workshopLayoutUnavailable();
+  const offset = clearOffset ?? rightOfIdeas;
   return objects.map((object) => {
     const x = object.x + offset;
     if (object.type === "connector") {
@@ -443,6 +465,91 @@ export class CanvasBoardRepository {
     };
     return { state, access, role, source, capabilities };
   }
+  private async readWorkshopCanvasLayout(
+    tx: CanvasTransaction,
+    actor: CanvasActor,
+    id: string,
+    workspaceId: string,
+    clock: CanvasClock,
+  ) {
+    const eligible = (board: CanvasBoardStored) =>
+      board.workspaceId === workspaceId &&
+      board.ownerUserId === actor.userId &&
+      board.boardType === "workshop" &&
+      board.sourceBoardId !== null &&
+      board.status === "active";
+    const candidate = await tx.metadata(id);
+    if (!candidate || !eligible(candidate)) throw workshopLayoutUnavailable();
+    const checked = await this.checkedRead(tx, actor, id, clock, () =>
+      tx.snapshot(id, actor.userId),
+    ).catch((error: unknown) => {
+      if (error instanceof CanvasBoardError && error.code === "NOT_FOUND")
+        throw workshopLayoutUnavailable();
+      throw error;
+    });
+    const { state, role, access, source, capabilities } = checked;
+    if (
+      !eligible(state.board) ||
+      !source ||
+      role !== "owner" ||
+      !["owner", "editor"].includes(access.workspace.membership ?? "") ||
+      !capabilities.facilitate
+    )
+      throw workshopLayoutUnavailable();
+    const objects = projectWorkshopCanvasLayout(state.objects);
+    if (!objects) throw workshopLayoutUnavailable();
+    return {
+      layout: { ref: { canvasId: state.board.id, canvasSeq: state.board.canvasSeq }, objects },
+      expiresAt: Math.min(Date.parse(state.board.expiresAt), Date.parse(source.expiresAt)),
+    };
+  }
+  getWorkshopCanvasLayout(
+    actor: CanvasActor,
+    id: string,
+    workspaceId: string,
+    clock: CanvasClock = () => new Date(),
+  ) {
+    return this.run(actor, { boardId: id }, (tx) =>
+      this.readWorkshopCanvasLayout(tx, actor, id, workspaceId, clock),
+    );
+  }
+  listWorkshopCanvasLayouts(
+    actor: CanvasActor,
+    workspaceId: string,
+    targetBoardId: string,
+    page: { cursor?: string; limit: number },
+    clock: CanvasClock = () => new Date(),
+  ) {
+    return this.run(actor, {}, async (tx) => {
+      const access = await tx.access(workspaceId, actor.userId);
+      const now = instant(clock);
+      if (
+        !canvasWorkspaceVisible(access) ||
+        !["owner", "editor"].includes(access.workspace.membership ?? "") ||
+        access.member?.role === "billing" ||
+        (access.organization.licenseUnit === "user" &&
+          !access.assignments.some((assignment) => assignment.userId === actor.userId)) ||
+        (!this.options.communityMode &&
+          (!currentSeat(access, actor.userId, now) ||
+            (access.organization.licenseUnit === "user" && !access.workspaceLicensed)))
+      )
+        fail();
+      const limit = Math.max(1, Math.min(50, Math.floor(page.limit)));
+      const candidates = await tx.workshopLayoutCandidates({
+        workspaceId,
+        userId: actor.userId,
+        targetBoardId,
+        cursor: page.cursor,
+        limit: limit + 1,
+        now,
+      });
+      const canvases = candidates.slice(0, limit);
+      return {
+        canvases,
+        nextCursor: candidates.length > limit ? canvases.at(-1)!.id : null,
+      };
+    });
+  }
   private view(
     checked: Awaited<ReturnType<CanvasBoardRepository["checked"]>>,
     actor: CanvasActor,
@@ -516,9 +623,11 @@ export class CanvasBoardRepository {
     actor: CanvasActor,
     input: CanvasBoardCreate,
     clock: CanvasClock = () => new Date(),
+    options: { sessionId?: string } = {},
   ): Promise<{ board: CanvasBoardView; outcome: CanvasBoardCreationOutcome }> {
     const parsed = CanvasBoardCreateSchema.parse(input),
       id = randomUUID();
+    const layoutRef = "workshopLayout" in parsed ? parsed.workshopLayout : undefined;
     return this.run(actor, { workspaceId: parsed.workspaceId, boardId: id }, async (tx) => {
       const access = await tx.access(parsed.workspaceId, actor.userId);
       const now = instant(clock);
@@ -533,6 +642,12 @@ export class CanvasBoardRepository {
         throw new CanvasBoardOrganizationRestrictedError();
       if (!this.options.communityMode && !currentSeat(access, actor.userId, now))
         throw new CanvasBoardError("FORBIDDEN", "An active creator license is required");
+      if (layoutRef) {
+        if (!options.sessionId) throw canvasSetupContextChanged();
+        await tx.lockCreatorSession(options.sessionId, actor.userId, parsed.workspaceId, () =>
+          instant(clock),
+        );
+      }
       const previous =
         (await tx.creation(parsed.workspaceId, parsed.operationId)) ??
         (parsed.sourceBoardId
@@ -559,6 +674,19 @@ export class CanvasBoardRepository {
           "ENTITLEMENT_LIMIT",
           "Use up to 100 retained canvases per workspace",
         );
+      // Lock the reviewed canvas before acquiring the destination workshop's write lock.
+      const reviewed = layoutRef
+        ? await this.readWorkshopCanvasLayout(
+            tx,
+            actor,
+            layoutRef.canvasId,
+            parsed.workspaceId,
+            clock,
+          )
+        : undefined;
+      const layout = reviewed?.layout;
+      if (layoutRef && layout?.ref.canvasSeq !== layoutRef.canvasSeq)
+        throw workshopLayoutUnavailable();
       const source = parsed.sourceBoardId
         ? sourceCurrent(await tx.source(parsed.sourceBoardId, true), instant(clock))
         : null;
@@ -579,12 +707,15 @@ export class CanvasBoardRepository {
         : access.workspaceLicensed
           ? (access.subscription?.offerSnapshot?.entitlements.reportRetentionDays ?? 365)
           : 30;
-      const template =
-        "templateId" in parsed && parsed.templateId
+      const template = layout
+        ? instantiateWorkshopCanvasLayout(layout.objects, randomUUID)
+        : "templateId" in parsed && parsed.templateId
           ? instantiateCanvasTemplate(parsed.templateId, randomUUID)
           : [];
       const starters =
-        source && template.length ? placeWorkshopTemplate(template, source) : template;
+        source && template.length
+          ? placeWorkshopTemplate(template, source, Boolean(layout))
+          : template;
       const state: CanvasState = {
         board: {
           schemaVersion: CANVAS_SCHEMA_VERSION,
@@ -617,8 +748,12 @@ export class CanvasBoardRepository {
       validateObjects(state.objects);
       await tx.put(state, true);
       await this.emit(tx, state, "canvas.changed", now);
+      const board = this.view(await this.checked(tx, actor, id, clock), actor, clock);
+      // Row locks protect the revision, while the retention deadlines can pass during the write.
+      if (reviewed && reviewed.expiresAt <= instant(clock).getTime())
+        throw workshopLayoutUnavailable();
       return {
-        board: this.view(await this.checked(tx, actor, id, clock), actor, clock),
+        board,
         outcome: "created",
       };
     });

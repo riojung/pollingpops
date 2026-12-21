@@ -189,6 +189,14 @@ export interface CanvasTransaction {
     | null
   >;
   list(): Promise<CanvasBoardStored[]>;
+  workshopLayoutCandidates(query: {
+    workspaceId: string;
+    userId: string;
+    targetBoardId: string;
+    cursor?: string;
+    limit: number;
+    now: Date;
+  }): Promise<Array<Pick<CanvasBoardStored, "id" | "title">>>;
   /** Actor-scoped count and bounded recent metadata; never reads scene or receipt rows. */
   recentMetadata(
     workspaceId: string,
@@ -201,6 +209,12 @@ export interface CanvasTransaction {
   put(state: CanvasState, insert?: boolean): Promise<void>;
   remove(id: string): Promise<void>;
   access(workspaceId: string, userId: string): Promise<CanvasAccessContext | null>;
+  lockCreatorSession(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    now: () => Date,
+  ): Promise<void>;
   findUser(
     email: string,
     organizationId: string,

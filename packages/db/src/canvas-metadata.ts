@@ -22,6 +22,21 @@ export function canvasBoardRole(
   );
 }
 
+export function canvasWorkspaceVisible(
+  access: CanvasAccessContext | null,
+): access is CanvasAccessContext & {
+  organization: NonNullable<CanvasAccessContext["organization"]>;
+} {
+  return Boolean(
+    access?.user?.verified &&
+    !access.workspaceDeleting &&
+    access.organization?.status === "active" &&
+    access.workspace.status === "active" &&
+    (access.member ||
+      (access.organization.accountType === "personal" && access.workspace.membership)),
+  );
+}
+
 /** Visibility is distinct from editable-seat policy: existing viewer reads survive plan changes.
  * Keep the set-based Postgres recent-metadata predicate equivalent to this canonical read rule. */
 export function canvasMetadataRole(
@@ -30,15 +45,7 @@ export function canvasMetadataRole(
   access: CanvasAccessContext | null,
   groupGrants: CanvasBoardGroupGrant[] = [],
 ): CanvasBoardRole | null {
-  if (
-    !access?.user?.verified ||
-    access.workspaceDeleting ||
-    access.organization?.status !== "active" ||
-    access.workspace.status !== "active" ||
-    (!access.member &&
-      !(access.organization.accountType === "personal" && access.workspace.membership))
-  )
-    return null;
+  if (!canvasWorkspaceVisible(access)) return null;
   const role = canvasBoardRole(state, actor, access, groupGrants);
   if (!role || (access.member?.role === "billing" && role !== "viewer")) return null;
   if (

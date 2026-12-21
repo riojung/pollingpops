@@ -28,7 +28,7 @@ import type {
   CanvasTransaction,
   CanvasMediaUpload,
 } from "./canvas-board-types.js";
-import { CanvasBoardError } from "./canvas-board-error.js";
+import { CanvasBoardError, canvasSetupContextChanged } from "./canvas-board-error.js";
 import { canvasHistoryHeads } from "./canvas-snapshot.js";
 import { createCollaborationGroupRepository } from "./groups.js";
 import {
@@ -126,6 +126,7 @@ export class MemoryCanvasBoards {
       const reserved = new Map<string, CanvasMediaUpload>();
       const references = new Map<string, string[]>();
       const events: Array<{ event: CanvasBoardEvent; expiresAt: string }> = [];
+      let checkSession: (() => void) | undefined;
       const current = (id: string) =>
         changed.has(id) ? (changed.get(id) ?? null) : (this.rows.get(id) ?? null);
       const tx: CanvasTransaction = {
@@ -230,6 +231,36 @@ export class MemoryCanvasBoards {
           };
         },
         list: async () => [...this.rows.values()].map((state) => structuredClone(state.board)),
+        workshopLayoutCandidates: async ({
+          workspaceId,
+          userId,
+          targetBoardId,
+          cursor,
+          limit,
+          now,
+        }) =>
+          [...this.rows.values()]
+            .map(({ board }) => board)
+            .filter((board) => {
+              if (
+                board.workspaceId !== workspaceId ||
+                board.ownerUserId !== userId ||
+                board.boardType !== "workshop" ||
+                board.status !== "active" ||
+                !board.sourceBoardId ||
+                board.sourceBoardId === targetBoardId ||
+                Date.parse(board.expiresAt) <= now.getTime() ||
+                (cursor && board.id <= cursor)
+              )
+                return false;
+              const source = memoryIdeaBoardCanvasMetadata(this.repository, board.sourceBoardId);
+              return (
+                source?.workspaceId === workspaceId && Date.parse(source.expiresAt) > now.getTime()
+              );
+            })
+            .sort((left, right) => left.id.localeCompare(right.id))
+            .slice(0, limit)
+            .map(({ id, title }) => ({ id, title })),
         recentMetadata: async (workspaceId, userId, limit, now) => {
           const accessByWorkspace = new Map<string, CanvasAccessContext | null>();
           const groupsByWorkspace = new Map<string, Set<string>>();
@@ -323,6 +354,18 @@ export class MemoryCanvasBoards {
             ).workspaceHasLicense(workspaceId),
           };
         },
+        lockCreatorSession: async (sessionId, userId, workspaceId, now) => {
+          checkSession = () => {
+            const creator = this.repository.getCreatorSessionContextById(sessionId, now())?.creator;
+            if (
+              creator?.userId !== userId ||
+              creator.workspaceId !== workspaceId ||
+              !["owner", "editor"].includes(creator.role)
+            )
+              throw canvasSetupContextChanged();
+          };
+          checkSession();
+        },
         findUser: async (email, organizationId) => {
           const user = [...this.repository.users.values()].find(
             (entry) =>
@@ -393,6 +436,9 @@ export class MemoryCanvasBoards {
       void actor;
       void scope;
       const result = await work(tx);
+      // Workspace selection changes the Memory session outside the canvas queue.
+      // Check synchronously before the staged transaction becomes visible.
+      checkSession?.();
       // Memory media claims do not take the platform queue. Recheck synchronously
       // before publishing state/references so a deletion during an await cannot win.
       for (const state of changed.values()) {
@@ -680,6 +726,7 @@ export function postgresCanvasRun(repository: PostgresRepository): CanvasRun {
         if (scope.boardId) await context(client, "app.canvas_board_id", scope.boardId);
       }
       const platform = new PostgresPlatformStore(null, client);
+      let checkSession: (() => Promise<void>) | undefined;
       const tx: CanvasTransaction = {
         sqlClient: client,
         timer: async (id, lock = false) => {
@@ -809,6 +856,26 @@ export function postgresCanvasRun(repository: PostgresRepository): CanvasRun {
           (
             await client.query("SELECT * FROM canvas_boards ORDER BY updated_at DESC,id LIMIT 1000")
           ).rows.map(boardRow),
+        workshopLayoutCandidates: async ({
+          workspaceId,
+          userId,
+          targetBoardId,
+          cursor,
+          limit,
+          now,
+        }) =>
+          (
+            await client.query<{ id: string; title: string }>(
+              `SELECT board.id,board.title FROM canvas_boards board
+             JOIN idea_boards source ON source.id=board.source_board_id AND source.workspace_id=board.workspace_id
+             WHERE board.workspace_id=$1 AND board.owner_user_id=$2
+               AND board.board_type='workshop' AND board.status='active' AND board.source_board_id<>$3
+               AND board.expires_at>$5 AND (source.data->>'expiresAt')::timestamptz>$5
+               AND ($4::uuid IS NULL OR board.id>$4)
+             ORDER BY board.id LIMIT $6`,
+              [workspaceId, userId, targetBoardId, cursor ?? null, now, limit],
+            )
+          ).rows,
         recentMetadata: async (workspaceId, userId, limit, now) => {
           // This narrowly scoped read joins metadata across authorized owning workspaces.
           // Restore the prior context before any per-board canonical authorization work.
@@ -1274,6 +1341,35 @@ export function postgresCanvasRun(repository: PostgresRepository): CanvasRun {
             workspaceLicensed,
           } satisfies CanvasAccessContext;
         },
+        lockCreatorSession: async (sessionId, userId, workspaceId, now) => {
+          // The caller holds workspace access locks first. Workspace selection
+          // takes its destination workspace lock before updating this session.
+          const prior =
+            (await client.query("SELECT current_setting('app.system_access',true) AS value"))
+              .rows[0]?.value ?? "";
+          await context(client, "app.system_access", "on");
+          let expiresAt: Date | undefined;
+          try {
+            const result = await client.query<{ expiresAt: Date }>(
+              `SELECT least(expires_at,idle_expires_at) AS "expiresAt" FROM creator_sessions
+               WHERE id=$1 AND user_id=$2 AND active_workspace_id=$3 AND revoked_at IS NULL
+                 AND least(expires_at,idle_expires_at)>greatest($4::timestamptz,clock_timestamp())
+               FOR SHARE`,
+              [sessionId, userId, workspaceId, now()],
+            );
+            expiresAt = result.rows[0]?.expiresAt;
+          } finally {
+            await context(client, "app.system_access", prior);
+          }
+          if (!expiresAt) throw canvasSetupContextChanged();
+          checkSession = async () => {
+            const result = await client.query(
+              "SELECT 1 WHERE $1::timestamptz>greatest($2::timestamptz,clock_timestamp())",
+              [expiresAt, now()],
+            );
+            if (!result.rowCount) throw canvasSetupContextChanged();
+          };
+        },
         findUser: async (email, organizationId) => {
           await context(client, "app.organization_id", organizationId);
           const result = await client.query(
@@ -1382,6 +1478,7 @@ export function postgresCanvasRun(repository: PostgresRepository): CanvasRun {
         },
       };
       const result = await work(tx);
+      await checkSession?.();
       await client.query("COMMIT");
       return result;
     } catch (error) {

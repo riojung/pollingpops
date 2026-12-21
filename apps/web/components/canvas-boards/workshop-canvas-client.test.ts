@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardFixture, boardId } from "../../test-utils/idea-board";
-import { readGuestWorkshopCanvas, watchGuestWorkshopCanvas } from "./workshop-canvas-client";
+import {
+  listWorkshopCanvasLayouts,
+  readGuestWorkshopCanvas,
+  readWorkshopCanvasLayout,
+  watchGuestWorkshopCanvas,
+} from "./workshop-canvas-client";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -17,6 +22,84 @@ function guestCanvas() {
 }
 
 describe("guided canvas browser boundaries", () => {
+  it("uses the scoped workshop catalog and only accepts catalog fields", async () => {
+    const canvasId = "00000000-0000-4000-8000-000000000008";
+    const scope = {
+      userId: "00000000-0000-4000-8000-000000000009",
+      workspaceId: "00000000-0000-4000-8000-000000000010",
+      targetBoardId: boardId,
+    };
+    const firstPage = {
+      canvases: [{ id: canvasId, title: "Owned workshop" }],
+      nextCursor: canvasId,
+    };
+    const lastPage = { canvases: [], nextCursor: null };
+    const fetch = vi
+      .fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(firstPage))
+      .mockResolvedValueOnce(Response.json(lastPage))
+      .mockResolvedValueOnce(
+        Response.json({ ...lastPage, canvases: [{ ...firstPage.canvases[0], objects: [] }] }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const { signal } = new AbortController();
+
+    await expect(listWorkshopCanvasLayouts(scope, signal)).resolves.toEqual(firstPage);
+    await expect(listWorkshopCanvasLayouts(scope, signal, firstPage.nextCursor)).resolves.toEqual(
+      lastPage,
+    );
+    expect(fetch.mock.calls).toHaveLength(2);
+    for (const [page, [url, init]] of fetch.mock.calls.entries()) {
+      const parsed = new URL(url, "http://localhost");
+      expect(parsed.pathname).toBe("/v1/canvas-boards/workshop-layouts");
+      expect(Object.fromEntries(parsed.searchParams)).toEqual({
+        expectedActorId: scope.userId,
+        expectedWorkspaceId: scope.workspaceId,
+        targetBoardId: scope.targetBoardId,
+        ...(page ? { cursor: firstPage.nextCursor } : {}),
+      });
+      expect(init).toMatchObject({ cache: "no-store", signal });
+    }
+    await expect(listWorkshopCanvasLayouts(scope, signal)).rejects.toThrow();
+  });
+
+  it("accepts only the requested scoped layout and rejects source wording in the projection", async () => {
+    const canvasId = "00000000-0000-4000-8000-000000000008";
+    const scope = {
+      userId: "00000000-0000-4000-8000-000000000009",
+      workspaceId: "00000000-0000-4000-8000-000000000010",
+    };
+    const layout = {
+      ref: { canvasId, canvasSeq: 2 },
+      objects: [{ type: "frame", x: 0, y: 0, width: 120, height: 100, color: "blue" }],
+    };
+    const fetch = vi
+      .fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ layout }))
+      .mockResolvedValueOnce(
+        Response.json({ layout: { ...layout, ref: { ...layout.ref, canvasId: scope.userId } } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          layout: { ...layout, objects: [{ ...layout.objects[0], text: "Private wording" }] },
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+
+    const { signal } = new AbortController();
+    await expect(readWorkshopCanvasLayout(canvasId, scope, signal)).resolves.toEqual(layout);
+    const [url, init] = fetch.mock.calls[0]!;
+    const parsed = new URL(url, "http://localhost");
+    expect(parsed.pathname).toBe(`/v1/canvas-boards/${canvasId}/workshop-layout`);
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({
+      expectedActorId: scope.userId,
+      expectedWorkspaceId: scope.workspaceId,
+    });
+    expect(init).toMatchObject({ cache: "no-store", signal });
+    await expect(readWorkshopCanvasLayout(canvasId, scope)).rejects.toThrow("Mismatched");
+    await expect(readWorkshopCanvasLayout(canvasId, scope)).rejects.toThrow();
+  });
+
   it("keeps board credentials out of URLs and omits creator cookies on snapshots and live streams", async () => {
     const token = "ab".repeat(32);
     const change = vi.fn();

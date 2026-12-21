@@ -1377,6 +1377,106 @@ describe("approved sources to an Idea Board", () => {
     expect((await f.job(requestId, await f.newOwnerSession(), false, accept)).statusCode).toBe(404);
   });
 
+  it("uses reviewed private Idea Board settings and recovers the draft after template removal", async () => {
+    const f = await boardFixture();
+    const { userId, workspaceId, headers } = f.owner;
+    const setupContext = { userId, workspaceId };
+    const query = new URLSearchParams({
+      expectedActorId: userId,
+      expectedWorkspaceId: workspaceId,
+    });
+    const request = (method: "GET" | "POST" | "DELETE", url: string, payload?: object) =>
+      f.server.inject({ method, url, headers, payload });
+    const privatePrompt = "What should change in the private garden workshop?";
+    const settings = { identityMode: "alias", moderationEnabled: false, voteBudget: 6 };
+    const original = await request("POST", "/v1/idea-boards", {
+      idempotencyKey: randomUUID(),
+      setupContext,
+      title: "Private garden workshop",
+      description: privatePrompt,
+      ...settings,
+      windowDays: 2,
+      ideasVisible: true,
+    });
+    expect(original.statusCode, original.body).toBe(201);
+    const { board: source } = original.json();
+    const templateId = randomUUID();
+    const endpoint = "/v1/idea-board-templates";
+    const saved = await request("POST", `${endpoint}?${query}`, {
+      id: templateId,
+      sourceId: source.id,
+      sourceRevision: source.revision,
+    });
+    expect(saved.statusCode, saved.body).toBe(201);
+
+    const projected = await request("GET", `${endpoint}/${templateId}/settings?${query}`);
+    expect(projected.statusCode, projected.body).toBe(200);
+    expect(projected.headers["cache-control"]).toBe("private, no-store");
+    const { settings: reviewed } = projected.json();
+    expect(projected.json()).toEqual({
+      settings: {
+        ...settings,
+        ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+      },
+    });
+
+    const prompt = "Which fraction comparison would you discuss first?";
+    f.provider.mockResolvedValueOnce(
+      providerResponse({
+        suggestions: [{ kind: "prompt", text: prompt, citations: [citation] }, suggestion],
+      }),
+    );
+    const admitted = await f.submit(input, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id: jobId } = admitted.json<RoundBriefJob>();
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(jobId, f.owner, false, accept);
+    expect(ready.statusCode, ready.body).toBe(200);
+    const confirmation = {
+      idempotencyKey: randomUUID(),
+      setupContext,
+      jobId,
+      proposalRevision: ready.json().result.boardProposalRevision,
+      selection: [0, 1],
+      templateSettings: reviewed.ref,
+    };
+    const create = (body: object) => request("POST", "/v1/idea-boards/source-brief-drafts", body);
+    const stale = await create({
+      ...confirmation,
+      templateSettings: { id: templateId, digest: "a".repeat(64) },
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("IDEA_BOARD_TEMPLATE_SETTINGS_UNAVAILABLE");
+    const created = await create(confirmation);
+    expect(created.statusCode, created.body).toBe(201);
+    const { board } = created.json();
+    expect(board).toMatchObject({
+      ...settings,
+      title: boardBrief.title,
+      description: prompt,
+      status: "draft",
+      ideasVisible: false,
+      ideas: [],
+      groups: [],
+      participantCount: 0,
+      facilitatorSetup: { source: "reviewed_brief", agenda: suggestion.text },
+    });
+    expect(board.id).not.toBe(source.id);
+    expect(board.closesAt).not.toBe(source.closesAt);
+    expect(created.body).not.toContain(privatePrompt);
+    expect(f.provider).toHaveBeenCalledOnce();
+    const rawRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(rawRequest.messages[1].content)).toEqual({ boardBrief, excerpts });
+
+    expect((await request("DELETE", `${endpoint}/${templateId}?${query}`)).statusCode).toBe(204);
+    const recovered = await create(confirmation);
+    expect(recovered.statusCode, recovered.body).toBe(200);
+    expect(recovered.json().board.id).toBe(board.id);
+    const missing = await create({ ...confirmation, idempotencyKey: randomUUID() });
+    expect(missing.statusCode, missing.body).toBe(409);
+    expect(missing.json().error.code).toBe("IDEA_BOARD_TEMPLATE_SETTINGS_UNAVAILABLE");
+  });
+
   it.each(["during generation", "during status"] as const)(
     "withholds a Board proposal when its Library Round is edited %s",
     async (phase) => {

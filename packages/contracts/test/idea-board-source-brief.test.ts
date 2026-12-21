@@ -242,4 +242,34 @@ describe("source-backed Idea Board brief", () => {
       expect(CreateSourceIdeaBoardBriefDraftSchema.safeParse(invalid).success).toBe(false);
     }
   });
+
+  it("accepts only a pinned private template settings reference", () => {
+    const input = {
+      idempotencyKey: randomUUID(),
+      setupContext: { userId: randomUUID(), workspaceId: randomUUID() },
+      jobId: randomUUID(),
+      proposalRevision: ideaBoardBriefProposalRevision(proposal()),
+      selection: [0],
+    };
+    expect(CreateSourceIdeaBoardBriefDraftSchema.parse(input)).toEqual(input);
+    const ref = { id: randomUUID(), digest: "b".repeat(64) };
+    expect(
+      CreateSourceIdeaBoardBriefDraftSchema.parse({
+        ...input,
+        templateSettings: { ...ref, id: ref.id.toUpperCase() },
+      }),
+    ).toEqual({ ...input, templateSettings: ref });
+    for (const templateSettings of [
+      { ...ref, id: "not-a-template-id" },
+      { ...ref, digest: "b".repeat(63) },
+      { ...ref, digest: "B".repeat(64) },
+      { ...ref, voteBudget: 10 },
+      { id: ref.id },
+      null,
+    ]) {
+      expect(
+        CreateSourceIdeaBoardBriefDraftSchema.safeParse({ ...input, templateSettings }).success,
+      ).toBe(false);
+    }
+  });
 });

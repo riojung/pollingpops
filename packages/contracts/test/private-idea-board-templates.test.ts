@@ -4,8 +4,10 @@ import {
   IdeaBoardFacilitatorSetupSchema,
   IdeaBoardStoredSchema,
   PrivateIdeaBoardTemplateSaveSchema,
+  PrivateIdeaBoardTemplateSettingsResponseSchema,
   PrivateIdeaBoardTemplateUseSchema,
   privateIdeaBoardTemplateDraft,
+  privateIdeaBoardTemplateSettings,
 } from "../src/idea-boards";
 
 it("projects reviewed Board setup without moving participant state or authoring provenance", () => {
@@ -79,4 +81,41 @@ it("limits template requests to a pinned source and reviewed creator defaults", 
   expect(
     PrivateIdeaBoardTemplateUseSchema.safeParse({ ...request, ideasVisible: true }).success,
   ).toBe(false);
+});
+
+it("projects only workshop settings from a private template during AI review", () => {
+  const settings = { identityMode: "alias", moderationEnabled: false, voteBudget: 5 } as const;
+  const template = {
+    ...settings,
+    title: "Private planning workshop",
+    description: "Private contribution prompt",
+    facilitatorNotes: {
+      agenda: "Private workshop agenda",
+      suggestedGroups: ["Private group"],
+      starterIdeas: ["Private starter"],
+    },
+  };
+  expect(privateIdeaBoardTemplateSettings(template)).toEqual(settings);
+});
+
+it("validates the settings response without accepting extra template content", () => {
+  const settings = {
+    identityMode: "anonymous",
+    moderationEnabled: true,
+    voteBudget: 10,
+    ref: { id: randomUUID(), digest: "a".repeat(64) },
+  };
+  expect(PrivateIdeaBoardTemplateSettingsResponseSchema.parse({ settings })).toEqual({ settings });
+  for (const invalid of [
+    { ...settings, identityMode: "named" },
+    { ...settings, moderationEnabled: "true" },
+    { ...settings, voteBudget: 0 },
+    { ...settings, voteBudget: 1.5 },
+    { ...settings, voteBudget: 11 },
+    { ...settings, description: "Private contribution prompt" },
+  ]) {
+    expect(
+      PrivateIdeaBoardTemplateSettingsResponseSchema.safeParse({ settings: invalid }).success,
+    ).toBe(false);
+  }
 });

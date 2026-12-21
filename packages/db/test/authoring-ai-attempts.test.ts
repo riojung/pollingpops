@@ -3,14 +3,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import {
   authoringAiOperations,
   CanvasBoardCreateSchema,
+  IdeaBoardCreateSchema,
   LegacyReportSchema,
   RoundBriefGenerationSchema,
+  ideaBoardBriefProposalRevision,
   reviewedBriefInputDigest,
   sourcePresentationBriefSourceDigest,
   surveyBriefProposalRevision,
   type AuthoringAiOperation,
   type RoundBriefGeneration,
   type RoundBriefInputs,
+  type SourceIdeaBoardBriefProposal,
   type SourceSurveyBriefProposal,
 } from "@openround/contracts";
 import {
@@ -19,10 +22,12 @@ import {
   AuthoringJobUnavailableError,
   createAuthoringAiAttemptRepository,
   createCanvasBoardRepository,
+  createIdeaBoardRepository,
   createPlatformRepository,
   createRoundBriefJobRepository,
   createRoundSummaryApprovalRepository,
   createSurveyRepository,
+  IdeaBoardBriefProposalError,
   MemoryRepository,
   PostgresRepository,
   projectPrivateRoundTemplateSeed,
@@ -1438,6 +1443,175 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(await surveys.createSourceBrief(approval, false, () => undefined)).toEqual({
           status: "replayed",
           survey: created.survey,
+        });
+      });
+
+      it("applies only reviewed private Idea Board settings and replays after template removal", async () => {
+        const f = await briefFixture();
+        const brief = { ...f.output.brief, assumptions: ["Participants joined the workshop"] };
+        const input = {
+          ...f.input,
+          payload: {
+            ...f.input.payload,
+            prompt: brief.objective,
+            briefOnly: true as const,
+            boardBrief: brief,
+          },
+        };
+        const proposal: SourceIdeaBoardBriefProposal = {
+          basis: "reviewed-brief",
+          sourceDigest: reviewedBriefInputDigest(brief),
+          provider: "test-provider",
+          model: "test-model",
+          suggestions: [
+            { kind: "prompt", text: "Which activity helped you practice?", citations: [] },
+            { kind: "agenda", text: "Share one example", citations: [] },
+            { kind: "starter", text: "An unapproved starter", citations: [] },
+          ],
+        };
+        await f.jobs.admit(input, f.since, null);
+        const claim = (await f.jobs.claim(f.at(1), f.at(300_000)))!;
+        expect(await f.jobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
+        expect(
+          await f.jobs.complete(
+            claim,
+            { brief, summary: [], boardProposal: proposal },
+            f.at(3),
+            undefined,
+            f.approval.featurePolicyRevision,
+          ),
+        ).toBe(true);
+
+        const boards = createIdeaBoardRepository(repository);
+        const { workspaceId, actorId, sessionId } = input;
+        const scope = { workspaceId, actorId };
+        const settings = {
+          identityMode: "alias" as const,
+          moderationEnabled: false,
+          voteBudget: 5,
+        };
+        const policy = {
+          communityMode: false,
+          authorize: () => ({ participantLimit: 10, reportRetentionDays: 30 }),
+        };
+        async function saveTemplate(templateScope: typeof scope) {
+          const source = await boards.create(
+            templateScope.workspaceId,
+            randomUUID(),
+            IdeaBoardCreateSchema.parse({
+              title: "Private template title",
+              description: "Private template description",
+              ideasVisible: true,
+              ...settings,
+            }),
+            randomUUID(),
+            {
+              participantLimit: 5,
+              closesAt: f.at(600_000).toISOString(),
+              expiresAt: f.at(1_200_000).toISOString(),
+              facilitatorSetup: {
+                source: "reviewed_brief",
+                version: 1,
+                language: "en-CA",
+                agenda: "Private template agenda",
+                suggestedGroups: [],
+                starterIdeas: [],
+              },
+            },
+            f.now,
+          );
+          const id = randomUUID();
+          await boards.savePrivateIdeaBoardTemplate(
+            { ...templateScope, id, sourceId: source.id, sourceRevision: source.revision },
+            policy,
+          );
+          return id;
+        }
+        const templateId = await saveTemplate(scope);
+        const peerEditor = await fixture();
+        await summaryMember(repository, f.actor, peerEditor.actor, "editor");
+        const otherActorId = await saveTemplate({ ...scope, actorId: peerEditor.actor.userId });
+        await summaryMember(repository, peerEditor.actor, f.actor, "editor");
+        const otherWorkspaceId = await saveTemplate({
+          workspaceId: peerEditor.actor.workspaceId,
+          actorId,
+        });
+        const digest = createHash("sha256")
+          .update(JSON.stringify(["private-idea-board-template-settings-v1", settings]))
+          .digest("hex");
+        const approval = {
+          ...scope,
+          sessionId,
+          jobId: input.id,
+          proposalRevision: ideaBoardBriefProposalRevision(proposal),
+          idempotencyKey: randomUUID(),
+          selection: [0, 1],
+          templateSettings: { id: templateId, digest },
+          requestId: randomUUID(),
+          policy,
+        };
+        const create = (command: Parameters<typeof boards.createSourceBrief>[0]) =>
+          boards.createSourceBrief(
+            command,
+            () => f.at(4),
+            () => undefined,
+          );
+        for (const unavailable of [
+          { id: templateId, digest: "a".repeat(64) },
+          { id: otherActorId, digest },
+          { id: otherWorkspaceId, digest },
+        ]) {
+          await expect(
+            create({ ...approval, templateSettings: unavailable }),
+          ).rejects.toMatchObject({
+            code: "TEMPLATE_SETTINGS_UNAVAILABLE",
+          });
+        }
+
+        const ordinary = await create({
+          ...approval,
+          idempotencyKey: randomUUID(),
+          templateSettings: undefined,
+        });
+        expect(ordinary.board).toMatchObject({
+          identityMode: "anonymous",
+          moderationEnabled: true,
+          voteBudget: 3,
+        });
+        const created = await create(approval);
+        expect(created).toMatchObject({
+          status: "created",
+          board: {
+            status: "draft",
+            title: brief.title,
+            description: proposal.suggestions[0]!.text,
+            ...settings,
+            ideasVisible: false,
+            ideas: [],
+            facilitatorSetup: {
+              source: "reviewed_brief",
+              agenda: proposal.suggestions[1]!.text,
+              suggestedGroups: [],
+              starterIdeas: [],
+            },
+          },
+        });
+        expect(JSON.stringify(created.board)).not.toContain("Private template");
+
+        await boards.deletePrivateIdeaBoardTemplate(scope, templateId);
+        const authorize = vi.fn(() => {
+          throw new IdeaBoardBriefProposalError("SOURCE_PAUSED");
+        });
+        expect(await create({ ...approval, policy: { ...policy, authorize } })).toEqual({
+          status: "duplicate",
+          board: created.board,
+        });
+        expect(authorize).not.toHaveBeenCalled();
+        await expect(create({ ...approval, templateSettings: undefined })).rejects.toMatchObject({
+          code: "IDEMPOTENCY_CONFLICT",
+        });
+        await expect(create({ ...approval, idempotencyKey: randomUUID() })).rejects.toMatchObject({
+          code: "TEMPLATE_SETTINGS_UNAVAILABLE",
         });
       });
 

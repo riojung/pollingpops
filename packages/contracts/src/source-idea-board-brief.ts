@@ -2,7 +2,11 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { z } from "zod";
 import { AuthoringContentHashSchema, AuthoringRequestIdSchema } from "./authoring-ai";
-import { CreateReviewedBriefIdeaBoardSchema, IdeaBoardFacilitatorNotesSchema } from "./idea-boards";
+import {
+  CreateReviewedBriefIdeaBoardSchema,
+  IdeaBoardFacilitatorNotesSchema,
+  PrivateIdeaBoardTemplateSettingsRefSchema,
+} from "./idea-boards";
 import {
   SourceBriefCitationSchema,
   SourceBriefModelCitationSchema,
@@ -94,6 +98,7 @@ export const CreateSourceIdeaBoardBriefDraftSchema = CreateReviewedBriefIdeaBoar
 }).extend({
   jobId: AuthoringRequestIdSchema,
   proposalRevision: AuthoringContentHashSchema,
+  templateSettings: PrivateIdeaBoardTemplateSettingsRefSchema.optional(),
   selection: z
     .array(
       z

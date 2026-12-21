@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthoringContentHashSchema } from "./authoring-ai";
 import { SupportedLocaleSchema } from "./locales";
 import { IdeaBoardCanvasSchema, type IdeaBoardCanvas } from "./idea-board-canvas";
 export * from "./idea-board-canvas";
@@ -479,15 +480,44 @@ const templateRevision = z.number().int().nonnegative();
 const templateNotes = IdeaBoardFacilitatorNotesSchema.extend({
   language: SupportedLocaleSchema.optional(),
 });
+export const PrivateIdeaBoardTemplateSettingsSchema = z.strictObject({
+  identityMode: IdeaBoardCreateSchema.shape.identityMode.unwrap(),
+  moderationEnabled: IdeaBoardCreateSchema.shape.moderationEnabled.unwrap(),
+  voteBudget: IdeaBoardCreateSchema.shape.voteBudget.unwrap(),
+});
+export type PrivateIdeaBoardTemplateSettings = z.infer<
+  typeof PrivateIdeaBoardTemplateSettingsSchema
+>;
+
 const privateIdeaBoardTemplateDraftSchema = z.strictObject({
   title: templateTitle,
   description: templateDescription,
-  identityMode: IdeaBoardCreateSchema.shape.identityMode.unwrap(),
-  moderationEnabled: z.boolean(),
-  voteBudget: IdeaBoardCreateSchema.shape.voteBudget.unwrap(),
+  ...PrivateIdeaBoardTemplateSettingsSchema.shape,
   facilitatorNotes: templateNotes.optional(),
 });
 export type PrivateIdeaBoardTemplateDraft = z.infer<typeof privateIdeaBoardTemplateDraftSchema>;
+
+export const PrivateIdeaBoardTemplateSettingsRefSchema = z.strictObject({
+  id: templateId,
+  digest: AuthoringContentHashSchema,
+});
+export type PrivateIdeaBoardTemplateSettingsRef = z.infer<
+  typeof PrivateIdeaBoardTemplateSettingsRefSchema
+>;
+
+export const PrivateIdeaBoardTemplateSettingsResponseSchema = z.strictObject({
+  settings: PrivateIdeaBoardTemplateSettingsSchema.extend({
+    ref: PrivateIdeaBoardTemplateSettingsRefSchema,
+  }),
+});
+
+/** Reuse workshop settings without exposing the template's prompt or facilitator notes. */
+export function privateIdeaBoardTemplateSettings(
+  draft: PrivateIdeaBoardTemplateDraft,
+): PrivateIdeaBoardTemplateSettings {
+  const { identityMode, moderationEnabled, voteBudget } = draft;
+  return { identityMode, moderationEnabled, voteBudget };
+}
 
 const templateSummary = z.object({
   id: templateId,

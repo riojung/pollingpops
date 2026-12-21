@@ -2,6 +2,8 @@ import {
   CreateReviewedBriefIdeaBoardResponseSchema,
   CreateReviewedBriefIdeaBoardSchema,
   CreateSourceIdeaBoardBriefDraftSchema,
+  PrivateIdeaBoardTemplateListResponseSchema,
+  PrivateIdeaBoardTemplateSettingsResponseSchema,
   type CreateReviewedBriefIdeaBoard,
   type CreateSourceIdeaBoardBriefDraft,
   type RoundBrief,
@@ -14,12 +16,18 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, apiFetch } from "../../../lib/api";
 import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { boardLaunchErrorKey } from "../../../lib/board-launch-availability";
+import { privateIdeaBoardTemplateCopy } from "../../../lib/i18n/private-idea-board-template-copy";
 import { reviewedIdeaBoardCopy } from "../../../lib/i18n/reviewed-idea-board-copy";
+import { reviewedIdeaBoardTemplateCopy } from "../../../lib/i18n/reviewed-idea-board-template-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { clientUuid } from "../../../lib/uuid";
 import { ReviewedBriefIdeaBoardPreview } from "./reviewed-brief-idea-board-preview";
+import {
+  ReviewedPrivateTemplatePicker,
+  useReviewedPrivateTemplate,
+} from "./reviewed-private-template-picker";
 import styles from "./round-brief.module.css";
 
 type CitedSuggestion = SourceIdeaBoardBriefProposal["suggestions"][number];
@@ -66,8 +74,23 @@ export function selectedIdeaBoardSetup(
 }
 
 type DraftError =
-  "unavailable" | "invalid" | "paused" | "resultPaused" | "stale" | "draftUnconfirmed";
+  | "unavailable"
+  | "invalid"
+  | "paused"
+  | "resultPaused"
+  | "stale"
+  | "draftUnconfirmed"
+  | "templateUnavailable";
 type DraftAttempt = CreateReviewedBriefIdeaBoard | CreateSourceIdeaBoardBriefDraft;
+
+const ideaBoardTemplates = {
+  endpoint: "/v1/idea-board-templates",
+  projectionPath: "settings",
+  identityChangedCode: "IDEA_BOARD_TEMPLATE_IDENTITY_CHANGED",
+  parseList: (response: unknown) => PrivateIdeaBoardTemplateListResponseSchema.parse(response),
+  parseProjection: (response: unknown) =>
+    PrivateIdeaBoardTemplateSettingsResponseSchema.parse(response).settings,
+};
 
 export function useReviewedBriefIdeaBoard({
   actorId,
@@ -96,13 +119,20 @@ export function useReviewedBriefIdeaBoard({
   const operation = useRef<AbortController | null>(null);
   const brief = preview?.brief;
   const source = preview?.source;
+  const template = useReviewedPrivateTemplate(
+    { actorId, workspaceId, enabled: available && Boolean(source), onIdentityChanged },
+    ideaBoardTemplates,
+  );
   const suggestions =
     source?.suggestions.map((suggestion, index) => ({ ...suggestion, id: String(index) })) ??
     (brief ? ideaBoardSuggestions(brief) : []);
   const draftHref = boardId ? `/boards/${boardId}` : null;
   // A frozen request can recover its receipt after rollout changes. The API gates fresh writes.
   const canSave =
-    !saving && error !== "stale" && (attempt !== null || (available && selected.size > 0));
+    !saving &&
+    error !== "stale" &&
+    (attempt !== null ||
+      (available && selected.size > 0 && (!template.choice || Boolean(template.projection))));
 
   useLayoutEffect(
     () => () => {
@@ -118,6 +148,7 @@ export function useReviewedBriefIdeaBoard({
   function openReview(nextBrief: RoundBrief, nextSource?: SourceIdeaBoardSetupReview) {
     if (!available || preview) return false;
     creationId.current = null;
+    template.select("");
     setSelected(new Set());
     setError(null);
     setPreview({ brief: nextBrief, source: nextSource });
@@ -137,6 +168,11 @@ export function useReviewedBriefIdeaBoard({
     });
   }
 
+  function selectTemplate(id: string) {
+    template.select(id);
+    if (error === "templateUnavailable") setError(null);
+  }
+
   async function save() {
     if (!brief || !canSave || operation.current || boardId) return;
     const context = {
@@ -151,6 +187,7 @@ export function useReviewedBriefIdeaBoard({
             jobId: source.jobId,
             proposalRevision: source.proposalRevision,
             selection: suggestions.flatMap(({ id }, index) => (selected.has(id) ? [index] : [])),
+            ...(template.projection ? { templateSettings: template.projection.ref } : {}),
           }).data
         : CreateReviewedBriefIdeaBoardSchema.safeParse({
             ...context,
@@ -191,6 +228,13 @@ export function useReviewedBriefIdeaBoard({
       if (caught instanceof ApiClientError) {
         if (caught.status === 401 || caught.code === "SETUP_CONTEXT_CHANGED") {
           onIdentityChanged();
+          return;
+        }
+        if (source && caught.code === "IDEA_BOARD_TEMPLATE_SETTINGS_UNAVAILABLE") {
+          creationId.current = null;
+          setAttempt(null);
+          setError("templateUnavailable");
+          template.rejectProjection();
           return;
         }
         if (
@@ -250,9 +294,11 @@ export function useReviewedBriefIdeaBoard({
       save,
       saving,
       select,
+      selectTemplate,
       selected,
       source: source ? (source.basis ?? "citations") : undefined,
       suggestions,
+      template,
     },
   };
 }
@@ -275,22 +321,29 @@ export function ReviewedBriefIdeaBoard({
     save,
     saving,
     select,
+    selectTemplate,
     selected,
     source,
     suggestions,
+    template,
   } = review;
   const copy = reviewedIdeaBoardCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const heading = useRef<HTMLHeadingElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
-  const draftError = error ?? (!available && !retrying && !draftHref ? "unavailable" : null);
+  const templateInput = useRef<HTMLSelectElement>(null);
+  const draftError =
+    error === "templateUnavailable"
+      ? null
+      : (error ?? (!available && !retrying && !draftHref ? "unavailable" : null));
 
   useEffect(() => {
     heading.current?.focus();
   }, []);
   useEffect(() => {
     if (error === "stale") backButton.current?.focus();
+    else if (error === "templateUnavailable") templateInput.current?.focus();
     else if (error && canSave) saveButton.current?.focus();
   }, [canSave, error]);
 
@@ -320,6 +373,19 @@ export function ReviewedBriefIdeaBoard({
           {brief.title}
         </dd>
       </dl>
+      {source ? (
+        <ReviewedPrivateTemplatePicker
+          review={template}
+          locale={locale}
+          copy={{
+            ...reviewedIdeaBoardTemplateCopy(locale),
+            empty: privateIdeaBoardTemplateCopy(locale).empty,
+          }}
+          disabled={retrying || Boolean(draftHref) || !available || error === "stale"}
+          inputRef={templateInput}
+          onSelect={selectTemplate}
+        />
+      ) : null}
       <ul className={styles.setupSuggestions}>
         {suggestions.map(({ citations, id, kind, text }) => {
           const suggestionId = `idea-board-suggestion-${id}`;
@@ -361,6 +427,7 @@ export function ReviewedBriefIdeaBoard({
         locale={locale}
         language={brief.language}
         title={brief.title.normalize("NFC").trim()}
+        settings={template.projection ?? undefined}
         {...selectedIdeaBoardSetup(suggestions, selected)}
       />
       {draftError ? (

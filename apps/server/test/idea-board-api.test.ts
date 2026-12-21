@@ -2393,12 +2393,6 @@ describe("private Idea Board templates", () => {
     });
     expect(created.statusCode, created.body).toBe(201);
     const editor = await member(app, headers, "editor");
-    const stale = await app.inject({
-      url: `/v1/idea-board-templates/${id}?${ownerQuery}`,
-      headers: editor,
-    });
-    expect(stale.statusCode).toBe(409);
-    expect(stale.json().error.code).toBe("IDEA_BOARD_TEMPLATE_IDENTITY_CHANGED");
     const account = await app.inject({ url: "/v1/auth/me", headers: editor });
     const editorQuery = new URLSearchParams({
       expectedActorId: account.json().creator.userId,
@@ -2409,11 +2403,15 @@ describe("private Idea Board templates", () => {
       headers: editor,
     });
     expect(listing.json()).toEqual({ templates: [] });
-    const details = await app.inject({
-      url: `/v1/idea-board-templates/${id}?${editorQuery}`,
-      headers: editor,
-    });
-    expect(details.statusCode).toBe(404);
-    expect(details.json().error.code).toBe("IDEA_BOARD_TEMPLATE_NOT_FOUND");
+    for (const projection of ["", "/settings"]) {
+      const url = `/v1/idea-board-templates/${id}${projection}`;
+      const stale = await app.inject({ url: `${url}?${ownerQuery}`, headers: editor });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().error.code).toBe("IDEA_BOARD_TEMPLATE_IDENTITY_CHANGED");
+      const details = await app.inject({ url: `${url}?${editorQuery}`, headers: editor });
+      expect(details.statusCode).toBe(404);
+      expect(details.json().error.code).toBe("IDEA_BOARD_TEMPLATE_NOT_FOUND");
+      expect(details.headers["cache-control"]).toBe("private, no-store");
+    }
   });
 });

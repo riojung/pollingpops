@@ -707,6 +707,170 @@ describe("board-scoped canvas HTTP boundaries", () => {
     expect(replay.json()).toMatchObject({ outcome: "replayed", board: { id: board.id } });
   });
 
+  it("reviews and reuses a pinned workshop layout without copying authored wording", async () => {
+    const f = await fixture();
+    const selected = await f.app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${f.workspaceId}/select`,
+      headers: f.owner.headers,
+    });
+    expect(selected.statusCode, selected.body).toBe(200);
+    async function workshop(title: string) {
+      const response = await f.app.inject({
+        method: "POST",
+        url: "/v1/idea-boards",
+        headers: f.owner.headers,
+        payload: { title, idempotencyKey: randomUUID() },
+      });
+      expect(response.statusCode, response.body).toBe(201);
+      return response.json().board.id as string;
+    }
+    const original = await create(f, {
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      boardType: "workshop",
+      sourceBoardId: await workshop("Workshop with an authored layout"),
+    });
+    const ownedFrame = CanvasObjectCreateSchema.parse({
+      id: randomUUID(),
+      type: "frame",
+      x: -300,
+      y: 40,
+      width: 360,
+      height: 240,
+      color: "blue",
+      text: "Private planning notes",
+      visibility: "published",
+    });
+    const addFrame = await command(f, original, {
+      type: "batch",
+      operations: [{ type: "create", object: ownedFrame }],
+    });
+    expect(addFrame.statusCode, addFrame.body).toBe(200);
+
+    const query = new URLSearchParams({
+      expectedActorId: f.owner.userId,
+      expectedWorkspaceId: f.workspaceId,
+    });
+    const previewUrl = `/v1/canvas-boards/${original.id}/workshop-layout?${query}`;
+    const wrongActor = await f.app.inject({ url: previewUrl, headers: f.editor.headers });
+    expect(wrongActor.statusCode, wrongActor.body).toBe(409);
+    expect(wrongActor.json().error.code).toBe("SETUP_CONTEXT_CHANGED");
+    const reviewed = await f.app.inject({ url: previewUrl, headers: f.owner.headers });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    expect(reviewed.headers["cache-control"]).toBe("private, no-store");
+    const { layout } = reviewed.json();
+    expect(layout).toEqual({
+      ref: { canvasId: original.id, canvasSeq: addFrame.json().board.canvasSeq },
+      objects: [{ type: "frame", x: 0, y: 0, width: 360, height: 240, color: "blue" }],
+    });
+
+    const getCreator = f.repository.getCreatorBySession.bind(f.repository);
+    const advanceDuringLastAuthorization = vi
+      .spyOn(f.repository, "getCreatorBySession")
+      .mockImplementationOnce(getCreator)
+      .mockImplementationOnce(async (...args) => {
+        const creator = await getCreator(...args);
+        vi.setSystemTime(new Date(original.expiresAt));
+        return creator;
+      });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const expiredPreview = await f.app.inject({ url: previewUrl, headers: f.owner.headers });
+      expect(expiredPreview.statusCode, expiredPreview.body).toBe(409);
+      expect(expiredPreview.json().error.code).toBe("WORKSHOP_LAYOUT_UNAVAILABLE");
+      expect(expiredPreview.json()).not.toHaveProperty("layout");
+    } finally {
+      vi.useRealTimers();
+      advanceDuringLastAuthorization.mockRestore();
+    }
+
+    const input = {
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      workspaceId: f.workspaceId,
+      title: "Another workshop",
+      boardType: "workshop",
+      sourceBoardId: await workshop("Another workshop"),
+      operationId: randomUUID(),
+      workshopLayout: layout.ref,
+    };
+    const second = await create(f, {
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      boardType: "workshop",
+      sourceBoardId: await workshop("Second layout candidate"),
+    });
+    await create(f, { title: "A team canvas that should never consume a layout slot" });
+    const catalogUrl = `/v1/canvas-boards/workshop-layouts?${query}&targetBoardId=${input.sourceBoardId}&limit=1`;
+    const candidates = [original, second]
+      .map(({ id, title }) => ({ id, title }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const firstPage = await f.app.inject({ url: catalogUrl, headers: f.owner.headers });
+    expect(firstPage.statusCode, firstPage.body).toBe(200);
+    expect(firstPage.headers["cache-control"]).toBe("private, no-store");
+    expect(firstPage.json()).toEqual({ canvases: [candidates[0]], nextCursor: candidates[0]?.id });
+    const lastPage = await f.app.inject({
+      url: `${catalogUrl}&cursor=${candidates[0]?.id}`,
+      headers: f.owner.headers,
+    });
+    expect(lastPage.statusCode, lastPage.body).toBe(200);
+    expect(lastPage.json()).toEqual({ canvases: [candidates[1]], nextCursor: null });
+
+    const attach = (payload: object) =>
+      f.app.inject({
+        method: "POST",
+        url: "/v1/canvas-boards",
+        headers: f.owner.headers,
+        payload,
+      });
+    const wrongWorkspace = await attach({ ...input, workspaceId: randomUUID() });
+    expect(wrongWorkspace.statusCode, wrongWorkspace.body).toBe(409);
+    expect(wrongWorkspace.json().error.code).toBe("SETUP_CONTEXT_CHANGED");
+    const consume = f.cache.consumeIdempotentRateLimit.bind(f.cache);
+    const switchDuringAdmission = vi
+      .spyOn(f.cache, "consumeIdempotentRateLimit")
+      .mockImplementationOnce(async (...args) => {
+        const switched = await f.app.inject({
+          method: "POST",
+          url: `/v1/workspaces/${f.owner.workspaceId}/select`,
+          headers: f.owner.headers,
+        });
+        expect(switched.statusCode, switched.body).toBe(200);
+        return consume(...args);
+      });
+    const switched = await attach(input);
+    switchDuringAdmission.mockRestore();
+    expect(switched.statusCode, switched.body).toBe(409);
+    expect(switched.json().error.code).toBe("SETUP_CONTEXT_CHANGED");
+    const noAttachment = await f.app.inject({
+      url: `/v1/canvas-boards/workshop/${input.sourceBoardId}`,
+      headers: f.owner.headers,
+    });
+    expect(noAttachment.statusCode).toBe(404);
+    const restored = await f.app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${f.workspaceId}/select`,
+      headers: f.owner.headers,
+    });
+    expect(restored.statusCode, restored.body).toBe(200);
+    const stale = await attach({
+      ...input,
+      workshopLayout: { ...layout.ref, canvasSeq: layout.ref.canvasSeq + 1 },
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("WORKSHOP_LAYOUT_UNAVAILABLE");
+    const copied = await attach(input);
+    expect(copied.statusCode, copied.body).toBe(201);
+    const { board } = copied.json();
+    expect(copied.json().outcome).toBe("created");
+    expect(board.objects).toMatchObject([
+      { type: "frame", width: 360, height: 240, color: "blue", text: "", visibility: "team" },
+    ]);
+    expect(board.objects[0].id).not.toBe(ownedFrame.id);
+    expect(board.id).not.toBe(original.id);
+    const replay = await attach(input);
+    expect(replay.statusCode, replay.body).toBe(201);
+    expect(replay.json()).toMatchObject({ outcome: "replayed", board: { id: board.id } });
+  });
+
   it("explains a fresh Canvas collection pause to facilitators and replays accepted launches", async () => {
     const f = await fixture();
     const selected = await f.app.inject({

@@ -14,7 +14,7 @@ The chat and visual creation checkpoints were updated December 8, 2026.
 | Foundation                | An operator can evaluate a model and explain which workspaces and tasks may use it.                                  | [AI-01](#ai-01-provider-evaluation-and-release-evidence)–[AI-04](#ai-04-shared-authoring-job-and-receipt-contract) | Local baseline, provider controls, budgets, cancellation, language selection and synthetic lifecycle validation. First-pass authoring results cover all twelve languages. Fluent review and hosted qualification remain open. |
 | First creation feature    | A facilitator turns a brief or approved document into a Round and verifies it before publishing.                     | [AI-05](#ai-05-source-brief-and-cited-summary)–[AI-06](#ai-06-create-a-round-and-recovery-loop)                    | P1. The local beta supports individual edits and AI rewrites with undo, rehearsal of the selection, and Apply to an editable Round draft.                                                                                     |
 | Four-format creation      | The same entry point creates a Presentation, Survey, or Idea Board. Each opens in the normal edit or setup workflow. | [AI-07](#ai-07-create-an-editable-presentation)–[AI-10](#ai-10-contextual-editing-and-product-help)                | P1. Review cited Presentation slides, Survey questions, and Idea Board setup suggestions. Contextual Help cites reviewed public guides and explains workspace access.                                                         |
-| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | P1. Rounds, Presentations, Surveys, and Idea Boards support private template copies and template reuse in Create with AI. Authored canvas reuse, richer layouts, organization publishing, and generated images remain open.   |
+| Visual creation and reuse | A creator can review editable visuals and reuse an approved design as a template.                                    | [AI-18](#ai-18-editable-visual-composition)–[AI-20](#ai-20-generated-illustrations-and-asset-review)               | P1. All four formats support private templates and Create with AI reuse. Idea Boards can also use a layout from an owned workshop canvas. Richer layouts, organization publishing, and generated images remain open.          |
 | Evidence after delivery   | A facilitator gets a cited reading of approved report data and can prepare the next session.                         | [AI-11](#ai-11-post-session-summary-from-approved-evidence)–[AI-12](#ai-12-evidence-to-next-session)               | P1. Private Round review with provider approval and shared usage metering. Real report qualification and follow-up actions remain open.                                                                                       |
 | Expanded assistance       | Qualified institutions can opt into additional model routes, document formats and facilitation assistance.           | [AI-13](#ai-13-second-provider-and-managed-workspace-profiles)–[AI-17](#ai-17-packaging-and-release-qualification) | Conditional. Pilot packaging begins alongside AI-06.                                                                                                                                                                          |
 
@@ -838,12 +838,19 @@ settings and stays outside generation. Fresh creation verifies the reviewed sett
 current author and workspace scope. Exact retries recover an existing draft after removal.
 [Reuse private Idea Board template settings](quick-start.md#reuse-private-idea-board-template-settings-in-create-with-ai)
 
+From an Idea Board, facilitators can preview eligible blank frames, stickies, and simple
+shapes from one of their retained workshop canvases in the same workspace. The layout
+attaches to the destination as a new editable canvas with fresh object IDs and team
+visibility. Fresh attachment checks the reviewed source revision and current access.
+The original wording, media, participant activity, and canvas stay with the source workshop.
+[Reuse a workshop canvas layout](quick-start.md#reuse-a-workshop-canvas-layout)
+
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
 Presentation structure in Create with AI, including sections, interactions, and complex layouts.
-Decide which authored Idea Board canvas designs can be reused safely. Survey and Idea Board
-template pilots still need facilitator and participant validation. Organization publishing
-depends on curator permissions and review for the chosen format.
+Qualify richer authored canvas layouts with nested frames and connectors. Survey and Idea
+Board template pilots still need facilitator and participant validation. Organization
+publishing depends on curator permissions and review for the chosen format.
 
 ### AI-20 Generated illustrations and asset review
 
@@ -917,7 +924,8 @@ The Round review in Create with AI can seed new proposals with eligible structur
 The Presentation review can apply a private template's eligible slide layouts, style, or both
 to a new draft. The Survey review can apply a private template's page grouping and required
 settings to generated questions. The Idea Board review can apply participant identity,
-moderation, and vote settings to an approved workshop proposal.
+moderation, and vote settings to an approved workshop proposal. Facilitators can also
+preview and reuse eligible geometry from an owned workshop canvas.
 AI-12–AI-17 and AI-20 cover evidence follow-up, expanded assistance, rollout, and generated
 illustrations.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

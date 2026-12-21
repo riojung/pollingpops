@@ -23,6 +23,8 @@ import {
 export * from "./canvas-content-v4";
 
 import { CANVAS_TEMPLATE_IDS } from "./canvas-template-catalog";
+import { WorkshopCanvasLayoutRefSchema } from "./workshop-canvas-layout";
+export * from "./workshop-canvas-layout";
 import {
   CanvasBoardCreateV1Schema,
   CanvasBoardMutationV1Schema,
@@ -230,12 +232,17 @@ export const CanvasBoardCreateV4Schema = z
     boardType: z.enum(["team", "workshop"]),
     sourceBoardId: id.optional(),
     templateId: z.enum(CANVAS_TEMPLATE_IDS).optional(),
+    workshopLayout: WorkshopCanvasLayoutRefSchema.optional(),
     operationId: id,
   })
   .strict()
   .refine(
     (value) => (value.boardType === "workshop") === Boolean(value.sourceBoardId),
     "Workshops require a source board; team canvases have no source board",
+  )
+  .refine(
+    (value) => !value.workshopLayout || (value.boardType === "workshop" && !value.templateId),
+    { path: ["workshopLayout"], message: "Choose one layout for a workshop canvas" },
   );
 export const CanvasBoardCreateSchema = z.union([
   CanvasBoardCreateV1Schema,

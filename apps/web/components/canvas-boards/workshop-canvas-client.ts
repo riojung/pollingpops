@@ -1,6 +1,54 @@
-import { CanvasBoardGuestViewSchema, CanvasBoardViewSchema } from "@openround/contracts";
+import {
+  CanvasBoardGuestViewSchema,
+  CanvasBoardViewSchema,
+  WorkshopCanvasLayoutCatalogResponseSchema,
+  WorkshopCanvasLayoutResponseSchema,
+} from "@openround/contracts";
 import { API_URL, apiFetch, ApiClientError } from "../../lib/api";
 import { ideaBoardPath } from "../../lib/idea-board-client";
+import { canvasPath } from "./canvas-client";
+
+type WorkshopLayoutScope = { userId: string; workspaceId: string };
+
+function layoutContextQuery(scope: WorkshopLayoutScope) {
+  return new URLSearchParams({
+    expectedActorId: scope.userId,
+    expectedWorkspaceId: scope.workspaceId,
+  });
+}
+
+export async function listWorkshopCanvasLayouts(
+  scope: WorkshopLayoutScope & { targetBoardId: string },
+  signal?: AbortSignal,
+  cursor?: string | null,
+) {
+  const query = layoutContextQuery(scope);
+  query.set("targetBoardId", scope.targetBoardId);
+  if (cursor) query.set("cursor", cursor);
+  const page = await apiFetch(`/v1/canvas-boards/workshop-layouts?${query}`, {
+    signal,
+    cache: "no-store",
+  });
+  if (signal?.aborted) throw new DOMException("Layout catalog interrupted", "AbortError");
+  return WorkshopCanvasLayoutCatalogResponseSchema.parse(page);
+}
+
+export async function readWorkshopCanvasLayout(
+  canvasId: string,
+  scope: WorkshopLayoutScope,
+  signal?: AbortSignal,
+) {
+  const query = layoutContextQuery(scope);
+  const { layout } = WorkshopCanvasLayoutResponseSchema.parse(
+    await apiFetch(`${canvasPath(canvasId)}/workshop-layout?${query}`, {
+      signal,
+      cache: "no-store",
+    }),
+  );
+  if (signal?.aborted) throw new DOMException("Layout review interrupted", "AbortError");
+  if (layout.ref.canvasId !== canvasId) throw new Error("Mismatched workshop layout");
+  return layout;
+}
 
 export function workshopCanvasPath(sourceBoardId: string) {
   ideaBoardPath(sourceBoardId);

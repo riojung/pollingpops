@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import type { CreateReviewedBriefIdeaBoard } from "@openround/contracts";
+import { CANVAS_SCHEMA_VERSION } from "../../packages/contracts/src/canvas-boards.ts";
 import { account, api, fits, openInspector, organization, saveText, snapshot } from "./support";
 
 async function prepareOrganization(page: Page, testInfo: TestInfo) {
@@ -719,4 +720,140 @@ test("template confirmation explains a canvas attached in another tab", async ({
   await link.click();
   await expect(page).toHaveURL(new URL(`/canvas/${canvasId}`, boardUrl).href);
   expect((await snapshot(page, canvasId)).objects).toEqual([]);
+});
+
+test("@mobile reuses an authored workshop layout and recovers an unconfirmed attachment", async ({
+  page,
+}, testInfo) => {
+  await prepareOrganization(page, testInfo);
+  const { creator } = await account(page);
+  const prefix = randomUUID().slice(0, 8);
+  const title = `Prior workshop ${prefix}`;
+  async function workshop(name: string) {
+    const result = await page.request.post(`${api}/v1/idea-boards`, {
+      data: { title: name, idempotencyKey: randomUUID() },
+    });
+    expect(result.status(), await result.text()).toBe(201);
+    return (await result.json()).board.id as string;
+  }
+  const originalBoardId = await workshop(title);
+  const targetBoardId = await workshop(`New workshop ${prefix}`);
+  const canvasPath = `${api}/v1/canvas-boards`;
+  async function attach(name: string, sourceBoardId: string) {
+    const result = await page.request.post(canvasPath, {
+      data: {
+        schemaVersion: CANVAS_SCHEMA_VERSION,
+        workspaceId: creator.workspaceId,
+        title: name,
+        boardType: "workshop",
+        sourceBoardId,
+        operationId: randomUUID(),
+      },
+    });
+    expect(result.status(), await result.text()).toBe(201);
+    return (await result.json()).board.id as string;
+  }
+  const originalId = await attach(title, originalBoardId);
+  const secondTitle = `Second workshop ${prefix}`;
+  await attach(secondTitle, await workshop(secondTitle));
+  const frameId = randomUUID();
+  const privateText = "Confidential notes for the original workshop";
+  const edit = await page.request.post(`${canvasPath}/${originalId}/commands`, {
+    data: {
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      operationId: randomUUID(),
+      command: {
+        type: "batch",
+        operations: [
+          {
+            type: "create",
+            object: {
+              id: frameId,
+              type: "frame",
+              x: -180,
+              y: 40,
+              width: 420,
+              height: 290,
+              color: "blue",
+              text: privateText,
+              visibility: "published",
+            },
+          },
+        ],
+      },
+    },
+  });
+  expect(edit.status(), await edit.text()).toBe(200);
+  const { canvasSeq } = (await edit.json()).board;
+
+  const nextPage = Promise.withResolvers<void>();
+  await page.route(`${canvasPath}/workshop-layouts?*`, async (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    if (url.searchParams.has("cursor")) await nextPage.promise;
+    await route.fulfill({ response: await route.fetch({ url: url.href }) });
+  });
+  const attempts: string[] = [];
+  const results: { id: string; outcome: string }[] = [];
+  await page.route(canvasPath, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    attempts.push(route.request().postData()!);
+    const response = await route.fetch({ maxRetries: 0 });
+    expect(response.status(), await response.text()).toBe(201);
+    const { board, outcome } = await response.json();
+    results.push({ id: board.id, outcome });
+    if (attempts.length === 1) return route.abort("failed");
+    return route.fulfill({ response });
+  });
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(`/boards/${targetBoardId}`);
+  const opener = page.getByRole("button", { name: "Reuse a workshop layout", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Reuse a workshop layout", exact: true });
+  await opener.click();
+  const picker = dialog.getByRole("combobox", { name: "Source workshop canvas", exact: true });
+  const more = dialog.getByRole("button", { name: "Load more canvases", exact: true });
+  await more.focus();
+  await more.press("Enter");
+  try {
+    await expect(more).toBeFocused();
+    await expect(more).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    nextPage.resolve();
+  }
+  await expect(more).toHaveCount(0);
+  await expect(picker).toBeFocused();
+  await picker.selectOption({ label: title });
+  const apply = dialog.getByRole("button", { name: "Use workshop layout", exact: true });
+  await expect(apply).toBeEnabled();
+  await expect(dialog.getByText(privateText, { exact: true })).toHaveCount(0);
+  await fits(page);
+  expect((await new AxeBuilder({ page }).include("dialog[open]").analyze()).violations).toEqual([]);
+  expect(attempts).toHaveLength(0);
+  await apply.click();
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeEnabled();
+  expect(results).toHaveLength(1);
+  expect((await snapshot(page, originalId)).objects[0]?.text).toBe(privateText);
+  const removed = await page.request.delete(`${canvasPath}/${originalId}`);
+  expect(removed.status(), await removed.text()).toBe(204);
+
+  const canvasId = results[0]!.id;
+  await retry.click();
+  await expect(page).toHaveURL(`/canvas/${canvasId}`);
+  expect(attempts).toEqual([attempts[0], attempts[0]]);
+  expect(JSON.parse(attempts[0]!)).toMatchObject({
+    sourceBoardId: targetBoardId,
+    workshopLayout: { canvasId: originalId, canvasSeq },
+  });
+  expect(results).toEqual([
+    { id: canvasId, outcome: "created" },
+    { id: canvasId, outcome: "replayed" },
+  ]);
+  const saved = await snapshot(page, canvasId);
+  expect(saved.sourceBoardId).toBe(targetBoardId);
+  expect(saved.objects).toMatchObject([
+    { type: "frame", width: 420, height: 290, color: "blue", text: "", visibility: "team" },
+  ]);
+  expect(saved.objects[0]?.id).not.toBe(frameId);
 });

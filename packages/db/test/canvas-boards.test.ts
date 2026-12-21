@@ -2902,6 +2902,272 @@ for (const backend of ["memory", "postgres"] as const)
           }
         },
       );
+      it("copies only an owned workshop layout and keeps the accepted copy after source removal", async () => {
+        const ideas = createIdeaBoardRepository(repository);
+        const now = new Date();
+        const sessionId = randomUUID();
+        const sessionTokenHash = randomUUID();
+        const session = { sessionId };
+        await repository.createCreatorSession({
+          id: sessionId,
+          userId: owner.userId,
+          tokenHash: sessionTokenHash,
+          activeWorkspaceId: workspaceId,
+          expiresAt: new Date(+now + 7 * 86_400_000),
+          createdAt: now,
+        });
+        const workshop = (title: string, windowDays = 1) =>
+          ideas.create(
+            workspaceId,
+            randomUUID(),
+            IdeaBoardCreateSchema.parse({ title, moderationEnabled: false, ideasVisible: true }),
+            randomUUID(),
+            {
+              participantLimit: 10,
+              closesAt: new Date(+now + windowDays * 86_400_000).toISOString(),
+              expiresAt: new Date(+now + (windowDays + 1) * 86_400_000).toISOString(),
+            },
+            now,
+          );
+        const canvasInput = (board: { id: string; title: string }) => ({
+          schemaVersion: CANVAS_SCHEMA_VERSION,
+          workspaceId,
+          title: board.title,
+          boardType: "workshop" as const,
+          sourceBoardId: board.id,
+          operationId: randomUUID(),
+        });
+
+        const original = await workshop("Original workshop");
+        const source = await canvases.create(owner, canvasInput(original), now);
+        await expect(
+          canvases.getWorkshopCanvasLayout(owner, source.id, workspaceId, now),
+        ).rejects.toMatchObject({ code: "WORKSHOP_LAYOUT_UNAVAILABLE" });
+        const sticky = {
+          ...note("Original workshop's private text"),
+          visibility: "published",
+        } as const;
+        await change(owner, source.id, {
+          type: "batch",
+          operations: [
+            { type: "create", object: sticky },
+            {
+              type: "create",
+              object: CanvasObjectCreateSchema.parse({
+                ...note("Original workshop's private heading"),
+                type: "text",
+                x: 500,
+              }),
+            },
+          ],
+        });
+        await share(source.id);
+        const { layout: checked, expiresAt } = await canvases.getWorkshopCanvasLayout(
+          owner,
+          source.id,
+          workspaceId,
+        );
+        expect(expiresAt).toBe(Date.parse(source.expiresAt));
+        expect(checked.objects).toEqual([
+          { type: "sticky", x: 0, y: 0, width: 240, height: 160, color: "yellow" },
+        ]);
+        expect(checked.ref.canvasId).toBe(source.id);
+        await expect(
+          canvases.getWorkshopCanvasLayout(editor, source.id, workspaceId),
+        ).rejects.toMatchObject({ code: "WORKSHOP_LAYOUT_UNAVAILABLE" });
+        await expect(
+          canvases.getWorkshopCanvasLayout(owner, source.id, outsider.workspaceId),
+        ).rejects.toMatchObject({ code: "WORKSHOP_LAYOUT_UNAVAILABLE" });
+
+        const target = await workshop("Independent follow-up", 3);
+        await ideas.hostCommand(workspaceId, target.id, { type: "collect" }, 0, randomUUID(), now);
+        const token = createHash("sha256").update(randomUUID()).digest("hex");
+        await ideas.join(target.id, token, null, now);
+        const guest = await ideas.submitIdea(
+          target.id,
+          token,
+          "The follow-up's own idea",
+          randomUUID(),
+          now,
+          {
+            canvas: IdeaBoardCanvasSchema.parse({
+              schemaVersion: 1,
+              x: 1130,
+              y: 0,
+              width: 300,
+              height: 240,
+              objects: [
+                { id: randomUUID(), type: "sticky", x: 10, y: 20, width: 240, height: 160 },
+              ],
+            }),
+          },
+        );
+        const ownIdeaId = guest.ownIdeas[0]!.id;
+        await change(owner, source.id, {
+          type: "batch",
+          operations: [
+            { type: "update", id: sticky.id, expectedVersion: 1, patch: { width: 260 } },
+          ],
+        });
+        const input = { ...canvasInput(target), workshopLayout: checked.ref };
+        await expect(canvases.createWithOutcome(owner, input, now, session)).rejects.toMatchObject({
+          code: "WORKSHOP_LAYOUT_UNAVAILABLE",
+        });
+        const closing = await ideas.getModerator(workspaceId, original.id, now);
+        await ideas.hostCommand(
+          workspaceId,
+          original.id,
+          { type: "close" },
+          closing.revision,
+          randomUUID(),
+          now,
+        );
+        const { layout: reviewed } = await canvases.getWorkshopCanvasLayout(
+          owner,
+          source.id,
+          workspaceId,
+        );
+        const approved = { ...input, workshopLayout: reviewed.ref };
+
+        const switching = withReadTransaction((tx) => ({
+          ...tx,
+          access: async (...args) => {
+            const access = await tx.access(...args);
+            await repository.setCreatorSessionWorkspace(
+              sessionTokenHash,
+              owner.userId,
+              owner.workspaceId,
+            );
+            return access;
+          },
+        }));
+        await expect(
+          switching.createWithOutcome(owner, approved, now, session),
+        ).rejects.toMatchObject({
+          code: "SETUP_CONTEXT_CHANGED",
+        });
+        await expect(canvases.getCreation(owner, approved)).resolves.toBeNull();
+        expect(
+          await repository.setCreatorSessionWorkspace(sessionTokenHash, owner.userId, workspaceId),
+        ).toBe(true);
+        await expect(canvases.createWithOutcome(owner, approved, now)).rejects.toMatchObject({
+          code: "SETUP_CONTEXT_CHANGED",
+        });
+        if (repository instanceof MemoryRepository) {
+          const switchingDuringWrite = withReadTransaction((tx) => ({
+            ...tx,
+            put: async (state, insert) => {
+              await tx.put(state, insert);
+              await repository.setCreatorSessionWorkspace(
+                sessionTokenHash,
+                owner.userId,
+                owner.workspaceId,
+              );
+            },
+          }));
+          await expect(
+            switchingDuringWrite.createWithOutcome(owner, approved, now, session),
+          ).rejects.toMatchObject({ code: "SETUP_CONTEXT_CHANGED" });
+          await expect(canvases.getCreation(owner, approved)).resolves.toBeNull();
+          expect(
+            await repository.setCreatorSessionWorkspace(
+              sessionTokenHash,
+              owner.userId,
+              workspaceId,
+            ),
+          ).toBe(true);
+        }
+        let commitClock = now;
+        const lateCopy = withReadTransaction((tx) => ({
+          ...tx,
+          put: async (state, insert) => {
+            await tx.put(state, insert);
+            commitClock = new Date(source.expiresAt);
+          },
+        }));
+        await expect(
+          lateCopy.createWithOutcome(owner, approved, () => commitClock, session),
+        ).rejects.toMatchObject({ code: "WORKSHOP_LAYOUT_UNAVAILABLE" });
+        await expect(canvases.getCreation(owner, approved)).resolves.toBeNull();
+        const { board, outcome } = await canvases.createWithOutcome(owner, approved, now, session);
+        expect(outcome).toBe("created");
+        const copied = board.objects.find(({ type }) => type === "sticky")!;
+        expect(copied).toMatchObject({ width: 260, height: 160, text: "", visibility: "team" });
+        expect(copied.x + copied.width).toBeLessThan(0);
+        expect(copied.id).not.toBe(sticky.id);
+        expect(board.objects).toHaveLength(2);
+        expect(board.objects).toContainEqual(expect.objectContaining({ id: ownIdeaId, x: 1130 }));
+        expect((await canvases.getGuest(target.id, token))?.objects).toEqual([
+          expect.objectContaining({ id: ownIdeaId }),
+        ]);
+        expect((await canvases.get(owner, source.id)).objects).toContainEqual(
+          expect.objectContaining({ id: sticky.id, text: sticky.text }),
+        );
+
+        await create();
+        const nextWorkshop = await workshop("Fresh follow-up");
+        const list = (targetId: string, cursor?: string, clock = now) =>
+          canvases.listWorkshopCanvasLayouts(
+            owner,
+            workspaceId,
+            targetId,
+            { limit: 1, cursor },
+            clock,
+          );
+        const page = await list(nextWorkshop.id);
+        const byId = [source, board].sort((a, b) => a.id.localeCompare(b.id));
+        expect(page).toEqual({
+          canvases: [{ id: byId[0]!.id, title: byId[0]!.title }],
+          nextCursor: byId[0]!.id,
+        });
+        expect(await list(nextWorkshop.id, page.nextCursor!)).toEqual({
+          canvases: [{ id: byId[1]!.id, title: byId[1]!.title }],
+          nextCursor: null,
+        });
+        expect(await list(target.id)).toEqual({
+          canvases: [{ id: source.id, title: source.title }],
+          nextCursor: null,
+        });
+        expect(await list(nextWorkshop.id, undefined, new Date(source.expiresAt))).toEqual({
+          canvases: [{ id: board.id, title: board.title }],
+          nextCursor: null,
+        });
+        await expect(
+          canvases.listWorkshopCanvasLayouts(
+            outsider,
+            workspaceId,
+            nextWorkshop.id,
+            { limit: 1 },
+            now,
+          ),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+        await canvases.delete(owner, source.id);
+        expect(await canvases.getCreation(owner, approved)).toEqual({ id: board.id, workspaceId });
+        expect(await canvases.createWithOutcome(owner, approved, now, session)).toEqual({
+          board,
+          outcome: "replayed",
+        });
+        expect(
+          await canvases.createWithOutcome(
+            owner,
+            { ...approved, operationId: randomUUID() },
+            now,
+            session,
+          ),
+        ).toEqual({ board, outcome: "existing" });
+        await expect(
+          canvases.createWithOutcome(
+            owner,
+            {
+              ...canvasInput(nextWorkshop),
+              workshopLayout: reviewed.ref,
+            },
+            now,
+            session,
+          ),
+        ).rejects.toMatchObject({ code: "WORKSHOP_LAYOUT_UNAVAILABLE" });
+      });
       it("keeps accepted V1 fingerprints while creating and replaying atomic V2 templates", async () => {
         const board = await create();
         const mutation = CanvasBoardMutationV1Schema.parse({

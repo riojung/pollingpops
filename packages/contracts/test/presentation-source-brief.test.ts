@@ -46,6 +46,10 @@ const slides = excerpts.map(({ id, locator, text }, index) => ({
   citations: [{ sourceId: id, locator, quote: text }],
 }));
 const input = { language: brief.language, excerpts, presentationBrief: brief };
+const templateFrames = {
+  title: { x: 8, y: 10, width: 35, height: 55 },
+  body: { x: 50, y: 15, width: 40, height: 75 },
+};
 const catalog: RoundBriefInputs = {
   round: {
     ref: { id: randomUUID(), revision: 2, digest: "a".repeat(64) },
@@ -286,6 +290,73 @@ describe("source-backed Presentation brief", () => {
       },
     });
     expect(JSON.stringify(draft)).not.toContain(excerpts[0]!.text);
+  });
+
+  it("applies original proposal positions before heuristic layouts and preserves approved content", () => {
+    const interaction = { prompt: "Which tool first?", choices: ["Can", "Hose"] };
+    const body = "- Set out cans\n- Check water levels";
+    const offered = {
+      ...proposal(),
+      slides: [slides[0]!, { ...slides[1]!, body, interaction }, slides[0]!],
+    };
+    const structure = {
+      slots: [
+        { title: { x: 5, y: 5, width: 90, height: 25 }, body: templateFrames.body },
+        templateFrames,
+        null,
+      ],
+    };
+    const original = structuredClone(structure);
+    const selected = createSourcePresentationBriefDraft(
+      brief,
+      offered,
+      [1, 2],
+      randomUUID,
+      [1],
+      undefined,
+      undefined,
+      structure,
+    );
+    const [content, poll, fallback] = selected.blocks;
+    expect(content).toMatchObject({
+      kind: "content",
+      speakerNotes: offered.slides[1]!.speakerNotes,
+      citations: [{ locator: excerpts[1]!.locator, excerpt: excerpts[1]!.text }],
+      sourceDisclosure: { provider: offered.provider, model: offered.model },
+      scene: {
+        nodes: [
+          {
+            type: "text",
+            role: "title",
+            text: offered.slides[1]!.title,
+            frame: templateFrames.title,
+          },
+          { type: "text", role: "body", text: body, frame: templateFrames.body },
+        ],
+      },
+    });
+    expect(poll).toMatchObject({ kind: "question", question: { prompt: interaction.prompt } });
+    expect(fallback).toMatchObject({
+      kind: "content",
+      scene: { nodes: [{ frame: { x: 9, y: 30, width: 38, height: 50 } }, { type: "text" }] },
+    });
+    if (content?.kind !== "content" || !content.scene) throw new Error("Missing native content");
+    const options = { index: 1, slideCount: 3, theme: "ocean", language: brief.language } as const;
+    const ids = content.scene.readingOrder.values();
+    expect(
+      createSourcePresentationBriefSlideScene(
+        offered.slides[1]!,
+        {
+          ...options,
+          structureSlot: templateFrames,
+        },
+        () => ids.next().value!,
+      ),
+    ).toEqual({ scene: content.scene, layout: "text" });
+    expect(
+      createSourcePresentationBriefSlideScene(offered.slides[1]!, options, randomUUID).layout,
+    ).toBe("columns");
+    expect(structure).toEqual(original);
   });
 
   it("offers only bounded open-choice polls and binds them to the proposal revision", () => {
@@ -661,7 +732,16 @@ describe("source-backed Presentation comparison chart", () => {
     expect(omitted.blocks.map(({ kind }) => kind)).toEqual(["content", "question"]);
     expect(JSON.stringify(omitted)).not.toContain(comparisonText);
 
-    const included = createSourcePresentationBriefDraft(brief, offered, [0], randomUUID, [0], 0);
+    const included = createSourcePresentationBriefDraft(
+      brief,
+      offered,
+      [0],
+      randomUUID,
+      [0],
+      0,
+      undefined,
+      { slots: [templateFrames] },
+    );
     const [block] = included.blocks;
     expect(included.blocks.map(({ kind }) => kind)).toEqual(["content", "question"]);
     expect(block).toMatchObject({
@@ -674,7 +754,12 @@ describe("source-backed Presentation comparison chart", () => {
       scene: {
         nodes: [
           { type: "text", role: "title", text: slides[0]!.title },
-          { type: "text", role: "body", text: slides[0]!.body },
+          {
+            type: "text",
+            role: "body",
+            text: slides[0]!.body,
+            frame: { x: 7, y: 31, width: 31, height: 62 },
+          },
           {
             type: "chart",
             chartType: "bar",
@@ -697,6 +782,7 @@ describe("source-backed Presentation comparison chart", () => {
         theme: "ocean",
         language: brief.language,
         visual: { chart: comparisonCitation },
+        structureSlot: templateFrames,
       },
       () => ids.next().value!,
     );

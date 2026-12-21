@@ -40,6 +40,7 @@ import {
   expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
+  expectSourcePresentationBriefTemplateStructure,
   expectSourcePresentationBriefTemplateStyle,
   legacySourceProposalImportHash,
   presentationCreationFixture,
@@ -264,6 +265,35 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         workspace_id: intent.workspaceId,
         presentation_id: presentationId,
         intent_hash: createHash("sha256").update(JSON.stringify(styledIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
+  it("applies a current owned template structure under RLS and pins the approved geometry in the receipt", async () => {
+    const { intent, presentationId } =
+      await expectSourcePresentationBriefTemplateStructure(repository);
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const structuredIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [0, 1, 2],
+      [2],
+      { chartSlideIndex: 1 },
+      { diagramSlideIndex: 0 },
+      { templateStyle: intent.templateStyle },
+      { templateStructure: intent.templateStructure },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(structuredIntent)).digest("hex"),
         created_at: expect.any(Date),
       },
     ]);

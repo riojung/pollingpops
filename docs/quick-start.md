@@ -915,6 +915,21 @@ style**. Your slide and activity selections stay available. If creation committe
 response was lost, **Retry draft creation** recovers the original draft. When you insert slides
 into an existing Presentation, they use the standard insertion workflow.
 
+### Reuse a private Presentation template layout
+
+After choosing a **Private template style**, use **Reuse from template** to choose
+**Layout only** or **Layout and style** when the template offers eligible layouts. Review the
+slide previews and fit checks before saving. Layout reuse takes the title and body positions
+from simple two-text-frame slides among the template's first three visible content slides.
+Each generated slide keeps its original position in the proposal when you uncheck an earlier
+slide. Slides without an eligible template position and slides with an approved chart or diagram
+use their standard layouts. Select at least one slide marked **Template layout** to save with
+layout reuse.
+
+The new draft keeps the wording, citations, notes, and interactions from your reviewed
+proposal. Layout reuse uses zero additional AI jobs. If the template layout changes or
+becomes unavailable, choose an available reuse option and review the updated previews.
+
 ### Create a Survey from a reviewed brief
 
 With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a

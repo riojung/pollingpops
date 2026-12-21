@@ -10,8 +10,10 @@ import {
   PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION,
   PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
   PresentationSceneDesignSchema,
+  PresentationSceneFrameSchema,
   type PresentationSceneDraft,
 } from "./presentation-scene";
+import type { ContentSlideDraft } from "./presentation-content";
 import { sourceBriefTextIsSafe } from "./source-brief-citations";
 
 export const privatePresentationTemplateLimit = 100;
@@ -56,13 +58,47 @@ export const PrivatePresentationTemplateUseResponseSchema = z.object({
   presentation: z.object({ id }),
 });
 
-export const PrivatePresentationTemplateStyleRefSchema = z.strictObject({
+const templateRefSchema = z.strictObject({
   id,
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
 });
+export const PrivatePresentationTemplateStyleRefSchema = templateRefSchema;
 export type PrivatePresentationTemplateStyleRef = z.infer<
   typeof PrivatePresentationTemplateStyleRefSchema
 >;
+export const PrivatePresentationTemplateStructureRefSchema = templateRefSchema;
+export type PrivatePresentationTemplateStructureRef = z.infer<
+  typeof PrivatePresentationTemplateStructureRefSchema
+>;
+
+const maxStructureSlots = 3;
+const PrivatePresentationTemplateStructureSlotSchema = z
+  .strictObject({
+    title: PresentationSceneFrameSchema,
+    body: PresentationSceneFrameSchema,
+  })
+  .refine(
+    ({ title, body }) =>
+      title.x + title.width <= body.x ||
+      body.x + body.width <= title.x ||
+      title.y + title.height <= body.y ||
+      body.y + body.height <= title.y,
+    "Template title and body frames must not overlap",
+  );
+export type PrivatePresentationTemplateStructureSlot = z.infer<
+  typeof PrivatePresentationTemplateStructureSlotSchema
+>;
+export const PrivatePresentationTemplateStructureSchema = z.strictObject({
+  slots: z
+    .array(PrivatePresentationTemplateStructureSlotSchema.nullable())
+    .min(1)
+    .max(maxStructureSlots)
+    .refine((slots) => slots.some((slot) => slot !== null), "Include a reusable template layout"),
+});
+export type PrivatePresentationTemplateStructure = z.infer<
+  typeof PrivatePresentationTemplateStructureSchema
+>;
+
 export const PrivatePresentationTemplateStyleSchema = z.strictObject({
   experiencePreset: z.lazy(() => ExperiencePresetRefSchema),
   slideTransition: z.lazy(() => PresentationSlideTransitionSchema).optional(),
@@ -75,7 +111,55 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
   style: PrivatePresentationTemplateStyleSchema.extend({
     ref: PrivatePresentationTemplateStyleRefSchema,
   }),
+  structure: PrivatePresentationTemplateStructureSchema.extend({
+    ref: PrivatePresentationTemplateStructureRefSchema,
+  }).optional(),
 });
+
+function privatePresentationTemplateStructureSlot(
+  block: ContentSlideDraft,
+): PrivatePresentationTemplateStructureSlot | null {
+  const { scene } = block;
+  if (
+    !scene ||
+    scene.nodes.length !== 2 ||
+    scene.groups?.length ||
+    block.mediaId !== null ||
+    block.mediaAlt !== null ||
+    block.textElements.length
+  )
+    return null;
+
+  const [first, second] = scene.nodes;
+  if (first?.type !== "text" || second?.type !== "text") return null;
+  const [title, body] = first.role === "title" ? [first, second] : [second, first];
+  if (
+    title.role !== "title" ||
+    body.role !== "body" ||
+    (title.rotation ?? 0) !== 0 ||
+    (body.rotation ?? 0) !== 0
+  )
+    return null;
+
+  const slot = PrivatePresentationTemplateStructureSlotSchema.safeParse({
+    title: title.frame,
+    body: body.frame,
+  });
+  return slot.success ? slot.data : null;
+}
+
+/** Extract frame geometry in visible content order, keeping gaps for unsupported slides. */
+export function privatePresentationTemplateStructure(
+  draft: PresentationDraft,
+): PrivatePresentationTemplateStructure | null {
+  const slots: PrivatePresentationTemplateStructure["slots"] = [];
+  for (const block of draft.blocks) {
+    if (block.kind !== "content" || block.hidden) continue;
+    slots.push(privatePresentationTemplateStructureSlot(block));
+    if (slots.length === maxStructureSlots) break;
+  }
+  return slots.some((slot) => slot !== null) ? { slots } : null;
+}
 
 /** Extract only versioned design tokens from the first visible slide with a native design. */
 export function privatePresentationTemplateStyle(

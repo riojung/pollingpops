@@ -5,15 +5,14 @@ import {
 } from "@openround/contracts";
 import { useEffect, useId, useState, type Ref } from "react";
 import { useLocale } from "../../../components/locale-provider";
-import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { privatePresentationTemplateCopy } from "../../../lib/i18n/private-presentation-template-copy";
 import { reviewedPresentationStyleCopy } from "../../../lib/i18n/reviewed-presentation-style-copy";
 import { starterPreviewCopy } from "../../../lib/i18n/starter-preview-copy";
-import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import styles from "./reviewed-brief-presentation.module.css";
+import { readReviewedTemplate } from "./reviewed-template-request";
 
 const endpoint = "/v1/presentation-templates";
-const sessionEvents = [AUTH_CHANGE_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT];
+const identityChangedCode = "PRESENTATION_TEMPLATE_IDENTITY_CHANGED";
 
 type TemplateSummary = { id: string; title: string };
 type ScopedChoice = TemplateSummary & { scope: string };
@@ -21,45 +20,6 @@ type Catalog = { scope: string; revision: number; templates: TemplateSummary[] |
 type ReviewedTemplate = ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
 const templateModes = ["style", "layout", "both"] as const;
 type TemplateMode = (typeof templateModes)[number];
-
-function readTemplate(
-  path: string,
-  accept: (response: unknown) => void,
-  onError: () => void,
-  onIdentityChanged: () => void,
-) {
-  const request = new AbortController();
-  let active = true;
-  const timeout = window.setTimeout(() => request.abort(), 15_000);
-  function stop() {
-    active = false;
-    request.abort();
-    window.clearTimeout(timeout);
-    sessionEvents.forEach((event) => window.removeEventListener(event, stop));
-  }
-  sessionEvents.forEach((event) => window.addEventListener(event, stop));
-
-  void apiFetch(path, { cache: "no-store", signal: request.signal })
-    .then((response) => {
-      if (active && !request.signal.aborted) accept(response);
-    })
-    .catch((error: unknown) => {
-      if (!active) return;
-      if (
-        error instanceof ApiClientError &&
-        (error.status === 401 ||
-          error.code === "UNAUTHORIZED" ||
-          error.code === "PRESENTATION_TEMPLATE_IDENTITY_CHANGED")
-      ) {
-        stop();
-        onIdentityChanged();
-      } else {
-        onError();
-      }
-    })
-    .finally(() => window.clearTimeout(timeout));
-  return stop;
-}
 
 export function useReviewedPresentationTemplateStyle({
   actorId,
@@ -97,7 +57,7 @@ export function useReviewedPresentationTemplateStyle({
 
   useEffect(() => {
     if (!enabled) return;
-    return readTemplate(
+    return readReviewedTemplate(
       `${endpoint}?${scope}`,
       (response) => {
         const { templates } = PrivatePresentationTemplateListResponseSchema.parse(response);
@@ -109,12 +69,13 @@ export function useReviewedPresentationTemplateStyle({
       },
       () => setCatalog({ scope, revision, templates: null }),
       onIdentityChanged,
+      identityChangedCode,
     );
   }, [enabled, onIdentityChanged, revision, scope]);
 
   useEffect(() => {
     if (!enabled || !choice) return;
-    return readTemplate(
+    return readReviewedTemplate(
       `${endpoint}/${encodeURIComponent(choice.id)}/style?${scope}`,
       (response) => {
         const template = PrivatePresentationTemplateStyleResponseSchema.parse(response);
@@ -128,6 +89,7 @@ export function useReviewedPresentationTemplateStyle({
       },
       () => setLoaded({ choice, response: null }),
       onIdentityChanged,
+      identityChangedCode,
     );
   }, [choice, enabled, onIdentityChanged, scope]);
 

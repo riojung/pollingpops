@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   authoringAiOperations,
@@ -52,6 +52,7 @@ import {
 import { textFence, textProposal } from "./support/presentation-text-assistance-conformance.js";
 import { createRoundReportFixture } from "./support/report-history-evidence-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
+import { surveyPagesFixture } from "./support/survey-pages-conformance.js";
 
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -1438,6 +1439,148 @@ for (const backend of ["memory", "postgres"] as const) {
           status: "replayed",
           survey: created.survey,
         });
+      });
+
+      it("applies private Survey structure inside draft creation and recovers the receipt after removal", async () => {
+        const f = await briefFixture();
+        const brief = { ...f.output.brief, assumptions: ["Participants joined the workshop"] };
+        const input = {
+          ...f.input,
+          payload: {
+            ...f.input.payload,
+            prompt: brief.objective,
+            briefOnly: true as const,
+            surveyBrief: brief,
+          },
+        };
+        const proposal: SourceSurveyBriefProposal = {
+          basis: "reviewed-brief",
+          sourceDigest: reviewedBriefInputDigest(brief),
+          provider: "test-provider",
+          model: "test-model",
+          questions: ["Which handout helped?", "Which topic should we revisit?"].map((prompt) => ({
+            question: { type: "poll", prompt, choices: ["Overview", "Practice"] },
+            required: false,
+            citations: [],
+          })),
+        };
+        await f.jobs.admit(input, f.since, null);
+        const claim = (await f.jobs.claim(f.at(1), f.at(300_000)))!;
+        expect(await f.jobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
+        expect(
+          await f.jobs.complete(
+            claim,
+            { brief, summary: [], surveyProposal: proposal },
+            f.at(3),
+            undefined,
+            f.approval.featurePolicyRevision,
+          ),
+        ).toBe(true);
+
+        const surveys = createSurveyRepository(repository);
+        const { workspaceId, actorId } = input;
+        const scope = { workspaceId, actorId };
+        const source = await surveys.create(
+          workspaceId,
+          randomUUID(),
+          surveyPagesFixture(),
+          randomUUID(),
+          { maximumSchemaVersion: 3 },
+        );
+        const save = { id: randomUUID(), sourceId: source.id, sourceRevision: source.revision };
+        await surveys.savePrivateSurveyTemplate({ ...scope, ...save });
+        const peerEditor = await briefFixture();
+        await summaryMember(repository, f.actor, peerEditor.actor, "editor");
+        const peerTemplateId = randomUUID();
+        await surveys.savePrivateSurveyTemplate({
+          ...scope,
+          ...save,
+          actorId: peerEditor.actor.userId,
+          id: peerTemplateId,
+        });
+
+        const approval = {
+          ...scope,
+          id: randomUUID(),
+          requestId: randomUUID(),
+          creationRequestId: randomUUID(),
+          jobId: input.id,
+          sessionId: input.sessionId,
+          now: f.at(4),
+          featurePolicyRevision: f.approval.featurePolicyRevision,
+          proposalRevision: surveyBriefProposalRevision(proposal),
+          selection: [
+            { index: 1, required: true },
+            { index: 0, required: false },
+          ],
+          templateStructure: {
+            id: save.id,
+            digest: createHash("sha256")
+              .update(
+                JSON.stringify([
+                  "private-survey-template-structure-v1",
+                  {
+                    slots: [
+                      { page: 0, required: true },
+                      { page: 1, required: false },
+                    ],
+                  },
+                ]),
+              )
+              .digest("hex"),
+          },
+          pagePolicy: { communityMode: true, allowsPlan: () => true },
+        };
+        const create = (
+          command: Parameters<typeof surveys.createSourceBrief>[0],
+          allowNew = true,
+        ) => surveys.createSourceBrief(command, allowNew, () => undefined);
+        for (const unavailable of [
+          { ...approval.templateStructure, digest: "a".repeat(64) },
+          { ...approval.templateStructure, id: peerTemplateId },
+        ]) {
+          await expect(
+            create({ ...approval, templateStructure: unavailable }),
+          ).rejects.toMatchObject({
+            code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+          });
+        }
+        await expect(
+          create({ ...approval, pagePolicy: { ...approval.pagePolicy, allowsPlan: () => false } }),
+        ).rejects.toMatchObject({ code: "SURVEY_PAGES_NOT_ENABLED" });
+
+        const created = await create(approval);
+        const { draft } = created.survey;
+        expect(draft).toMatchObject({
+          schemaVersion: 3,
+          title: brief.title,
+          items: [
+            { required: true, question: { prompt: proposal.questions[0]!.question.prompt } },
+            { required: false, question: { prompt: proposal.questions[1]!.question.prompt } },
+          ],
+        });
+        if (draft.schemaVersion !== 3) throw new Error("Expected a paged Survey");
+        expect(draft.pages.map(({ questionIds }) => questionIds)).toEqual(
+          draft.items.map(({ question }) => [question.id]),
+        );
+        for (const privateText of ["Synthetic page introduction", source.draft.title]) {
+          expect(JSON.stringify(draft)).not.toContain(privateText);
+        }
+
+        expect(await surveys.deletePrivateSurveyTemplate(scope, save.id)).toBe(true);
+        await expect(create({ ...approval, pagePolicy: undefined }, false)).resolves.toEqual({
+          status: "replayed",
+          survey: created.survey,
+        });
+        await expect(
+          create({
+            ...approval,
+            templateStructure: { ...approval.templateStructure, id: peerTemplateId },
+          }),
+        ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+        await expect(
+          create({ ...approval, id: randomUUID(), creationRequestId: randomUUID() }),
+        ).rejects.toMatchObject({ code: "TEMPLATE_STRUCTURE_UNAVAILABLE" });
       });
 
       it("fences Round brief dispatch on live session, workspace settings, and history", async () => {

@@ -94,7 +94,7 @@ type CitedBriefProposalErrorCode =
   | "UNAVAILABLE";
 
 export class SurveyBriefProposalError extends Error {
-  constructor(readonly code: CitedBriefProposalErrorCode) {
+  constructor(readonly code: CitedBriefProposalErrorCode | "TEMPLATE_STRUCTURE_UNAVAILABLE") {
     super("The reviewed Survey proposal is unavailable");
     this.name = "SurveyBriefProposalError";
   }

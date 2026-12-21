@@ -15,7 +15,11 @@ import {
   reviewedBriefSurveyRatingRange,
 } from "./reviewed-survey-question";
 import { sourceBriefTextIsSafe } from "./source-brief-citations";
-import type { SourceSurveyBriefProposal } from "./source-survey-brief";
+import {
+  maxSourceSurveyBriefQuestions,
+  type SourceSurveyBriefProposal,
+} from "./source-survey-brief";
+import { PrivateSurveyTemplateStructureRefSchema } from "./private-survey-templates";
 
 /** Surveys are separate, unscored artifacts. They never enter the learning engine. */
 export const CURRENT_SURVEY_SCHEMA_VERSION = 2;
@@ -208,9 +212,18 @@ export const CreateReviewedBriefSurveyResponseSchema = z.object({
 });
 
 const SourceSurveySelectionSchema = z
-  .array(z.strictObject({ index: z.number().int().min(0).max(2), required: z.boolean() }))
+  .array(
+    z.strictObject({
+      index: z
+        .number()
+        .int()
+        .min(0)
+        .max(maxSourceSurveyBriefQuestions - 1),
+      required: z.boolean(),
+    }),
+  )
   .min(1)
-  .max(3)
+  .max(maxSourceSurveyBriefQuestions)
   .refine((items) => new Set(items.map(({ index }) => index)).size === items.length, {
     message: "Approve each question at most once",
   });
@@ -221,11 +234,16 @@ export const CreateSourceSurveyBriefDraftSchema = reviewedBriefSurveySchema
     jobId: AuthoringRequestIdSchema,
     proposalRevision: AuthoringContentHashSchema,
     selection: SourceSurveySelectionSchema,
+    templateStructure: z.lazy(() => PrivateSurveyTemplateStructureRefSchema).optional(),
   })
   .refine(
     ({ pageBreaks, selection }) => pageBreaksFit(pageBreaks, selection.length),
     invalidPageBreaks,
-  );
+  )
+  .refine(({ templateStructure, pageBreaks }) => !templateStructure || !pageBreaks, {
+    path: ["pageBreaks"],
+    message: "Choose template structure or manual page breaks",
+  });
 export type CreateSourceSurveyBriefDraft = z.infer<typeof CreateSourceSurveyBriefDraftSchema>;
 
 export function createReviewedBriefSurveyDraft(

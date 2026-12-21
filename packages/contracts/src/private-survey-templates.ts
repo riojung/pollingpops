@@ -1,7 +1,14 @@
 import { z } from "zod";
+import { AuthoringContentHashSchema } from "./authoring-ai";
 import { sourceBriefTextIsSafe } from "./source-brief-citations";
+import { maxSourceSurveyBriefQuestions } from "./source-survey-brief";
 import type { SurveyReadableDraft } from "./survey-branching";
-import { SurveyDraftSchema, type SurveyDraft } from "./surveys";
+import {
+  SurveyDraftSchema,
+  surveyPageViews,
+  type CreateSourceSurveyBriefDraft,
+  type SurveyDraft,
+} from "./surveys";
 
 export const privateSurveyTemplateLimit = 100;
 
@@ -29,6 +36,77 @@ export const PrivateSurveyTemplateSaveResponseSchema = z.object({ template: summ
 export const PrivateSurveyTemplateSaveSchema = z.strictObject({ id, sourceId: id, sourceRevision });
 export const PrivateSurveyTemplateUseSchema = z.strictObject({ requestId: id, title, description });
 export const PrivateSurveyTemplateUseResponseSchema = z.object({ survey: z.object({ id }) });
+
+export const PrivateSurveyTemplateStructureRefSchema = z.strictObject({
+  id,
+  digest: AuthoringContentHashSchema,
+});
+export type PrivateSurveyTemplateStructureRef = z.infer<
+  typeof PrivateSurveyTemplateStructureRefSchema
+>;
+
+export const PrivateSurveyTemplateStructureSchema = z.strictObject({
+  slots: z
+    .array(
+      z.strictObject({
+        required: z.boolean(),
+        page: z
+          .number()
+          .int()
+          .min(0)
+          .max(maxSourceSurveyBriefQuestions - 1),
+      }),
+    )
+    .min(1)
+    .max(maxSourceSurveyBriefQuestions)
+    .refine(
+      (slots) =>
+        slots[0]?.page === 0 &&
+        slots.every(({ page }, index) => {
+          const previous = slots[index - 1]?.page ?? 0;
+          return page === previous || page === previous + 1;
+        }),
+      "Survey template page positions must be consecutive and in order",
+    ),
+});
+export type PrivateSurveyTemplateStructure = z.infer<typeof PrivateSurveyTemplateStructureSchema>;
+
+export const PrivateSurveyTemplateStructureResponseSchema = z.strictObject({
+  structure: PrivateSurveyTemplateStructureSchema.extend({
+    ref: PrivateSurveyTemplateStructureRefSchema,
+  }),
+});
+
+/** Project only response settings and page positions from the template's respondent order. */
+export function privateSurveyTemplateStructure(
+  draft: SurveyDraft,
+): PrivateSurveyTemplateStructure | null {
+  const slots = surveyPageViews(draft)
+    .filter(({ items }) => items.length > 0)
+    .flatMap(({ items }, page) => items.map(({ required }) => ({ page, required })))
+    .slice(0, maxSourceSurveyBriefQuestions);
+  return slots.length ? { slots } : null;
+}
+
+/** Keep original proposal slots when approvals omit questions. Skip pages with no approvals. */
+export function applyPrivateSurveyTemplateStructure(
+  approvals: Readonly<CreateSourceSurveyBriefDraft["selection"]>,
+  structure: PrivateSurveyTemplateStructure,
+) {
+  if (!approvals.some(({ index }) => structure.slots[index])) return null;
+  const pageBreaks: number[] = [];
+  let page = 0;
+  const selection = approvals
+    .toSorted((left, right) => left.index - right.index)
+    .map((item, position) => {
+      const slot = structure.slots[item.index];
+      if (!slot) return item;
+      if (position > 0 && slot.page !== page) pageBreaks.push(position);
+      page = slot.page;
+      return { index: item.index, required: slot.required };
+    });
+  return { selection, pageBreaks: pageBreaks.length ? pageBreaks : undefined };
+}
 
 /** A template contains only the authored Survey design visible in review. */
 export function privateSurveyTemplateDraft(input: SurveyReadableDraft): SurveyDraft | null {

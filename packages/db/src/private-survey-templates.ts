@@ -1,5 +1,13 @@
-import type { SurveyDraft } from "@openround/contracts/surveys";
+import { createHash } from "node:crypto";
+import type { PrivateSurveyTemplateStructure, SurveyDraft } from "@openround/contracts/surveys";
 import type { PoolClient } from "pg";
+import { stablePlatformJson } from "./platform-service.js";
+
+export function privateSurveyTemplateStructureDigest(structure: PrivateSurveyTemplateStructure) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-survey-template-structure-v1", structure]))
+    .digest("hex");
+}
 
 export interface PrivateSurveyTemplateScope {
   workspaceId: string;

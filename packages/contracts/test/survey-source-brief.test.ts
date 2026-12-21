@@ -195,4 +195,31 @@ describe("source-backed Survey brief", () => {
       createSourceSurveyBriefDraft(brief, proposal, [{ index: 2, required: true }], randomUUID),
     ).toThrow();
   });
+
+  it("binds template review to a strict reference and rejects manual breaks with the pin", () => {
+    const input = {
+      creationRequestId: randomUUID(),
+      creationContext: { workspaceId: randomUUID(), actorId: randomUUID() },
+      jobId: randomUUID(),
+      proposalRevision: surveyBriefProposalRevision(proposalResult().surveyProposal!),
+      selection: [
+        { index: 0, required: true },
+        { index: 1, required: false },
+      ],
+      reviewed: true,
+    };
+    const templateStructure = { id: randomUUID(), digest: "a".repeat(64) };
+    const schema = CreateSourceSurveyBriefDraftSchema;
+    expect(schema.parse({ ...input, templateStructure }).templateStructure).toEqual(
+      templateStructure,
+    );
+    expect(schema.safeParse({ ...input, pageBreaks: [1] }).success).toBe(true);
+    expect(schema.safeParse({ ...input, pageBreaks: [1], templateStructure }).success).toBe(false);
+    expect(
+      schema.safeParse({
+        ...input,
+        templateStructure: { ...templateStructure, slots: [{ required: false, page: 0 }] },
+      }).success,
+    ).toBe(false);
+  });
 });

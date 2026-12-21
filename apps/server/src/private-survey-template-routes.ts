@@ -5,10 +5,17 @@ import {
   PrivateSurveyTemplateSaveResponseSchema,
   PrivateSurveyTemplateSaveSchema,
   PrivateSurveyTemplateSourceResponseSchema,
+  privateSurveyTemplateStructure,
+  PrivateSurveyTemplateStructureResponseSchema,
   PrivateSurveyTemplateUseResponseSchema,
   PrivateSurveyTemplateUseSchema,
 } from "@openround/contracts/surveys";
-import { PrivateSurveyTemplateError, type Repository, type SurveyRepository } from "@openround/db";
+import {
+  PrivateSurveyTemplateError,
+  privateSurveyTemplateStructureDigest,
+  type Repository,
+  type SurveyRepository,
+} from "@openround/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AuthService } from "./auth.js";
@@ -167,6 +174,22 @@ export function registerPrivateSurveyTemplateRoutes(
       const template = await surveys.getPrivateSurveyTemplate(scope, templateId);
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
       return PrivateSurveyTemplateDetailResponseSchema.parse({ template: toResponse(template) });
+    }),
+  );
+  app.get(
+    `${path}/:id/structure`,
+    scoped(async (request, reply, scope) => {
+      reply.header("cache-control", "private, no-store");
+      const { id: templateId } = templateParams.parse(request.params);
+      const template = await surveys.getPrivateSurveyTemplate(scope, templateId);
+      const structure = template && privateSurveyTemplateStructure(template.draft);
+      if (!structure) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      return PrivateSurveyTemplateStructureResponseSchema.parse({
+        structure: {
+          ...structure,
+          ref: { id: templateId, digest: privateSurveyTemplateStructureDigest(structure) },
+        },
+      });
     }),
   );
   app.delete(

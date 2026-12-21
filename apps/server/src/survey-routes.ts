@@ -394,6 +394,7 @@ export async function registerSurveyRoutes(
           proposalRevision,
           selection,
           pageBreaks,
+          templateStructure,
         } = CreateSourceSurveyBriefDraftSchema.parse(request.body);
         const session = await deps.auth.sessionFromRequest(request);
         if (
@@ -424,6 +425,7 @@ export async function registerSurveyRoutes(
               proposalRevision,
               selection,
               pageBreaks,
+              templateStructure,
               featurePolicyRevision: features.policyRevision,
               pagePolicy: reviewedBriefPagePolicy(workspaceId, features),
               requestId: request.id,
@@ -443,6 +445,16 @@ export async function registerSurveyRoutes(
           if (code === "SOURCE_PAUSED" || (code === "UNAVAILABLE" && decision === "paused"))
             return sendRoundBriefResultPaused(reply);
           if (code === "SOURCE_NOT_FOUND" || code === "UNAVAILABLE") throw unavailable();
+          if (code === "TEMPLATE_STRUCTURE_UNAVAILABLE") {
+            return reply.code(409).send({
+              error: {
+                code: "SURVEY_TEMPLATE_STRUCTURE_UNAVAILABLE",
+                message:
+                  "Review another private Survey template or continue with your own settings.",
+                requestId: request.id,
+              },
+            });
+          }
           return reply.code(code === "BRIEF_PROPOSAL_UNAVAILABLE" ? 410 : 409).send({
             error: {
               code:

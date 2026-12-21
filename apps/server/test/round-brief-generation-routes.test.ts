@@ -1060,6 +1060,125 @@ describe("approved sources to a Survey", () => {
     });
   });
 
+  it("applies private Survey template settings to approved proposal positions and replays after removal", async () => {
+    const f = await surveyFixture();
+    await createPlatformRepository(f.repository).saveFeaturePolicy({
+      expectedRevision: 0,
+      features: { surveyPages: { enabled: true, plans: ["free", "pro", "team"] } },
+    });
+    const { userId: actorId, workspaceId, headers } = f.owner;
+    const creationContext = { actorId, workspaceId };
+    const scope = new URLSearchParams({
+      expectedActorId: actorId,
+      expectedWorkspaceId: workspaceId,
+    });
+    const request = (method: "GET" | "POST" | "DELETE", url: string, payload?: object) =>
+      f.server.inject({ method, url, headers, payload });
+    const privatePrompt = "Which confidential workshop material needs revision?";
+    const privateQuestion = {
+      type: "poll",
+      prompt: privatePrompt,
+      choices: ["Private handout", "Private exercise"],
+    };
+    const source = await request("POST", "/v1/surveys/reviewed-brief-drafts", {
+      creationRequestId: randomUUID(),
+      creationContext,
+      title: "Private workshop template",
+      description: "Template description",
+      language,
+      reviewed: true,
+      pageBreaks: [1, 2],
+      items: [
+        { question: privateQuestion, required: false },
+        { question: { ...privateQuestion, prompt: "Private resources question" }, required: true },
+        { question: { ...privateQuestion, prompt: "Private planning question" }, required: true },
+      ],
+    });
+    expect(source.statusCode, source.body).toBe(201);
+    const { survey: original } = source.json();
+    const templateId = randomUUID();
+    const saved = await request("POST", `/v1/survey-templates?${scope}`, {
+      id: templateId,
+      sourceId: original.id,
+      sourceRevision: original.revision,
+    });
+    expect(saved.statusCode, saved.body).toBe(201);
+
+    const projected = await request("GET", `/v1/survey-templates/${templateId}/structure?${scope}`);
+    expect(projected.statusCode, projected.body).toBe(200);
+    expect(projected.headers["cache-control"]).toBe("private, no-store");
+    const { structure } = projected.json();
+    expect(structure).toEqual({
+      ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+      slots: [
+        { page: 0, required: false },
+        { page: 1, required: true },
+        { page: 2, required: true },
+      ],
+    });
+
+    const third = {
+      ...model.questions[0]!,
+      question: {
+        ...model.questions[0]!.question,
+        prompt: "Which comparison needs more practice?",
+      },
+    };
+    f.provider.mockResolvedValueOnce(providerResponse({ questions: [...model.questions, third] }));
+    const admitted = await f.submit(input, f.owner, accept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const { id: jobId } = admitted.json<RoundBriefJob>();
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(jobId, f.owner, false, accept);
+    const confirmation = {
+      creationRequestId: randomUUID(),
+      creationContext,
+      jobId,
+      proposalRevision: ready.json().result.surveyProposalRevision,
+      selection: [
+        { index: 0, required: true },
+        { index: 2, required: false },
+      ],
+      reviewed: true,
+      templateStructure: structure.ref,
+    };
+    const create = (payload: object) => request("POST", "/v1/surveys/source-brief-drafts", payload);
+    const stale = await create({
+      ...confirmation,
+      templateStructure: { id: templateId, digest: "a".repeat(64) },
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("SURVEY_TEMPLATE_STRUCTURE_UNAVAILABLE");
+    const created = await create(confirmation);
+    expect(created.statusCode, created.body).toBe(201);
+    const { survey } = created.json();
+    expect(survey.draft).toMatchObject({
+      schemaVersion: 3,
+      title: surveyBrief.title,
+      items: [
+        { question: { prompt: model.questions[0]!.question.prompt }, required: false },
+        { question: { prompt: third.question.prompt }, required: true },
+      ],
+      pages: survey.draft.items.map(({ question }: { question: { id: string } }) => ({
+        questionIds: [question.id],
+      })),
+    });
+    expect(created.body).not.toContain(privatePrompt);
+    expect(f.provider).toHaveBeenCalledOnce();
+    const rawRequest = JSON.parse(String(f.provider.mock.calls[0]?.[1]?.body));
+    expect(JSON.parse(rawRequest.messages[1].content)).toEqual({ surveyBrief, excerpts });
+
+    expect(
+      (await request("DELETE", `/v1/survey-templates/${templateId}?${scope}`)).statusCode,
+    ).toBe(204);
+    const recovered = await create(confirmation);
+    expect(recovered.statusCode, recovered.body).toBe(200);
+    expect(recovered.json().survey.id).toBe(survey.id);
+    expect((await create({ ...confirmation, creationRequestId: randomUUID() })).statusCode).toBe(
+      409,
+    );
+  });
+
   it.each(["during generation", "after generation"] as const)(
     "withholds a Survey proposal when approved catalog metadata changes %s",
     async (phase) => {

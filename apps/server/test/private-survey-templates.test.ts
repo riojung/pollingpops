@@ -107,8 +107,12 @@ it("keeps a private Survey snapshot and replays the independent draft after temp
   const editor = await signIn(owner.workspaceId);
   expect((await editor.templates()).json()).toEqual({ templates: [] });
   expect((await editor.templates(`/${id}`)).statusCode).toBe(404);
+  expect((await editor.templates(`/${id}/structure`)).statusCode).toBe(404);
+  const outsideWorkspace = await signIn();
+  expect((await outsideWorkspace.templates(`/${id}/structure`)).statusCode).toBe(404);
   const viewer = await signIn(owner.workspaceId, "viewer");
   expect((await viewer.templates(`/source/${sourceId}`)).statusCode).toBe(403);
+  expect((await viewer.templates(`/${id}/structure`)).statusCode).toBe(403);
   expect((await owner.templates(`/${id}`)).json().template.draft).toEqual(draft);
 
   const useBody = {

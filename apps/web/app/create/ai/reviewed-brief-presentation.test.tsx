@@ -7,7 +7,7 @@ import {
 import type * as ReactModule from "react";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../../../components/locale-provider";
 import type * as ApiModule from "../../../lib/api";
 import { ApiClientError } from "../../../lib/api";
@@ -168,6 +168,22 @@ const styleResponse = {
     sceneDesign: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
   },
 } satisfies ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
+
+const firstTemplateSlot = {
+  title: { x: 32, y: 8, width: 60, height: 20 },
+  body: { x: 12, y: 36, width: 76, height: 45 },
+};
+const secondTemplateSlot = {
+  title: { x: 10, y: 12, width: 36, height: 28 },
+  body: { x: 52, y: 18, width: 38, height: 62 },
+};
+const layoutResponse = {
+  ...styleResponse,
+  structure: {
+    ref: { id: templateSummary.id, digest: "d".repeat(64) },
+    slots: [firstTemplateSlot, secondTemplateSlot],
+  },
+};
 
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
@@ -443,6 +459,7 @@ describe("Private template styles for generated Presentation slides", () => {
     expect(markup).toContain("Night Garden &lt;private&gt;");
     expect(markup).toContain("Experience preset · Midnight");
     expect(markup).toContain("Slide in");
+    expect(markup).not.toContain("Reuse from template");
     expect(
       markup.match(
         /data-native-theme="midnight" data-native-palette="ink" data-native-font="serif" data-native-spacing="compact"/g,
@@ -498,6 +515,224 @@ describe("Private template styles for generated Presentation slides", () => {
     expect(latest).toMatchObject({ slideIndices: [0], chartSlideIndex: 0 });
     expect(latest).not.toHaveProperty("templateStyle");
     expect(latest.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+  });
+});
+
+describe("Private template layouts for generated Presentation slides", () => {
+  beforeEach(() => {
+    fixture.request.mockResolvedValueOnce({ templates: [templateSummary] });
+  });
+
+  it("defaults to style, then previews real approved text in the original slide's layout", async () => {
+    fixture.request
+      .mockResolvedValueOnce(layoutResponse)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    controls.includeSlide(0);
+    controls.includeSlide(1);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    expect(controls.markup()).toContain("Style only");
+    expect(controls.markup()).toContain("Layout only");
+    expect(controls.markup()).toContain("Layout and style");
+    expect(controls.markup()).toContain('data-native-palette="ink"');
+    expect(controls.markup()).not.toContain("Template layout");
+
+    controls.stylePicker()!.review.setMode("layout");
+    controls.setCheckbox(0, false);
+    const markup = controls.markup();
+    expect(markup).toContain("Template layout");
+    expect(markup).toContain('data-native-fit-feedback="true"');
+    expect(markup).not.toContain('data-native-palette="ink"');
+    const firstFrame = "left:32%;top:8%;width:60%;height:20%";
+    const secondFrame = "left:10%;top:12%;width:36%;height:28%";
+    expect(markup).toContain(firstFrame);
+    expect(markup.indexOf(firstFrame)).toBeLessThan(markup.indexOf(secondFrame));
+    expect(markup.slice(markup.indexOf(secondFrame))).toMatch(
+      /Water[\s\S]*Use the water connection/,
+    );
+    expect(markup).toContain("The water connection is near the door.");
+    expect(markup).not.toContain(templateSummary.description);
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).toMatchObject({
+      slideIndices: [1],
+      templateStructure: layoutResponse.structure.ref,
+    });
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).not.toHaveProperty("templateStyle");
+  });
+
+  it.each([
+    ["chart", sourceWithChart, "data-chart-type"],
+    ["diagram", sourceWithDiagram, 'data-node-type="shape"'],
+  ] as const)(
+    "preserves an approved %s and requires an applicable selected slide",
+    async (visual, proposal, previewMarker) => {
+      fixture.request
+        .mockResolvedValueOnce({
+          ...layoutResponse,
+          structure: { ...layoutResponse.structure, slots: [firstTemplateSlot, null] },
+        })
+        .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+      const controls = reviewControls(proposal, true);
+      controls.includeSlide(0);
+      controls.includeSlide(2);
+      await Promise.resolve();
+      controls.stylePicker()!.review.select(templateSummary.id);
+      expect(controls.button("Create Presentation draft").disabled).toBe(true);
+      await Promise.resolve();
+      controls.stylePicker()!.review.setMode("both");
+      expect(controls.button("Create Presentation draft").disabled).toBe(false);
+      controls.setCheckbox(1, true);
+      const markup = controls.markup();
+      expect(markup).toContain(previewMarker);
+      expect(markup).toContain("Uses the suggested layout to keep the approved chart or diagram.");
+      expect(markup).toContain(
+        "Uses the suggested layout because the template has no matching slide layout.",
+      );
+      expect(markup).not.toContain("Template layout");
+      expect(controls.button("Create Presentation draft").disabled).toBe(true);
+      expect(markup).toContain(
+        "Choose Style only or select a slide that can use the template layout.",
+      );
+      await controls.save("Create Presentation draft");
+      expect(fixture.request).toHaveBeenCalledTimes(2);
+      controls.stylePicker()!.review.setMode("style");
+      await controls.save("Create Presentation draft");
+      const created = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+      expect(created).toMatchObject({
+        slideIndices: [0, 1],
+        [`${visual}SlideIndex`]: 0,
+        templateStyle: styleResponse.style.ref,
+      });
+      expect(created).not.toHaveProperty("templateStructure");
+    },
+  );
+
+  it("turns a stale layout into a new style-only request only after approval", async () => {
+    fixture.request
+      .mockResolvedValueOnce(layoutResponse)
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(styleResponse)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    controls.includeSlide(0);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    controls.stylePicker()!.review.setMode("layout");
+    await controls.save("Create Presentation draft");
+    expect(controls.markup()).toContain("This template layout is unavailable.");
+    controls.stylePicker()!.review.retryStyle();
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.markup()).toMatch(/<button[^>]*>Style only<\/button>/);
+
+    controls.stylePicker()!.review.setMode("style");
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    const first = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+    const approved = JSON.parse(fixture.request.mock.calls[5]?.[1].body);
+    expect(approved.creationRequestId).not.toBe(first.creationRequestId);
+    expect(approved).toMatchObject({ slideIndices: [0], templateStyle: styleResponse.style.ref });
+    expect(approved).not.toHaveProperty("templateStructure");
+  });
+
+  it("rejects a layout belonging to a different template than the selected style", async () => {
+    fixture.request.mockResolvedValueOnce({
+      ...layoutResponse,
+      structure: {
+        ...layoutResponse.structure,
+        ref: { ...layoutResponse.structure.ref, id: reviewProps.workspaceId },
+      },
+    });
+    const controls = reviewControls(sourceProposal, true);
+    controls.includeSlide(0);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controls.markup()).toContain("This template style is unavailable.");
+    expect(controls.markup()).not.toContain("Reuse from template");
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+  });
+
+  it("freezes both pins, recovers after a stale layout, and retains slides, polls and insertion choices", async () => {
+    const proposal = {
+      ...sourceWithChart,
+      slides: [
+        sourceWithChart.slides[0]!,
+        {
+          ...sourceWithChart.slides[1]!,
+          interaction: { prompt: "Where should we start?", choices: ["Water", "Soil"] },
+        },
+      ],
+    };
+    fixture.request
+      .mockResolvedValueOnce(layoutResponse)
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(layoutResponse)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(proposal, true);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    controls.includeSlide(2);
+    controls.setCheckbox(3, true);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    controls.stylePicker()!.review.setMode("both");
+    const markup = controls.markup();
+    expect(markup).toContain("Template layout");
+    expect(markup).toContain('data-native-palette="ink"');
+    controls.openInsertion();
+    expect(controls.stylePicker()).toBeUndefined();
+    expect(controls.markup()).not.toContain("Template layout");
+    expect(controls.markup()).not.toContain('data-native-palette="ink"');
+    controls.cancelInsertion();
+    expect(controls.markup()).toContain("Template layout");
+
+    await controls.save("Create Presentation draft");
+    expect(controls.stylePicker()!.disabled).toBe(true);
+    await controls.save("Retry draft creation");
+    const initial = fixture.request.mock.calls[2]?.[1].body;
+    expect(fixture.request.mock.calls[3]?.[1].body).toBe(initial);
+    expect(JSON.parse(initial)).toMatchObject({
+      slideIndices: [0, 1],
+      chartSlideIndex: 0,
+      interactionIndices: [1],
+      templateStyle: styleResponse.style.ref,
+      templateStructure: layoutResponse.structure.ref,
+    });
+    expect(controls.locked()).toBe(false);
+    expect(controls.markup()).toContain("This template layout is unavailable.");
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    controls.stylePicker()!.review.retryStyle();
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.markup()).toContain("Template layout");
+    await controls.insert({ id: reviewProps.workspaceId, expectedRevision: 4, afterBlockId: null });
+    expect(JSON.parse(fixture.request.mock.calls[6]?.[1].body)).toMatchObject({
+      slideIndices: [0, 1],
+      chartSlideIndex: 0,
+      interactionIndices: [1],
+    });
+    expect(JSON.parse(fixture.request.mock.calls[6]?.[1].body)).not.toHaveProperty("templateStyle");
+    expect(JSON.parse(fixture.request.mock.calls[6]?.[1].body)).not.toHaveProperty(
+      "templateStructure",
+    );
   });
 });
 

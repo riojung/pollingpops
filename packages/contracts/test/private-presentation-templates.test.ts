@@ -6,8 +6,11 @@ import {
   InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
   PrivatePresentationTemplateSaveSchema,
+  PrivatePresentationTemplateStructureSchema,
+  PrivatePresentationTemplateStyleResponseSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
 } from "../src/index.js";
 
@@ -74,6 +77,156 @@ const draft = PresentationDraftSchema.parse({
   blocks: [slide, interaction],
   sourceDisclosure: disclosure,
 });
+const templateFrames = {
+  title: { x: 10, y: 5, width: 75, height: 25 },
+  body: { x: 24, y: 30, width: 70, height: 60 },
+};
+
+describe("private Presentation template structure", () => {
+  it("projects only title and body geometry in the first three visible content positions", () => {
+    const authored = {
+      ...slide,
+      id: id(30),
+      scene: {
+        ...slide.scene,
+        schemaVersion: 9 as const,
+        design: { theme: "midnight", font: "serif", spacing: "compact" },
+        nodes: slide.scene.nodes
+          .map((node) =>
+            node.type === "text" ? { ...node, frame: templateFrames[node.role] } : node,
+          )
+          .reverse(),
+      },
+    };
+    const legacy = {
+      ...slide,
+      id: id(31),
+      scene: undefined,
+      textElements: [
+        { id: id(32), text: "Legacy title", role: "title", region: "top_left", order: 0 },
+      ],
+    };
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      schemaVersion: 18,
+      blocks: [
+        { ...slide, id: id(33), hidden: true },
+        interaction,
+        legacy,
+        authored,
+        { ...slide, id: id(34) },
+        { ...authored, id: id(35) },
+      ],
+    });
+    const original = structuredClone(saved);
+
+    const structure = privatePresentationTemplateStructure(saved);
+    expect(structure).toEqual({
+      slots: [
+        null,
+        templateFrames,
+        {
+          title: { x: 7, y: 7, width: 86, height: 20 },
+          body: { x: 7, y: 33, width: 86, height: 59 },
+        },
+      ],
+    });
+    expect(structure?.slots[1]?.title).not.toBe(templateFrames.title);
+    expect(saved).toEqual(original);
+  });
+
+  it("leaves positional gaps for decorated, grouped, rotated, or overlapping slides", () => {
+    const [title, body] = slide.scene.nodes;
+    const decoration = {
+      id: id(40),
+      type: "shape",
+      shape: "rectangle",
+      color: "blue",
+      label: "",
+      decorative: true,
+      frame: { x: 0, y: 0, width: 5, height: 10 },
+    };
+    for (const incompatibleScene of [
+      {
+        nodes: [title, body, decoration],
+        readingOrder: [...slide.scene.readingOrder, decoration.id],
+      },
+      { groups: [{ id: id(41), nodeIds: slide.scene.readingOrder }] },
+      { nodes: [{ ...title, rotation: 1 }, body] },
+      { nodes: [title, { ...body, frame: templateFrames.title }] },
+      { nodes: [title], readingOrder: [title!.id] },
+    ]) {
+      const unsupported = {
+        ...slide,
+        scene: { ...slide.scene, schemaVersion: 9, ...incompatibleScene },
+      };
+      const saved = PresentationDraftSchema.parse({
+        ...draft,
+        schemaVersion: 18,
+        blocks: [unsupported, { ...slide, id: id(42) }],
+      });
+      expect(privatePresentationTemplateStructure(saved)?.slots[0]).toBeNull();
+      expect(
+        privatePresentationTemplateStructure({ ...saved, blocks: [saved.blocks[0]!] }),
+      ).toBeNull();
+    }
+  });
+
+  it("rejects malformed geometry and private metadata at the projection boundary", () => {
+    for (const slots of [
+      [],
+      [null, null],
+      [templateFrames, null, null, null],
+      [{ ...templateFrames, id: id(50) }],
+      [{ ...templateFrames, title: { ...templateFrames.title, width: 0 } }],
+      [{ ...templateFrames, title: { ...templateFrames.title, x: Number.NaN } }],
+      [{ ...templateFrames, title: { ...templateFrames.title, x: 40 } }],
+      [{ ...templateFrames, title: { ...templateFrames.title, text: slide.speakerNotes } }],
+      [{ ...templateFrames, title: { ...templateFrames.title, y: 7 } }],
+    ]) {
+      expect(PrivatePresentationTemplateStructureSchema.safeParse({ slots }).success).toBe(false);
+    }
+    expect(
+      PrivatePresentationTemplateStructureSchema.safeParse({
+        slots: [templateFrames],
+        scene: slide.scene,
+      }).success,
+    ).toBe(false);
+
+    const malformed = structuredClone(draft);
+    const block = malformed.blocks[0]!;
+    if (block.kind !== "content") throw new Error("Expected content");
+    const title = block.scene?.nodes[0];
+    if (title?.type !== "text") throw new Error("Expected text");
+    title.frame.x = 100;
+    expect(privatePresentationTemplateStructure(malformed)).toBeNull();
+    block.mediaId = id(50);
+    title.frame.x = 7;
+    expect(privatePresentationTemplateStructure(malformed)).toBeNull();
+  });
+
+  it("accepts a sibling structure preview and keeps style-only responses readable", () => {
+    const style = {
+      ...privatePresentationTemplateStyle(draft),
+      ref: { id: id(51), digest: "a".repeat(64) },
+    };
+    const structure = {
+      slots: [null, templateFrames],
+      ref: { id: id(51), digest: "b".repeat(64) },
+    };
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse({ style })).toEqual({ style });
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse({ style, structure })).toEqual({
+      style,
+      structure,
+    });
+    expect(
+      PrivatePresentationTemplateStyleResponseSchema.safeParse({
+        style,
+        structure: { ...structure, title: "Private" },
+      }).success,
+    ).toBe(false);
+  });
+});
 
 describe("private Presentation templates", () => {
   it("projects the first visible styled slide and omits private content and motion", () => {
@@ -131,6 +284,7 @@ describe("private Presentation templates", () => {
 
   it("allows only a pinned template style on approved new-draft creation", () => {
     const templateStyle = { id: id(21), digest: "f".repeat(64) };
+    const templateStructure = { id: templateStyle.id, digest: "b".repeat(64) };
     const review = {
       jobId: id(22),
       proposalRevision: "d".repeat(64),
@@ -142,6 +296,17 @@ describe("private Presentation templates", () => {
     expect(CreateSourcePresentationBriefDraftSchema.parse(create).templateStyle).toEqual(
       templateStyle,
     );
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({ ...create, templateStructure })
+        .templateStructure,
+    ).toEqual(templateStructure);
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...create,
+        templateStyle: undefined,
+        templateStructure,
+      }).templateStructure,
+    ).toEqual(templateStructure);
     expect(
       CreateSourcePresentationBriefDraftSchema.safeParse({
         ...create,
@@ -155,6 +320,25 @@ describe("private Presentation templates", () => {
         expectedRevision: 1,
         afterBlockId: id(26),
         templateStyle,
+      }).success,
+    ).toBe(false);
+    for (const pin of [
+      { ...templateStructure, slots: [templateFrames] },
+      { ...templateStructure, digest: "wrong" },
+      { ...templateStructure, id: id(29) },
+    ]) {
+      expect(
+        CreateSourcePresentationBriefDraftSchema.safeParse({ ...create, templateStructure: pin })
+          .success,
+      ).toBe(false);
+    }
+    expect(
+      InsertSourcePresentationBriefSlidesSchema.safeParse({
+        ...review,
+        mutationId: id(25),
+        expectedRevision: 1,
+        afterBlockId: id(26),
+        templateStructure,
       }).success,
     ).toBe(false);
   });

@@ -1344,11 +1344,12 @@ describe("reviewed sources to a Presentation", () => {
   }
 
   it.each([
-    { palette: "ink", documentVersion: 18, sceneVersion: 9 },
-    { palette: null, documentVersion: 16, sceneVersion: 7 },
+    { palette: "ink", documentVersion: 18, sceneVersion: 9, reuseLayout: false },
+    { palette: "ink", documentVersion: 18, sceneVersion: 9, reuseLayout: true },
+    { palette: null, documentVersion: 16, sceneVersion: 7, reuseLayout: false },
   ])(
-    "reviews and applies a private template style with palette $palette",
-    async ({ palette, documentVersion, sceneVersion }) => {
+    "reviews a private template with palette $palette and layout reuse $reuseLayout",
+    async ({ palette, documentVersion, sceneVersion, reuseLayout }) => {
       const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
       const { workspaceId, userId: actorId, headers } = f.owner;
       const creationContext = { workspaceId, actorId };
@@ -1363,6 +1364,8 @@ describe("reviewed sources to a Presentation", () => {
         ...(palette ? { palette } : {}),
       };
       const experiencePreset = { id: "studio", version: 1 } as const;
+      const titleFrame = { x: 8, y: 12, width: 34, height: 22 };
+      const bodyFrame = { x: 48, y: 30, width: 44, height: 50 };
       const draft = PresentationDraftSchema.parse({
         title: "PRIVATE_TEMPLATE_TITLE",
         description: "PRIVATE_TEMPLATE_DESCRIPTION",
@@ -1394,6 +1397,41 @@ describe("reviewed sources to a Presentation", () => {
               ],
             },
           },
+          ...(reuseLayout
+            ? [
+                {
+                  id: randomUUID(),
+                  kind: "content",
+                  layout: "title_body",
+                  textElements: [],
+                  mediaId: null,
+                  mediaAlt: null,
+                  speakerNotes: "PRIVATE_TEMPLATE_NOTES",
+                  scene: {
+                    schemaVersion: sceneVersion,
+                    aspectRatio: "16:9",
+                    design: sceneDesign,
+                    readingOrder: ["layout-title", "layout-body"],
+                    nodes: [
+                      {
+                        id: "layout-title",
+                        type: "text",
+                        role: "title",
+                        text: "PRIVATE_TEMPLATE_HEADING",
+                        frame: titleFrame,
+                      },
+                      {
+                        id: "layout-body",
+                        type: "text",
+                        role: "body",
+                        text: "PRIVATE_TEMPLATE_BODY",
+                        frame: bodyFrame,
+                      },
+                    ],
+                  },
+                },
+              ]
+            : []),
         ],
       });
       await presentations.createPresentation({
@@ -1427,7 +1465,13 @@ describe("reviewed sources to a Presentation", () => {
       expect(reviewed.statusCode, reviewed.body).toBe(200);
       expect(reviewed.headers["cache-control"]).toBe("private, no-store");
       expect(reviewed.body).not.toContain("PRIVATE_TEMPLATE");
-      const { style } = reviewed.json();
+      const { style, structure } = reviewed.json();
+      if (reuseLayout) {
+        expect(structure).toEqual({
+          ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+          slots: [null, { title: titleFrame, body: bodyFrame }],
+        });
+      } else expect(structure).toBeUndefined();
       expect(style).toEqual({
         ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
         experiencePreset,
@@ -1450,6 +1494,7 @@ describe("reviewed sources to a Presentation", () => {
         slideIndices: [1],
         reviewed: true,
         templateStyle: style.ref,
+        ...(reuseLayout && { templateStructure: structure.ref }),
       };
       const apply = (payload = confirmation) =>
         f.server.inject({
@@ -1464,6 +1509,14 @@ describe("reviewed sources to a Presentation", () => {
       });
       expect(stale.statusCode, stale.body).toBe(409);
       expect(stale.json().error.code).toBe("PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE");
+      if (reuseLayout) {
+        const staleLayout = await apply({
+          ...confirmation,
+          templateStructure: { ...structure.ref, digest: "1".repeat(64) },
+        });
+        expect(staleLayout.statusCode, staleLayout.body).toBe(409);
+        expect(staleLayout.json().error.code).toBe("PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
+      }
       const created = await apply();
       expect(created.statusCode, created.body).toBe(201);
       const result = await presentations.getPresentation(
@@ -1481,7 +1534,10 @@ describe("reviewed sources to a Presentation", () => {
               scene: {
                 schemaVersion: sceneVersion,
                 design: sceneDesign,
-                nodes: [{ text: "Quarters" }, { text: model.slides[1]!.body }],
+                nodes: [
+                  { text: "Quarters", ...(reuseLayout && { frame: titleFrame }) },
+                  { text: model.slides[1]!.body, ...(reuseLayout && { frame: bodyFrame }) },
+                ],
               },
             },
           ],

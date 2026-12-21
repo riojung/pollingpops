@@ -14,10 +14,12 @@ import {
   createSourcePresentationBriefDraft,
   privatePresentationTemplateDraft,
   privatePresentationTemplateLimit,
+  privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
+  type PrivatePresentationTemplateStructure,
   type PrivatePresentationTemplateStyle,
   type PrivatePresentationTemplateStyleRef,
   type SourcePresentationBriefProposal,
@@ -147,6 +149,35 @@ export function privatePresentationTemplateStyleDigest(style: PrivatePresentatio
   return createHash("sha256")
     .update(stablePlatformJson(["private-presentation-template-style-v1", style]))
     .digest("hex");
+}
+
+export function privatePresentationTemplateStructureDigest(
+  structure: PrivatePresentationTemplateStructure,
+) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-presentation-template-structure-v1", structure]))
+    .digest("hex");
+}
+
+function resolvePrivatePresentationTemplateStructure(
+  input: PresentationBriefCreation,
+  row: PrivatePresentationTemplateRow | undefined,
+) {
+  const pin = input.templateStructure;
+  if (!pin) return undefined;
+  const structure = row?.draft && privatePresentationTemplateStructure(row.draft);
+  if (
+    !structure ||
+    privatePresentationTemplateStructureDigest(structure) !== pin.digest ||
+    !input.slideIndices.some(
+      (index) =>
+        index !== input.chartSlideIndex &&
+        index !== input.diagramSlideIndex &&
+        structure.slots[index],
+    )
+  )
+    throw new PresentationCreationError("TEMPLATE_STRUCTURE_UNAVAILABLE");
+  return structure;
 }
 
 function resolvePrivatePresentationTemplateStyle(
@@ -320,6 +351,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     chartSlideIndex: input.chartSlideIndex,
     diagramSlideIndex: input.diagramSlideIndex,
     templateStyle: input.templateStyle,
+    templateStructure: input.templateStructure,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
@@ -332,6 +364,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     chartSlideIndex,
     diagramSlideIndex,
     templateStyle,
+    templateStructure,
   } = parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
@@ -345,7 +378,9 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
       chartSlideIndex,
       diagramSlideIndex,
       templateStyle,
+      templateStructure,
     },
+    templateId: templateStructure?.id ?? templateStyle?.id,
     identity: {
       requestId: creationRequestId,
       intentHash: createHash("sha256")
@@ -361,6 +396,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             ...(chartSlideIndex === undefined ? [] : [{ chartSlideIndex }]),
             ...(diagramSlideIndex === undefined ? [] : [{ diagramSlideIndex }]),
             ...(templateStyle === undefined ? [] : [{ templateStyle }]),
+            ...(templateStructure === undefined ? [] : [{ templateStructure }]),
           ]),
         )
         .digest("hex"),
@@ -371,8 +407,12 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
 function briefProposalPresentationRecord(
   input: PresentationBriefCreation,
   source: Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>>,
-  style?: PrivatePresentationTemplateStyle,
+  template?: PrivatePresentationTemplateRow,
 ): PresentationRecord {
+  const structure = resolvePrivatePresentationTemplateStructure(input, template);
+  const style = input.templateStyle
+    ? resolvePrivatePresentationTemplateStyle(input.templateStyle, template)
+    : undefined;
   const reviewedDraft = createSourcePresentationBriefDraft(
     source.brief,
     source.proposal,
@@ -381,6 +421,7 @@ function briefProposalPresentationRecord(
     input.interactionIndices,
     input.chartSlideIndex,
     input.diagramSlideIndex,
+    structure,
   );
   const draft = style ? applyPrivatePresentationTemplateStyle(reviewedDraft, style) : reviewedDraft;
   return {
@@ -1353,28 +1394,23 @@ export class MemoryPresentationRepository
   }
 
   async createPresentationFromBriefProposal(confirmation: PresentationBriefCreation) {
-    const { identity, input } = briefProposalCreationWrite(confirmation);
+    const { identity, input, templateId } = briefProposalCreationWrite(confirmation);
     return this.serializeCreation(identity.requestId, () => {
       if (!(this.repository instanceof MemoryRepository))
         throw new PresentationCreationError("UNAUTHORIZED");
       const repository = this.repository;
       const { memoryStore } = getMemoryPlatformRepository(repository);
       return memoryStore.read(() => {
-        if (input.templateStyle) this.assertPrivatePresentationTemplateNotErasing(input);
+        if (templateId) this.assertPrivatePresentationTemplateNotErasing(input);
         this.assertActiveAuthoringEditor(input.workspaceId, input.actorId);
         const prior = this.recoverCreatedPresentation(input.workspaceId, identity);
         if (prior) return prior;
         if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
         const source = readMemoryPresentationBriefForCreation(repository, input);
-        const style = input.templateStyle
-          ? resolvePrivatePresentationTemplateStyle(
-              input.templateStyle,
-              this.privateTemplates.get(
-                privatePresentationTemplateKey(input, input.templateStyle.id),
-              ),
-            )
+        const template = templateId
+          ? this.privateTemplates.get(privatePresentationTemplateKey(input, templateId))
           : undefined;
-        const record = briefProposalPresentationRecord(input, source, style);
+        const record = briefProposalPresentationRecord(input, source, template);
         assertPresentationBriefCreationUnexpired(source, new Date());
         const { created: presentation } = this.insertPresentation(record);
         this.recordCreatedPresentation(identity, presentation);
@@ -2435,7 +2471,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
   }
 
   async createPresentationFromBriefProposal(confirmation: PresentationBriefCreation) {
-    const { identity, input } = briefProposalCreationWrite(confirmation);
+    const { identity, input, templateId } = briefProposalCreationWrite(confirmation);
     return this.transaction(input.workspaceId, async (client) => {
       await this.lockCreationKey(client, identity.requestId);
       await this.lockAuthoringEditors(client, input.workspaceId, input.actorId, {
@@ -2449,19 +2485,14 @@ export class PostgresPresentationRepository implements PresentationRepository {
       if (prior) return this.recoverCreatedPresentation(client, input.workspaceId, identity, prior);
       if (!input.allowNewCreation) throw new PresentationCreationError("UNAVAILABLE");
       const source = await readPostgresPresentationBriefForCreation(client, input);
-      let style: PrivatePresentationTemplateStyle | undefined;
-      if (input.templateStyle) {
+      let template: PrivatePresentationTemplateRow | undefined;
+      if (templateId) {
         await client.query("SELECT set_config('app.user_id', $1, true)", [input.actorId]);
-        const row = await this.readPrivatePresentationTemplate(
-          client,
-          input,
-          input.templateStyle.id,
-        );
-        style = resolvePrivatePresentationTemplateStyle(input.templateStyle, row);
+        template = await this.readPrivatePresentationTemplate(client, input, templateId);
       }
       const presentation = await this.insertPresentation(
         client,
-        briefProposalPresentationRecord(input, source, style),
+        briefProposalPresentationRecord(input, source, template),
       );
       await this.recordCreatedPresentation(client, identity, presentation);
       await this.repository.insertAuditEvent(

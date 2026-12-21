@@ -224,6 +224,10 @@ describe("source-backed Presentation sequence diagram", () => {
         creationRequestId: randomUUID(),
       }).success,
     ).toBe(false);
+    const structureSlot = {
+      title: { x: 10, y: 10, width: 80, height: 30 },
+      body: { x: 5, y: 50, width: 90, height: 40 },
+    };
     const approved = createSourcePresentationBriefDraft(
       brief,
       proposal,
@@ -232,10 +236,16 @@ describe("source-backed Presentation sequence diagram", () => {
       [],
       undefined,
       0,
+      { slots: [structureSlot] },
     );
     const [block] = approved.blocks;
     if (block?.kind !== "content" || !block.scene) throw new Error("Missing native content");
     const { nodes, readingOrder } = block.scene;
+    expect(nodes[1]).toMatchObject({
+      type: "text",
+      role: "body",
+      frame: { x: 7, y: 31, width: 37, height: 62 },
+    });
     expect(block.citations).toEqual([
       { locator: excerpt.locator, excerpt: labels[0] },
       { locator: excerpt.locator, excerpt: excerpt.text },
@@ -270,6 +280,7 @@ describe("source-backed Presentation sequence diagram", () => {
         theme: "ocean",
         language: brief.language,
         visual: { diagram },
+        structureSlot,
       },
       () => ids.next().value!,
     );

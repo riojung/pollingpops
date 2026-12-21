@@ -3210,11 +3210,18 @@ const treeObservationPoll = {
   choices: ["The leaves", "The soil"],
 };
 
-for (const { name, mobile, expired, styled } of [
+for (const { name, mobile, expired, styled, reuseLayout } of [
   { name: "retries saving the approved subset", mobile: false, expired: false },
   { name: "retries saving the approved slide and poll @mobile", mobile: true, expired: false },
   { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
   { name: "reuses a private template style", mobile: false, expired: false, styled: true },
+  {
+    name: "reuses a private template layout and style",
+    mobile: false,
+    expired: false,
+    styled: true,
+    reuseLayout: true,
+  },
 ]) {
   test(`an author reviews cited Presentation slides and ${name}`, async ({ page }) => {
     if (mobile) await page.setViewportSize({ width: 320, height: 740 });
@@ -3280,8 +3287,10 @@ for (const { name, mobile, expired, styled } of [
     });
     await generateBriefWithSource(page);
     let templateStyleId: string | undefined;
+    const secondTitleFrame = { x: 19, y: 12, width: 66, height: 20 };
     if (styled) {
       const slide = e01Slide("Private template wording");
+      const secondSlide = e01Slide("Other private template wording");
       const saved = await createE01Deck(
         page,
         [
@@ -3293,6 +3302,22 @@ for (const { name, mobile, expired, styled } of [
               design: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
             },
           },
+          ...(reuseLayout
+            ? [
+                {
+                  ...secondSlide,
+                  scene: {
+                    ...secondSlide.scene!,
+                    schemaVersion: 9,
+                    nodes: secondSlide.scene!.nodes.map((node) =>
+                      node.type === "text" && node.role === "title"
+                        ? { ...node, frame: secondTitleFrame }
+                        : node,
+                    ),
+                  },
+                },
+              ]
+            : []),
         ],
         18,
       );
@@ -3366,6 +3391,7 @@ for (const { name, mobile, expired, styled } of [
     await expect(create).toBeDisabled();
     expect(writes).toEqual([]);
     let stylePin: { id: string; digest: string } | undefined;
+    let structurePin: { id: string; digest: string } | undefined;
     if (templateStyleId) {
       const picker = review.getByRole("combobox", { name: "Private template style" });
       const [preview] = await Promise.all([
@@ -3377,8 +3403,19 @@ for (const { name, mobile, expired, styled } of [
         picker.selectOption(templateStyleId),
       ]);
       expect(preview.status()).toBe(200);
-      stylePin = PrivatePresentationTemplateStyleResponseSchema.parse(await preview.json()).style
-        .ref;
+      const template = PrivatePresentationTemplateStyleResponseSchema.parse(await preview.json());
+      stylePin = template.style.ref;
+      if (reuseLayout) {
+        structurePin = template.structure?.ref;
+        expect(structurePin?.id).toBe(templateStyleId);
+        await review.getByRole("combobox", { name: "Reuse from template" }).selectOption("both");
+        await expect(
+          review.locator('[data-node-type="text"]').filter({ hasText: "Observing young trees" }),
+        ).toHaveAttribute("data-frame", JSON.stringify(secondTitleFrame));
+        await expect(
+          review.getByText("Other private template wording", { exact: true }),
+        ).toHaveCount(0);
+      }
       await expect(review.locator('[data-native-palette="ink"]')).toHaveCount(2);
       await expect(review.getByText("Private template wording", { exact: true })).toHaveCount(0);
     }
@@ -3431,6 +3468,7 @@ for (const { name, mobile, expired, styled } of [
       slideIndices: [1],
       ...(mobile ? { interactionIndices: [1] } : {}),
       ...(stylePin ? { templateStyle: stylePin } : {}),
+      ...(structurePin ? { templateStructure: structurePin } : {}),
       reviewed: true,
     });
   });

@@ -799,11 +799,14 @@ exact retry of a committed remix recovers the new draft.
 [Save and reuse a private Presentation template](quick-start.md#save-and-reuse-a-private-presentation-template)
 
 The provider-backed Presentation review can preview a private template’s static slide design,
-experience preset, and transition on new drafts. It applies a digest of the reviewed style
-under the current template owner and workspace. Generation uses the original approved brief
-and source inputs. A missing template prompts for another style while preserving the slide
-selections, and an exact retry recovers an already-created draft.
+experience preset, transition, and eligible title and body frame positions on new drafts.
+Authors can reuse style, layout, or both. Layout follows the original proposal slide order
+and preserves approved native charts and diagrams. Fresh creation verifies the reviewed
+digests against a single template snapshot under the current owner and workspace. Generation
+uses the original approved brief and source inputs. An unavailable template keeps the slide
+selections available for another review, and an exact retry recovers an already-created draft.
 [Reuse a private Presentation template style](quick-start.md#reuse-a-private-presentation-template-style)
+· [Reuse a private Presentation template layout](quick-start.md#reuse-a-private-presentation-template-layout)
 
 Private Survey templates support revision-bound review of a saved Survey, including a reviewed
 AI draft. They retain editable polls, ratings, required settings, and page groupings. Templates
@@ -821,9 +824,11 @@ canvas layout through its normal authoring workflow.
 [Save and reuse a private Idea Board template](quick-start.md#save-and-reuse-a-private-idea-board-template)
 
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
-question types and longer sequences. Qualify fillable placeholders, media reuse, and Presentation
-structure reuse in Create with AI. Review Survey and Idea Board template seeding in Create with AI
-and decide which authored canvas designs can be reused safely. Organization publishing depends on curator permissions and review for the chosen format.
+question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
+Presentation structure in Create with AI, including sections, interactions, and complex layouts.
+Review Survey and Idea Board template seeding in Create with AI and decide which authored canvas
+designs can be reused safely. Organization publishing depends on curator permissions and review
+for the chosen format.
 
 ### AI-20 Generated illustrations and asset review
 
@@ -894,7 +899,8 @@ preview with editable canvas templates from the saved Board. Representative visu
 remains open.
 AI-19 supports private Round, Presentation, Survey, and Idea Board template review, saving, reuse into new drafts, and removal.
 The Round review in Create with AI can seed new proposals with eligible structure and style.
-The Presentation review can apply a private template style to a new draft.
+The Presentation review can apply a private template's eligible slide layouts, style, or both
+to a new draft.
 AI-12–AI-17 and AI-20 cover evidence follow-up, expanded assistance, rollout, and generated
 illustrations.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

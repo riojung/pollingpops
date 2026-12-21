@@ -10,7 +10,12 @@ import {
 } from "./presentation-spatial";
 export * from "./presentation-spatial";
 import { z } from "zod";
-import { PrivatePresentationTemplateStyleRefSchema } from "./private-presentation-templates";
+import {
+  PrivatePresentationTemplateStructureRefSchema,
+  PrivatePresentationTemplateStyleRefSchema,
+  type PrivatePresentationTemplateStructure,
+  type PrivatePresentationTemplateStructureSlot,
+} from "./private-presentation-templates";
 import { SupportedLocaleSchema, type SupportedLocale } from "./locales";
 export * from "./locales";
 import { DEFAULT_SESSION_POLICY, SessionPolicySchema } from "./auth-session";
@@ -7290,12 +7295,14 @@ export function createSourcePresentationBriefSlideScene(
     theme,
     language,
     visual,
+    structureSlot,
   }: {
     index: number;
     slideCount: number;
     theme: SourcePresentationBriefTheme;
     language: SupportedLocale;
     visual?: SourcePresentationVisual;
+    structureSlot?: PrivatePresentationTemplateStructureSlot;
   },
   id: () => string,
 ): { scene: PresentationSceneDraft; layout: SourcePresentationBriefLayout } {
@@ -7311,6 +7318,13 @@ export function createSourcePresentationBriefSlideScene(
   const design = { theme, font: "sans", spacing: "relaxed" } as const;
   if (visual)
     return { scene: { ...scene, design }, layout: "chart" in visual ? "chart" : "diagram" };
+
+  if (structureSlot) {
+    const nodes = scene.nodes.map((node) =>
+      node.type === "text" ? { ...node, frame: { ...structureSlot[node.role] } } : node,
+    );
+    return { scene: { ...scene, design, nodes }, layout: "text" };
+  }
 
   const parts = presentationBriefColumns(slide.body);
   const short = slide.title.length <= 48 && slide.body.length <= 150 && !/[\r\n]/u.test(slide.body);
@@ -7478,8 +7492,15 @@ const SourcePresentationBriefDraftSchema = SourcePresentationBriefReviewSchema.e
   reviewed: z.literal(true),
 });
 export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefDraftSchema.extend({
-  templateStyle: PrivatePresentationTemplateStyleRefSchema.optional(),
-}).superRefine(requireSourcePresentationBriefApprovals);
+  templateStyle: z.lazy(() => PrivatePresentationTemplateStyleRefSchema).optional(),
+  templateStructure: z.lazy(() => PrivatePresentationTemplateStructureRefSchema).optional(),
+})
+  .superRefine(requireSourcePresentationBriefApprovals)
+  .refine(
+    ({ templateStyle, templateStructure }) =>
+      !templateStyle || !templateStructure || templateStyle.id === templateStructure.id,
+    { path: ["templateStructure", "id"], message: "Use the same template for style and layout" },
+  );
 export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
 >;
@@ -7517,6 +7538,7 @@ export function createSourcePresentationBriefDraft(
   interactionIndices: readonly number[] = [],
   chartSlideIndex?: number,
   diagramSlideIndex?: number,
+  structure?: PrivatePresentationTemplateStructure,
 ): PresentationDraft {
   const review = SourcePresentationBriefSelectionSchema.parse({
     slideIndices,
@@ -7577,6 +7599,7 @@ export function createSourcePresentationBriefDraft(
             theme,
             language: brief.language,
             visual: chart ? { chart } : diagram ? { diagram } : undefined,
+            structureSlot: structure?.slots[index] ?? undefined,
           },
           id,
         ).scene,

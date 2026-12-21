@@ -18,9 +18,9 @@ const sessionEvents = [AUTH_CHANGE_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOGOUT_
 type TemplateSummary = { id: string; title: string };
 type ScopedChoice = TemplateSummary & { scope: string };
 type Catalog = { scope: string; revision: number; templates: TemplateSummary[] | null };
-type ReviewedTemplateStyle = ReturnType<
-  typeof PrivatePresentationTemplateStyleResponseSchema.parse
->["style"];
+type ReviewedTemplate = ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
+const templateModes = ["style", "layout", "both"] as const;
+type TemplateMode = (typeof templateModes)[number];
 
 function readTemplate(
   path: string,
@@ -79,14 +79,21 @@ export function useReviewedPresentationTemplateStyle({
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState<ScopedChoice | null>(null);
+  const [mode, setMode] = useState<TemplateMode>("style");
   const [loaded, setLoaded] = useState<{
     choice: ScopedChoice;
-    style: ReviewedTemplateStyle | null;
+    response: ReviewedTemplate | null;
+    layoutRejected?: boolean;
   } | null>(null);
   const choice = selection?.scope === scope ? selection : null;
   const templates =
     catalog?.scope === scope && catalog.revision === revision ? catalog.templates : undefined;
-  const style = enabled && choice && loaded?.choice === choice ? loaded.style : undefined;
+  const selected = enabled && choice && loaded?.choice === choice ? loaded : null;
+  const style = selected?.response === null ? null : selected?.response.style;
+  const structure = selected?.response?.structure;
+  const layoutUnavailable = Boolean(
+    selected?.layoutRejected || (style && mode !== "style" && !structure),
+  );
 
   useEffect(() => {
     if (!enabled) return;
@@ -110,11 +117,16 @@ export function useReviewedPresentationTemplateStyle({
     return readTemplate(
       `${endpoint}/${encodeURIComponent(choice.id)}/style?${scope}`,
       (response) => {
-        const { style } = PrivatePresentationTemplateStyleResponseSchema.parse(response);
-        if (style.ref.id !== choice.id) throw new Error("Unexpected template style");
-        setLoaded({ choice, style });
+        const template = PrivatePresentationTemplateStyleResponseSchema.parse(response);
+        if (
+          template.style.ref.id !== choice.id ||
+          (template.structure && template.structure.ref.id !== choice.id)
+        ) {
+          throw new Error("Unexpected template reference");
+        }
+        setLoaded({ choice, response: template });
       },
-      () => setLoaded({ choice, style: null }),
+      () => setLoaded({ choice, response: null }),
       onIdentityChanged,
     );
   }, [choice, enabled, onIdentityChanged, scope]);
@@ -124,20 +136,24 @@ export function useReviewedPresentationTemplateStyle({
     choice,
     templates,
     style,
+    structure,
+    layoutUnavailable,
+    mode,
+    setMode(next: TemplateMode) {
+      if (next === "style" || structure) setMode(next);
+    },
     reloadTemplates,
     select(id: string) {
-      if (!id) {
-        setSelection(null);
-        return;
-      }
       const template = templates?.find((item) => item.id === id);
-      if (template) setSelection({ ...template, scope });
+      if (id && !template) return;
+      setMode("style");
+      setSelection(template ? { ...template, scope } : null);
     },
     retryStyle() {
       if (choice) setSelection({ ...choice });
     },
-    rejectStyle() {
-      if (choice) setLoaded({ choice, style: null });
+    rejectStyle(layoutRejected: boolean) {
+      if (choice) setLoaded({ choice, response: null, layoutRejected });
       reloadTemplates();
     },
   };
@@ -159,7 +175,8 @@ export function ReviewedPresentationStylePicker({
   const previewCopy = starterPreviewCopy(locale);
   const inputId = useId();
   const helpId = `${inputId}-help`;
-  const { templates, choice, style } = review;
+  const modeHelpId = `${inputId}-mode-help`;
+  const { templates, choice, style, structure, mode, layoutUnavailable } = review;
   const choiceListed = templates?.some(({ id }) => id === choice?.id);
 
   return (
@@ -197,7 +214,35 @@ export function ReviewedPresentationStylePicker({
           {previewCopy.loading}
         </p>
       ) : null}
-      {style ? (
+      {structure ? (
+        <>
+          <label className="field">
+            <span>{copy.modeLabel}</span>
+            <select
+              aria-describedby={modeHelpId}
+              className="select"
+              disabled={disabled}
+              onChange={(event) => {
+                const selectedMode = templateModes.find(
+                  (option) => option === event.currentTarget.value,
+                );
+                if (selectedMode) review.setMode(selectedMode);
+              }}
+              value={mode}
+            >
+              {templateModes.map((option) => (
+                <option key={option} value={option}>
+                  {copy.modes[option]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="muted" id={modeHelpId}>
+            {copy.modeGuide}
+          </p>
+        </>
+      ) : null}
+      {style && mode !== "layout" ? (
         <div role="status" className="muted">
           <p>
             {t("live.experience.presetLabel")} ·{" "}
@@ -211,10 +256,17 @@ export function ReviewedPresentationStylePicker({
           ) : null}
         </div>
       ) : null}
-      {style === null ? (
+      {style === null || layoutUnavailable ? (
         <p role="alert" className="error">
-          {copy.unavailable}
+          {layoutUnavailable ? copy.layoutUnavailable : copy.unavailable}
         </p>
+      ) : null}
+      {!disabled && style && layoutUnavailable ? (
+        <div className="button-row">
+          <button className="button-quiet" onClick={() => review.setMode("style")} type="button">
+            {copy.modes.style}
+          </button>
+        </div>
       ) : null}
       {!disabled && style === null && choiceListed ? (
         <div className="button-row">

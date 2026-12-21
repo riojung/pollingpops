@@ -9,10 +9,12 @@ import {
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
   privatePresentationTemplateStyle,
+  privatePresentationTemplateStructure,
 } from "@openround/contracts";
 import {
   PrivatePresentationTemplateError,
   privatePresentationTemplateStyleDigest,
+  privatePresentationTemplateStructureDigest,
   type PresentationRepository,
   type Repository,
 } from "@openround/db";
@@ -189,11 +191,18 @@ export function registerPrivatePresentationTemplateRoutes(
       const template = await presentations.getPrivatePresentationTemplate(scope, id);
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
       const style = privatePresentationTemplateStyle(template.draft);
+      const structure = privatePresentationTemplateStructure(template.draft);
       return PrivatePresentationTemplateStyleResponseSchema.parse({
         style: {
           ...style,
           ref: { id: template.id, digest: privatePresentationTemplateStyleDigest(style) },
         },
+        ...(structure && {
+          structure: {
+            ...structure,
+            ref: { id: template.id, digest: privatePresentationTemplateStructureDigest(structure) },
+          },
+        }),
       });
     }),
   );

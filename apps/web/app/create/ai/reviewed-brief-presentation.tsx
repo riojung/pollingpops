@@ -10,6 +10,7 @@ import {
   createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
   sourcePresentationBriefRecommendedTheme,
+  type PrivatePresentationTemplateStructureSlot,
   type PrivatePresentationTemplateStyle,
   type ReviewedBriefPresentationSlide,
   type RoundBrief,
@@ -31,6 +32,7 @@ import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 import { reviewedPresentationDesignCopy } from "../../../lib/i18n/reviewed-presentation-design-copy";
 import { reviewedPresentationInsertionCopy } from "../../../lib/i18n/reviewed-presentation-insertion-copy";
+import { reviewedPresentationStyleCopy } from "../../../lib/i18n/reviewed-presentation-style-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
@@ -86,6 +88,7 @@ function SlidePreview({
   slideCount,
   theme,
   templateStyle,
+  templateSlot,
 }: {
   slide: ReviewedBriefPresentationSlide;
   chart?: SourcePresentationBriefChart;
@@ -96,6 +99,7 @@ function SlidePreview({
   slideCount: number;
   theme?: SourcePresentationBriefTheme;
   templateStyle?: PrivatePresentationTemplateStyle;
+  templateSlot?: PrivatePresentationTemplateStructureSlot | null;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -107,14 +111,14 @@ function SlidePreview({
     const visual = chart ? { chart } : diagram ? { diagram } : undefined;
     const recommended = createSourcePresentationBriefSlideScene(
       slide,
-      { index, slideCount, theme, language, visual },
+      { index, slideCount, theme, language, visual, structureSlot: templateSlot ?? undefined },
       () => `node-${nextNode++}`,
     );
     return {
       layout: recommended.layout,
       scene: applyPrivatePresentationTemplateSceneStyle(recommended.scene, templateStyle),
     };
-  }, [chart, diagram, index, language, slide, slideCount, templateStyle, theme]);
+  }, [chart, diagram, index, language, slide, slideCount, templateSlot, templateStyle, theme]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -126,6 +130,8 @@ function SlidePreview({
     observer?.observe(node);
     return () => observer?.disconnect();
   }, []);
+  const templateCopy = reviewedPresentationStyleCopy(locale);
+  const usesTemplateLayout = Boolean(templateSlot && !chart && !diagram);
   return (
     <div ref={root}>
       <div ref={viewport} className={styles.viewport} aria-hidden="true" inert>
@@ -142,7 +148,14 @@ function SlidePreview({
       <NativeSceneFitFeedback root={root} scene={scene} locale={locale} />
       {layout ? (
         <p className={styles.layoutNote}>
-          {reviewedPresentationDesignCopy(locale).layouts[layout]}
+          {usesTemplateLayout
+            ? templateCopy.appliedLayout
+            : reviewedPresentationDesignCopy(locale).layouts[layout]}
+        </p>
+      ) : null}
+      {templateSlot !== undefined && !usesTemplateLayout ? (
+        <p className={styles.layoutNote}>
+          {chart || diagram ? templateCopy.visualFallback : templateCopy.slotFallback}
         </p>
       ) : null}
     </div>
@@ -222,9 +235,27 @@ export function ReviewedBriefPresentation({
     enabled: available && Boolean(source),
     onIdentityChanged,
   });
-  const templateStyle = insertionOpen ? undefined : (styleReview.style ?? undefined);
+  const templateStyle =
+    !insertionOpen && styleReview.mode !== "layout" ? (styleReview.style ?? undefined) : undefined;
+  const templateStructure =
+    !insertionOpen && styleReview.mode !== "style" ? styleReview.structure : undefined;
+  const noApplicableLayout = Boolean(
+    templateStructure &&
+    !selection.some(
+      (index) =>
+        index !== chartSelection && index !== diagramSelection && templateStructure.slots[index],
+    ),
+  );
   const theme = source && sourcePresentationBriefRecommendedTheme(source.slides);
-  const canCreate = canSave && Boolean(attempt || !source || !styleReview.choice || templateStyle);
+  const canCreate =
+    canSave &&
+    Boolean(
+      attempt ||
+      !source ||
+      !styleReview.choice ||
+      (styleReview.style &&
+        (styleReview.mode === "style" || (templateStructure && !noApplicableLayout))),
+    );
   const errors: Record<DraftError, string> = {
     draftInvalid: briefCopy.draftInvalid,
     draftUnconfirmed: insertionOpen ? insertionCopy.unconfirmed : briefCopy.draftUnconfirmed,
@@ -306,6 +337,7 @@ export function ReviewedBriefPresentation({
               ...sourceSelection,
               creationRequestId: requestId,
               ...(templateStyle ? { templateStyle: templateStyle.ref } : {}),
+              ...(templateStructure ? { templateStructure: templateStructure.ref } : {}),
             })
           : CreateReviewedBriefPresentationSchema.safeParse({
               title: brief.title,
@@ -358,10 +390,14 @@ export function ReviewedBriefPresentation({
           onIdentityChanged();
           return;
         }
-        if (!pending.presentationId && caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE") {
+        if (
+          !pending.presentationId &&
+          (caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE" ||
+            caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE")
+        ) {
           focusTemplateSelect.current = true;
           setAttempt(null);
-          styleReview.rejectStyle();
+          styleReview.rejectStyle(caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
           return;
         }
         if (pending.presentationId) {
@@ -520,6 +556,9 @@ export function ReviewedBriefPresentation({
                 slideCount={slides.length}
                 theme={theme}
                 templateStyle={templateStyle}
+                templateSlot={
+                  templateStructure ? (templateStructure.slots[index] ?? null) : undefined
+                }
               />
               <p className={styles.text} lang={brief.language}>
                 {slide.body}
@@ -653,6 +692,11 @@ export function ReviewedBriefPresentation({
             {errorText}
           </p>
         ) : null}
+        {noApplicableLayout && !locked ? (
+          <p role="status" className="muted" id="reviewed-presentation-template-layout-required">
+            {reviewedPresentationStyleCopy(locale).noApplicableLayout}
+          </p>
+        ) : null}
         {insertionOpen && !savedId ? (
           <ReviewedPresentationInsertionPicker
             available={available}
@@ -682,6 +726,11 @@ export function ReviewedBriefPresentation({
                 className="button"
                 type="button"
                 disabled={saving || !canCreate}
+                aria-describedby={
+                  noApplicableLayout && !locked
+                    ? "reviewed-presentation-template-layout-required"
+                    : undefined
+                }
                 onClick={() => void saveDraft()}
               >
                 {saving

@@ -694,6 +694,7 @@ export async function registerPresentationRoutes(
         ...confirmation,
         creationRequestId: command.input.creationRequestId,
         templateStyle: command.input.templateStyle,
+        templateStructure: command.input.templateStructure,
       });
       return reply.code(status === "created" ? 201 : 200).send({
         presentation: { id: presentation.id },
@@ -721,6 +722,14 @@ export async function registerPresentationRoutes(
             410,
             "PRESENTATION_BRIEF_PROPOSAL_UNAVAILABLE",
             "The reviewed Presentation proposal is no longer available",
+            request.id,
+          );
+        case "TEMPLATE_STRUCTURE_UNAVAILABLE":
+          return apiError(
+            reply,
+            409,
+            "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE",
+            "The reviewed template layout is unavailable for these slides. Review the layout again before creating the draft.",
             request.id,
           );
         case "TEMPLATE_STYLE_UNAVAILABLE":

@@ -3216,7 +3216,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
   { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
   { name: "reuses a private template style", mobile: false, expired: false, styled: true },
   {
-    name: "reuses a private template layout and style",
+    name: "reuses a private template layout, style, and sections",
     mobile: false,
     expired: false,
     styled: true,
@@ -3224,7 +3224,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
   },
 ]) {
   test(`an author reviews cited Presentation slides and ${name}`, async ({ page }) => {
-    if (mobile) await page.setViewportSize({ width: 320, height: 740 });
+    if (mobile || reuseLayout) await page.setViewportSize({ width: 320, height: 740 });
     const editedBrief = { ...brief, title: "Field guide to young trees" };
     const presentationProposal = {
       sourceDigest: sourcePresentationBriefExcerptsDigest([firstExcerpt]),
@@ -3320,6 +3320,15 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
             : []),
         ],
         18,
+        reuseLayout
+          ? [
+              {
+                id: randomUUID(),
+                title: "Private template section name",
+                blockIds: [secondSlide.id],
+              },
+            ]
+          : undefined,
       );
       const me = await page.request.get(`${api}/v1/auth/me`);
       const { creator } = await me.json();
@@ -3392,6 +3401,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
     expect(writes).toEqual([]);
     let stylePin: { id: string; digest: string } | undefined;
     let structurePin: { id: string; digest: string } | undefined;
+    let sectionsPin: { id: string; digest: string } | undefined;
     if (templateStyleId) {
       const picker = review.getByRole("combobox", { name: "Private template style" });
       const [preview] = await Promise.all([
@@ -3407,13 +3417,18 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       stylePin = template.style.ref;
       if (reuseLayout) {
         structurePin = template.structure?.ref;
+        sectionsPin = template.sections?.ref;
         expect(structurePin?.id).toBe(templateStyleId);
+        expect(sectionsPin?.id).toBe(templateStyleId);
         await review.getByRole("combobox", { name: "Reuse from template" }).selectOption("both");
         await expect(
           review.locator('[data-node-type="text"]').filter({ hasText: "Observing young trees" }),
         ).toHaveAttribute("data-frame", JSON.stringify(secondTitleFrame));
         await expect(
           review.getByText("Other private template wording", { exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          review.getByText("Private template section name", { exact: true }),
         ).toHaveCount(0);
       }
       await expect(review.locator('[data-native-palette="ink"]')).toHaveCount(2);
@@ -3432,6 +3447,21 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       await poll.focus();
       await poll.press("Space");
       await expect(poll).toBeChecked();
+    }
+    if (reuseLayout) {
+      await poll.check();
+      await review.getByRole("checkbox", { name: "Include sections", exact: true }).check();
+      const sections = review.getByRole("region", { name: "Section preview" });
+      await expect(sections).toBeVisible();
+      await expect(
+        sections.getByRole("listitem").filter({ hasText: "Observing young trees" }),
+      ).toContainText(treeObservationPoll.prompt);
+      await expect(sections.getByText("Reading the leaves", { exact: true })).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+        ),
+      ).toBe(true);
     }
     await create.click();
     const retry = review.getByRole("button", { name: "Retry draft creation", exact: true });
@@ -3466,9 +3496,10 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       jobId: requestIds[1],
       proposalRevision,
       slideIndices: [1],
-      ...(mobile ? { interactionIndices: [1] } : {}),
+      ...(mobile || reuseLayout ? { interactionIndices: [1] } : {}),
       ...(stylePin ? { templateStyle: stylePin } : {}),
       ...(structurePin ? { templateStructure: structurePin } : {}),
+      ...(sectionsPin ? { templateSections: sectionsPin } : {}),
       reviewed: true,
     });
   });

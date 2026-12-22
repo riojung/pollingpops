@@ -359,6 +359,77 @@ describe("source-backed Presentation brief", () => {
     expect(structure).toEqual(original);
   });
 
+  it.each([undefined, "reviewed-brief"] as const)(
+    "keeps canonical slide and poll order when applying sparse sections for basis %s",
+    (basis) => {
+      const interaction = { prompt: "Which tool first?", choices: ["Can", "Hose"] };
+      const authoredSlides = [slides[0]!, slides[1]!, { ...slides[0]!, title: "Plan the rota" }];
+      const offered = SourcePresentationBriefProposalSchema.parse({
+        ...proposal(),
+        basis,
+        slides: authoredSlides.map((slide) => ({
+          ...slide,
+          citations: basis ? [] : slide.citations,
+          interaction,
+        })),
+      });
+      const makeIds = () => {
+        let index = 0;
+        return () => `00000000-0000-4000-8000-${(++index).toString().padStart(12, "0")}`;
+      };
+      const legacy = createSourcePresentationBriefDraft(
+        brief,
+        offered,
+        [2, 1, 0],
+        makeIds(),
+        [0, 1],
+      );
+      const grouped = createSourcePresentationBriefDraft(
+        brief,
+        offered,
+        [2, 1, 0],
+        makeIds(),
+        [0, 1],
+        undefined,
+        undefined,
+        undefined,
+        { slots: [0, null, 0] },
+      );
+      const { sections, ...rest } = grouped;
+      expect(rest).toEqual(legacy);
+      expect(grouped.blocks.map(({ kind }) => kind)).toEqual([
+        "content",
+        "question",
+        "content",
+        "question",
+        "content",
+      ]);
+      expect(sections).toEqual([
+        {
+          id: expect.any(String),
+          title: "Watering",
+          blockIds: [grouped.blocks[0]!.id, grouped.blocks[1]!.id, grouped.blocks[4]!.id],
+        },
+      ]);
+      expect(sections![0]!.id).not.toBe(legacy.blocks[0]!.id);
+      expect(
+        PresentationContentSchema.parse(preparePresentationPublication(grouped)).sections,
+      ).toEqual(sections);
+      const ungrouped = createSourcePresentationBriefDraft(
+        brief,
+        offered,
+        [1],
+        makeIds(),
+        [1],
+        undefined,
+        undefined,
+        undefined,
+        { slots: [0, null, 0] },
+      );
+      expect(ungrouped).not.toHaveProperty("sections");
+    },
+  );
+
   it("offers only bounded open-choice polls and binds them to the proposal revision", () => {
     const interaction = { prompt: "When can you help?", choices: ["Before work", "After work"] };
     const { citations, ...slide } = slides[0]!;
@@ -741,9 +812,13 @@ describe("source-backed Presentation comparison chart", () => {
       0,
       undefined,
       { slots: [templateFrames] },
+      { slots: [0] },
     );
     const [block] = included.blocks;
     expect(included.blocks.map(({ kind }) => kind)).toEqual(["content", "question"]);
+    expect(included.sections).toEqual([
+      { id: expect.any(String), title: "Watering", blockIds: included.blocks.map(({ id }) => id) },
+    ]);
     expect(block).toMatchObject({
       kind: "content",
       speakerNotes: slides[0]!.speakerNotes,

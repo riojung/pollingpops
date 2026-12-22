@@ -1585,6 +1585,8 @@ describe("reviewed sources to a Presentation", () => {
       const experiencePreset = { id: "studio", version: 1 } as const;
       const titleFrame = { x: 8, y: 12, width: 34, height: 22 };
       const bodyFrame = { x: 48, y: 30, width: 44, height: 50 };
+      const secondSlideId = randomUUID();
+      const sectionId = randomUUID();
       const draft = PresentationDraftSchema.parse({
         title: "PRIVATE_TEMPLATE_TITLE",
         description: "PRIVATE_TEMPLATE_DESCRIPTION",
@@ -1619,7 +1621,7 @@ describe("reviewed sources to a Presentation", () => {
           ...(reuseLayout
             ? [
                 {
-                  id: randomUUID(),
+                  id: secondSlideId,
                   kind: "content",
                   layout: "title_body",
                   textElements: [],
@@ -1652,6 +1654,11 @@ describe("reviewed sources to a Presentation", () => {
               ]
             : []),
         ],
+        ...(reuseLayout && {
+          sections: [
+            { id: sectionId, title: "PRIVATE_TEMPLATE_SECTION", blockIds: [secondSlideId] },
+          ],
+        }),
       });
       await presentations.createPresentation({
         id: sourceId,
@@ -1684,13 +1691,22 @@ describe("reviewed sources to a Presentation", () => {
       expect(reviewed.statusCode, reviewed.body).toBe(200);
       expect(reviewed.headers["cache-control"]).toBe("private, no-store");
       expect(reviewed.body).not.toContain("PRIVATE_TEMPLATE");
-      const { style, structure } = reviewed.json();
+      const { style, structure, sections } = reviewed.json();
       if (reuseLayout) {
         expect(structure).toEqual({
           ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
           slots: [null, { title: titleFrame, body: bodyFrame }],
         });
-      } else expect(structure).toBeUndefined();
+        expect(sections).toEqual({
+          ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+          slots: [null, 0],
+        });
+        expect(reviewed.body).not.toContain(sectionId);
+        expect(reviewed.body).not.toContain(secondSlideId);
+      } else {
+        expect(structure).toBeUndefined();
+        expect(sections).toBeUndefined();
+      }
       expect(style).toEqual({
         ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
         experiencePreset,
@@ -1713,7 +1729,7 @@ describe("reviewed sources to a Presentation", () => {
         slideIndices: [1],
         reviewed: true,
         templateStyle: style.ref,
-        ...(reuseLayout && { templateStructure: structure.ref }),
+        ...(reuseLayout && { templateStructure: structure.ref, templateSections: sections.ref }),
       };
       const apply = (payload = confirmation) =>
         f.server.inject({
@@ -1735,6 +1751,19 @@ describe("reviewed sources to a Presentation", () => {
         });
         expect(staleLayout.statusCode, staleLayout.body).toBe(409);
         expect(staleLayout.json().error.code).toBe("PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
+        const staleSections = await apply({
+          ...confirmation,
+          templateSections: { ...sections.ref, digest: "2".repeat(64) },
+        });
+        expect(staleSections.statusCode, staleSections.body).toBe(409);
+        expect(staleSections.json().error.code).toBe("PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE");
+        const ungrouped = await apply({
+          ...confirmation,
+          slideIndices: [0],
+          templateStructure: undefined,
+        });
+        expect(ungrouped.statusCode, ungrouped.body).toBe(409);
+        expect(ungrouped.json().error.code).toBe("PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE");
       }
       const created = await apply();
       expect(created.statusCode, created.body).toBe(201);
@@ -1763,6 +1792,16 @@ describe("reviewed sources to a Presentation", () => {
         },
       });
       expect(JSON.stringify(result)).not.toContain("PRIVATE_TEMPLATE");
+      if (reuseLayout) {
+        expect(result?.draft.sections).toEqual([
+          {
+            id: expect.any(String),
+            title: "Quarters",
+            blockIds: [result?.draft.blocks[0]?.id],
+          },
+        ]);
+        expect(result?.draft.sections?.[0]?.id).not.toBe(sectionId);
+      } else expect(result?.draft.sections).toBeUndefined();
       await presentations.deletePrivatePresentationTemplate(creationContext, templateId);
       expect((await f.server.inject({ url: stylePath, headers })).statusCode).toBe(404);
       const replay = await apply();

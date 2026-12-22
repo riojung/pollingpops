@@ -254,7 +254,11 @@ function reviewControls(source?: SourcePresentationSlideReview, runEffects = fal
     },
     stylePicker() {
       return render().find(({ type }) => type === ReviewedPresentationStylePicker)?.props as
-        | { review: ReturnType<typeof useReviewedPresentationTemplateStyle>; disabled: boolean }
+        | {
+            review: ReturnType<typeof useReviewedPresentationTemplateStyle>;
+            disabled: boolean;
+            inputRef: { current: { focus: () => void } | null };
+          }
         | undefined;
     },
     includeSlide(index: number) {
@@ -734,6 +738,231 @@ describe("Private template layouts for generated Presentation slides", () => {
       "templateStructure",
     );
   });
+});
+
+describe("Private template sections for generated Presentation slides", () => {
+  const sectionsResponse = {
+    ...layoutResponse,
+    sections: {
+      ref: { id: templateSummary.id, digest: "e".repeat(64) },
+      slots: [0, 0, 1],
+    },
+  };
+
+  it.each([
+    ["source-backed", undefined, false],
+    ["brief-only", "reviewed-brief", true],
+  ] as const)(
+    "previews only selected slides and approved polls from a %s proposal",
+    async (_, basis, includeUngrouped) => {
+      fixture.request
+        .mockResolvedValueOnce({ templates: [templateSummary] })
+        .mockResolvedValueOnce({
+          ...sectionsResponse,
+          sections: { ...sectionsResponse.sections, slots: [0, 0, includeUngrouped ? null : 1] },
+        })
+        .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+      const controls = reviewControls(
+        {
+          ...sourceProposal,
+          basis,
+          slides: [
+            sourceProposal.slides[0]!,
+            {
+              ...sourceProposal.slides[1]!,
+              interaction: { prompt: "Which vegetables?", choices: ["A", "B"] },
+            },
+            {
+              ...sourceProposal.slides[0]!,
+              title: "Budget",
+              interaction: { prompt: "When should we start?", choices: ["A", "B"] },
+            },
+          ],
+        },
+        true,
+      );
+      if (includeUngrouped) controls.includeSlide(3);
+      controls.includeSlide(1);
+      controls.setCheckbox(2, true);
+      await Promise.resolve();
+      controls.stylePicker()!.review.select(templateSummary.id);
+      controls.stylePicker();
+      await Promise.resolve();
+      expect(controls.markup()).toContain("Sections only");
+      expect(controls.markup()).toContain("Include sections");
+      expect(controls.markup()).not.toContain("Section preview");
+      controls.stylePicker()!.review.setMode("sections");
+      const preview = controls
+        .markup()
+        .match(/<section[^>]*>[^<]*<h3[^>]*>Section preview<\/h3>[\s\S]*?<\/section>/)?.[0];
+      expect(preview).toBeDefined();
+      expect(preview).toMatch(/<strong[^>]*>Water<\/strong>[\s\S]*Which vegetables\?/);
+      expect(preview).not.toMatch(
+        /Sunlight|When should we start\?|Night Garden|Private template description/,
+      );
+      if (includeUngrouped) expect(preview).toMatch(/Outside sections[\s\S]*Budget/);
+      else expect(preview).not.toMatch(/Outside sections|Budget/);
+
+      await controls.save("Create Presentation draft");
+      const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+      expect(body).toMatchObject({
+        slideIndices: includeUngrouped ? [1, 2] : [1],
+        interactionIndices: [1],
+        templateSections: sectionsResponse.sections.ref,
+      });
+      expect(body).not.toHaveProperty("templateStructure");
+      expect(body).not.toHaveProperty("templateStyle");
+    },
+  );
+
+  it("removes unmatched sections-only reuse without opting into style or losing slide approval", async () => {
+    fixture.request
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce({
+        ...styleResponse,
+        sections: { ...sectionsResponse.sections, slots: [0, null] },
+      })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    controls.includeSlide(1);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    controls.stylePicker()!.review.setMode("sections");
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.markup()).toContain("None of the selected slides match a template section.");
+    await controls.save("Create Presentation draft");
+    expect(fixture.request).toHaveBeenCalledTimes(2);
+    (controls.button("Remove section grouping").onClick as () => void)();
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+    expect(body).toMatchObject({ slideIndices: [1] });
+    expect(body).not.toHaveProperty("templateSections");
+    expect(body).not.toHaveProperty("templateStyle");
+  });
+
+  it("requires section approval again when the author switches templates", async () => {
+    const otherTemplate = { ...templateSummary, id: reviewProps.workspaceId };
+    fixture.request
+      .mockResolvedValueOnce({ templates: [templateSummary, otherTemplate] })
+      .mockResolvedValueOnce(sectionsResponse)
+      .mockResolvedValueOnce({
+        style: {
+          ...styleResponse.style,
+          ref: { ...styleResponse.style.ref, id: otherTemplate.id },
+        },
+        sections: {
+          ...sectionsResponse.sections,
+          ref: { ...sectionsResponse.sections.ref, id: otherTemplate.id },
+        },
+      })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    controls.includeSlide(0);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    controls.stylePicker()!.review.setIncludeSections(true);
+    expect(controls.markup()).toContain("Section preview");
+
+    controls.stylePicker()!.review.select(otherTemplate.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.stylePicker()!.review.usesSections).toBe(false);
+    expect(controls.markup()).not.toContain("Section preview");
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[3]?.[1].body);
+    expect(body).toMatchObject({ slideIndices: [0], templateStyle: { id: otherTemplate.id } });
+    expect(body).not.toHaveProperty("templateSections");
+  });
+
+  it.each(["create", "insert"] as const)(
+    "keeps approved slides, visuals and polls before %s after a definitive sections conflict",
+    async (target) => {
+      const proposal = {
+        ...sourceWithChart,
+        slides: [
+          sourceWithChart.slides[0]!,
+          {
+            ...sourceWithChart.slides[1]!,
+            interaction: { prompt: "Where should we start?", choices: ["Water", "Soil"] },
+          },
+        ],
+      };
+      fixture.request
+        .mockResolvedValueOnce({ templates: [templateSummary] })
+        .mockResolvedValueOnce(sectionsResponse)
+        .mockRejectedValueOnce(new TypeError("Network request failed"))
+        .mockRejectedValueOnce(
+          new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE", 409),
+        )
+        .mockResolvedValueOnce({ templates: [templateSummary] })
+        .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+      const controls = reviewControls(proposal, true);
+      controls.includeSlide(0);
+      controls.setCheckbox(1, true);
+      controls.includeSlide(2);
+      controls.setCheckbox(3, true);
+      await Promise.resolve();
+      controls.stylePicker()!.review.select(templateSummary.id);
+      controls.stylePicker();
+      await Promise.resolve();
+      controls.stylePicker()!.review.setMode("both");
+      controls.stylePicker()!.review.setIncludeSections(true);
+      const focus = vi.fn();
+      controls.stylePicker()!.inputRef.current = { focus };
+      expect(controls.markup()).toContain("Section preview");
+      controls.openInsertion();
+      expect(controls.stylePicker()).toBeUndefined();
+      expect(controls.markup()).not.toContain("Section preview");
+      controls.cancelInsertion();
+      expect(controls.markup()).toContain("Section preview");
+
+      await controls.save("Create Presentation draft");
+      expect(controls.stylePicker()!.disabled).toBe(true);
+      await controls.save("Retry draft creation");
+      const initial = fixture.request.mock.calls[2]?.[1].body;
+      expect(fixture.request.mock.calls[3]?.[1].body).toBe(initial);
+      const approved = { slideIndices: [0, 1], interactionIndices: [1], chartSlideIndex: 0 };
+      const design = {
+        templateStyle: styleResponse.style.ref,
+        templateStructure: layoutResponse.structure.ref,
+      };
+      expect(JSON.parse(initial)).toMatchObject({
+        ...approved,
+        ...design,
+        templateSections: sectionsResponse.sections.ref,
+      });
+      expect(controls.locked()).toBe(false);
+      expect(controls.markup()).toContain("This template’s section grouping is unavailable.");
+      expect(controls.markup()).not.toContain("Section preview");
+      expect(focus).toHaveBeenCalledOnce();
+      expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+      if (target === "create") {
+        (controls.button("Remove section grouping").onClick as () => void)();
+        await controls.save("Create Presentation draft");
+      } else {
+        await controls.insert({
+          id: reviewProps.workspaceId,
+          expectedRevision: 4,
+          afterBlockId: null,
+        });
+      }
+      const body = JSON.parse(fixture.request.mock.calls[5]?.[1].body);
+      expect(body).toMatchObject(approved);
+      expect(body).not.toHaveProperty("templateSections");
+      if (target === "create") {
+        expect(body).toMatchObject(design);
+        expect(body.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+      } else {
+        expect(body).not.toHaveProperty("templateStructure");
+        expect(body).not.toHaveProperty("templateStyle");
+      }
+    },
+  );
 });
 
 describe("Presentation review from a source-backed proposal", () => {

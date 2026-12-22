@@ -5,13 +5,17 @@ import {
   createReviewedBriefPresentationScene,
   InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
+  PresentationSectionSchema,
   PrivatePresentationTemplateSaveSchema,
+  PrivatePresentationTemplateSectionsSchema,
   PrivatePresentationTemplateStructureSchema,
   PrivatePresentationTemplateStyleResponseSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
+  reviewPrivatePresentationTemplateSections,
 } from "../src/index.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -81,6 +85,98 @@ const templateFrames = {
   title: { x: 10, y: 5, width: 75, height: 25 },
   body: { x: 24, y: 30, width: 70, height: 60 },
 };
+
+describe("private Presentation template sections", () => {
+  it("projects sparse canonical membership for the first three visible content slides", () => {
+    const opening = {
+      ...slide,
+      id: id(60),
+      scene: undefined,
+      textElements: [
+        { id: id(61), text: "Legacy copy", role: "title", region: "top_left", order: 0 },
+      ],
+    };
+    const later = "abcdef00-0000-4000-8000-000000000062";
+    const sectionMembers = [opening.id, later];
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      blocks: [
+        { ...slide, id: id(63), hidden: true },
+        opening,
+        interaction,
+        { ...slide, id: id(64) },
+        { ...slide, id: later },
+        { ...slide, id: id(65) },
+      ],
+      sections: [
+        { id: id(66), title: "Later content only", blockIds: [id(65)] },
+        { id: id(67), title: "Hidden and poll only", blockIds: [id(63), interaction.id] },
+        { id: id(68), title: "", blockIds: sectionMembers.toReversed() },
+        { id: id(69), title: "Empty section", blockIds: [] },
+      ],
+    });
+
+    expect(privatePresentationTemplateSections(saved)).toEqual({ slots: [0, null, 0] });
+    expect(
+      privatePresentationTemplateSections({
+        ...saved,
+        sections: [
+          { id: id(70), title: "Second in slide order", blockIds: [later.toUpperCase()] },
+          { id: id(71), title: "First in slide order", blockIds: [opening.id] },
+        ],
+      }),
+    ).toEqual({ slots: [0, null, 1] });
+    expect(
+      privatePresentationTemplateSections({ ...saved, sections: saved.sections?.slice(0, 2) }),
+    ).toBeNull();
+    expect(privatePresentationTemplateSections(draft)).toBeNull();
+  });
+
+  it("validates compact numeric membership and keeps previous preview responses readable", () => {
+    const style = {
+      ...privatePresentationTemplateStyle(draft),
+      ref: { id: id(72), digest: "a".repeat(64) },
+    };
+    const sections = { slots: [null, 0, 0], ref: { id: style.ref.id, digest: "b".repeat(64) } };
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse({ style })).toEqual({ style });
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse({ style, sections })).toEqual({
+      style,
+      sections,
+    });
+    for (const slots of [[], [null], [2], [0, 2], [1, 0], [0, 0.5], [0, 1, 2, 2], [id(72)]]) {
+      expect(PrivatePresentationTemplateSectionsSchema.safeParse({ slots }).success).toBe(false);
+    }
+    expect(
+      PrivatePresentationTemplateStyleResponseSchema.safeParse({
+        style,
+        sections: { ...sections, title: "Private template title" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps the approved slide order and uses publishable titles derived from reviewed copy", () => {
+    const grouping = { slots: [0, 1, 0] };
+    const slides = [
+      { title: "Unselected title" },
+      { title: "Plan\n\tfor the workshop" },
+      { title: `${"a".repeat(119)}🪴 later` },
+    ];
+    const sections = reviewPrivatePresentationTemplateSections(grouping, slides, [2, 1]);
+    expect(sections).toEqual([
+      { title: "Plan for the workshop", slideIndices: [1] },
+      { title: "a".repeat(119), slideIndices: [2] },
+    ]);
+    for (const { title } of sections)
+      expect(PresentationSectionSchema.shape.title.safeParse(title).success).toBe(true);
+    expect(reviewPrivatePresentationTemplateSections(grouping, slides, [2, 0])).toEqual([
+      { title: "Unselected title", slideIndices: [0, 2] },
+    ]);
+    expect(reviewPrivatePresentationTemplateSections(grouping, slides, [])).toEqual([]);
+    expect(reviewPrivatePresentationTemplateSections({ slots: [0, null, 0] }, slides, [1])).toEqual(
+      [],
+    );
+  });
+});
 
 describe("private Presentation template structure", () => {
   it("projects only title and body geometry in the first three visible content positions", () => {
@@ -282,9 +378,10 @@ describe("private Presentation templates", () => {
     expect(draft.blocks[0]).toMatchObject({ scene: { schemaVersion: 7 } });
   });
 
-  it("allows only a pinned template style on approved new-draft creation", () => {
+  it("allows only pinned template reuse on approved new-draft creation", () => {
     const templateStyle = { id: id(21), digest: "f".repeat(64) };
     const templateStructure = { id: templateStyle.id, digest: "b".repeat(64) };
+    const templateSections = { id: templateStyle.id, digest: "c".repeat(64) };
     const review = {
       jobId: id(22),
       proposalRevision: "d".repeat(64),
@@ -300,6 +397,42 @@ describe("private Presentation templates", () => {
       CreateSourcePresentationBriefDraftSchema.parse({ ...create, templateStructure })
         .templateStructure,
     ).toEqual(templateStructure);
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...create,
+        templateStructure,
+        templateSections,
+      }).templateSections,
+    ).toEqual(templateSections);
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...create,
+        templateStyle: undefined,
+        templateSections,
+      }).templateSections,
+    ).toEqual(templateSections);
+    for (const input of [
+      { ...create, templateSections: { ...templateSections, id: id(28) } },
+      {
+        ...create,
+        templateStyle: undefined,
+        templateStructure,
+        templateSections: { ...templateSections, id: id(28) },
+      },
+      { ...create, templateSections: { ...templateSections, slots: [0] } },
+      { ...create, templateSections: { ...templateSections, digest: "invalid" } },
+    ]) {
+      expect(CreateSourcePresentationBriefDraftSchema.safeParse(input).success).toBe(false);
+    }
+    expect(
+      InsertSourcePresentationBriefSlidesSchema.safeParse({
+        ...review,
+        mutationId: id(25),
+        expectedRevision: 1,
+        afterBlockId: id(26),
+        templateSections,
+      }).success,
+    ).toBe(false);
     expect(
       CreateSourcePresentationBriefDraftSchema.parse({
         ...create,

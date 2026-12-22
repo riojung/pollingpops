@@ -59,6 +59,7 @@ export async function createE01Deck(
   page: Page,
   blocks: PresentationDraft["blocks"],
   schemaVersion: PresentationDraft["schemaVersion"] = 5,
+  sections?: PresentationDraft["sections"],
 ) {
   const created = await page.request.post(`${e01ApiUrl}/v1/presentations`, {
     data: { title: `E01 ${randomUUID().slice(0, 8)}` },
@@ -67,7 +68,7 @@ export async function createE01Deck(
   const record = (await created.json()).presentation as E01Record;
   const saved = await page.request.put(`${e01ApiUrl}/v1/presentations/${record.id}/draft`, {
     data: {
-      draft: { ...record.draft, schemaVersion, blocks },
+      draft: { ...record.draft, schemaVersion, blocks, ...(sections && { sections }) },
       expectedRevision: record.draftRevision,
       mutationId: randomUUID(),
       schemaVersion: 2,

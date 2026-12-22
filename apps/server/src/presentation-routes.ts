@@ -695,6 +695,7 @@ export async function registerPresentationRoutes(
         creationRequestId: command.input.creationRequestId,
         templateStyle: command.input.templateStyle,
         templateStructure: command.input.templateStructure,
+        templateSections: command.input.templateSections,
       });
       return reply.code(status === "created" ? 201 : 200).send({
         presentation: { id: presentation.id },
@@ -730,6 +731,14 @@ export async function registerPresentationRoutes(
             409,
             "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE",
             "The reviewed template layout is unavailable for these slides. Review the layout again before creating the draft.",
+            request.id,
+          );
+        case "TEMPLATE_SECTIONS_UNAVAILABLE":
+          return apiError(
+            reply,
+            409,
+            "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE",
+            "The reviewed template sections are unavailable for these slides. Review the grouping again before creating the draft.",
             request.id,
           );
         case "TEMPLATE_STYLE_UNAVAILABLE":

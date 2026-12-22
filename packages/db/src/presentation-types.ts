@@ -6,6 +6,7 @@ import type {
   PresentationBlockDraft,
   PresentationSlideTransition,
   PresentationTextLanguage,
+  PrivatePresentationTemplateSectionsRef,
   PrivatePresentationTemplateStructureRef,
   PrivatePresentationTemplateStyleRef,
 } from "@openround/contracts";
@@ -265,6 +266,7 @@ export class PresentationCreationError extends Error {
       | "UNAUTHORIZED"
       | "UNAVAILABLE"
       | "BRIEF_PROPOSAL_UNAVAILABLE"
+      | "TEMPLATE_SECTIONS_UNAVAILABLE"
       | "TEMPLATE_STRUCTURE_UNAVAILABLE"
       | "TEMPLATE_STYLE_UNAVAILABLE"
       | "SOURCE_NOT_FOUND"
@@ -313,6 +315,7 @@ export interface PresentationBriefCreation extends PresentationBriefProposalAcce
   creationRequestId: string;
   templateStyle?: PrivatePresentationTemplateStyleRef;
   templateStructure?: PrivatePresentationTemplateStructureRef;
+  templateSections?: PrivatePresentationTemplateSectionsRef;
 }
 
 export interface PresentationBriefInsertion extends PresentationBriefProposalAccess {

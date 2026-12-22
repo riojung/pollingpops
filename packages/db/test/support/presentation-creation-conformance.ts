@@ -8,6 +8,7 @@ import {
   PresentationDraftSchema,
   PresentationContentSchema,
   presentationBriefProposalRevision,
+  privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
   sourcePresentationBriefExcerptsDigest,
@@ -18,6 +19,7 @@ import {
   createPlatformRepository,
   createPresentationRepository,
   createRoundBriefJobRepository,
+  privatePresentationTemplateSectionsDigest,
   privatePresentationTemplateStructureDigest,
   privatePresentationTemplateStyleDigest,
   type Repository,
@@ -967,6 +969,144 @@ export async function expectSourcePresentationBriefTemplateStructure(repository:
   await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
     code: "UNAUTHORIZED",
   });
+  return { intent, presentationId: presentation.id };
+}
+
+export async function expectSourcePresentationBriefTemplateSections(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, {
+    withInteractions: true,
+    withChart: true,
+  });
+  await f.complete();
+  const { workspaceId, userId: actorId } = f.actor;
+  const scope = { workspaceId, actorId };
+  const otherEditor = await assistanceIdentity(repository);
+  await summaryMember(repository, f.actor, otherEditor, "editor");
+  await summaryMember(repository, otherEditor, f.actor, "editor");
+  const privateSectionTitle = "Private template section";
+  const privateSlideTitle = "Private template slide";
+  const saveTemplate = async ({ workspaceId, actorId }: typeof scope) => {
+    const record = f.record({ ...f.actor, workspaceId, userId: actorId });
+    const blocks = [
+      record.draft.blocks[0]!,
+      f.record().draft.blocks[0]!,
+      f.record().draft.blocks[0]!,
+    ];
+    const sections = [
+      { id: randomUUID(), title: privateSectionTitle, blockIds: [blocks[0]!.id] },
+      { id: randomUUID(), title: privateSectionTitle, blockIds: [blocks[2]!.id] },
+    ];
+    record.draftSchemaVersion = record.draft.schemaVersion = 12;
+    record.draft.blocks = blocks;
+    record.draft.sections = sections;
+    for (const block of blocks) {
+      if (block.kind !== "content" || !block.scene) throw new Error("Expected native content");
+      for (const node of block.scene.nodes) if (node.type === "text") node.text = privateSlideTitle;
+    }
+    const source = await f.presentations.createPresentation(record);
+    const { template } = await f.presentations.savePrivatePresentationTemplate({
+      workspaceId,
+      actorId,
+      id: randomUUID(),
+      sourceId: source.id,
+      sourceRevision: source.draftRevision,
+    });
+    const grouping = privatePresentationTemplateSections(template.draft);
+    if (!grouping) throw new Error("Expected reusable template sections");
+    expect(grouping).toEqual({ slots: [0, null, 1] });
+    return {
+      pin: { id: template.id, digest: privatePresentationTemplateSectionsDigest(grouping) },
+      sections,
+    };
+  };
+  const { sections, pin: templateSections } = await saveTemplate(scope);
+  const foreignActor = await saveTemplate({ workspaceId, actorId: otherEditor.userId });
+  const foreignWorkspace = await saveTemplate({ workspaceId: otherEditor.workspaceId, actorId });
+  expect(foreignActor.pin.digest).toBe(templateSections.digest);
+  expect(foreignWorkspace.pin.digest).toBe(templateSections.digest);
+  const staleSections = { ...templateSections, digest: "a".repeat(64) };
+  const intent: PresentationBriefCreation = {
+    ...f.intent,
+    slideIndices: [2, 1, 0],
+    interactionIndices: [1, 2],
+    chartSlideIndex: 0,
+    templateSections,
+  };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+  for (const invalid of [staleSections, foreignActor.pin, foreignWorkspace.pin]) {
+    await expect(save({ templateSections: invalid })).rejects.toMatchObject({
+      code: "TEMPLATE_SECTIONS_UNAVAILABLE",
+    });
+  }
+  await expect(
+    save({ slideIndices: [1], interactionIndices: [1], chartSlideIndex: undefined }),
+  ).rejects.toMatchObject({ code: "TEMPLATE_SECTIONS_UNAVAILABLE" });
+  await expect(save({ allowNewCreation: false })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  expect(await f.presentations.listPresentations(workspaceId)).toHaveLength(2);
+  const admissions = await repository.countAuthoringJobsSince(workspaceId, new Date(0));
+
+  const result = await Promise.all([save(), save({ slideIndices: [0, 1, 2] })]);
+  const [{ presentation }] = result;
+  expect(result.map(({ status }) => status).sort()).toEqual(["created", "duplicate"]);
+  expect(result[1].presentation).toEqual(presentation);
+  const { draft } = presentation;
+  expect(draft.blocks.map(({ kind }) => kind)).toEqual([
+    "content",
+    "content",
+    "question",
+    "content",
+    "question",
+  ]);
+  expect(draft.blocks[0]).toMatchObject({
+    scene: { nodes: expect.arrayContaining([expect.objectContaining({ type: "chart" })]) },
+  });
+  expect(draft.sections?.map(({ blockIds }) => blockIds)).toEqual([
+    [draft.blocks[0]!.id],
+    [draft.blocks[3]!.id, draft.blocks[4]!.id],
+  ]);
+  const draftJson = JSON.stringify(draft);
+  for (const privateValue of [
+    templateSections.id,
+    privateSectionTitle,
+    privateSlideTitle,
+    ...sections.map(({ id }) => id),
+  ])
+    expect(draftJson).not.toContain(privateValue);
+  const chartOnly = await save({
+    creationRequestId: randomUUID(),
+    slideIndices: [0],
+    interactionIndices: [],
+  });
+  expect(chartOnly.presentation.draft.sections).toMatchObject([
+    { blockIds: [chartOnly.presentation.draft.blocks[0]!.id] },
+  ]);
+  expect(chartOnly.presentation.draft.sections?.[0]?.id).not.toBe(draft.sections?.[0]?.id);
+  expect(await repository.countAuthoringJobsSince(workspaceId, new Date(0))).toBe(admissions);
+  expect(await f.presentations.listPresentationHistory(workspaceId, presentation.id)).toMatchObject(
+    [{ revision: 0, draft }],
+  );
+
+  await expect(save({ templateSections: undefined })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ templateSections: staleSections })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  expect(await f.presentations.deletePrivatePresentationTemplate(scope, templateSections.id)).toBe(
+    true,
+  );
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_SECTIONS_UNAVAILABLE",
+  });
+  await expect(f.jobs.cancel(f.job, new Date())).resolves.toBeTruthy();
+  await expect(save({ allowNewCreation: false })).resolves.toEqual({
+    status: "duplicate",
+    presentation,
+  });
+  await expect(
+    save({ actorId: otherEditor.userId, allowNewCreation: false }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await repository.deleteUserIdentity(actorId);
+  await expect(save({ allowNewCreation: false })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   return { intent, presentationId: presentation.id };
 }
 

@@ -237,6 +237,7 @@ describe("source-backed Presentation sequence diagram", () => {
       undefined,
       0,
       { slots: [structureSlot] },
+      { slots: [0] },
     );
     const [block] = approved.blocks;
     if (block?.kind !== "content" || !block.scene) throw new Error("Missing native content");
@@ -286,6 +287,9 @@ describe("source-backed Presentation sequence diagram", () => {
     );
     expect(preview).toEqual({ scene: block.scene, layout: "diagram" });
     const published = PresentationContentSchema.parse(preparePresentationPublication(approved));
+    expect(published.sections).toEqual([
+      { id: expect.any(String), title: slide.title, blockIds: [block.id] },
+    ]);
     const [publishedBlock] = published.blocks;
     if (publishedBlock?.kind !== "content") throw new Error("Missing native content");
     expect(publishedBlock.scene).toEqual(block.scene);

@@ -40,6 +40,7 @@ import {
   expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
+  expectSourcePresentationBriefTemplateSections,
   expectSourcePresentationBriefTemplateStructure,
   expectSourcePresentationBriefTemplateStyle,
   legacySourceProposalImportHash,
@@ -294,6 +295,33 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         workspace_id: intent.workspaceId,
         presentation_id: presentationId,
         intent_hash: createHash("sha256").update(JSON.stringify(structuredIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
+  it("applies owned template sections under RLS and binds the pin in the compact receipt", async () => {
+    const { intent, presentationId } =
+      await expectSourcePresentationBriefTemplateSections(repository);
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const groupedIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [0, 1, 2],
+      [1, 2],
+      { chartSlideIndex: 0 },
+      { templateSections: intent.templateSections },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(groupedIntent)).digest("hex"),
         created_at: expect.any(Date),
       },
     ]);

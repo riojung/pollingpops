@@ -19,6 +19,7 @@ import {
   CanvasFacilitationViewSchema,
   CanvasVersionViewSchema,
   CanvasGuestFacilitationViewSchema,
+  canvasConnectorGeometry,
   canvasContentCoordinateV4Schema,
   ideaBoardProjection,
   instantiateWorkshopCanvasLayout,
@@ -40,6 +41,7 @@ import {
   type CanvasFacilitationResponse,
   type CanvasBoardShareGroups,
   type CanvasBoardSharing,
+  type WorkshopCanvasLayoutFormat,
 } from "@openround/contracts";
 import { MemoryRepository } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
@@ -156,30 +158,42 @@ function placeWorkshopTemplate(
 ) {
   const rightOfIdeas = ideaColumns * ideaColumnStride;
   const gap = 40;
-  const width = Math.max(...objects.map((object) => object.x + object.width));
-  const height = Math.max(...objects.map((object) => object.y + object.height));
-  const leftOfIdeas = -width - gap;
+  // Reviewed diagrams may reach beyond the authored shapes at their connector ports.
+  const bounds = objects.map((object) =>
+    requireClearPlacement && object.type === "connector"
+      ? canvasConnectorGeometry(object, objects).bounds
+      : object,
+  );
+  const left = Math.min(0, ...bounds.map(({ x }) => x));
+  const top = Math.min(0, ...bounds.map(({ y }) => y));
+  const right = Math.max(...bounds.map(({ x, width }) => x + width));
+  const bottom = Math.max(...bounds.map(({ y, height }) => y + height));
+  const leftOffset = -right - gap;
+  const rightOffset = rightOfIdeas - left;
   const explicitPositions = source.ideas.flatMap(({ status, canvas }) =>
-    status === "approved" && canvas && canvas.y < height + gap && canvas.y + canvas.height > -gap
+    status === "approved" &&
+    canvas &&
+    canvas.y < bottom + gap &&
+    canvas.y + canvas.height > top - gap
       ? [canvas]
       : [],
   );
   const spatialEdges = explicitPositions
-    .flatMap(({ x, width: ideaWidth }) => [x + ideaWidth + gap, x - width - gap])
+    .flatMap(({ x, width }) => [x + width + gap - left, x - right - gap])
     .sort((a, b) => Math.abs(a) - Math.abs(b) || b - a);
   // Keep starters beside the automatic idea grid so later approvals have space.
   // Search along approved submission edges if both sides of the grid are occupied.
-  const clearOffset = [rightOfIdeas, leftOfIdeas, ...spatialEdges].find(
+  const clearOffset = [rightOffset, leftOffset, ...spatialEdges].find(
     (x) =>
-      (x >= rightOfIdeas || x <= leftOfIdeas) &&
-      canvasContentCoordinateV4Schema.safeParse(x).success &&
-      canvasContentCoordinateV4Schema.safeParse(x + width).success &&
+      (x >= rightOffset || x <= leftOffset) &&
+      canvasContentCoordinateV4Schema.safeParse(x + left).success &&
+      canvasContentCoordinateV4Schema.safeParse(x + right).success &&
       explicitPositions.every(
-        (canvas) => x >= canvas.x + canvas.width + gap || x <= canvas.x - width - gap,
+        (canvas) => x >= canvas.x + canvas.width + gap - left || x <= canvas.x - right - gap,
       ),
   );
   if (requireClearPlacement && clearOffset === undefined) throw workshopLayoutUnavailable();
-  const offset = clearOffset ?? rightOfIdeas;
+  const offset = clearOffset ?? rightOffset;
   return objects.map((object) => {
     const x = object.x + offset;
     if (object.type === "connector") {
@@ -471,6 +485,10 @@ export class CanvasBoardRepository {
     id: string,
     workspaceId: string,
     clock: CanvasClock,
+    {
+      format,
+      allowFlatFallback,
+    }: { format?: WorkshopCanvasLayoutFormat; allowFlatFallback?: boolean },
   ) {
     const eligible = (board: CanvasBoardStored) =>
       board.workspaceId === workspaceId &&
@@ -496,10 +514,20 @@ export class CanvasBoardRepository {
       !capabilities.facilitate
     )
       throw workshopLayoutUnavailable();
-    const objects = projectWorkshopCanvasLayout(state.objects);
+    const requestedObjects = projectWorkshopCanvasLayout(state.objects, format);
+    const objects =
+      requestedObjects ??
+      (format && allowFlatFallback ? projectWorkshopCanvasLayout(state.objects) : null);
     if (!objects) throw workshopLayoutUnavailable();
     return {
-      layout: { ref: { canvasId: state.board.id, canvasSeq: state.board.canvasSeq }, objects },
+      layout: {
+        ref: {
+          canvasId: state.board.id,
+          canvasSeq: state.board.canvasSeq,
+          ...(requestedObjects && format && { format }),
+        },
+        objects,
+      },
       expiresAt: Math.min(Date.parse(state.board.expiresAt), Date.parse(source.expiresAt)),
     };
   }
@@ -508,9 +536,13 @@ export class CanvasBoardRepository {
     id: string,
     workspaceId: string,
     clock: CanvasClock = () => new Date(),
+    format?: WorkshopCanvasLayoutFormat,
   ) {
     return this.run(actor, { boardId: id }, (tx) =>
-      this.readWorkshopCanvasLayout(tx, actor, id, workspaceId, clock),
+      this.readWorkshopCanvasLayout(tx, actor, id, workspaceId, clock, {
+        format,
+        allowFlatFallback: true,
+      }),
     );
   }
   listWorkshopCanvasLayouts(
@@ -682,6 +714,7 @@ export class CanvasBoardRepository {
             layoutRef.canvasId,
             parsed.workspaceId,
             clock,
+            { format: layoutRef.format },
           )
         : undefined;
       const layout = reviewed?.layout;

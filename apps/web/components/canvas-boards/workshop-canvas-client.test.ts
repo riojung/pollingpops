@@ -94,9 +94,51 @@ describe("guided canvas browser boundaries", () => {
     expect(Object.fromEntries(parsed.searchParams)).toEqual({
       expectedActorId: scope.userId,
       expectedWorkspaceId: scope.workspaceId,
+      format: "structured",
     });
     expect(init).toMatchObject({ cache: "no-store", signal });
     await expect(readWorkshopCanvasLayout(canvasId, scope)).rejects.toThrow("Mismatched");
+    await expect(readWorkshopCanvasLayout(canvasId, scope)).rejects.toThrow();
+  });
+
+  it("accepts nested layout objects and local connector endpoints without source labels", async () => {
+    const canvasId = "00000000-0000-4000-8000-000000000008";
+    const scope = {
+      userId: "00000000-0000-4000-8000-000000000009",
+      workspaceId: "00000000-0000-4000-8000-000000000010",
+    };
+    const objects = [
+      { type: "frame", x: 0, y: 0, width: 400, height: 300, color: "mint" },
+      { type: "sticky", x: 40, y: 50, width: 120, height: 100, color: "mint", parentIndex: 0 },
+    ];
+    const connector = {
+      type: "connector",
+      parentIndex: 0,
+      from: { objectIndex: 0, anchor: "right" },
+      to: { objectIndex: 1, anchor: "left" },
+      routing: "straight",
+      lineColor: "neutral",
+      lineStyle: "solid",
+      strokeWidth: 2,
+      opacity: 1,
+      startMarker: "none",
+      endMarker: "arrow",
+    };
+    const ref = { canvasId, canvasSeq: 3, format: "structured" };
+    const layout = { ref, objects: [...objects, connector] };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ layout }))
+        .mockResolvedValueOnce(
+          Response.json({
+            layout: { ref, objects: [...objects, { ...connector, text: "Original label" }] },
+          }),
+        ),
+    );
+
+    await expect(readWorkshopCanvasLayout(canvasId, scope)).resolves.toEqual(layout);
     await expect(readWorkshopCanvasLayout(canvasId, scope)).rejects.toThrow();
   });
 

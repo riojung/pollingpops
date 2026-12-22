@@ -25,6 +25,7 @@ import {
   WorkshopCanvasLauncher,
   type WorkshopCanvasAttempt,
 } from "../canvas-boards/workshop-canvas-bridge";
+import { WorkshopLayoutDialog } from "../canvas-boards/workshop-layout-dialog";
 import { IdeaCanvasComposer } from "./idea-canvas-composer";
 
 interface Hooks {
@@ -47,6 +48,8 @@ const fixtures = vi.hoisted(() => ({
   submitVotes: vi.fn(),
   uploadImage: vi.fn(),
   readAttachedCanvas: vi.fn(),
+  listWorkshopCanvasLayouts: vi.fn(),
+  readWorkshopCanvasLayout: vi.fn(),
   createAttachedCanvas: vi.fn(),
   navigate: vi.fn(),
   canvasLaunchUnavailable: undefined as BoardLaunchUnavailableReason | undefined,
@@ -59,6 +62,10 @@ vi.mock("react", async (importOriginal) => {
       if (!fixtures.hooks) return react.useId();
       return `test-control-${fixtures.hooks.cursor++}`;
     },
+    useCallback: <T extends (...args: never[]) => unknown>(
+      callback: T,
+      dependencies: ReactModule.DependencyList,
+    ) => (fixtures.hooks ? callback : react.useCallback(callback, dependencies)),
     useState: <T,>(initial: T | (() => T)) => {
       if (!fixtures.hooks) return react.useState(initial);
       const hooks = fixtures.hooks;
@@ -83,6 +90,10 @@ vi.mock("react", async (importOriginal) => {
     useEffect: (effect: ReactModule.EffectCallback) => {
       if (fixtures.hooks) fixtures.hooks.effects.push(effect);
       else react.useEffect(effect);
+    },
+    useLayoutEffect: (effect: ReactModule.EffectCallback) => {
+      if (fixtures.hooks) fixtures.hooks.effects.push(effect);
+      else react.useLayoutEffect(effect);
     },
   };
 });
@@ -130,6 +141,8 @@ vi.mock("../../lib/idea-board-client", async (importOriginal) => ({
 vi.mock("../canvas-boards/workshop-canvas-client", async (importOriginal) => ({
   ...(await importOriginal<typeof WorkshopCanvasClientModule>()),
   readWorkshopCanvas: fixtures.readAttachedCanvas,
+  listWorkshopCanvasLayouts: fixtures.listWorkshopCanvasLayouts,
+  readWorkshopCanvasLayout: fixtures.readWorkshopCanvasLayout,
 }));
 vi.mock("../canvas-boards/canvas-client", async (importOriginal) => ({
   ...(await importOriginal<typeof CanvasClientModule>()),
@@ -1549,7 +1562,11 @@ describe("idea board async state", () => {
     });
     view.render();
     const choose = view.find((element) => typeof element.props.onUse === "function");
-    const ref = { canvasId: "00000000-0000-4000-8000-000000000043", canvasSeq: 12 };
+    const ref = {
+      canvasId: "00000000-0000-4000-8000-000000000043",
+      canvasSeq: 12,
+      format: "structured" as const,
+    };
     (choose.props.onUse as (layout: typeof ref) => void)(ref);
     await settle();
     expect(attempt.current?.input).toMatchObject({
@@ -1568,6 +1585,57 @@ describe("idea board async state", () => {
       fixtures.createAttachedCanvas.mock.calls[0]![0],
     );
     expect(fixtures.navigate).toHaveBeenCalledExactlyOnceWith("/canvas/copied-canvas");
+    view.unmount();
+  });
+
+  it("discloses when the workshop layout preview can copy only top-level items", async () => {
+    vi.stubGlobal("window", { ...window, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const flatId = "00000000-0000-4000-8000-000000000043";
+    const structuredId = "00000000-0000-4000-8000-000000000044";
+    const objects = [{ type: "frame", x: 0, y: 0, width: 120, height: 100, color: "blue" }];
+    fixtures.listWorkshopCanvasLayouts.mockResolvedValue({
+      canvases: [
+        { id: flatId, title: "Large workshop" },
+        { id: structuredId, title: "Small workshop" },
+      ],
+      nextCursor: null,
+    });
+    const flatRef = { canvasId: flatId, canvasSeq: 12 };
+    fixtures.readWorkshopCanvasLayout
+      .mockResolvedValueOnce({ ref: flatRef, objects })
+      .mockResolvedValueOnce({
+        ref: { canvasId: structuredId, canvasSeq: 13, format: "structured" },
+        objects,
+      });
+    const onUse = vi.fn();
+    const view = harness(() =>
+      WorkshopLayoutDialog({
+        userId: fixtures.hostActor,
+        workspaceId: fixtures.hostWorkspace,
+        targetBoardId: boardId,
+        returnFocus: {} as HTMLButtonElement,
+        onClose: vi.fn(),
+        onUse,
+      }),
+    );
+    view.render();
+    view.mount();
+    await settle();
+    const select = async (id: string) => {
+      view.render();
+      const picker = view.find((element) => element.type === "select");
+      (picker.props.onChange as (event: { currentTarget: { value: string } }) => void)({
+        currentTarget: { value: id },
+      });
+      await settle();
+      return view.render();
+    };
+    const notice = "Only the top-level frames, sticky notes, and shapes shown here will be copied.";
+    expect(await select(flatId)).toContain(notice);
+    const use = view.find((element) => element.props.children === "Use workshop layout");
+    (use.props.onClick as () => void)();
+    expect(onUse).toHaveBeenCalledExactlyOnceWith(flatRef);
+    expect(await select(structuredId)).not.toContain(notice);
     view.unmount();
   });
 

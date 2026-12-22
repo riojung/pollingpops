@@ -201,7 +201,10 @@ export function WorkshopLayoutDialog({
             {catalogState === "failed" ? t("boards.retry") : copy.more}
           </button>
         ) : null}
-        {preview?.status === "loading" ? <p role="status">{copy.loading}</p> : null}
+        <div role="status">
+          {preview?.status === "loading" ? <p>{copy.loading}</p> : null}
+          {layout && layout.ref.format === undefined ? <p>{copy.topLevelOnly}</p> : null}
+        </div>
         {preview?.status === "failed" ? (
           <div className="button-row">
             <p role="alert">{copy.previewError}</p>

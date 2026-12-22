@@ -839,18 +839,21 @@ current author and workspace scope. Exact retries recover an existing draft afte
 [Reuse private Idea Board template settings](quick-start.md#reuse-private-idea-board-template-settings-in-create-with-ai)
 
 From an Idea Board, facilitators can preview eligible blank frames, stickies, and simple
-shapes from one of their retained workshop canvases in the same workspace. The layout
-attaches to the destination as a new editable canvas with fresh object IDs and team
-visibility. Fresh attachment checks the reviewed source revision and current access.
-The original wording, media, participant activity, and canvas stay with the source workshop.
+shapes from one of their retained workshop canvases in the same workspace. The preview and
+new editable canvas keep nested frames and connectors bound to copied objects. Attachments
+have fresh object IDs and team visibility. Fresh attachment checks the reviewed source
+revision and current access. The original wording, connector labels, media, and participant
+activity stay with the source workshop. When the structured layout exceeds the size limit,
+the facilitator can review and copy the eligible top-level shapes if they fit.
 [Reuse a workshop canvas layout](quick-start.md#reuse-a-workshop-canvas-layout)
 
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
 Presentation structure in Create with AI, including sections, interactions, and complex layouts.
-Qualify richer authored canvas layouts with nested frames and connectors. Survey and Idea
-Board template pilots still need facilitator and participant validation. Organization
-publishing depends on curator permissions and review for the chosen format.
+Qualify grouped and rotated workshop objects and connectors with loose ends before expanding
+canvas reuse. Survey and Idea Board template pilots still need facilitator and participant
+validation. Organization publishing depends on curator permissions and review for the chosen
+format.
 
 ### AI-20 Generated illustrations and asset review
 
@@ -925,7 +928,7 @@ The Presentation review can apply a private template's eligible slide layouts, s
 to a new draft. The Survey review can apply a private template's page grouping and required
 settings to generated questions. The Idea Board review can apply participant identity,
 moderation, and vote settings to an approved workshop proposal. Facilitators can also
-preview and reuse eligible geometry from an owned workshop canvas.
+preview and reuse eligible nested frames, shapes, and connectors from an owned workshop canvas.
 AI-12–AI-17 and AI-20 cover evidence follow-up, expanded assistance, rollout, and generated
 illustrations.
 One synthetic English brief passed local Qwen3 8B validation for all three newly supported

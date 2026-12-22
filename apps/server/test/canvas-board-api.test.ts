@@ -741,9 +741,21 @@ describe("board-scoped canvas HTTP boundaries", () => {
       text: "Private planning notes",
       visibility: "published",
     });
+    const nestedFrame = CanvasObjectCreateSchema.parse({
+      id: randomUUID(),
+      type: "frame",
+      parentId: ownedFrame.id,
+      x: -270,
+      y: 80,
+      width: 200,
+      height: 160,
+      zIndex: 1,
+      color: "purple",
+      text: "Private inner frame",
+    });
     const addFrame = await command(f, original, {
       type: "batch",
-      operations: [{ type: "create", object: ownedFrame }],
+      operations: [ownedFrame, nestedFrame].map((object) => ({ type: "create", object })),
     });
     expect(addFrame.statusCode, addFrame.body).toBe(200);
 
@@ -869,6 +881,69 @@ describe("board-scoped canvas HTTP boundaries", () => {
     const replay = await attach(input);
     expect(replay.statusCode, replay.body).toBe(201);
     expect(replay.json()).toMatchObject({ outcome: "replayed", board: { id: board.id } });
+
+    const structured = await f.app.inject({
+      url: `${previewUrl}&format=structured`,
+      headers: f.owner.headers,
+    });
+    expect(structured.statusCode, structured.body).toBe(200);
+    expect(structured.headers["cache-control"]).toBe("private, no-store");
+    expect(structured.json()).toEqual({
+      layout: {
+        ref: { ...layout.ref, format: "structured" },
+        objects: [
+          ...layout.objects,
+          { type: "frame", x: 30, y: 40, width: 200, height: 160, color: "purple", parentIndex: 0 },
+        ],
+      },
+    });
+    const structuredCopy = await attach({
+      ...input,
+      sourceBoardId: await workshop("Workshop with nested frames"),
+      operationId: randomUUID(),
+      workshopLayout: structured.json().layout.ref,
+    });
+    expect(structuredCopy.statusCode, structuredCopy.body).toBe(201);
+    const [outer, inner] = structuredCopy.json().board.objects;
+    expect(inner).toMatchObject({
+      color: "purple",
+      parentId: outer.id,
+      text: "",
+      visibility: "team",
+    });
+    expect(inner.id).not.toBe(nestedFrame.id);
+
+    const expanded = await command(f, original, {
+      type: "batch",
+      operations: Array.from({ length: 23 }, () => ({
+        type: "create",
+        object: { ...nestedFrame, id: randomUUID() },
+      })),
+    });
+    expect(expanded.statusCode, expanded.body).toBe(200);
+    const limited = await f.app.inject({
+      url: `${previewUrl}&format=structured`,
+      headers: f.owner.headers,
+    });
+    expect(limited.statusCode, limited.body).toBe(200);
+    const limitedRef = { ...layout.ref, canvasSeq: expanded.json().board.canvasSeq };
+    expect(limited.json()).toEqual({ layout: { ref: limitedRef, objects: layout.objects } });
+    const limitedInput = {
+      ...input,
+      sourceBoardId: await workshop("Workshop with a flat layout"),
+      operationId: randomUUID(),
+    };
+    const unavailable = await attach({
+      ...limitedInput,
+      workshopLayout: { ...limitedRef, format: "structured" },
+    });
+    expect(unavailable.statusCode, unavailable.body).toBe(409);
+    expect(unavailable.json().error.code).toBe("WORKSHOP_LAYOUT_UNAVAILABLE");
+    const limitedCopy = await attach({ ...limitedInput, workshopLayout: limitedRef });
+    expect(limitedCopy.statusCode, limitedCopy.body).toBe(201);
+    expect(limitedCopy.json().board.objects).toMatchObject([
+      { type: "frame", width: 360, height: 240, parentId: null, text: "" },
+    ]);
   });
 
   it("explains a fresh Canvas collection pause to facilitators and replays accepted launches", async () => {

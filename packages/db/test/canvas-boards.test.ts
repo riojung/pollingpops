@@ -14,6 +14,8 @@ import {
   IdeaBoardCreateSchema,
   IdeaBoardCanvasSchema,
   CanvasFacilitationMutationSchema,
+  canvasConnectorGeometry,
+  canvasDiagramPort,
   type CanvasFacilitationCommand,
   type CanvasBoardCommand,
   type IdeaBoardHostCommand,
@@ -2902,6 +2904,257 @@ for (const backend of ["memory", "postgres"] as const)
           }
         },
       );
+      it("copies a pinned workshop diagram with fresh frame and connector relations", async () => {
+        const ideas = createIdeaBoardRepository(repository);
+        const now = new Date();
+        const sessionId = randomUUID();
+        await repository.createCreatorSession({
+          id: sessionId,
+          userId: owner.userId,
+          tokenHash: randomUUID(),
+          activeWorkspaceId: workspaceId,
+          expiresAt: new Date(+now + 86_400_000),
+          createdAt: now,
+        });
+        const workshop = async (title: string) => {
+          const board = await ideas.create(
+            workspaceId,
+            randomUUID(),
+            IdeaBoardCreateSchema.parse({ title, moderationEnabled: false, ideasVisible: true }),
+            randomUUID(),
+            {
+              participantLimit: 10,
+              closesAt: new Date(+now + 86_400_000).toISOString(),
+              expiresAt: new Date(+now + 2 * 86_400_000).toISOString(),
+            },
+            now,
+          );
+          await ideas.hostCommand(workspaceId, board.id, { type: "collect" }, 0, randomUUID(), now);
+          const token = createHash("sha256").update(randomUUID()).digest("hex");
+          await ideas.join(board.id, token, null, now);
+          return { board, token };
+        };
+        const canvasInput = (board: { id: string; title: string }) => ({
+          schemaVersion: CANVAS_SCHEMA_VERSION,
+          workspaceId,
+          title: board.title,
+          boardType: "workshop" as const,
+          sourceBoardId: board.id,
+          operationId: randomUUID(),
+        });
+        const original = await workshop("Original diagram workshop");
+        const participantShapeId = randomUUID();
+        const submitted = await ideas.submitIdea(
+          original.board.id,
+          original.token,
+          "Source participant contribution",
+          randomUUID(),
+          now,
+          {
+            canvas: IdeaBoardCanvasSchema.parse({
+              schemaVersion: 1,
+              x: -600,
+              y: 800,
+              width: 240,
+              height: 160,
+              objects: [
+                {
+                  id: participantShapeId,
+                  type: "sticky",
+                  x: 15,
+                  y: 20,
+                  width: 180,
+                  height: 120,
+                  text: "Source participant diagram text",
+                },
+              ],
+            }),
+          },
+        );
+        const participantIdeaId = submitted.ownIdeas[0]!.id;
+        const source = await canvases.create(owner, canvasInput(original.board), now);
+        const outer = CanvasObjectCreateSchema.parse({
+          ...note("Outer frame title"),
+          type: "frame",
+          x: 500,
+          y: 200,
+          width: 600,
+          height: 420,
+          visibility: "published",
+        });
+        const inner = CanvasObjectCreateSchema.parse({
+          ...outer,
+          id: randomUUID(),
+          parentId: outer.id,
+          text: "Nested frame title",
+          x: 550,
+          y: 250,
+          width: 300,
+          height: 250,
+          zIndex: 1,
+        });
+        const start = CanvasObjectCreateSchema.parse({
+          ...note("Start label"),
+          parentId: inner.id,
+          x: 570,
+          y: 285,
+          width: 150,
+          height: 95,
+          zIndex: 2,
+        });
+        const finish = CanvasObjectCreateSchema.parse({
+          ...note("Finish label"),
+          type: "rect",
+          parentId: outer.id,
+          x: 900,
+          y: 500,
+          width: 200,
+          height: 100,
+          zIndex: 3,
+        });
+        const link = CanvasObjectCreateSchema.parse({
+          ...note("Original connector label"),
+          type: "connector",
+          parentId: outer.id,
+          x: -5000,
+          y: 5000,
+          from: { objectId: start.id, x: -5000, y: 5000, anchor: "right" },
+          to: { objectId: finish.id, x: -4900, y: 5100, anchor: "right" },
+          routing: "elbow",
+          lineStyle: "dashed",
+          lineColor: "blue",
+          strokeWidth: 12,
+          zIndex: 4,
+        });
+        const participantLink = CanvasObjectCreateSchema.parse({
+          ...link,
+          id: randomUUID(),
+          to: { objectId: participantIdeaId, x: -600, y: 800, anchor: "top" },
+          text: "Source participant connector label",
+        });
+        const authored = [outer, inner, start, finish, link, participantLink];
+        await change(owner, source.id, {
+          type: "batch",
+          operations: authored.map((object) => ({ type: "create", object })),
+        });
+
+        const { layout: legacy } = await canvases.getWorkshopCanvasLayout(
+          owner,
+          source.id,
+          workspaceId,
+          now,
+        );
+        expect(legacy.ref).not.toHaveProperty("format");
+        expect(legacy.objects).toEqual([
+          { type: "frame", x: 0, y: 0, width: 600, height: 420, color: "yellow" },
+        ]);
+        const { layout } = await canvases.getWorkshopCanvasLayout(
+          owner,
+          source.id,
+          workspaceId,
+          now,
+          "structured",
+        );
+        expect(layout.ref).toEqual({ ...legacy.ref, format: "structured" });
+        expect(layout.objects).toMatchObject([
+          { type: "frame", x: 0, y: 0, width: 600, height: 420 },
+          { type: "frame", x: 50, y: 50, parentIndex: 0 },
+          { type: "sticky", x: 70, y: 85, parentIndex: 1 },
+          { type: "rect", x: 400, y: 300, parentIndex: 0 },
+          {
+            type: "connector",
+            parentIndex: 0,
+            from: { objectIndex: 2, anchor: "right" },
+            to: { objectIndex: 3, anchor: "right" },
+            routing: "elbow",
+            lineStyle: "dashed",
+            lineColor: "blue",
+            strokeWidth: 12,
+          },
+        ]);
+        const preview = JSON.stringify(layout.objects);
+        for (const object of authored) {
+          expect(preview).not.toContain(object.id);
+          expect(preview).not.toContain(object.text);
+        }
+        expect(preview).not.toContain(participantIdeaId);
+        expect(preview).not.toContain(participantShapeId);
+        expect(preview).not.toContain("Source participant");
+        expect(preview).not.toContain("5000");
+
+        const target = await workshop("Independent diagram workshop");
+        await ideas.submitIdea(
+          target.board.id,
+          target.token,
+          "Idea in the grid",
+          randomUUID(),
+          now,
+        );
+        await ideas.submitIdea(
+          target.board.id,
+          target.token,
+          "Idea beside the grid",
+          randomUUID(),
+          now,
+          {
+            canvas: IdeaBoardCanvasSchema.parse({
+              schemaVersion: 1,
+              x: 1120,
+              y: 0,
+              width: 300,
+              height: 240,
+              objects: [{ id: randomUUID(), type: "sticky", x: 0, y: 0, width: 240, height: 160 }],
+            }),
+          },
+        );
+        const input = { ...canvasInput(target.board), workshopLayout: layout.ref };
+        const { board, outcome } = await canvases.createWithOutcome(owner, input, now, {
+          sessionId,
+        });
+        expect(outcome).toBe("created");
+        const copied = board.objects
+          .filter(({ type }) => type !== "idea_ref")
+          .sort((a, b) => a.zIndex - b.zIndex);
+        const [newOuter, newInner, newStart, newFinish, newLink] = copied;
+        expect(copied).toHaveLength(5);
+        expect(newLink?.type).toBe("connector");
+        if (newLink?.type !== "connector") throw new Error("Expected the copied connector");
+        expect(newInner?.parentId).toBe(newOuter?.id);
+        expect(newStart?.parentId).toBe(newInner?.id);
+        expect(newFinish?.parentId).toBe(newOuter?.id);
+        expect(newLink).toMatchObject({
+          parentId: newOuter?.id,
+          routing: "elbow",
+          lineStyle: "dashed",
+          lineColor: "blue",
+          strokeWidth: 12,
+        });
+        expect(newLink.from).toMatchObject({ objectId: newStart?.id, anchor: "right" });
+        expect(newLink.to).toMatchObject({ objectId: newFinish?.id, anchor: "right" });
+        for (const endpoint of [newLink.from, newLink.to])
+          expect(endpoint).toMatchObject(canvasDiagramPort(endpoint, copied));
+        const { bounds } = canvasConnectorGeometry(newLink, copied);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(-40);
+        expect(newOuter!.x + newOuter!.width).toBeLessThan(0);
+        expect(copied).toEqual(
+          copied.map(() => expect.objectContaining({ text: "", visibility: "team", version: 1 })),
+        );
+        const stored = JSON.stringify(board.objects);
+        for (const id of [...authored.map(({ id }) => id), participantIdeaId, participantShapeId])
+          expect(stored).not.toContain(id);
+        const targetIdeas = board.objects.filter(({ type }) => type === "idea_ref");
+        expect(targetIdeas.map(({ x }) => x).sort((a, b) => a - b)).toEqual([0, 1120]);
+        expect((await canvases.getGuest(target.board.id, target.token))?.objects).toHaveLength(2);
+        expect(await canvases.createWithOutcome(owner, input, now, { sessionId })).toEqual({
+          board,
+          outcome: "replayed",
+        });
+        await expect(
+          canvases.createWithOutcome(owner, { ...input, workshopLayout: legacy.ref }, now, {
+            sessionId,
+          }),
+        ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+      });
       it("copies only an owned workshop layout and keeps the accepted copy after source removal", async () => {
         const ideas = createIdeaBoardRepository(repository);
         const now = new Date();

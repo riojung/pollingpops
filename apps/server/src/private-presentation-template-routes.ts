@@ -8,11 +8,13 @@ import {
   PrivatePresentationTemplateUseResponseSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateSections,
   privatePresentationTemplateStyle,
   privatePresentationTemplateStructure,
 } from "@openround/contracts";
 import {
   PrivatePresentationTemplateError,
+  privatePresentationTemplateSectionsDigest,
   privatePresentationTemplateStyleDigest,
   privatePresentationTemplateStructureDigest,
   type PresentationRepository,
@@ -192,6 +194,7 @@ export function registerPrivatePresentationTemplateRoutes(
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
       const style = privatePresentationTemplateStyle(template.draft);
       const structure = privatePresentationTemplateStructure(template.draft);
+      const sections = privatePresentationTemplateSections(template.draft);
       return PrivatePresentationTemplateStyleResponseSchema.parse({
         style: {
           ...style,
@@ -201,6 +204,12 @@ export function registerPrivatePresentationTemplateRoutes(
           structure: {
             ...structure,
             ref: { id: template.id, digest: privatePresentationTemplateStructureDigest(structure) },
+          },
+        }),
+        ...(sections && {
+          sections: {
+            ...sections,
+            ref: { id: template.id, digest: privatePresentationTemplateSectionsDigest(sections) },
           },
         }),
       });

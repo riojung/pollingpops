@@ -11,6 +11,7 @@ import {
   expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
+  expectSourcePresentationBriefTemplateSections,
   expectSourcePresentationBriefTemplateStructure,
   expectSourcePresentationBriefTemplateStyle,
   presentationCreationFixture,
@@ -61,6 +62,9 @@ describe("Presentation creation persistence", () => {
   });
   it("reuses approved template frames in their original slots and recovers the save after removal", async () => {
     await expectSourcePresentationBriefTemplateStructure(new MemoryRepository());
+  });
+  it("reuses owned template section membership for approved slides and polls and recovers after removal", async () => {
+    await expectSourcePresentationBriefTemplateSections(new MemoryRepository());
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     await expectSourcePresentationBriefInsertion(new MemoryRepository());

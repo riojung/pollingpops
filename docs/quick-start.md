@@ -930,6 +930,20 @@ The new draft keeps the wording, citations, notes, and interactions from your re
 proposal. Layout reuse uses zero additional AI jobs. If the template layout changes or
 becomes unavailable, choose an available reuse option and review the updated previews.
 
+### Reuse private Presentation template sections
+
+In the review for a generated Presentation, choose a private template with sections. Select
+**Sections only** under **Reuse from template**, or choose **Include sections** alongside
+style or layout. The section preview shows the grouping for the slides and polls you selected.
+Grouping follows the first three visible content slides of the template. Unchecking a slide
+keeps the original proposal positions, and groups without selected slides are omitted.
+
+Each new section takes its title from its first selected slide, and an approved poll stays
+with its slide. You can rename sections or move slides in the Presentation editor. The
+template's section names and wording stay in the original. The preview and save use zero
+additional AI jobs. If the template becomes unavailable, select another template or remove
+section grouping and keep your slide and poll selections.
+
 ### Create a Survey from a reviewed brief
 
 With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a

@@ -9,6 +9,7 @@ import {
   createReviewedBriefPresentationScene,
   createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
+  reviewPrivatePresentationTemplateSections,
   sourcePresentationBriefRecommendedTheme,
   type PrivatePresentationTemplateStructureSlot,
   type PrivatePresentationTemplateStyle,
@@ -181,6 +182,74 @@ export type SourcePresentationSlideReview = {
   slides: NonNullable<RoundBriefGenerationResponse["presentationProposal"]>["slides"];
 };
 
+function SectionPreview({
+  groups,
+  source,
+  selection,
+  pollSelection,
+  language,
+  locale,
+}: {
+  groups: ReturnType<typeof reviewPrivatePresentationTemplateSections>;
+  source: SourcePresentationSlideReview;
+  selection: number[];
+  pollSelection: number[];
+  language: SupportedLocale;
+  locale: SupportedLocale;
+}) {
+  const copy = reviewedPresentationStyleCopy(locale);
+  const pollLabel = sourcePresentationCopy(locale).participantPoll;
+  const grouped = new Set(groups.flatMap((group) => group.slideIndices));
+  const ungrouped = source.slides.flatMap((_, index) =>
+    selection.includes(index) && !grouped.has(index) ? [index] : [],
+  );
+
+  function listSlides(indices: number[]) {
+    return (
+      <ul>
+        {indices.map((index) => {
+          const slide = source.slides[index];
+          if (!slide) return null;
+          const interaction = pollSelection.includes(index) ? slide.interaction : undefined;
+          return (
+            <li key={index}>
+              <bdi lang={language}>{slide.title}</bdi>
+              {interaction ? (
+                <p>
+                  {pollLabel} · <bdi lang={language}>{interaction.prompt}</bdi>
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  return (
+    <section
+      aria-labelledby="reviewed-presentation-sections-preview"
+      className={styles.sectionPreview}
+    >
+      <h3 id="reviewed-presentation-sections-preview">{copy.sectionsPreview}</h3>
+      {groups.map(({ title, slideIndices }) => (
+        <div key={slideIndices[0]}>
+          <strong lang={language} dir="auto">
+            {title}
+          </strong>
+          {listSlides(slideIndices)}
+        </div>
+      ))}
+      {ungrouped.length ? (
+        <div>
+          <strong>{copy.sectionsOutside}</strong>
+          {listSlides(ungrouped)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function ReviewedBriefPresentation({
   actorId,
   workspaceId,
@@ -205,6 +274,7 @@ export function ReviewedBriefPresentation({
   const router = useRouter();
   const copy = reviewedPresentationCopy(locale);
   const designCopy = reviewedPresentationDesignCopy(locale);
+  const templateCopy = reviewedPresentationStyleCopy(locale);
   const insertionCopy = reviewedPresentationInsertionCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const sourceCopy = sourcePresentationCopy(locale);
@@ -236,9 +306,17 @@ export function ReviewedBriefPresentation({
     onIdentityChanged,
   });
   const templateStyle =
-    !insertionOpen && styleReview.mode !== "layout" ? (styleReview.style ?? undefined) : undefined;
+    !insertionOpen && styleReview.usesStyle ? (styleReview.style ?? undefined) : undefined;
   const templateStructure =
-    !insertionOpen && styleReview.mode !== "style" ? styleReview.structure : undefined;
+    !insertionOpen && styleReview.usesLayout ? styleReview.structure : undefined;
+  const templateSections =
+    !insertionOpen && styleReview.usesSections ? styleReview.sections : undefined;
+  const sectionGroups = templateSections
+    ? reviewPrivatePresentationTemplateSections(templateSections, slides, selection)
+    : [];
+  const noApplicableSections = Boolean(
+    templateSections && selection.length && !sectionGroups.length,
+  );
   const noApplicableLayout = Boolean(
     templateStructure &&
     !selection.some(
@@ -254,7 +332,8 @@ export function ReviewedBriefPresentation({
       !source ||
       !styleReview.choice ||
       (styleReview.style &&
-        (styleReview.mode === "style" || (templateStructure && !noApplicableLayout))),
+        (!styleReview.usesLayout || (templateStructure && !noApplicableLayout)) &&
+        (!styleReview.usesSections || sectionGroups.length)),
     );
   const errors: Record<DraftError, string> = {
     draftInvalid: briefCopy.draftInvalid,
@@ -267,13 +346,19 @@ export function ReviewedBriefPresentation({
     insertionLimit: insertionCopy.limit,
   };
   const errorText = !available ? copy.unavailable : error && errors[error];
+  const createDescription = [
+    noApplicableLayout && "reviewed-presentation-template-layout-required",
+    noApplicableSections && "reviewed-presentation-template-sections-required",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   useEffect(() => heading.current?.focus(), []);
   useEffect(() => {
-    if (styleReview.style !== null || !focusTemplateSelect.current) return;
+    if (!focusTemplateSelect.current) return;
     focusTemplateSelect.current = false;
     templateSelect.current?.focus();
-  }, [styleReview.style]);
+  }, [styleReview.style, styleReview.sectionsUnavailable]);
   useEffect(() => {
     function stopRequest() {
       requestRef.current?.abort();
@@ -338,6 +423,7 @@ export function ReviewedBriefPresentation({
               creationRequestId: requestId,
               ...(templateStyle ? { templateStyle: templateStyle.ref } : {}),
               ...(templateStructure ? { templateStructure: templateStructure.ref } : {}),
+              ...(templateSections ? { templateSections: templateSections.ref } : {}),
             })
           : CreateReviewedBriefPresentationSchema.safeParse({
               title: brief.title,
@@ -390,14 +476,18 @@ export function ReviewedBriefPresentation({
           onIdentityChanged();
           return;
         }
-        if (
-          !pending.presentationId &&
-          (caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE" ||
-            caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE")
-        ) {
+        const rejectedTemplatePart =
+          caught.code === "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE"
+            ? "sections"
+            : caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE"
+              ? "layout"
+              : caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE"
+                ? "style"
+                : null;
+        if (!pending.presentationId && rejectedTemplatePart) {
           focusTemplateSelect.current = true;
           setAttempt(null);
-          styleReview.rejectStyle(caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
+          styleReview.reject(rejectedTemplatePart);
           return;
         }
         if (pending.presentationId) {
@@ -496,12 +586,50 @@ export function ReviewedBriefPresentation({
         </p>
       ) : null}
       {source && available && !insertionOpen ? (
-        <ReviewedPresentationStylePicker
-          review={styleReview}
-          locale={locale}
-          disabled={locked || error === "stale"}
-          inputRef={templateSelect}
-        />
+        <>
+          <ReviewedPresentationStylePicker
+            review={styleReview}
+            locale={locale}
+            disabled={locked || error === "stale"}
+            inputRef={templateSelect}
+          />
+          {sectionGroups.length ? (
+            <SectionPreview
+              groups={sectionGroups}
+              source={source}
+              selection={selection}
+              pollSelection={pollSelection}
+              language={brief.language}
+              locale={locale}
+            />
+          ) : null}
+          {!locked && (styleReview.sectionsUnavailable || noApplicableSections) ? (
+            <div className={styles.templateStyle}>
+              {noApplicableSections ? (
+                <p
+                  className="muted"
+                  role="status"
+                  id="reviewed-presentation-template-sections-required"
+                >
+                  {templateCopy.noApplicableSections}
+                </p>
+              ) : null}
+              <div className="button-row">
+                <button
+                  className="button-quiet"
+                  disabled={error === "stale"}
+                  onClick={() => {
+                    styleReview.removeSections();
+                    templateSelect.current?.focus();
+                  }}
+                  type="button"
+                >
+                  {templateCopy.removeSections}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : null}
       <fieldset
         aria-labelledby="reviewed-presentation-heading"
@@ -694,7 +822,7 @@ export function ReviewedBriefPresentation({
         ) : null}
         {noApplicableLayout && !locked ? (
           <p role="status" className="muted" id="reviewed-presentation-template-layout-required">
-            {reviewedPresentationStyleCopy(locale).noApplicableLayout}
+            {templateCopy.noApplicableLayout}
           </p>
         ) : null}
         {insertionOpen && !savedId ? (
@@ -726,11 +854,7 @@ export function ReviewedBriefPresentation({
                 className="button"
                 type="button"
                 disabled={saving || !canCreate}
-                aria-describedby={
-                  noApplicableLayout && !locked
-                    ? "reviewed-presentation-template-layout-required"
-                    : undefined
-                }
+                aria-describedby={locked ? undefined : createDescription || undefined}
                 onClick={() => void saveDraft()}
               >
                 {saving

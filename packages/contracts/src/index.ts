@@ -11,8 +11,11 @@ import {
 export * from "./presentation-spatial";
 import { z } from "zod";
 import {
+  PrivatePresentationTemplateSectionsRefSchema,
   PrivatePresentationTemplateStructureRefSchema,
   PrivatePresentationTemplateStyleRefSchema,
+  reviewPrivatePresentationTemplateSections,
+  type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
   type PrivatePresentationTemplateStructureSlot,
 } from "./private-presentation-templates";
@@ -7494,12 +7497,20 @@ const SourcePresentationBriefDraftSchema = SourcePresentationBriefReviewSchema.e
 export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefDraftSchema.extend({
   templateStyle: z.lazy(() => PrivatePresentationTemplateStyleRefSchema).optional(),
   templateStructure: z.lazy(() => PrivatePresentationTemplateStructureRefSchema).optional(),
+  templateSections: z.lazy(() => PrivatePresentationTemplateSectionsRefSchema).optional(),
 })
   .superRefine(requireSourcePresentationBriefApprovals)
   .refine(
     ({ templateStyle, templateStructure }) =>
       !templateStyle || !templateStructure || templateStyle.id === templateStructure.id,
     { path: ["templateStructure", "id"], message: "Use the same template for style and layout" },
+  )
+  .refine(
+    ({ templateStyle, templateStructure, templateSections }) => {
+      const templateId = templateStyle?.id ?? templateStructure?.id;
+      return !templateSections || !templateId || templateSections.id === templateId;
+    },
+    { path: ["templateSections", "id"], message: "Use the same template for section grouping" },
   );
 export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
@@ -7539,6 +7550,7 @@ export function createSourcePresentationBriefDraft(
   chartSlideIndex?: number,
   diagramSlideIndex?: number,
   structure?: PrivatePresentationTemplateStructure,
+  grouping?: PrivatePresentationTemplateSections,
 ): PresentationDraft {
   const review = SourcePresentationBriefSelectionSchema.parse({
     slideIndices,
@@ -7563,73 +7575,84 @@ export function createSourcePresentationBriefDraft(
     model: proposal.model,
   };
   const theme = sourcePresentationBriefRecommendedTheme(proposal.slides);
+  const slideBlocks = proposal.slides.map<PresentationBlockDraft[]>((slide, index) => {
+    if (!selectedSlides.has(index)) return [];
+    const chart = index === chartSlideIndex ? slide.chart : undefined;
+    const diagram = index === diagramSlideIndex ? slide.diagram : undefined;
+    const visual = chart ?? diagram;
+    const citations = slide.citations.map(({ locator, quote }) => ({ locator, excerpt: quote }));
+    if (
+      visual &&
+      !citations.some(
+        ({ locator, excerpt }) => locator === visual.locator && excerpt === visual.quote,
+      )
+    )
+      citations.push({ locator: visual.locator, excerpt: visual.quote });
+    const content: PresentationBlockDraft = {
+      id: id(),
+      kind: "content",
+      layout: "title_body",
+      textElements: [],
+      mediaId: null,
+      mediaAlt: null,
+      speakerNotes: slide.speakerNotes,
+      citations,
+      sourceDisclosure,
+      scene: createSourcePresentationBriefSlideScene(
+        slide,
+        {
+          index,
+          slideCount: proposal.slides.length,
+          theme,
+          language: brief.language,
+          visual: chart ? { chart } : diagram ? { diagram } : undefined,
+          structureSlot: structure?.slots[index] ?? undefined,
+        },
+        id,
+      ).scene,
+    };
+    const interaction = slide.interaction;
+    if (!interaction || !selectedInteractions.has(index)) return [content];
+    return [
+      content,
+      {
+        id: id(),
+        kind: "question",
+        question: {
+          id: id(),
+          type: "poll",
+          prompt: interaction.prompt,
+          choices: interaction.choices.map((label) => ({ id: id(), label, isCorrect: false })),
+          maxSelections: 1,
+          purpose: "opinion",
+          confidence: "off",
+          delivery: "main",
+          linkedRecheckQuestionId: null,
+          timeLimitSeconds: 20,
+          basePoints: 0,
+          explanation: "",
+          mediaId: null,
+          mediaAlt: null,
+        },
+      },
+    ];
+  });
+  const sections = reviewPrivatePresentationTemplateSections(
+    grouping,
+    proposal.slides,
+    slideIndices,
+  ).map(({ title, slideIndices }) => ({
+    id: id(),
+    title,
+    blockIds: slideIndices.flatMap((index) => slideBlocks[index]!.map(({ id }) => id)),
+  }));
   return PresentationDraftSchema.parse({
     title: brief.title,
     description: brief.objective,
     experiencePreset: { id: "pops", version: 1 },
     schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
-    blocks: proposal.slides.flatMap<PresentationBlockDraft>((slide, index) => {
-      if (!selectedSlides.has(index)) return [];
-      const chart = index === chartSlideIndex ? slide.chart : undefined;
-      const diagram = index === diagramSlideIndex ? slide.diagram : undefined;
-      const visual = chart ?? diagram;
-      const citations = slide.citations.map(({ locator, quote }) => ({ locator, excerpt: quote }));
-      if (
-        visual &&
-        !citations.some(
-          ({ locator, excerpt }) => locator === visual.locator && excerpt === visual.quote,
-        )
-      )
-        citations.push({ locator: visual.locator, excerpt: visual.quote });
-      const content: PresentationBlockDraft = {
-        id: id(),
-        kind: "content",
-        layout: "title_body",
-        textElements: [],
-        mediaId: null,
-        mediaAlt: null,
-        speakerNotes: slide.speakerNotes,
-        citations,
-        sourceDisclosure,
-        scene: createSourcePresentationBriefSlideScene(
-          slide,
-          {
-            index,
-            slideCount: proposal.slides.length,
-            theme,
-            language: brief.language,
-            visual: chart ? { chart } : diagram ? { diagram } : undefined,
-            structureSlot: structure?.slots[index] ?? undefined,
-          },
-          id,
-        ).scene,
-      };
-      const interaction = slide.interaction;
-      if (!interaction || !selectedInteractions.has(index)) return [content];
-      return [
-        content,
-        {
-          id: id(),
-          kind: "question",
-          question: {
-            id: id(),
-            type: "poll",
-            prompt: interaction.prompt,
-            choices: interaction.choices.map((label) => ({ id: id(), label, isCorrect: false })),
-            maxSelections: 1,
-            purpose: "opinion",
-            confidence: "off",
-            delivery: "main",
-            linkedRecheckQuestionId: null,
-            timeLimitSeconds: 20,
-            basePoints: 0,
-            explanation: "",
-            mediaId: null,
-            mediaAlt: null,
-          },
-        },
-      ];
-    }),
+    blocks: slideBlocks.flat(),
+    ...(sections.length ? { sections } : {}),
   });
 }
 

@@ -14,11 +14,13 @@ import {
   createSourcePresentationBriefDraft,
   privatePresentationTemplateDraft,
   privatePresentationTemplateLimit,
+  privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
+  type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
   type PrivatePresentationTemplateStyle,
   type PrivatePresentationTemplateStyleRef,
@@ -157,6 +159,30 @@ export function privatePresentationTemplateStructureDigest(
   return createHash("sha256")
     .update(stablePlatformJson(["private-presentation-template-structure-v1", structure]))
     .digest("hex");
+}
+
+export function privatePresentationTemplateSectionsDigest(
+  sections: PrivatePresentationTemplateSections,
+) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-presentation-template-sections-v1", sections]))
+    .digest("hex");
+}
+
+function resolvePrivatePresentationTemplateSections(
+  input: PresentationBriefCreation,
+  row: PrivatePresentationTemplateRow | undefined,
+) {
+  const pin = input.templateSections;
+  if (!pin) return undefined;
+  const sections = row?.draft && privatePresentationTemplateSections(row.draft);
+  if (
+    !sections ||
+    privatePresentationTemplateSectionsDigest(sections) !== pin.digest ||
+    !input.slideIndices.some((index) => sections.slots[index] != null)
+  )
+    throw new PresentationCreationError("TEMPLATE_SECTIONS_UNAVAILABLE");
+  return sections;
 }
 
 function resolvePrivatePresentationTemplateStructure(
@@ -352,6 +378,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     diagramSlideIndex: input.diagramSlideIndex,
     templateStyle: input.templateStyle,
     templateStructure: input.templateStructure,
+    templateSections: input.templateSections,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
@@ -365,6 +392,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     diagramSlideIndex,
     templateStyle,
     templateStructure,
+    templateSections,
   } = parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
@@ -379,8 +407,9 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
       diagramSlideIndex,
       templateStyle,
       templateStructure,
+      templateSections,
     },
-    templateId: templateStructure?.id ?? templateStyle?.id,
+    templateId: templateStructure?.id ?? templateStyle?.id ?? templateSections?.id,
     identity: {
       requestId: creationRequestId,
       intentHash: createHash("sha256")
@@ -397,6 +426,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             ...(diagramSlideIndex === undefined ? [] : [{ diagramSlideIndex }]),
             ...(templateStyle === undefined ? [] : [{ templateStyle }]),
             ...(templateStructure === undefined ? [] : [{ templateStructure }]),
+            ...(templateSections === undefined ? [] : [{ templateSections }]),
           ]),
         )
         .digest("hex"),
@@ -413,6 +443,7 @@ function briefProposalPresentationRecord(
   const style = input.templateStyle
     ? resolvePrivatePresentationTemplateStyle(input.templateStyle, template)
     : undefined;
+  const sections = resolvePrivatePresentationTemplateSections(input, template);
   const reviewedDraft = createSourcePresentationBriefDraft(
     source.brief,
     source.proposal,
@@ -422,6 +453,7 @@ function briefProposalPresentationRecord(
     input.chartSlideIndex,
     input.diagramSlideIndex,
     structure,
+    sections,
   );
   const draft = style ? applyPrivatePresentationTemplateStyle(reviewedDraft, style) : reviewedDraft;
   return {

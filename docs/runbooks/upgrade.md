@@ -1630,6 +1630,11 @@ and snapshot reads, not browser delivery or render frame rate. See the
 [canvas architecture decision](../decisions/002-idea-board-canvas.md) and
 [implementation plan](../idea-board-canvas-implementation-plan.md) for scope and evidence limits.
 
+For nested workshop layout reuse, deploy the API before the web app. The web app requests a
+structured preview and keeps that format in its attachment reference. Older open tabs can
+still preview and attach flat layouts. This change uses the existing Canvas V4 objects and
+requires no migration.
+
 ### Canvas productivity and private team images
 
 Apply `080_canvas_productivity.sql` using the migration connection before deploying the matching

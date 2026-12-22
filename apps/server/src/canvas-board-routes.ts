@@ -7,6 +7,7 @@ import {
   CanvasBoardMutationSchema,
   MediaUploadRequestSchema,
   WorkshopCanvasLayoutCatalogResponseSchema,
+  WorkshopCanvasLayoutFormatSchema,
   WorkshopCanvasLayoutResponseSchema,
   type ProductFeatureKey,
 } from "@openround/contracts";
@@ -41,6 +42,9 @@ const GuestMediaParams = SourceId.extend({ mediaId: z.string().uuid() });
 const WorkshopLayoutContext = z.strictObject({
   expectedActorId: z.uuid(),
   expectedWorkspaceId: z.uuid(),
+});
+const WorkshopLayoutQuery = WorkshopLayoutContext.extend({
+  format: WorkshopCanvasLayoutFormatSchema.optional(),
 });
 const WorkshopLayoutCatalogQuery = WorkshopLayoutContext.extend({
   targetBoardId: z.uuid(),
@@ -505,15 +509,16 @@ export async function registerCanvasBoardRoutes(
     });
     routes.get("/v1/canvas-boards/:id/workshop-layout", routeOptions, async (request, reply) => {
       const { id } = Id.parse(request.params);
-      const context = WorkshopLayoutContext.parse(request.query);
+      const context = WorkshopLayoutQuery.parse(request.query);
       const actor = await authorizeWorkshopLayoutRead(request, reply, context);
       if (!actor) return;
-      const { expectedWorkspaceId } = context;
+      const { expectedWorkspaceId, format } = context;
       const { layout, expiresAt } = await deps.canvases.getWorkshopCanvasLayout(
         actor,
         id,
         expectedWorkspaceId,
         clock,
+        format,
       );
       if (!(await activeCreationContext(request, actor.userId, expectedWorkspaceId)))
         return setupContextChanged(reply);

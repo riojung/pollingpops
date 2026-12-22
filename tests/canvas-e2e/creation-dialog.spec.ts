@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import type { CreateReviewedBriefIdeaBoard } from "@openround/contracts";
-import { CANVAS_SCHEMA_VERSION } from "../../packages/contracts/src/canvas-boards.ts";
+import {
+  CANVAS_SCHEMA_VERSION,
+  CanvasObjectCreateSchema,
+} from "../../packages/contracts/src/canvas-boards.ts";
 import { account, api, fits, openInspector, organization, saveText, snapshot } from "./support";
 
 async function prepareOrganization(page: Page, testInfo: TestInfo) {
@@ -757,29 +760,74 @@ test("@mobile reuses an authored workshop layout and recovers an unconfirmed att
   const secondTitle = `Second workshop ${prefix}`;
   await attach(secondTitle, await workshop(secondTitle));
   const frameId = randomUUID();
+  const nestedId = randomUUID();
+  const stickyId = randomUUID();
+  const shapeId = randomUUID();
+  const connectorId = randomUUID();
   const privateText = "Confidential notes for the original workshop";
+  const sourceObjects = [
+    {
+      id: frameId,
+      type: "frame",
+      x: -180,
+      y: 40,
+      width: 420,
+      height: 290,
+      color: "blue",
+      text: privateText,
+      visibility: "published",
+    },
+    {
+      id: nestedId,
+      type: "frame",
+      parentId: frameId,
+      x: -154,
+      y: 78,
+      width: 368,
+      height: 190,
+      color: "purple",
+    },
+    {
+      id: stickyId,
+      type: "sticky",
+      parentId: nestedId,
+      x: -120,
+      y: 110,
+      width: 86,
+      height: 60,
+    },
+    {
+      id: shapeId,
+      type: "diamond",
+      parentId: nestedId,
+      x: 62,
+      y: 150,
+      width: 98,
+      height: 80,
+    },
+    {
+      id: connectorId,
+      type: "connector",
+      parentId: nestedId,
+      x: -34,
+      y: 140,
+      width: 96,
+      height: 50,
+      from: { objectId: stickyId, anchor: "right", x: -34, y: 140 },
+      to: { objectId: shapeId, anchor: "left", x: 62, y: 190 },
+      routing: "elbow",
+      lineStyle: "dashed",
+      endMarker: "arrow",
+      text: privateText,
+    },
+  ].map((object) => CanvasObjectCreateSchema.parse(object));
   const edit = await page.request.post(`${canvasPath}/${originalId}/commands`, {
     data: {
       schemaVersion: CANVAS_SCHEMA_VERSION,
       operationId: randomUUID(),
       command: {
         type: "batch",
-        operations: [
-          {
-            type: "create",
-            object: {
-              id: frameId,
-              type: "frame",
-              x: -180,
-              y: 40,
-              width: 420,
-              height: 290,
-              color: "blue",
-              text: privateText,
-              visibility: "published",
-            },
-          },
-        ],
+        operations: sourceObjects.map((object) => ({ type: "create", object })),
       },
     },
   });
@@ -826,6 +874,8 @@ test("@mobile reuses an authored workshop layout and recovers an unconfirmed att
   await picker.selectOption({ label: title });
   const apply = dialog.getByRole("button", { name: "Use workshop layout", exact: true });
   await expect(apply).toBeEnabled();
+  await expect(dialog.locator("svg [data-canvas-object]")).toHaveCount(sourceObjects.length);
+  await expect(dialog.locator('svg path[stroke-dasharray="8 5"][marker-end]')).toBeVisible();
   await expect(dialog.getByText(privateText, { exact: true })).toHaveCount(0);
   await fits(page);
   expect((await new AxeBuilder({ page }).include("dialog[open]").analyze()).violations).toEqual([]);
@@ -834,7 +884,9 @@ test("@mobile reuses an authored workshop layout and recovers an unconfirmed att
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect(retry).toBeEnabled();
   expect(results).toHaveLength(1);
-  expect((await snapshot(page, originalId)).objects[0]?.text).toBe(privateText);
+  expect((await snapshot(page, originalId)).objects.find(({ id }) => id === frameId)?.text).toBe(
+    privateText,
+  );
   const removed = await page.request.delete(`${canvasPath}/${originalId}`);
   expect(removed.status(), await removed.text()).toBe(204);
 
@@ -844,7 +896,7 @@ test("@mobile reuses an authored workshop layout and recovers an unconfirmed att
   expect(attempts).toEqual([attempts[0], attempts[0]]);
   expect(JSON.parse(attempts[0]!)).toMatchObject({
     sourceBoardId: targetBoardId,
-    workshopLayout: { canvasId: originalId, canvasSeq },
+    workshopLayout: { canvasId: originalId, canvasSeq, format: "structured" },
   });
   expect(results).toEqual([
     { id: canvasId, outcome: "created" },
@@ -852,8 +904,28 @@ test("@mobile reuses an authored workshop layout and recovers an unconfirmed att
   ]);
   const saved = await snapshot(page, canvasId);
   expect(saved.sourceBoardId).toBe(targetBoardId);
-  expect(saved.objects).toMatchObject([
-    { type: "frame", width: 420, height: 290, color: "blue", text: "", visibility: "team" },
-  ]);
-  expect(saved.objects[0]?.id).not.toBe(frameId);
+  const outer = saved.objects.find((object) => object.type === "frame" && object.color === "blue");
+  const inner = saved.objects.find(
+    (object) => object.type === "frame" && object.color === "purple",
+  );
+  const sticky = saved.objects.find((object) => object.type === "sticky");
+  const shape = saved.objects.find((object) => object.type === "diamond");
+  const connector = saved.objects.find((object) => object.type === "connector");
+  expect(saved.objects).toHaveLength(sourceObjects.length);
+  expect(outer).toMatchObject({ width: 420, height: 290, parentId: null });
+  expect(inner).toMatchObject({ parentId: outer?.id, x: outer!.x + 26, y: outer!.y + 38 });
+  expect(sticky).toMatchObject({ parentId: inner?.id });
+  expect(shape).toMatchObject({ parentId: inner?.id });
+  expect(connector).toMatchObject({
+    parentId: inner?.id,
+    from: { objectId: sticky?.id, anchor: "right" },
+    to: { objectId: shape?.id, anchor: "left" },
+    routing: "elbow",
+    lineStyle: "dashed",
+    endMarker: "arrow",
+  });
+  for (const object of saved.objects) {
+    expect([frameId, nestedId, stickyId, shapeId, connectorId]).not.toContain(object.id);
+    expect(object).toMatchObject({ text: "", visibility: "team" });
+  }
 });

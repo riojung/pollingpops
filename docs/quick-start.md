@@ -1043,10 +1043,13 @@ For a blank layout, choose **Add canvas view**.
 
 On a draft or collecting Idea Board without an attached canvas, choose **Reuse a workshop
 layout**. Select a retained workshop canvas you own in the current workspace. Preview its
-blank top-level frames, stickies, and simple shapes, then choose **Use workshop layout** to
-attach a new editable canvas. A reusable layout can have up to 24 eligible objects. The copy
-keeps their positions, sizes, and colors. Source wording, media, participant ideas, and votes
-stay with the original workshop.
+eligible frames, blank stickies and shapes, and connectors. Choose **Use workshop layout** to
+attach a new editable canvas. The copy preserves positions, sizes, colors, and frame nesting
+for up to 24 eligible objects. Connectors between two copied objects keep their anchors and
+line styles. Source wording, connector labels, media, participant ideas, and votes stay with
+the original workshop. Groups, rotated objects, and connectors with loose ends are skipped.
+If the nested layout exceeds the size limit, the preview can offer a copy of the eligible
+top-level shapes. Review the displayed layout before attaching it.
 
 Copied objects start visible to the team. Publish the objects you want participants to see
 after filling in the new workshop content. If the source canvas changes during review,

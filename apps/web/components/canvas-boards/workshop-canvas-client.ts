@@ -39,6 +39,7 @@ export async function readWorkshopCanvasLayout(
   signal?: AbortSignal,
 ) {
   const query = layoutContextQuery(scope);
+  query.set("format", "structured");
   const { layout } = WorkshopCanvasLayoutResponseSchema.parse(
     await apiFetch(`${canvasPath(canvasId)}/workshop-layout?${query}`, {
       signal,

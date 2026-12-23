@@ -816,6 +816,13 @@ reviewed grouping against the same owner-scoped template as the other options an
 through an exact creation retry. Original section names stay outside the draft and generation.
 [Reuse private Presentation template sections](quick-start.md#reuse-private-presentation-template-sections)
 
+Generated Presentation drafts can reuse the timer from an eligible single-choice opinion poll.
+A match requires the same original proposal slide position and choice count. The author reviews
+the timer and approves the generated poll. Unmatched polls keep their standard timers.
+The save verifies the owner-scoped timing reference and keeps it tied to the exact
+retry. Template prompts and choices stay outside the provider request and new draft.
+[Reuse private Presentation template poll timing](quick-start.md#reuse-private-presentation-template-poll-timing)
+
 Private Survey templates support revision-bound review of a saved Survey, including a reviewed
 AI draft. They retain editable polls, ratings, required settings, and page groupings. Templates
 are scoped to their author and workspace. Remix creates a new unpublished Survey with fresh
@@ -857,8 +864,8 @@ the facilitator can review and copy the eligible top-level shapes if they fit.
 
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
-Presentation structure in Create with AI, including longer decks, interaction structures, and
-complex layouts.
+Presentation structure in Create with AI, including longer decks, other interaction types and
+settings, and complex layouts.
 Qualify grouped and rotated workshop objects and connectors with loose ends before expanding
 canvas reuse. Survey and Idea Board template pilots still need facilitator and participant
 validation. Organization publishing depends on curator permissions and review for the chosen
@@ -933,10 +940,11 @@ preview with editable canvas templates from the saved Board. Representative visu
 remains open.
 AI-19 supports private Round, Presentation, Survey, and Idea Board template review, saving, reuse into new drafts, and removal.
 The Round review in Create with AI can seed new proposals with eligible structure and style.
-The Presentation review can apply a private template's eligible slide layouts, style, and
-section grouping to a new draft. The Survey review can apply a private template's page
-grouping and required settings to generated questions. The Idea Board review can apply participant identity,
-moderation, and vote settings to an approved workshop proposal. Facilitators can also
+The Presentation review can apply a private template's eligible slide layouts, style,
+section grouping, and poll timing to a new draft. The Survey review can apply a private
+template's page grouping and required settings to generated questions. The Idea Board
+review can apply participant identity, moderation, and vote settings to an approved
+workshop proposal. Facilitators can also
 preview and reuse eligible nested frames, shapes, and connectors from an owned workshop canvas.
 AI-12–AI-17 and AI-20 cover evidence follow-up, expanded assistance, rollout, and generated
 illustrations.

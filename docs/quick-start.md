@@ -944,6 +944,22 @@ template's section names and wording stay in the original. The preview and save 
 additional AI jobs. If the template becomes unavailable, select another template or remove
 section grouping and keep your slide and poll selections.
 
+### Reuse private Presentation template poll timing
+
+In the review for a generated Presentation, choose a private template with eligible polls.
+Select **Poll timing only** under **Reuse from template** or choose **Include template poll
+timing** with another template option.
+
+The timer applies when an unscored single-choice poll is the only activity directly after a
+visible template slide, and the suggested poll matches that slide's original position and
+number of choices. Reuse covers the first three visible content positions. Check the timer in
+the poll preview, then approve the slide and poll. Other approved polls keep the standard
+20-second timer. The new draft uses the wording and choices you reviewed in the proposal.
+
+You can change the timers in the Presentation editor after saving. Review another template
+or remove template poll timing if the matched settings become unavailable. The preview and
+save use zero additional AI jobs.
+
 ### Create a Survey from a reviewed brief
 
 With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a

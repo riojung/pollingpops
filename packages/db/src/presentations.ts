@@ -14,12 +14,15 @@ import {
   createSourcePresentationBriefDraft,
   privatePresentationTemplateDraft,
   privatePresentationTemplateLimit,
+  privatePresentationTemplatePollSlot,
+  privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
+  type PrivatePresentationTemplatePolls,
   type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
   type PrivatePresentationTemplateStyle,
@@ -167,6 +170,34 @@ export function privatePresentationTemplateSectionsDigest(
   return createHash("sha256")
     .update(stablePlatformJson(["private-presentation-template-sections-v1", sections]))
     .digest("hex");
+}
+
+export function privatePresentationTemplatePollsDigest(polls: PrivatePresentationTemplatePolls) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-presentation-template-polls-v1", polls]))
+    .digest("hex");
+}
+
+function resolvePrivatePresentationTemplatePolls(
+  input: PresentationBriefCreation,
+  proposal: SourcePresentationBriefProposal,
+  row: PrivatePresentationTemplateRow | undefined,
+) {
+  const pin = input.templatePolls;
+  if (!pin) return undefined;
+  const polls = row?.draft && privatePresentationTemplatePolls(row.draft);
+  if (
+    !polls ||
+    privatePresentationTemplatePollsDigest(polls) !== pin.digest ||
+    !input.interactionIndices?.some((index) => {
+      const interaction = proposal.slides[index]?.interaction;
+      return (
+        interaction && privatePresentationTemplatePollSlot(polls, index, interaction.choices.length)
+      );
+    })
+  )
+    throw new PresentationCreationError("TEMPLATE_POLLS_UNAVAILABLE");
+  return polls;
 }
 
 function resolvePrivatePresentationTemplateSections(
@@ -379,6 +410,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     templateStyle: input.templateStyle,
     templateStructure: input.templateStructure,
     templateSections: input.templateSections,
+    templatePolls: input.templatePolls,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
@@ -393,6 +425,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     templateStyle,
     templateStructure,
     templateSections,
+    templatePolls,
   } = parsed.data;
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
@@ -408,8 +441,10 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
       templateStyle,
       templateStructure,
       templateSections,
+      templatePolls,
     },
-    templateId: templateStructure?.id ?? templateStyle?.id ?? templateSections?.id,
+    templateId:
+      templateStructure?.id ?? templateStyle?.id ?? templateSections?.id ?? templatePolls?.id,
     identity: {
       requestId: creationRequestId,
       intentHash: createHash("sha256")
@@ -427,6 +462,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             ...(templateStyle === undefined ? [] : [{ templateStyle }]),
             ...(templateStructure === undefined ? [] : [{ templateStructure }]),
             ...(templateSections === undefined ? [] : [{ templateSections }]),
+            ...(templatePolls === undefined ? [] : [{ templatePolls }]),
           ]),
         )
         .digest("hex"),
@@ -444,6 +480,7 @@ function briefProposalPresentationRecord(
     ? resolvePrivatePresentationTemplateStyle(input.templateStyle, template)
     : undefined;
   const sections = resolvePrivatePresentationTemplateSections(input, template);
+  const polls = resolvePrivatePresentationTemplatePolls(input, source.proposal, template);
   const reviewedDraft = createSourcePresentationBriefDraft(
     source.brief,
     source.proposal,
@@ -454,6 +491,7 @@ function briefProposalPresentationRecord(
     input.diagramSlideIndex,
     structure,
     sections,
+    polls,
   );
   const draft = style ? applyPrivatePresentationTemplateStyle(reviewedDraft, style) : reviewedDraft;
   return {

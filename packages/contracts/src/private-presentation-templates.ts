@@ -5,6 +5,10 @@ import {
   PresentationDraftSchema,
   PresentationSectionSchema,
   PresentationSlideTransitionSchema,
+  questionConfidence,
+  questionDelivery,
+  questionPurpose,
+  type InteractiveQuestionBlockDraft,
   type PresentationDraft,
 } from "./index";
 import {
@@ -75,6 +79,10 @@ export const PrivatePresentationTemplateSectionsRefSchema = templateRefSchema;
 export type PrivatePresentationTemplateSectionsRef = z.infer<
   typeof PrivatePresentationTemplateSectionsRefSchema
 >;
+export const PrivatePresentationTemplatePollsRefSchema = templateRefSchema;
+export type PrivatePresentationTemplatePollsRef = z.infer<
+  typeof PrivatePresentationTemplatePollsRefSchema
+>;
 
 const maxTemplateContentSlots = 3;
 const PrivatePresentationTemplateStructureSlotSchema = z
@@ -130,6 +138,21 @@ export type PrivatePresentationTemplateSections = z.infer<
   typeof PrivatePresentationTemplateSectionsSchema
 >;
 
+const PrivatePresentationTemplatePollSlotSchema = z.strictObject({
+  choiceCount: z.number().int().min(2).max(4),
+  timeLimitSeconds: z.number().int().min(5).max(300),
+});
+export const PrivatePresentationTemplatePollsSchema = z.strictObject({
+  slots: z
+    .array(PrivatePresentationTemplatePollSlotSchema.nullable())
+    .min(1)
+    .max(maxTemplateContentSlots)
+    .refine((slots) => slots.some((slot) => slot !== null), "Include reusable poll settings"),
+});
+export type PrivatePresentationTemplatePolls = z.infer<
+  typeof PrivatePresentationTemplatePollsSchema
+>;
+
 export const PrivatePresentationTemplateStyleSchema = z.strictObject({
   experiencePreset: z.lazy(() => ExperiencePresetRefSchema),
   slideTransition: z.lazy(() => PresentationSlideTransitionSchema).optional(),
@@ -147,6 +170,9 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
   }).optional(),
   sections: PrivatePresentationTemplateSectionsSchema.extend({
     ref: PrivatePresentationTemplateSectionsRefSchema,
+  }).optional(),
+  polls: PrivatePresentationTemplatePollsSchema.extend({
+    ref: PrivatePresentationTemplatePollsRefSchema,
   }).optional(),
 });
 
@@ -183,10 +209,10 @@ function privatePresentationTemplateStructureSlot(
 }
 
 function privatePresentationTemplateContentSlides(draft: PresentationDraft) {
-  const slides: ContentSlideDraft[] = [];
-  for (const block of draft.blocks) {
+  const slides: { block: ContentSlideDraft; index: number }[] = [];
+  for (const [index, block] of draft.blocks.entries()) {
     if (block.kind !== "content" || block.hidden) continue;
-    slides.push(block);
+    slides.push({ block, index });
     if (slides.length === maxTemplateContentSlots) break;
   }
   return slides;
@@ -196,8 +222,8 @@ function privatePresentationTemplateContentSlides(draft: PresentationDraft) {
 export function privatePresentationTemplateStructure(
   draft: PresentationDraft,
 ): PrivatePresentationTemplateStructure | null {
-  const slots = privatePresentationTemplateContentSlides(draft).map(
-    privatePresentationTemplateStructureSlot,
+  const slots = privatePresentationTemplateContentSlides(draft).map(({ block }) =>
+    privatePresentationTemplateStructureSlot(block),
   );
   return slots.some((slot) => slot !== null) ? { slots } : null;
 }
@@ -213,7 +239,7 @@ export function privatePresentationTemplateSections(
       sectionsByBlockId.set(blockId.toLowerCase(), section.id);
   }
   const slotsBySection = new Map<string, number>();
-  const slots = privatePresentationTemplateContentSlides(draft).map(({ id }) => {
+  const slots = privatePresentationTemplateContentSlides(draft).map(({ block: { id } }) => {
     const sectionId = sectionsByBlockId.get(id.toLowerCase());
     if (!sectionId) return null;
     const slot = slotsBySection.get(sectionId) ?? slotsBySection.size;
@@ -221,6 +247,66 @@ export function privatePresentationTemplateSections(
     return slot;
   });
   return slots.some((slot) => slot !== null) ? { slots } : null;
+}
+
+function standalonePollSettings({ question, branches }: InteractiveQuestionBlockDraft) {
+  if (
+    question.type !== "poll" ||
+    (question.maxSelections ?? 1) !== 1 ||
+    questionPurpose(question) !== "opinion" ||
+    questionConfidence(question) !== "off" ||
+    questionDelivery(question) !== "main" ||
+    question.linkedRecheckQuestionId ||
+    branches?.length ||
+    question.basePoints !== 0 ||
+    question.explanation !== "" ||
+    question.mediaId !== null ||
+    question.mediaAlt !== null ||
+    question.conceptKeys?.length ||
+    question.choices.some(
+      (choice) => choice.isCorrect || choice.feedback || choice.misconceptionKey,
+    )
+  )
+    return null;
+
+  const slot = PrivatePresentationTemplatePollSlotSchema.safeParse({
+    choiceCount: question.choices.length,
+    timeLimitSeconds: question.timeLimitSeconds,
+  });
+  return slot.success ? slot.data : null;
+}
+
+/** Project the settings of standalone polls that immediately follow visible content. */
+export function privatePresentationTemplatePolls(
+  draft: PresentationDraft,
+): PrivatePresentationTemplatePolls | null {
+  const branchTargets = new Set<string>();
+  for (const block of draft.blocks) {
+    if (block.kind !== "question") continue;
+    for (const branch of block.branches ?? []) {
+      if (branch.targetBlockId) branchTargets.add(branch.targetBlockId.toLowerCase());
+    }
+  }
+  const slots = privatePresentationTemplateContentSlides(draft).map(({ index }) => {
+    const poll = draft.blocks[index + 1];
+    if (
+      poll?.kind !== "question" ||
+      draft.blocks[index + 2]?.kind === "question" ||
+      branchTargets.has(poll.id.toLowerCase())
+    )
+      return null;
+    return standalonePollSettings(poll);
+  });
+  return slots.some((slot) => slot !== null) ? { slots } : null;
+}
+
+export function privatePresentationTemplatePollSlot(
+  polls: PrivatePresentationTemplatePolls | null | undefined,
+  index: number,
+  choiceCount: number,
+) {
+  const slot = polls?.slots[index];
+  return slot && slot.choiceCount === choiceCount ? slot : null;
 }
 
 /** Derive native sections for the approved subset in proposal order. */

@@ -18,9 +18,9 @@ type TemplateSummary = { id: string; title: string };
 type ScopedChoice = TemplateSummary & { scope: string };
 type Catalog = { scope: string; revision: number; templates: TemplateSummary[] | null };
 type ReviewedTemplate = ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
-const templateModes = ["style", "layout", "both", "sections"] as const;
+const templateModes = ["style", "layout", "both", "sections", "polls"] as const;
 type TemplateMode = (typeof templateModes)[number];
-type RejectedTemplatePart = "style" | "layout" | "sections";
+type RejectedTemplatePart = "style" | "layout" | "sections" | "polls";
 
 export function useReviewedPresentationTemplateStyle({
   actorId,
@@ -42,6 +42,7 @@ export function useReviewedPresentationTemplateStyle({
   const [selection, setSelection] = useState<ScopedChoice | null>(null);
   const [mode, setMode] = useState<TemplateMode>("style");
   const [includeSections, setIncludeSections] = useState(false);
+  const [includePolls, setIncludePolls] = useState(false);
   const [loaded, setLoaded] = useState<{
     choice: ScopedChoice;
     response: ReviewedTemplate | null;
@@ -54,16 +55,20 @@ export function useReviewedPresentationTemplateStyle({
   const style = selected?.response === null ? null : selected?.response.style;
   const structure = selected?.response?.structure;
   const sections = selected?.rejected === "sections" ? undefined : selected?.response?.sections;
+  const polls = selected?.rejected === "polls" ? undefined : selected?.response?.polls;
   const activeMode = choice ? mode : "style";
   const usesLayout = activeMode === "layout" || activeMode === "both";
   const usesStyle = activeMode === "style" || activeMode === "both";
   const usesSections = Boolean(choice && (activeMode === "sections" || includeSections));
+  const usesPolls = Boolean(choice && (activeMode === "polls" || includePolls));
   const sectionsUnavailable =
     usesSections &&
     Boolean(selected?.rejected === "sections" || (selected && !selected.rejected && !sections));
   const layoutUnavailable = Boolean(
     selected?.rejected === "layout" || (style && usesLayout && !structure),
   );
+  const pollsUnavailable =
+    usesPolls && Boolean(selected?.rejected === "polls" || (style && !polls));
 
   useEffect(() => {
     if (!enabled) return;
@@ -92,7 +97,8 @@ export function useReviewedPresentationTemplateStyle({
         if (
           template.style.ref.id !== choice.id ||
           (template.structure && template.structure.ref.id !== choice.id) ||
-          (template.sections && template.sections.ref.id !== choice.id)
+          (template.sections && template.sections.ref.id !== choice.id) ||
+          (template.polls && template.polls.ref.id !== choice.id)
         ) {
           throw new Error("Unexpected template reference");
         }
@@ -110,6 +116,7 @@ export function useReviewedPresentationTemplateStyle({
     if (id && !template) return;
     setMode("style");
     setIncludeSections(false);
+    setIncludePolls(false);
     setSelection(template ? { ...template, scope } : null);
   }
   return {
@@ -118,15 +125,22 @@ export function useReviewedPresentationTemplateStyle({
     style,
     structure,
     sections,
+    polls,
     layoutUnavailable,
     sectionsUnavailable,
+    pollsUnavailable,
     mode: activeMode,
     usesLayout,
     usesStyle,
     usesSections,
+    usesPolls,
     setMode(next: TemplateMode) {
       if (next === "sections") {
         if (!sections) return;
+        setIncludeSections(false);
+      } else if (next === "polls") {
+        if (!polls) return;
+        setIncludePolls(false);
         setIncludeSections(false);
       } else if (next !== "style" && !structure) return;
       setMode(next);
@@ -135,8 +149,19 @@ export function useReviewedPresentationTemplateStyle({
       if (!include || sections) setIncludeSections(include);
     },
     removeSections() {
-      if (activeMode === "sections") select("");
-      else setIncludeSections(false);
+      if (activeMode !== "sections") {
+        setIncludeSections(false);
+      } else if (usesPolls) {
+        setIncludePolls(false);
+        setMode("polls");
+      } else select("");
+    },
+    setIncludePolls(include: boolean) {
+      if (!include || polls) setIncludePolls(include);
+    },
+    removePolls() {
+      if (activeMode === "polls") select("");
+      else setIncludePolls(false);
     },
     select,
     reloadTemplates,
@@ -147,7 +172,7 @@ export function useReviewedPresentationTemplateStyle({
       if (choice) {
         setLoaded({
           choice,
-          response: part === "sections" ? (selected?.response ?? null) : null,
+          response: part === "sections" || part === "polls" ? (selected?.response ?? null) : null,
           rejected: part,
         });
       }
@@ -174,22 +199,29 @@ export function ReviewedPresentationStylePicker({
   const helpId = `${inputId}-help`;
   const modeHelpId = `${inputId}-mode-help`;
   const sectionsHelpId = `${inputId}-sections-help`;
+  const pollsHelpId = `${inputId}-polls-help`;
   const {
     templates,
     choice,
     style,
     structure,
     sections,
+    polls,
     mode,
     layoutUnavailable,
     sectionsUnavailable,
+    pollsUnavailable,
   } = review;
   const choiceListed = templates?.some(({ id }) => id === choice?.id);
-  const availableModes = templateModes.filter((option) => {
-    if (option === mode || option === "style") return true;
-    return option === "sections" ? sections : structure;
-  });
-  const modeDescription = [structure && modeHelpId, sections && sectionsHelpId]
+  const availableParts = { style, layout: structure, both: structure, sections, polls };
+  const availableModes = templateModes.filter(
+    (option) => option === mode || option === "style" || availableParts[option],
+  );
+  const modeDescription = [
+    structure && modeHelpId,
+    sections && sectionsHelpId,
+    polls && pollsHelpId,
+  ]
     .filter(Boolean)
     .join(" ");
 
@@ -228,7 +260,7 @@ export function ReviewedPresentationStylePicker({
           {previewCopy.loading}
         </p>
       ) : null}
-      {style && (structure || sections || mode === "sections") ? (
+      {style && availableModes.length > 1 ? (
         <>
           <label className="field">
             <span>{copy.modeLabel}</span>
@@ -248,7 +280,7 @@ export function ReviewedPresentationStylePicker({
                 <option
                   key={option}
                   value={option}
-                  disabled={option === "sections" ? !sections : option !== "style" && !structure}
+                  disabled={option !== "style" && !availableParts[option]}
                 >
                   {copy.modes[option]}
                 </option>
@@ -262,7 +294,7 @@ export function ReviewedPresentationStylePicker({
           ) : null}
         </>
       ) : null}
-      {sections && mode !== "sections" ? (
+      {sections && mode !== "sections" && mode !== "polls" ? (
         <label className={styles.check}>
           <input
             aria-describedby={sectionsHelpId}
@@ -277,6 +309,23 @@ export function ReviewedPresentationStylePicker({
       {sections ? (
         <p className="muted" id={sectionsHelpId}>
           {copy.sectionsGuide}
+        </p>
+      ) : null}
+      {polls && mode !== "polls" ? (
+        <label className={styles.check}>
+          <input
+            aria-describedby={pollsHelpId}
+            checked={review.usesPolls}
+            disabled={disabled}
+            onChange={(event) => review.setIncludePolls(event.currentTarget.checked)}
+            type="checkbox"
+          />
+          <span>{copy.includePolls}</span>
+        </label>
+      ) : null}
+      {polls ? (
+        <p className="muted" id={pollsHelpId}>
+          {copy.pollsGuide}
         </p>
       ) : null}
       {style && review.usesStyle ? (
@@ -302,6 +351,11 @@ export function ReviewedPresentationStylePicker({
               : copy.unavailable}
         </p>
       ) : null}
+      {pollsUnavailable ? (
+        <p role="alert" className="error">
+          {copy.pollsUnavailable}
+        </p>
+      ) : null}
       {!disabled && style && layoutUnavailable ? (
         <div className="button-row">
           <button className="button-quiet" onClick={() => review.setMode("style")} type="button">
@@ -309,7 +363,7 @@ export function ReviewedPresentationStylePicker({
           </button>
         </div>
       ) : null}
-      {!disabled && (style === null || sectionsUnavailable) && choiceListed ? (
+      {!disabled && (style === null || sectionsUnavailable || pollsUnavailable) && choiceListed ? (
         <div className="button-row">
           <button className="button-quiet" onClick={review.retryStyle} type="button">
             {previewCopy.retry}

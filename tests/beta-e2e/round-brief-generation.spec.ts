@@ -3216,7 +3216,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
   { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
   { name: "reuses a private template style", mobile: false, expired: false, styled: true },
   {
-    name: "reuses a private template layout, style, and sections",
+    name: "reuses a private template layout, style, sections, and poll timing",
     mobile: false,
     expired: false,
     styled: true,
@@ -3288,6 +3288,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
     await generateBriefWithSource(page);
     let templateStyleId: string | undefined;
     const secondTitleFrame = { x: 19, y: 12, width: 66, height: 20 };
+    const templatePollTimer = 55;
     if (styled) {
       const slide = e01Slide("Private template wording");
       const secondSlide = e01Slide("Other private template wording");
@@ -3314,6 +3315,27 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
                         ? { ...node, frame: secondTitleFrame }
                         : node,
                     ),
+                  },
+                },
+                {
+                  id: randomUUID(),
+                  kind: "question" as const,
+                  question: {
+                    id: randomUUID(),
+                    type: "poll" as const,
+                    purpose: "opinion" as const,
+                    prompt: "Private template poll prompt",
+                    choices: ["Private choice one", "Private choice two"].map((label) => ({
+                      id: randomUUID(),
+                      label,
+                      isCorrect: false,
+                    })),
+                    maxSelections: 1,
+                    timeLimitSeconds: templatePollTimer,
+                    basePoints: 0,
+                    explanation: "",
+                    mediaId: null,
+                    mediaAlt: null,
                   },
                 },
               ]
@@ -3402,6 +3424,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
     let stylePin: { id: string; digest: string } | undefined;
     let structurePin: { id: string; digest: string } | undefined;
     let sectionsPin: { id: string; digest: string } | undefined;
+    let pollsPin: { id: string; digest: string } | undefined;
     if (templateStyleId) {
       const picker = review.getByRole("combobox", { name: "Private template style" });
       const [preview] = await Promise.all([
@@ -3418,8 +3441,10 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       if (reuseLayout) {
         structurePin = template.structure?.ref;
         sectionsPin = template.sections?.ref;
+        pollsPin = template.polls?.ref;
         expect(structurePin?.id).toBe(templateStyleId);
         expect(sectionsPin?.id).toBe(templateStyleId);
+        expect(pollsPin?.id).toBe(templateStyleId);
         await review.getByRole("combobox", { name: "Reuse from template" }).selectOption("both");
         await expect(
           review.locator('[data-node-type="text"]').filter({ hasText: "Observing young trees" }),
@@ -3430,6 +3455,9 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
         await expect(
           review.getByText("Private template section name", { exact: true }),
         ).toHaveCount(0);
+        await expect(review.getByText("Private template poll prompt", { exact: true })).toHaveCount(
+          0,
+        );
       }
       await expect(review.locator('[data-native-palette="ink"]')).toHaveCount(2);
       await expect(review.getByText("Private template wording", { exact: true })).toHaveCount(0);
@@ -3449,8 +3477,16 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       await expect(poll).toBeChecked();
     }
     if (reuseLayout) {
-      await poll.check();
       await review.getByRole("checkbox", { name: "Include sections", exact: true }).check();
+      await review
+        .getByRole("checkbox", { name: "Include template poll timing", exact: true })
+        .check();
+      await expect(
+        review.getByText(`Template poll timer · ${templatePollTimer} seconds`, { exact: true }),
+      ).toBeVisible();
+      await expect(poll).not.toBeChecked();
+      await expect(create).toBeDisabled();
+      await poll.check();
       const sections = review.getByRole("region", { name: "Section preview" });
       await expect(sections).toBeVisible();
       await expect(
@@ -3500,6 +3536,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       ...(stylePin ? { templateStyle: stylePin } : {}),
       ...(structurePin ? { templateStructure: structurePin } : {}),
       ...(sectionsPin ? { templateSections: sectionsPin } : {}),
+      ...(pollsPin ? { templatePolls: pollsPin } : {}),
       reviewed: true,
     });
   });

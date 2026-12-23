@@ -6,12 +6,16 @@ import {
   InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
   PresentationSectionSchema,
+  PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateSectionsSchema,
   PrivatePresentationTemplateStructureSchema,
   PrivatePresentationTemplateStyleResponseSchema,
   PrivatePresentationTemplateUseSchema,
+  QuestionDraftSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplatePollSlot,
+  privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
@@ -85,6 +89,185 @@ const templateFrames = {
   title: { x: 10, y: 5, width: 75, height: 25 },
   body: { x: 24, y: 30, width: 70, height: 60 },
 };
+
+describe("private Presentation template polls", () => {
+  it("keeps the first three visible positions and copies only the shape of adjacent polls", () => {
+    const followingPoll = {
+      ...interaction,
+      id: id(80),
+      question: {
+        ...interaction.question,
+        id: id(81),
+        purpose: undefined,
+        maxSelections: 1,
+        timeLimitSeconds: 300,
+        choices: [82, 83, 84, 85].map((number) => ({
+          id: id(number),
+          label: `Private choice ${number}`,
+          isCorrect: false,
+        })),
+      },
+    };
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      blocks: [
+        { ...slide, id: id(86), hidden: true },
+        slide,
+        interaction,
+        { ...slide, id: id(87) },
+        { ...slide, id: id(88), hidden: true },
+        followingPoll,
+        { ...slide, id: id(89) },
+        { ...slide, id: id(90) },
+      ],
+    });
+    expect(privatePresentationTemplatePolls(saved)).toEqual({
+      slots: [{ choiceCount: 2, timeLimitSeconds: 30 }, null, null],
+    });
+    expect(privatePresentationTemplatePolls({ ...saved, blocks: [slide, followingPoll] })).toEqual({
+      slots: [{ choiceCount: 4, timeLimitSeconds: 300 }],
+    });
+    expect(
+      privatePresentationTemplatePolls({ ...saved, blocks: [slide, interaction, followingPoll] }),
+    ).toBeNull();
+    expect(
+      privatePresentationTemplatePolls({ ...saved, blocks: [followingPoll, slide] }),
+    ).toBeNull();
+    expect(
+      privatePresentationTemplatePolls({
+        ...saved,
+        blocks: [...saved.blocks.filter(({ kind }) => kind === "content"), followingPoll],
+      }),
+    ).toBeNull();
+  });
+
+  it("skips unsupported poll behavior and branch targets", () => {
+    const question = interaction.question;
+    for (const update of [
+      { maxSelections: 2 },
+      { purpose: "diagnostic" },
+      { delivery: "recheck" },
+      { confidence: "optional" },
+      { basePoints: 100 },
+      { explanation: "A private explanation" },
+      { conceptKeys: ["agenda"] },
+      { mediaId: id(91) },
+      { mediaAlt: "A private description" },
+      { choices: [{ ...question.choices[0]!, isCorrect: true }, question.choices[1]] },
+      { choices: [{ ...question.choices[0]!, feedback: "Why" }, question.choices[1]] },
+      { choices: [{ ...question.choices[0]!, misconceptionKey: "agenda" }, question.choices[1]] },
+      {
+        choices: [91, 92, 93, 94, 95].map((number) => ({
+          id: id(number),
+          label: `Option ${number}`,
+          isCorrect: false,
+        })),
+      },
+      { type: "single_select" },
+    ] as const) {
+      expect(
+        privatePresentationTemplatePolls({
+          ...draft,
+          blocks: [
+            slide,
+            { ...interaction, question: QuestionDraftSchema.parse({ ...question, ...update }) },
+          ],
+        }),
+      ).toBeNull();
+    }
+    const branch = {
+      id: id(91),
+      label: "Alternate path",
+      targetBlockId: interaction.id,
+      condition: { kind: "choice_share", choiceId: id(93), minPercent: 50, minResponses: 1 },
+    };
+    const branched = {
+      ...interaction,
+      id: id(92),
+      branches: [branch],
+      question: {
+        ...question,
+        id: id(95),
+        choices: question.choices.map((choice, index) => ({ ...choice, id: id(93 + index) })),
+      },
+    };
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      blocks: [slide, branched, { ...slide, id: id(96) }, interaction],
+    });
+    expect(privatePresentationTemplatePolls(saved)).toBeNull();
+  });
+
+  it("validates compact preview and creation references and matches by choice count", () => {
+    const style = {
+      ...privatePresentationTemplateStyle(draft),
+      ref: { id: id(97), digest: "a".repeat(64) },
+    };
+    const pollSlot = { choiceCount: 3, timeLimitSeconds: 5 };
+    const polls = { slots: [null, pollSlot], ref: { id: style.ref.id, digest: "b".repeat(64) } };
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse({ style, polls })).toEqual({
+      style,
+      polls,
+    });
+    expect(privatePresentationTemplatePollSlot(polls, 1, 3)).toEqual(pollSlot);
+    expect(privatePresentationTemplatePollSlot(polls, 1, 2)).toBeNull();
+    expect(privatePresentationTemplatePollSlot(polls, 0, 3)).toBeNull();
+    expect(privatePresentationTemplatePollSlot(polls, 2, 3)).toBeNull();
+    expect(privatePresentationTemplatePollSlot(undefined, 1, 3)).toBeNull();
+    for (const slots of [
+      [],
+      [null],
+      [pollSlot, null, null, null],
+      [{ ...pollSlot, choiceCount: 1 }],
+      [{ ...pollSlot, choiceCount: 5 }],
+      [{ ...pollSlot, timeLimitSeconds: 4 }],
+      [{ ...pollSlot, timeLimitSeconds: 301 }],
+      [{ ...pollSlot, timeLimitSeconds: 7.5 }],
+      [{ ...pollSlot, prompt: "Private poll wording" }],
+    ]) {
+      expect(
+        PrivatePresentationTemplateStyleResponseSchema.safeParse({
+          style,
+          polls: { ...polls, slots },
+        }).success,
+      ).toBe(false);
+    }
+    expect(PrivatePresentationTemplatePollsRefSchema.safeParse(polls).success).toBe(false);
+
+    const review = {
+      jobId: id(98),
+      creationContext: { actorId: id(99), workspaceId: id(100) },
+      proposalRevision: "c".repeat(64),
+      slideIndices: [1],
+      reviewed: true,
+    };
+    const creation = { ...review, creationRequestId: id(101), templatePolls: polls.ref };
+    expect(CreateSourcePresentationBriefDraftSchema.parse(creation).templatePolls).toEqual(
+      polls.ref,
+    );
+    for (const field of ["templateStyle", "templateStructure", "templateSections"]) {
+      expect(
+        CreateSourcePresentationBriefDraftSchema.safeParse({
+          ...creation,
+          [field]: { ...style.ref, id: id(102) },
+        }).success,
+      ).toBe(false);
+      expect(
+        CreateSourcePresentationBriefDraftSchema.safeParse({ ...creation, [field]: style.ref })
+          .success,
+      ).toBe(true);
+    }
+    expect(
+      InsertSourcePresentationBriefSlidesSchema.safeParse({
+        ...review,
+        mutationId: id(101),
+        expectedRevision: 1,
+        afterBlockId: null,
+        templatePolls: polls.ref,
+      }).success,
+    ).toBe(false);
+  });
+});
 
 describe("private Presentation template sections", () => {
   it("projects sparse canonical membership for the first three visible content slides", () => {

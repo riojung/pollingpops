@@ -696,6 +696,7 @@ export async function registerPresentationRoutes(
         templateStyle: command.input.templateStyle,
         templateStructure: command.input.templateStructure,
         templateSections: command.input.templateSections,
+        templatePolls: command.input.templatePolls,
       });
       return reply.code(status === "created" ? 201 : 200).send({
         presentation: { id: presentation.id },
@@ -739,6 +740,14 @@ export async function registerPresentationRoutes(
             409,
             "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE",
             "The reviewed template sections are unavailable for these slides. Review the grouping again before creating the draft.",
+            request.id,
+          );
+        case "TEMPLATE_POLLS_UNAVAILABLE":
+          return apiError(
+            reply,
+            409,
+            "PRESENTATION_TEMPLATE_POLLS_UNAVAILABLE",
+            "The reviewed template poll timing is unavailable for these polls. Review the timing again before creating the draft.",
             request.id,
           );
         case "TEMPLATE_STYLE_UNAVAILABLE":

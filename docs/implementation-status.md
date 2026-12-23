@@ -107,13 +107,29 @@ Starter Grid placed both responses on one anonymous row in each event with 0/1 a
 
 On November 27, 2026, the Wooclap Starter workspace showed 0 of 5 active questions used, and a
 fresh synthetic Kit A copy reached the host lobby. The browser blocked opening the guest join
-link. The five-response Wooclap preflight remains pending for both kits. It needs five independent
-responders through both items, the scripted 0/5 and 4/5 results, and a review of response receipts,
-timing, certainty, report counts, and pairing coverage for the full sample.
+link during that attempt. Later live Wooclap runs exercised both kits with five scripted
+responders per kit. The results view showed 0/5 correct on the diagnostic, 4/5 correct on the
+recheck, and five responders with both answers in each kit.
 
-Facilitator sessions and independent review remain pending. R2-00 requires the frozen Phase 0
-campaign, including real sessions and accepted usability evidence before acquisition-segment and
-Phase 1 selection. See the [R2-00 backlog item](competitor-backlog-2026-10-27.md#r2-00-establish-demand-and-select-the-next-increment).
+| Kit | Correct diagnostic | Correct recheck | Paired responders | Observed recheck confirmation | Host-visible recheck closure |
+| --- | ------------------ | --------------- | ----------------- | ----------------------------- | ---------------------------- |
+| A   | 0/5                | 4/5             | 5/5               | 14.6 s after opening          | 31.8 s after opening         |
+| B   | 0/5                | 4/5             | 5/5               | 7.9 s after opening           | 32.2 s after opening         |
+
+Kit B's first diagnostic attempt needed a retry because the initial submissions did not register
+through the certainty confirmation step. The results view retained five earlier guest rows
+without responses. Kit B therefore had ten guest records and five responders in the paired
+analysis.
+
+Wooclap preflight verification remains pending for both kits. The private preflight record still
+needs evidence that the closed diagnostic distribution was visible before reveal, along with
+saved response receipts, per-guest recheck submission timing, and available certainty evidence
+for all five responders in each kit.
+
+Independent review of the matched kits and protocol, the observed facilitator comparison, and
+reconciliation of scored attempts are pending. The Phase 0 decision also requires the frozen
+campaign cohort, reviewed real sessions, and accepted usability evidence.
+[R2-00 backlog item](competitor-backlog-2026-10-27.md#r2-00-establish-demand-and-select-the-next-increment)
 
 On the PR #329 merge, scanner freshness and API/dependency smoke passed. Browser media smoke
 failed and remains a release-readiness follow-up.

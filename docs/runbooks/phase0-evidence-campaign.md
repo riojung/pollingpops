@@ -35,6 +35,21 @@ this is not another intake form. The blank checklist records preparation work, n
 release approval. Keep names, recruitment details, schedules, and private workspace addresses out
 of Git.
 
+Both Polling Pops kits passed on the recorded production beta build. Both Wooclap kits have
+observed five-guest results. Complete the remaining Wooclap checks in the private preflight
+record before starting the observed comparison.
+[Rehearsal results and pending checks](../implementation-status.md#r2-00-recovery-loop-comparison)
+
+Use a fresh room for each observed arm. Before the first observed session, record the independent
+reviewer's kit and protocol check in the approved private evidence workspace. After the sessions,
+reconcile each head-to-head attempt in the private comparison scorecard. Exclude these attempts
+from the Phase 0 campaign denominators.
+
+Assemble and validate the Phase 0 aggregate in the approved private evidence workspace.
+Record the aggregate's checksum or opaque `ref:` handle, the validator output reference, and
+the research-owner and independent-reviewer decisions in the
+[Phase 0 decision record](../evidence/phase0-stage-decision.md).
+
 | Preparation                                                          | Responsible role                        | Required private record or reviewed reference                                                                                          | Status  |
 | -------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | Assign the research owner and a reviewer independent of facilitation | Product research                        | Owner/reviewer assignments and independence confirmation                                                                               | Pending |

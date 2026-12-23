@@ -86,6 +86,7 @@ function SlidePreview({
   slide,
   chart,
   diagram,
+  diagramStepCount,
   locale,
   language,
   index,
@@ -97,6 +98,7 @@ function SlidePreview({
   slide: ReviewedBriefPresentationSlide;
   chart?: SourcePresentationBriefChart;
   diagram?: SourcePresentationBriefDiagram;
+  diagramStepCount?: number;
   locale: SupportedLocale;
   language: SupportedLocale;
   index: number;
@@ -139,7 +141,17 @@ function SlidePreview({
   const usesTemplateLayout = privatePresentationTemplateStructureSlotMatches(
     templateSlot,
     visualKind,
+    diagramStepCount,
   );
+  const visualFallback =
+    diagram && templateSlot?.diagram
+      ? templateCopy.diagramStepCountFallback
+      : templateCopy.visualFallback;
+  const slotFallback = templateSlot?.diagram
+    ? templateCopy.diagramRequiredFallback
+    : templateSlot?.chart
+      ? templateCopy.chartRequiredFallback
+      : templateCopy.slotFallback;
   return (
     <div ref={root}>
       <div ref={viewport} className={styles.viewport} aria-hidden="true" inert>
@@ -162,13 +174,7 @@ function SlidePreview({
         </p>
       ) : null}
       {templateSlot !== undefined && !usesTemplateLayout ? (
-        <p className={styles.layoutNote}>
-          {visualKind
-            ? templateCopy.visualFallback
-            : templateSlot?.chart
-              ? templateCopy.chartRequiredFallback
-              : templateCopy.slotFallback}
-        </p>
+        <p className={styles.layoutNote}>{visualKind ? visualFallback : slotFallback}</p>
       ) : null}
     </div>
   );
@@ -290,6 +296,11 @@ export function ReviewedBriefPresentation({
   const briefCopy = roundBriefCopy(locale);
   const sourceCopy = sourcePresentationCopy(locale);
   const slides = useMemo(() => source?.slides ?? reviewedBriefSlides(brief), [brief, source]);
+  const diagramStepsBySlide = useMemo(
+    () =>
+      source?.slides.map(({ diagram }) => diagram && parseSourcePresentationDiagram(diagram.quote)),
+    [source],
+  );
   const [selection, setSelection] = useState<number[]>([]);
   const [pollSelection, setPollSelection] = useState<number[]>([]);
   const [chartSelection, setChartSelection] = useState<number | null>(null);
@@ -338,12 +349,15 @@ export function ReviewedBriefPresentation({
   );
   const noApplicableLayout = Boolean(
     templateStructure &&
-    !selection.some((index) =>
-      privatePresentationTemplateStructureSlotMatches(
+    !selection.some((index) => {
+      const diagramStepCount =
+        index === diagramSelection ? diagramStepsBySlide?.[index]?.length : undefined;
+      return privatePresentationTemplateStructureSlotMatches(
         templateStructure.slots[index],
-        index === chartSelection ? "chart" : index === diagramSelection ? "diagram" : undefined,
-      ),
-    ),
+        index === chartSelection ? "chart" : diagramStepCount ? "diagram" : undefined,
+        diagramStepCount,
+      );
+    }),
   );
   const noApplicablePolls = Boolean(
     templatePollSlots &&
@@ -432,7 +446,7 @@ export function ReviewedBriefPresentation({
           : {}),
         ...(diagramSelection !== null &&
         slideIndices.includes(diagramSelection) &&
-        source.slides[diagramSelection]?.diagram
+        diagramStepsBySlide?.[diagramSelection]
           ? { diagramSlideIndex: diagramSelection }
           : {}),
       };
@@ -701,7 +715,7 @@ export function ReviewedBriefPresentation({
           const slideSelected = selection.includes(index);
           const chartSelected = chartSelection === index;
           const diagramSelected = diagramSelection === index;
-          const diagramSteps = diagram && parseSourcePresentationDiagram(diagram.quote);
+          const diagramSteps = diagramStepsBySlide?.[index];
           const chartGuideId = `reviewed-presentation-chart-${index}-guide`;
           const diagramGuideId = `reviewed-presentation-diagram-${index}-guide`;
           const diagramTitleId = `reviewed-presentation-diagram-${index}-title`;
@@ -735,7 +749,8 @@ export function ReviewedBriefPresentation({
               <SlidePreview
                 slide={slide}
                 chart={chartSelected ? chart : undefined}
-                diagram={diagramSelected ? diagram : undefined}
+                diagram={diagramSelected && diagramSteps ? diagram : undefined}
+                diagramStepCount={diagramSelected ? diagramSteps?.length : undefined}
                 locale={locale}
                 language={brief.language}
                 index={index}

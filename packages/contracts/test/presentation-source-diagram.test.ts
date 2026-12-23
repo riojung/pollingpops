@@ -14,8 +14,10 @@ import {
   parseSourcePresentationDiagram,
   preparePresentationPublication,
   presentationBriefProposalRevision,
+  privatePresentationTemplateStructure,
   roundBriefGenerationMatchesInput,
   sourcePresentationBriefExcerptsDigest,
+  type PrivatePresentationTemplateStructureSlot,
   type RoundBrief,
 } from "../src/index.js";
 
@@ -296,5 +298,101 @@ describe("source-backed Presentation sequence diagram", () => {
     expect(publishedBlock.scene).toEqual(block.scene);
     expect(JSON.stringify(publishedBlock.scene)).not.toContain(excerpt.locator);
     expect(JSON.stringify(publishedBlock.scene)).not.toContain(JSON.stringify(excerpt.text));
+  });
+
+  it("reuses frames and anchors only for an approved diagram with the same step count", () => {
+    const structureSlot = {
+      title: { x: 10, y: 5, width: 80, height: 23 },
+      body: { x: 6, y: 32, width: 88, height: 22 },
+      diagram: {
+        steps: [
+          { x: 6, y: 60, width: 19, height: 21 },
+          { x: 29, y: 64, width: 19, height: 21 },
+          { x: 52, y: 68, width: 19, height: 21 },
+          { x: 75, y: 72, width: 19, height: 21 },
+        ],
+        connectors: [
+          { from: "right", to: "left" },
+          { from: "top", to: "bottom" },
+          { from: "left", to: "right" },
+        ],
+      },
+    } satisfies PrivatePresentationTemplateStructureSlot;
+    const { steps, connectors } = structureSlot.diagram;
+    const original = structuredClone(structureSlot);
+    const options = {
+      index: 0,
+      slideCount: proposal.slides.length,
+      theme: "ocean",
+      language: brief.language,
+    } as const;
+    const create = (
+      visual?: { diagram: typeof diagram },
+      slot?: PrivatePresentationTemplateStructureSlot,
+    ) => {
+      let index = 0;
+      return createSourcePresentationBriefSlideScene(
+        slide,
+        { ...options, visual, structureSlot: slot },
+        () => `00000000-0000-4000-8000-${String(++index).padStart(12, "0")}`,
+      );
+    };
+    const visual = { diagram };
+    const defaults = create(visual);
+    const reused = create(visual, structureSlot);
+    let stepIndex = 0;
+    let connectorIndex = 0;
+    expect(reused).toEqual({
+      layout: "diagram",
+      scene: {
+        ...defaults.scene,
+        nodes: defaults.scene.nodes.map((node) => {
+          if (node.type === "text") return { ...node, frame: structureSlot[node.role] };
+          if (node.type === "shape") return { ...node, frame: steps[stepIndex++] };
+          if (node.type === "connector") {
+            const anchors = connectors[connectorIndex++]!;
+            return {
+              ...node,
+              from: { ...node.from, anchor: anchors.from },
+              to: { ...node.to, anchor: anchors.to },
+            };
+          }
+          return node;
+        }),
+      },
+    });
+    expect(structureSlot).toEqual(original);
+    expect(create(undefined, structureSlot)).toEqual(create());
+    const shorter = { diagram: { ...diagram, quote: "1. Collect a can\n2. Log the visit" } };
+    expect(create(shorter, structureSlot)).toEqual(create(shorter));
+
+    const draft = createSourcePresentationBriefDraft(
+      brief,
+      proposal,
+      [0],
+      randomUUID,
+      [],
+      undefined,
+      0,
+      { slots: [structureSlot] },
+    );
+    expect(draft.blocks[0]).toMatchObject({
+      scene: {
+        nodes: [
+          { type: "text", role: "title", frame: structureSlot.title },
+          { type: "text", role: "body", frame: structureSlot.body },
+          { type: "shape", label: labels[0], frame: steps[0] },
+          { type: "connector", from: { anchor: "right" }, to: { anchor: "left" } },
+          { type: "shape", label: labels[1], frame: steps[1] },
+          { type: "connector", from: { anchor: "top" }, to: { anchor: "bottom" } },
+          { type: "shape", label: labels[2], frame: steps[2] },
+          { type: "connector", from: { anchor: "left" }, to: { anchor: "right" } },
+          { type: "shape", label: labels[3], frame: steps[3] },
+        ],
+      },
+    });
+    expect(privatePresentationTemplateStructure(draft, "diagram")).toEqual({
+      slots: [structureSlot],
+    });
   });
 });

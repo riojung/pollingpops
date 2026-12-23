@@ -197,6 +197,7 @@ export function registerPrivatePresentationTemplateRoutes(
       const style = privatePresentationTemplateStyle(template.draft);
       const structure = privatePresentationTemplateStructure(template.draft);
       const chartStructure = privatePresentationTemplateStructure(template.draft, "chart");
+      const diagramStructure = privatePresentationTemplateStructure(template.draft, "diagram");
       const sections = privatePresentationTemplateSections(template.draft);
       const polls = privatePresentationTemplatePolls(template.draft);
       return PrivatePresentationTemplateStyleResponseSchema.parse({
@@ -217,6 +218,16 @@ export function registerPrivatePresentationTemplateRoutes(
               id: template.id,
               digest: privatePresentationTemplateStructureDigest(chartStructure, "chart"),
               format: "chart" as const,
+            },
+          },
+        }),
+        ...(diagramStructure && {
+          diagramStructure: {
+            ...diagramStructure,
+            ref: {
+              id: template.id,
+              digest: privatePresentationTemplateStructureDigest(diagramStructure, "diagram"),
+              format: "diagram" as const,
             },
           },
         }),

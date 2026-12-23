@@ -926,7 +926,11 @@ and chart. Approve a proposed bar chart at the matching position to use those fr
 labels and values come from the current approved source.
 
 Each generated slide keeps its original proposal position when you uncheck an earlier
-slide. Diagrams and slides without a matching template layout use their standard layouts.
+slide. A template with a simple two- to four-step sequence diagram can also supply the
+title, body, step frames, and arrow attachment points. Approve a diagram with the same
+number of steps at the matching position. The step labels, order, and citations come
+from the approved source. Slides without a matching template layout use their
+standard layouts.
 Select at least one slide marked **Template layout** to save with layout reuse.
 
 The new draft keeps the wording, citations, notes, and interactions from your reviewed

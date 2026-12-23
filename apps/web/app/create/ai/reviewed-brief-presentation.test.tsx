@@ -1,6 +1,7 @@
 import {
   roundBriefGoogleProvider,
   supportedLocales,
+  type PrivatePresentationTemplateStructureSlot,
   type PrivatePresentationTemplateStyleResponseSchema,
   type RoundBrief,
 } from "@openround/contracts";
@@ -199,6 +200,30 @@ const chartLayoutResponse = {
   },
 } satisfies ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
 const chartFrame = "left:34%;top:34%;width:58%;height:50%";
+
+const diagramTemplateSlot = {
+  title: firstTemplateSlot.title,
+  body: { x: 12, y: 36, width: 76, height: 20 },
+  diagram: {
+    steps: [
+      { x: 8, y: 61, width: 22, height: 14 },
+      { x: 39, y: 61, width: 22, height: 14 },
+      { x: 70, y: 61, width: 22, height: 14 },
+    ],
+    connectors: [
+      { from: "right", to: "left" },
+      { from: "right", to: "left" },
+    ],
+  },
+} satisfies PrivatePresentationTemplateStructureSlot;
+const diagramLayoutResponse = {
+  ...styleResponse,
+  diagramStructure: {
+    ref: { id: templateSummary.id, digest: "9".repeat(64), format: "diagram" },
+    slots: [diagramTemplateSlot, null],
+  },
+} satisfies ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
+const diagramFrame = "left:8%;top:61%;width:22%;height:14%";
 
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
@@ -743,6 +768,158 @@ describe("Private template layouts for generated Presentation slides", () => {
     });
   });
 
+  it("requires an approved diagram of the same length and preserves its selection through layout recovery", async () => {
+    const mismatchedLayout = {
+      ...diagramLayoutResponse,
+      diagramStructure: {
+        ...diagramLayoutResponse.diagramStructure,
+        ref: { ...diagramLayoutResponse.diagramStructure.ref, digest: "8".repeat(64) },
+        slots: [
+          {
+            ...diagramTemplateSlot,
+            diagram: {
+              steps: diagramTemplateSlot.diagram.steps.slice(0, 2),
+              connectors: diagramTemplateSlot.diagram.connectors.slice(0, 1),
+            },
+          },
+          null,
+        ],
+      },
+    };
+    const refreshedRef = { ...diagramLayoutResponse.diagramStructure.ref, digest: "a".repeat(64) };
+    fixture.request
+      .mockResolvedValueOnce(mismatchedLayout)
+      .mockResolvedValueOnce(diagramLayoutResponse)
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce({
+        ...diagramLayoutResponse,
+        diagramStructure: { ...diagramLayoutResponse.diagramStructure, ref: refreshedRef },
+      })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithDiagram, true);
+    controls.includeSlide(0);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.markup()).toContain('value="layout">Layout only');
+    expect(controls.markup()).toContain('value="both">Layout and style');
+    expect(controls.markup()).toContain("a diagram layout with the same number of steps.");
+    controls.stylePicker()!.review.setMode("layout");
+    expect(controls.markup()).toContain(
+      "Uses the suggested layout because this template layout needs an approved sequence diagram.",
+    );
+    expect(controls.markup()).not.toContain(diagramFrame);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+    controls.setCheckbox(1, true);
+    const mismatch = controls.markup();
+    expect(mismatch).toMatch(
+      /left:47%;top:39\.5%;width:46%;height:13%[^>]*data-node-type="shape"/u,
+    );
+    expect(mismatch).toContain(
+      "Uses the suggested layout because the approved sequence diagram has a different number of steps.",
+    );
+    expect(mismatch).not.toContain(diagramFrame);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await controls.save("Create Presentation draft");
+    expect(fixture.request).toHaveBeenCalledTimes(2);
+
+    controls.stylePicker()!.review.select("");
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    controls.stylePicker()!.review.setMode("layout");
+    const matching = controls.markup();
+    const preview = matching.match(
+      /<article[^>]*aria-label="Sunlight native slide"[^>]*>[\s\S]*?<\/article>/u,
+    )?.[0];
+    expect(matching).toContain("Template layout");
+    expect(preview).toMatch(new RegExp(`${diagramFrame}[^>]*data-node-type="shape"`, "u"));
+    expect(preview).toContain('d="M480 612 L624 612"');
+    expect(preview).toContain("Choose &lt;beds&gt;");
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+
+    await controls.save("Create Presentation draft");
+    await controls.save("Retry draft creation");
+    const initial = fixture.request.mock.calls[3]?.[1].body;
+    expect(JSON.parse(initial)).toMatchObject({
+      slideIndices: [0],
+      diagramSlideIndex: 0,
+      templateStructure: diagramLayoutResponse.diagramStructure.ref,
+    });
+    expect(JSON.parse(initial)).not.toHaveProperty("templateStyle");
+    expect(fixture.request.mock.calls[4]?.[1].body).toBe(initial);
+    expect(controls.markup()).toContain("This template layout is unavailable.");
+    expect(controls.checkbox(0).checked).toBe(true);
+    expect(controls.checkbox(1).checked).toBe(true);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+    controls.stylePicker()!.review.retryStyle();
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.markup()).toContain(diagramFrame);
+    await controls.save("Create Presentation draft");
+    const approved = JSON.parse(fixture.request.mock.calls[7]?.[1].body);
+    expect(approved).toMatchObject({
+      slideIndices: [0],
+      diagramSlideIndex: 0,
+      templateStructure: refreshedRef,
+    });
+    expect(approved.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+  });
+
+  it("prefers diagram format and previews the chart, diagram, and text layouts together", async () => {
+    fixture.request
+      .mockResolvedValueOnce({
+        ...layoutResponse,
+        chartStructure: chartLayoutResponse.chartStructure,
+        diagramStructure: {
+          ...diagramLayoutResponse.diagramStructure,
+          slots: [diagramTemplateSlot, chartTemplateSlot, secondTemplateSlot],
+        },
+      })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const proposal = {
+      ...sourceWithDiagram,
+      slides: [
+        sourceWithDiagram.slides[0]!,
+        { ...sourceWithDiagram.slides[1]!, chart: sourceChart },
+        { ...sourceWithDiagram.slides[1]!, title: "Soil" },
+      ],
+    };
+    const controls = reviewControls(proposal, true);
+    controls.includeSlide(0);
+    controls.includeSlide(2);
+    controls.includeSlide(4);
+    controls.setCheckbox(1, true);
+    controls.setCheckbox(3, true);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    controls.stylePicker()!.review.setMode("both");
+    const markup = controls.markup();
+    expect(markup).toMatch(new RegExp(`${diagramFrame}[^>]*data-node-type="shape"`, "u"));
+    expect(markup).toMatch(new RegExp(`${chartFrame}[^>]*data-node-type="chart"`, "u"));
+    expect(markup).toContain("left:10%;top:12%;width:36%;height:28%");
+    expect(markup).toContain('data-native-palette="ink"');
+    expect(markup.match(/>Template layout</gu)).toHaveLength(3);
+
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).toMatchObject({
+      slideIndices: [0, 1, 2],
+      chartSlideIndex: 1,
+      diagramSlideIndex: 0,
+      templateStyle: styleResponse.style.ref,
+      templateStructure: diagramLayoutResponse.diagramStructure.ref,
+    });
+  });
+
   it("turns a stale layout into a new style-only request only after approval", async () => {
     fixture.request
       .mockResolvedValueOnce(layoutResponse)
@@ -780,9 +957,13 @@ describe("Private template layouts for generated Presentation slides", () => {
   it.each([
     { response: layoutResponse, part: "structure" },
     { response: chartLayoutResponse, part: "chartStructure" },
+    { response: diagramLayoutResponse, part: "diagramStructure" },
   ] as const)("rejects a $part belonging to a different template", async ({ response, part }) => {
-    const structure =
-      part === "chartStructure" ? chartLayoutResponse.chartStructure : layoutResponse.structure;
+    const structure = {
+      structure: layoutResponse.structure,
+      chartStructure: chartLayoutResponse.chartStructure,
+      diagramStructure: diagramLayoutResponse.diagramStructure,
+    }[part];
     fixture.request.mockResolvedValueOnce({
       ...response,
       [part]: { ...structure, ref: { ...structure.ref, id: reviewProps.workspaceId } },

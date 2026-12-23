@@ -1059,6 +1059,11 @@ export async function expectSourcePresentationBriefTemplateChartStructure(reposi
     expect(structure).toEqual({ slots: [textFrames, chartFrames, textFrames] });
     const digest = privatePresentationTemplateStructureDigest(structure, format);
     expect(digest).not.toBe(privatePresentationTemplateStructureDigest(structure));
+    expect(digest).toBe(
+      createHash("sha256")
+        .update(stablePlatformJson(["private-presentation-template-chart-structure-v1", structure]))
+        .digest("hex"),
+    );
     const legacyDigest = privatePresentationTemplateStructureDigest(legacy);
     expect(legacyDigest).toBe(
       createHash("sha256")
@@ -1187,6 +1192,191 @@ export async function expectSourcePresentationBriefTemplateChartStructure(reposi
   });
   await expect(f.jobs.cancel(f.job, new Date())).resolves.toBeTruthy();
   await expect(save({ slideIndices: [0, 1, 2], allowNewCreation: false })).resolves.toEqual({
+    status: "duplicate",
+    presentation,
+  });
+  return { intent, presentationId: presentation.id };
+}
+
+export async function expectSourcePresentationBriefTemplateDiagramStructure(
+  repository: Repository,
+) {
+  const f = await sourcePresentationBriefFixture(repository, { withDiagram: true });
+  await f.complete();
+  const { workspaceId, userId: actorId } = f.actor;
+  const scope = { workspaceId, actorId };
+  const proposal = f.output.presentationProposal!;
+  const approvedDiagram = proposal.slides[0]!.diagram!;
+  const privateLabel = "Private template sequence step";
+  const frames = {
+    title: { x: 12, y: 8, width: 72, height: 12 },
+    body: { x: 12, y: 26, width: 33, height: 56 },
+  };
+  const steps = [
+    { x: 55, y: 27, width: 33, height: 12 },
+    { x: 55, y: 47, width: 33, height: 12 },
+    { x: 55, y: 67, width: 33, height: 12 },
+  ];
+  const format = "diagram" as const;
+  const anchors = { from: "right", to: "left" } as const;
+  const expectedStructure = {
+    slots: [{ ...frames, diagram: { steps: steps.slice(0, 2), connectors: [anchors] } }],
+  };
+  const expectedDigest = createHash("sha256")
+    .update(
+      stablePlatformJson(["private-presentation-template-diagram-structure-v1", expectedStructure]),
+    )
+    .digest("hex");
+  expect(privatePresentationTemplateStructureDigest(expectedStructure, format)).toBe(
+    expectedDigest,
+  );
+
+  const peer = await assistanceIdentity(repository);
+  await summaryMember(repository, f.actor, peer, "editor");
+  await summaryMember(repository, peer, f.actor, "editor");
+  const saveTemplate = async ({ workspaceId, actorId }: typeof scope, stepCount: number) => {
+    const templateProposal = structuredClone(proposal);
+    const templateSlide = templateProposal.slides[0]!;
+    const diagram = {
+      ...approvedDiagram,
+      quote: steps
+        .slice(0, stepCount)
+        .map((_, index) => `${index + 1}. ${privateLabel} ${index + 1}`)
+        .join("\n"),
+    };
+    templateSlide.diagram = diagram;
+    templateSlide.citations = [diagram];
+    const draft = createSourcePresentationBriefDraft(
+      f.output.brief,
+      templateProposal,
+      [0],
+      randomUUID,
+      [],
+      undefined,
+      0,
+    );
+    const block = draft.blocks[0]!;
+    if (block.kind !== "content" || !block.scene) throw new Error("Expected native diagram");
+    draft.title = block.speakerNotes = privateLabel;
+    let step = 0;
+    for (const node of block.scene.nodes) {
+      if (node.type === "text") {
+        node.frame = frames[node.role];
+        node.text = privateLabel;
+      } else if (node.type === "shape") {
+        node.frame = steps[step++]!;
+      } else if (node.type === "connector") {
+        node.from.anchor = anchors.from;
+        node.to.anchor = anchors.to;
+      }
+    }
+    const source = await f.presentations.createPresentation({
+      ...f.record({ ...f.actor, workspaceId, userId: actorId }),
+      title: draft.title,
+      draft,
+      draftSchemaVersion: draft.schemaVersion,
+    });
+    const { template } = await f.presentations.savePrivatePresentationTemplate({
+      workspaceId,
+      actorId,
+      id: randomUUID(),
+      sourceId: source.id,
+      sourceRevision: source.draftRevision,
+    });
+    const structure = privatePresentationTemplateStructure(template.draft, format);
+    if (!structure) throw new Error("Expected reusable diagram layout");
+    if (stepCount === 2) expect(structure).toEqual(expectedStructure);
+    return {
+      ref: {
+        id: template.id,
+        digest: privatePresentationTemplateStructureDigest(structure, format),
+        format,
+      },
+      privateIds: [block.id, ...block.scene.nodes.map(({ id }) => id)],
+    };
+  };
+  const { ref, privateIds } = await saveTemplate(scope, 2);
+  const wrongSteps = (await saveTemplate(scope, 3)).ref;
+  const peerRef = (await saveTemplate({ workspaceId, actorId: peer.userId }, 2)).ref;
+  const foreignRef = (await saveTemplate({ workspaceId: peer.workspaceId, actorId }, 2)).ref;
+  expect(peerRef.digest).toBe(ref.digest);
+  expect(foreignRef.digest).toBe(ref.digest);
+  const intent: PresentationBriefCreation = {
+    ...f.intent,
+    slideIndices: [0],
+    diagramSlideIndex: 0,
+    templateStructure: ref,
+  };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+  const chartRef = { ...ref, format: "chart" as const };
+  const legacyRef = { id: ref.id, digest: ref.digest };
+  for (const templateStructure of [
+    { ...ref, digest: "a".repeat(64) },
+    chartRef,
+    legacyRef,
+    wrongSteps,
+    peerRef,
+    foreignRef,
+  ]) {
+    await expect(save({ templateStructure })).rejects.toMatchObject({
+      code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+    });
+  }
+  await expect(save({ diagramSlideIndex: undefined })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  expect(await f.presentations.listPresentations(workspaceId)).toHaveLength(3);
+
+  const { presentation, status } = await save();
+  expect(status).toBe("created");
+  const { draft } = presentation;
+  const block = draft.blocks[0]!;
+  if (block.kind !== "content" || !block.scene) throw new Error("Expected reviewed diagram");
+  const [, , firstStep, connector, secondStep] = block.scene.nodes;
+  expect(block).toMatchObject({
+    speakerNotes: proposal.slides[0]!.speakerNotes,
+    citations: [...proposal.slides[0]!.citations, approvedDiagram].map(({ locator, quote }) => ({
+      locator,
+      excerpt: quote,
+    })),
+    sourceDisclosure: { provider: proposal.provider, model: proposal.model },
+    scene: {
+      nodes: [
+        { type: "text", role: "title", text: proposal.slides[0]!.title, frame: frames.title },
+        { type: "text", role: "body", text: proposal.slides[0]!.body, frame: frames.body },
+        { type: "shape", label: "Pick up a library card", frame: steps[0] },
+        {
+          type: "connector",
+          from: { nodeId: firstStep!.id, anchor: anchors.from },
+          to: { nodeId: secondStep!.id, anchor: anchors.to },
+          label: "",
+        },
+        { type: "shape", label: "Check in at the desk", frame: steps[1] },
+      ],
+    },
+  });
+  expect(new Set([firstStep!.id, connector!.id, secondStep!.id]).size).toBe(3);
+  expect(block.scene.readingOrder).toEqual(block.scene.nodes.map(({ id }) => id));
+  const draftJson = JSON.stringify(draft);
+  for (const privateValue of [privateLabel, ref.id, ref.digest, ...privateIds]) {
+    expect(draftJson).not.toContain(privateValue);
+  }
+  expect(await f.presentations.listPresentationHistory(workspaceId, presentation.id)).toMatchObject(
+    [{ revision: 0, draft }],
+  );
+
+  await expect(save({ templateStructure: chartRef })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ diagramSlideIndex: undefined })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ actorId: peer.userId, allowNewCreation: false })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  expect(await f.presentations.deletePrivatePresentationTemplate(scope, ref.id)).toBe(true);
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  await expect(f.jobs.cancel(f.job, new Date())).resolves.toBeTruthy();
+  await expect(save({ allowNewCreation: false })).resolves.toEqual({
     status: "duplicate",
     presentation,
   });

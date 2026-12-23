@@ -3634,6 +3634,18 @@ for (const tag of ["", " @mobile"]) {
         chartId: randomUUID(),
       },
     );
+    const diagramFrames = [7, 53].map((x) => ({ x, y: 35, width: 38, height: 27 }));
+    const diagramScene = createReviewedBriefPresentationScene(
+      { title: "Private sequence template", body: "Private sequence notes" },
+      randomUUID(),
+      randomUUID(),
+      "en-CA",
+      {
+        diagram: { ...diagramSource, quote: "1. Private step one\n2. Private step two" },
+        diagramId: randomUUID,
+      },
+    );
+    let stepIndex = 0;
     const templateSource = await createE01Deck(
       page,
       [
@@ -3650,6 +3662,24 @@ for (const tag of ["", " @mobile"]) {
             ),
           },
         },
+        {
+          ...e01Slide("Private sequence template"),
+          scene: {
+            ...diagramScene,
+            nodes: diagramScene.nodes.map((node) => {
+              if (node.type === "shape") return { ...node, frame: diagramFrames[stepIndex++]! };
+              if (node.type === "text" && node.role === "body")
+                return { ...node, frame: { x: 7, y: 72, width: 84, height: 20 } };
+              if (node.type === "connector")
+                return {
+                  ...node,
+                  from: { ...node.from, anchor: "right" as const },
+                  to: { ...node.to, anchor: "left" as const },
+                };
+              return node;
+            }),
+          },
+        },
       ],
       PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
     );
@@ -3660,10 +3690,10 @@ for (const tag of ["", " @mobile"]) {
       expectedActorId: creator.userId,
       expectedWorkspaceId: creator.workspaceId,
     });
-    const chartTemplateId = randomUUID();
+    const visualTemplateId = randomUUID();
     const template = await page.request.post(`${api}/v1/presentation-templates?${templateScope}`, {
       data: {
-        id: chartTemplateId,
+        id: visualTemplateId,
         sourceId: templateSource.id,
         sourceRevision: templateSource.draftRevision,
       },
@@ -3720,21 +3750,21 @@ for (const tag of ["", " @mobile"]) {
     await expect(chart).not.toBeChecked();
     await expect(chart).toBeDisabled();
     await slide.check();
-    const [chartLayoutPreview] = await Promise.all([
+    const [layoutPreview] = await Promise.all([
       page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname ===
-          `/v1/presentation-templates/${chartTemplateId}/style`,
+          `/v1/presentation-templates/${visualTemplateId}/style`,
       ),
       review
         .getByRole("combobox", { name: "Private template style" })
-        .selectOption(chartTemplateId),
+        .selectOption(visualTemplateId),
     ]);
-    expect(chartLayoutPreview.status()).toBe(200);
+    expect(layoutPreview.status()).toBe(200);
     const approvedLayout = PrivatePresentationTemplateStyleResponseSchema.parse(
-      await chartLayoutPreview.json(),
-    ).chartStructure;
-    expect(approvedLayout?.ref).toMatchObject({ id: chartTemplateId, format: "chart" });
+      await layoutPreview.json(),
+    ).diagramStructure;
+    expect(approvedLayout?.ref).toMatchObject({ id: visualTemplateId, format: "diagram" });
     await review.getByRole("combobox", { name: "Reuse from template" }).selectOption("layout");
     const create = review.getByRole("button", { name: "Create Presentation draft", exact: true });
     await expect(create).toBeDisabled();
@@ -3775,7 +3805,11 @@ for (const tag of ["", " @mobile"]) {
     await diagram.press("Space");
     await expect(diagram).toBeChecked();
     await expect(chart).toBeChecked();
-    await expect(review.locator('[data-node-type="shape"]')).toHaveCount(2);
+    const steps = review.locator('[data-node-type="shape"]');
+    await expect(steps).toHaveCount(2);
+    for (const [index, frame] of diagramFrames.entries())
+      await expect(steps.nth(index)).toHaveAttribute("data-frame", JSON.stringify(frame));
+    await expect(review.getByText("Private step one", { exact: true })).toHaveCount(0);
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
       .toBeLessThanOrEqual(1);

@@ -7324,14 +7324,34 @@ export function createSourcePresentationBriefSlideScene(
   );
   const design = { theme, font: "sans", spacing: "relaxed" } as const;
   const visualLayout = visual ? ("chart" in visual ? "chart" : "diagram") : undefined;
+  const diagramSteps =
+    visual && "diagram" in visual
+      ? parseSourcePresentationDiagram(visual.diagram.quote)?.length
+      : undefined;
   if (
     structureSlot &&
-    privatePresentationTemplateStructureSlotMatches(structureSlot, visualLayout)
+    privatePresentationTemplateStructureSlotMatches(structureSlot, visualLayout, diagramSteps)
   ) {
+    const { diagram } = structureSlot;
+    let stepIndex = 0;
+    let connectorIndex = 0;
     const nodes = scene.nodes.map((node) => {
       if (node.type === "text") return { ...node, frame: { ...structureSlot[node.role] } };
       if (node.type === "chart" && structureSlot.chart)
         return { ...node, frame: { ...structureSlot.chart } };
+      if (diagram && node.type === "shape") {
+        const frame = diagram.steps[stepIndex++];
+        if (frame) return { ...node, frame: { ...frame } };
+      }
+      if (diagram && node.type === "connector") {
+        const anchors = diagram.connectors[connectorIndex++];
+        if (anchors)
+          return {
+            ...node,
+            from: { ...node.from, anchor: anchors.from },
+            to: { ...node.to, anchor: anchors.to },
+          };
+      }
       return node;
     });
     return { scene: { ...scene, design, nodes }, layout: visualLayout ?? "text" };

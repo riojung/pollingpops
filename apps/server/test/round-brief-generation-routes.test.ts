@@ -17,6 +17,7 @@ import {
   sourcePresentationBriefProposalReviewAccept as presentationAccept,
   sourceSurveyBriefProposalReviewAccept as surveyAccept,
   type CreateSourcePresentationBriefDraft,
+  type PresentationSceneDraft,
   type RoundBriefInputs,
   type RoundBriefJob,
   type RoundTemplateSeedMode,
@@ -2022,58 +2023,30 @@ describe("reviewed sources to a Presentation", () => {
     text: "Task | Votes\nMatching | 2\nExplaining | 4",
   };
 
-  it("writes exact approved chart data into private template frames only after chart approval", async () => {
-    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+  async function reviewVisualTemplate(
+    f: Awaited<ReturnType<typeof fixture>>,
+    title: string,
+    scenes: PresentationSceneDraft[],
+  ) {
     const { workspaceId, userId: actorId, headers } = f.owner;
     const workspace = createPresentationRepository(f.repository);
     const templateId = randomUUID();
     const sourceId = randomUUID();
-    const chartId = randomUUID();
     const now = new Date();
-    const frames = {
-      title: { x: 5, y: 5, width: 90, height: 17 },
-      body: { x: 61, y: 30, width: 34, height: 62 },
-      chart: { x: 5, y: 29, width: 50, height: 64 },
-    };
-    const scene = createReviewedBriefPresentationScene(
-      { title: "PRIVATE_TEMPLATE_HEADING", body: "PRIVATE_TEMPLATE_TEXT" },
-      randomUUID(),
-      randomUUID(),
-      language,
-      {
-        chartId,
-        chart: {
-          sourceId: "private-chart",
-          locator: "PRIVATE_TEMPLATE_LOCATOR",
-          quote: "Task | Private total\nPRIVATE_TEMPLATE_CATEGORY | 77\nOther category | 82",
-        },
-      },
-    );
     const templateDraft = PresentationDraftSchema.parse({
-      title: "Private comparison layout",
+      title,
       description: "",
       schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
-      blocks: [
-        {
-          id: randomUUID(),
-          kind: "content",
-          layout: "title_body",
-          textElements: [],
-          mediaId: null,
-          mediaAlt: null,
-          speakerNotes: "",
-          scene: {
-            ...scene,
-            nodes: scene.nodes.map((node) =>
-              node.type === "chart"
-                ? { ...node, frame: frames.chart }
-                : node.type === "text"
-                  ? { ...node, frame: frames[node.role] }
-                  : node,
-            ),
-          },
-        },
-      ],
+      blocks: scenes.map((scene) => ({
+        id: randomUUID(),
+        kind: "content",
+        layout: "title_body",
+        textElements: [],
+        mediaId: null,
+        mediaAlt: null,
+        speakerNotes: "",
+        scene,
+      })),
     });
     await workspace.createPresentation({
       id: sourceId,
@@ -2108,6 +2081,48 @@ describe("reviewed sources to a Presentation", () => {
     });
     expect(preview.statusCode, preview.body).toBe(200);
     expect(preview.headers["cache-control"]).toBe("private, no-store");
+    return { templateId, preview, workspace };
+  }
+
+  it("writes exact approved chart data into private template frames only after chart approval", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const { workspaceId, userId: actorId } = f.owner;
+    const chartId = randomUUID();
+    const frames = {
+      title: { x: 5, y: 5, width: 90, height: 17 },
+      body: { x: 61, y: 30, width: 34, height: 62 },
+      chart: { x: 5, y: 29, width: 50, height: 64 },
+    };
+    const scene = createReviewedBriefPresentationScene(
+      { title: "PRIVATE_TEMPLATE_HEADING", body: "PRIVATE_TEMPLATE_TEXT" },
+      randomUUID(),
+      randomUUID(),
+      language,
+      {
+        chartId,
+        chart: {
+          sourceId: "private-chart",
+          locator: "PRIVATE_TEMPLATE_LOCATOR",
+          quote: "Task | Private total\nPRIVATE_TEMPLATE_CATEGORY | 77\nOther category | 82",
+        },
+      },
+    );
+    const { templateId, preview, workspace } = await reviewVisualTemplate(
+      f,
+      "Private comparison layout",
+      [
+        {
+          ...scene,
+          nodes: scene.nodes.map((node) =>
+            node.type === "chart"
+              ? { ...node, frame: frames.chart }
+              : node.type === "text"
+                ? { ...node, frame: frames[node.role] }
+                : node,
+          ),
+        },
+      ],
+    );
     expect(preview.json().structure).toBeUndefined();
     const { chartStructure } = preview.json();
     expect(chartStructure).toEqual({
@@ -2259,8 +2274,74 @@ describe("reviewed sources to a Presentation", () => {
     text: "1. Review the request\n2. Confirm the evidence\n3. Record the decision",
   };
 
-  it("offers one diagram from a cited approved sequence and delivers it only after separate approval", async () => {
+  it("uses private template geometry for a separately approved cited sequence diagram", async () => {
     const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const title = { x: 5, y: 5, width: 90, height: 17 };
+    const body = { x: 5, y: 75, width: 90, height: 19 };
+    const steps = [6, 36, 66].map((x) => ({ x, y: 35, width: 24, height: 28 }));
+    const plainScene = createReviewedBriefPresentationScene(
+      { title: "PRIVATE_TEMPLATE_TITLE", body: "PRIVATE_TEMPLATE_BODY" },
+      randomUUID(),
+      randomUUID(),
+      language,
+    );
+    const scene = createReviewedBriefPresentationScene(
+      { title: "PRIVATE_TEMPLATE_DIAGRAM_TITLE", body: "PRIVATE_TEMPLATE_DIAGRAM_BODY" },
+      randomUUID(),
+      randomUUID(),
+      language,
+      {
+        diagramId: randomUUID,
+        diagram: {
+          sourceId: "private-layout",
+          locator: "PRIVATE_TEMPLATE_LOCATOR",
+          quote: "1. PRIVATE_TEMPLATE_FIRST\n2. PRIVATE_TEMPLATE_SECOND\n3. PRIVATE_TEMPLATE_THIRD",
+        },
+      },
+    );
+    let stepIndex = 0;
+    const layoutScene: PresentationSceneDraft = {
+      ...scene,
+      nodes: scene.nodes.map((node) => {
+        if (node.type === "text") return { ...node, frame: node.role === "title" ? title : body };
+        if (node.type === "shape") return { ...node, frame: steps[stepIndex++]! };
+        if (node.type === "connector")
+          return {
+            ...node,
+            from: { ...node.from, anchor: "right" },
+            to: { ...node.to, anchor: "left" },
+            label: "PRIVATE_TEMPLATE_CONNECTOR",
+          };
+        return node;
+      }),
+    };
+    const { templateId, preview, workspace } = await reviewVisualTemplate(
+      f,
+      "Private sequence layout",
+      [plainScene, layoutScene],
+    );
+    const { structure, chartStructure, diagramStructure } = preview.json();
+    expect(structure.slots[1]).toBeNull();
+    expect(chartStructure).toBeUndefined();
+    expect(diagramStructure).toEqual({
+      slots: [
+        structure.slots[0],
+        {
+          title,
+          body,
+          diagram: {
+            steps,
+            connectors: [
+              { from: "right", to: "left" },
+              { from: "right", to: "left" },
+            ],
+          },
+        },
+      ],
+      ref: { id: templateId, format: "diagram", digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+    });
+    expect(preview.body).not.toContain("PRIVATE_TEMPLATE");
+    for (const { id } of scene.nodes) expect(preview.body).not.toContain(id);
     const textOnly = {
       id: "sequence-for-text-only",
       locator: "Other procedure",
@@ -2311,7 +2392,10 @@ describe("reviewed sources to a Presentation", () => {
       slideIndices: [1],
       reviewed: true,
     };
-    const save = (payload: typeof confirmation & { diagramSlideIndex?: number }) =>
+    const save = (
+      payload: typeof confirmation &
+        Pick<CreateSourcePresentationBriefDraft, "diagramSlideIndex" | "templateStructure">,
+    ) =>
       f.server.inject({
         method: "POST",
         url: "/v1/presentations/source-brief-drafts",
@@ -2320,20 +2404,39 @@ describe("reviewed sources to a Presentation", () => {
       });
     const plain = await save({ ...confirmation, creationRequestId: randomUUID() });
     expect(plain.statusCode, plain.body).toBe(201);
-    const workspace = createPresentationRepository(f.repository);
     const read = (id: string) => workspace.getPresentation(f.owner.workspaceId, id);
     const plainSlide = (await read(plain.json().presentation.id))?.draft.blocks[0];
     expect(plainSlide).toMatchObject({ scene: { nodes: [{ type: "text" }, { type: "text" }] } });
 
-    const approved = { ...confirmation, diagramSlideIndex: 1 };
+    const unapproved = await save({ ...confirmation, templateStructure: diagramStructure.ref });
+    expect(unapproved.statusCode, unapproved.body).toBe(409);
+    expect(unapproved.json().error.code).toBe("PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
+    const approved = {
+      ...confirmation,
+      diagramSlideIndex: 1,
+      templateStructure: diagramStructure.ref,
+    };
     const saved = await save(approved);
     expect(saved.statusCode, saved.body).toBe(201);
     const id = saved.json().presentation.id;
     const draft = await read(id);
-    expect(draft?.draft.blocks[0]).toMatchObject({
+    const diagramBlock = draft?.draft.blocks[0];
+    expect(diagramBlock).toMatchObject({
       citations: expect.arrayContaining([{ locator: sequence.locator, excerpt: sequence.text }]),
     });
+    const nodes = diagramBlock?.kind === "content" ? diagramBlock.scene?.nodes : undefined;
+    const shapes = nodes?.filter(({ type }) => type === "shape");
+    expect(shapes).toHaveLength(3);
+    expect(nodes?.filter(({ type }) => type === "connector")).toMatchObject(
+      [0, 1].map((index) => ({
+        from: { nodeId: shapes?.[index]?.id, anchor: "right" },
+        to: { nodeId: shapes?.[index + 1]?.id, anchor: "left" },
+        label: "",
+      })),
+    );
+    expect(JSON.stringify(draft?.draft)).not.toContain("PRIVATE_TEMPLATE");
     expect((await save(confirmation)).statusCode).toBe(409);
+    await workspace.deletePrivatePresentationTemplate(confirmation.creationContext, templateId);
     expect((await f.job(jobId, f.owner, true, presentationAccept)).json().status).toBe("canceled");
     const replay = await save(approved);
     expect(replay.statusCode, replay.body).toBe(200);
@@ -2360,7 +2463,13 @@ describe("reviewed sources to a Presentation", () => {
       expect(delivered).toMatchObject({
         scene: {
           nodes: expect.arrayContaining(
-            labels.map((label) => expect.objectContaining({ type: "shape", label })),
+            labels.map((label, index) =>
+              expect.objectContaining({
+                type: "shape",
+                label,
+                frame: steps[index],
+              }),
+            ),
           ),
         },
       });

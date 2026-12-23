@@ -12,6 +12,7 @@ export * from "./presentation-spatial";
 import { z } from "zod";
 import {
   privatePresentationTemplatePollSlot,
+  privatePresentationTemplateStructureSlotMatches,
   PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSectionsRefSchema,
   PrivatePresentationTemplateStructureRefSchema,
@@ -7322,15 +7323,21 @@ export function createSourcePresentationBriefSlideScene(
     visual && ("chart" in visual ? { ...visual, chartId: id() } : { ...visual, diagramId: id }),
   );
   const design = { theme, font: "sans", spacing: "relaxed" } as const;
-  if (visual)
-    return { scene: { ...scene, design }, layout: "chart" in visual ? "chart" : "diagram" };
-
-  if (structureSlot) {
-    const nodes = scene.nodes.map((node) =>
-      node.type === "text" ? { ...node, frame: { ...structureSlot[node.role] } } : node,
-    );
-    return { scene: { ...scene, design, nodes }, layout: "text" };
+  const visualLayout = visual ? ("chart" in visual ? "chart" : "diagram") : undefined;
+  if (
+    structureSlot &&
+    privatePresentationTemplateStructureSlotMatches(structureSlot, visualLayout)
+  ) {
+    const nodes = scene.nodes.map((node) => {
+      if (node.type === "text") return { ...node, frame: { ...structureSlot[node.role] } };
+      if (node.type === "chart" && structureSlot.chart)
+        return { ...node, frame: { ...structureSlot.chart } };
+      return node;
+    });
+    return { scene: { ...scene, design, nodes }, layout: visualLayout ?? "text" };
   }
+
+  if (visualLayout) return { scene: { ...scene, design }, layout: visualLayout };
 
   const parts = presentationBriefColumns(slide.body);
   const short = slide.title.length <= 48 && slide.body.length <= 150 && !/[\r\n]/u.test(slide.body);

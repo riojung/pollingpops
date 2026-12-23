@@ -12,6 +12,7 @@ import { LocaleProvider } from "../../../components/locale-provider";
 import type * as ApiModule from "../../../lib/api";
 import { ApiClientError } from "../../../lib/api";
 import { loadMessages, localeDomainsForPath, type Messages } from "../../../lib/i18n/catalog";
+import { reviewedPresentationStyleCopy } from "../../../lib/i18n/reviewed-presentation-style-copy";
 import {
   ReviewedBriefPresentation,
   reviewedBriefSlides,
@@ -184,6 +185,20 @@ const layoutResponse = {
     slots: [firstTemplateSlot, secondTemplateSlot],
   },
 };
+
+const chartTemplateSlot = {
+  title: firstTemplateSlot.title,
+  body: { x: 8, y: 34, width: 21, height: 50 },
+  chart: { x: 34, y: 34, width: 58, height: 50 },
+};
+const chartLayoutResponse = {
+  ...styleResponse,
+  chartStructure: {
+    ref: { id: templateSummary.id, digest: "e".repeat(64), format: "chart" },
+    slots: [chartTemplateSlot, null],
+  },
+} satisfies ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
+const chartFrame = "left:34%;top:34%;width:58%;height:50%";
 
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
@@ -591,7 +606,7 @@ describe("Private template layouts for generated Presentation slides", () => {
       controls.setCheckbox(1, true);
       const markup = controls.markup();
       expect(markup).toContain(previewMarker);
-      expect(markup).toContain("Uses the suggested layout to keep the approved chart or diagram.");
+      expect(markup).toContain(reviewedPresentationStyleCopy(reviewProps.locale).visualFallback);
       expect(markup).toContain(
         "Uses the suggested layout because the template has no matching slide layout.",
       );
@@ -613,6 +628,120 @@ describe("Private template layouts for generated Presentation slides", () => {
       expect(created).not.toHaveProperty("templateStructure");
     },
   );
+
+  it("offers a template with chart layouts only and requires chart approval to use its frames", async () => {
+    const refreshedRef = { ...chartLayoutResponse.chartStructure.ref, digest: "a".repeat(64) };
+    fixture.request
+      .mockResolvedValueOnce(chartLayoutResponse)
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce({
+        ...chartLayoutResponse,
+        chartStructure: { ...chartLayoutResponse.chartStructure, ref: refreshedRef },
+      })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithChart, true);
+    controls.includeSlide(0);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.markup()).toContain('value="layout">Layout only');
+    expect(controls.markup()).toContain('value="both">Layout and style');
+    controls.stylePicker()!.review.setMode("layout");
+    expect(controls.markup()).toContain(
+      "Uses the suggested layout because this template layout needs an approved bar chart.",
+    );
+    expect(controls.markup()).not.toContain(chartFrame);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await controls.save("Create Presentation draft");
+    expect(fixture.request).toHaveBeenCalledTimes(2);
+
+    controls.setCheckbox(1, true);
+    const markup = controls.markup();
+    const preview = markup.match(
+      /<article[^>]*aria-label="Sunlight native slide"[^>]*>[\s\S]*?<\/article>/u,
+    )?.[0];
+    expect(markup).toContain("Template layout");
+    expect(preview).toMatch(new RegExp(`${chartFrame}[^>]*data-node-type="chart"`, "u"));
+    expect(preview).toContain("left:8%;top:34%;width:21%;height:50%");
+    expect(preview).toContain("left:32%;top:8%;width:60%;height:20%");
+    expect(preview).toContain("Region · North: -1.25 · South: 0 · West: 13");
+    expect(markup).not.toContain('data-native-palette="ink"');
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    expect(controls.stylePicker()?.disabled).toBe(true);
+    await controls.save("Retry draft creation");
+
+    const initial = fixture.request.mock.calls[2]?.[1].body;
+    expect(JSON.parse(initial)).toMatchObject({
+      slideIndices: [0],
+      chartSlideIndex: 0,
+      templateStructure: chartLayoutResponse.chartStructure.ref,
+    });
+    expect(JSON.parse(initial)).not.toHaveProperty("templateStyle");
+    expect(fixture.request.mock.calls[3]?.[1].body).toBe(initial);
+    expect(controls.markup()).toContain("This template layout is unavailable.");
+    expect(controls.checkbox(0).checked).toBe(true);
+    expect(controls.checkbox(1).checked).toBe(true);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+    controls.stylePicker()!.review.retryStyle();
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.markup()).toContain(chartFrame);
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    const approved = JSON.parse(fixture.request.mock.calls[6]?.[1].body);
+    expect(approved).toMatchObject({
+      slideIndices: [0],
+      chartSlideIndex: 0,
+      templateStructure: refreshedRef,
+    });
+    expect(approved.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+    expect(fixture.request).toHaveBeenCalledTimes(7);
+  });
+
+  it("prefers the chart format with style and keeps a diagram in its suggested layout", async () => {
+    fixture.request
+      .mockResolvedValueOnce({
+        ...chartLayoutResponse,
+        structure: { ...layoutResponse.structure, slots: [null, secondTemplateSlot] },
+        chartStructure: {
+          ...chartLayoutResponse.chartStructure,
+          slots: [chartTemplateSlot, secondTemplateSlot],
+        },
+      })
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceWithDiagram, true);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    controls.stylePicker()!.review.setMode("both");
+    const markup = controls.markup();
+    expect(markup).toContain('data-node-type="shape"');
+    expect(markup).toContain(
+      "Uses the suggested layout because the approved chart or diagram has no matching template layout.",
+    );
+    expect(markup).not.toContain(chartFrame);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+    controls.includeSlide(2);
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).toMatchObject({
+      slideIndices: [0, 1],
+      diagramSlideIndex: 0,
+      templateStyle: styleResponse.style.ref,
+      templateStructure: chartLayoutResponse.chartStructure.ref,
+    });
+  });
 
   it("turns a stale layout into a new style-only request only after approval", async () => {
     fixture.request
@@ -648,13 +777,15 @@ describe("Private template layouts for generated Presentation slides", () => {
     expect(approved).not.toHaveProperty("templateStructure");
   });
 
-  it("rejects a layout belonging to a different template than the selected style", async () => {
+  it.each([
+    { response: layoutResponse, part: "structure" },
+    { response: chartLayoutResponse, part: "chartStructure" },
+  ] as const)("rejects a $part belonging to a different template", async ({ response, part }) => {
+    const structure =
+      part === "chartStructure" ? chartLayoutResponse.chartStructure : layoutResponse.structure;
     fixture.request.mockResolvedValueOnce({
-      ...layoutResponse,
-      structure: {
-        ...layoutResponse.structure,
-        ref: { ...layoutResponse.structure.ref, id: reviewProps.workspaceId },
-      },
+      ...response,
+      [part]: { ...structure, ref: { ...structure.ref, id: reviewProps.workspaceId } },
     });
     const controls = reviewControls(sourceProposal, true);
     controls.includeSlide(0);

@@ -53,7 +53,7 @@ export function useReviewedPresentationTemplateStyle({
     catalog?.scope === scope && catalog.revision === revision ? catalog.templates : undefined;
   const selected = enabled && choice && loaded?.choice === choice ? loaded : null;
   const style = selected?.response === null ? null : selected?.response.style;
-  const structure = selected?.response?.structure;
+  const structure = selected?.response?.chartStructure ?? selected?.response?.structure;
   const sections = selected?.rejected === "sections" ? undefined : selected?.response?.sections;
   const polls = selected?.rejected === "polls" ? undefined : selected?.response?.polls;
   const activeMode = choice ? mode : "style";
@@ -97,6 +97,7 @@ export function useReviewedPresentationTemplateStyle({
         if (
           template.style.ref.id !== choice.id ||
           (template.structure && template.structure.ref.id !== choice.id) ||
+          (template.chartStructure && template.chartStructure.ref.id !== choice.id) ||
           (template.sections && template.sections.ref.id !== choice.id) ||
           (template.polls && template.polls.ref.id !== choice.id)
         ) {

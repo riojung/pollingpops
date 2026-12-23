@@ -17,6 +17,7 @@ import {
   PresentationSceneDesignSchema,
   PresentationSceneFrameSchema,
   type PresentationSceneDraft,
+  type PresentationSceneFrame,
 } from "./presentation-scene";
 import type { ContentSlideDraft } from "./presentation-content";
 import { sourceBriefTextIsSafe } from "./source-brief-citations";
@@ -71,7 +72,10 @@ export const PrivatePresentationTemplateStyleRefSchema = templateRefSchema;
 export type PrivatePresentationTemplateStyleRef = z.infer<
   typeof PrivatePresentationTemplateStyleRefSchema
 >;
-export const PrivatePresentationTemplateStructureRefSchema = templateRefSchema;
+const templateChartStructureFormat = z.literal("chart");
+export const PrivatePresentationTemplateStructureRefSchema = templateRefSchema.extend({
+  format: templateChartStructureFormat.optional(),
+});
 export type PrivatePresentationTemplateStructureRef = z.infer<
   typeof PrivatePresentationTemplateStructureRefSchema
 >;
@@ -85,18 +89,27 @@ export type PrivatePresentationTemplatePollsRef = z.infer<
 >;
 
 const maxTemplateContentSlots = 3;
+
+function templateFramesAreDisjoint(a: PresentationSceneFrame, b: PresentationSceneFrame) {
+  return (
+    a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
+  );
+}
+
 const PrivatePresentationTemplateStructureSlotSchema = z
   .strictObject({
     title: PresentationSceneFrameSchema,
     body: PresentationSceneFrameSchema,
+    chart: PresentationSceneFrameSchema.optional(),
   })
   .refine(
-    ({ title, body }) =>
-      title.x + title.width <= body.x ||
-      body.x + body.width <= title.x ||
-      title.y + title.height <= body.y ||
-      body.y + body.height <= title.y,
+    ({ title, body }) => templateFramesAreDisjoint(title, body),
     "Template title and body frames must not overlap",
+  )
+  .refine(
+    ({ title, body, chart }) =>
+      !chart || (templateFramesAreDisjoint(title, chart) && templateFramesAreDisjoint(body, chart)),
+    { path: ["chart"], message: "The template chart frame must not overlap text frames" },
   );
 export type PrivatePresentationTemplateStructureSlot = z.infer<
   typeof PrivatePresentationTemplateStructureSlotSchema
@@ -165,9 +178,20 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
   style: PrivatePresentationTemplateStyleSchema.extend({
     ref: PrivatePresentationTemplateStyleRefSchema,
   }),
-  structure: PrivatePresentationTemplateStructureSchema.extend({
-    ref: PrivatePresentationTemplateStructureRefSchema,
-  }).optional(),
+  structure: PrivatePresentationTemplateStructureSchema.extend({ ref: templateRefSchema })
+    .refine(({ slots }) => slots.every((slot) => slot === null || !("chart" in slot)), {
+      path: ["slots"],
+      message: "Use text layouts for this template structure",
+    })
+    .optional(),
+  chartStructure: PrivatePresentationTemplateStructureSchema.extend({
+    ref: templateRefSchema.extend({ format: templateChartStructureFormat }),
+  })
+    .refine(({ slots }) => slots.some((slot) => slot?.chart !== undefined), {
+      path: ["slots"],
+      message: "Include a reusable chart layout",
+    })
+    .optional(),
   sections: PrivatePresentationTemplateSectionsSchema.extend({
     ref: PrivatePresentationTemplateSectionsRefSchema,
   }).optional(),
@@ -178,11 +202,12 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
 
 function privatePresentationTemplateStructureSlot(
   block: ContentSlideDraft,
+  format: PrivatePresentationTemplateStructureRef["format"],
 ): PrivatePresentationTemplateStructureSlot | null {
   const { scene } = block;
   if (
     !scene ||
-    scene.nodes.length !== 2 ||
+    (scene.nodes.length !== 2 && !(format === "chart" && scene.nodes.length === 3)) ||
     scene.groups?.length ||
     block.mediaId !== null ||
     block.mediaAlt !== null ||
@@ -190,8 +215,9 @@ function privatePresentationTemplateStructureSlot(
   )
     return null;
 
-  const [first, second] = scene.nodes;
-  if (first?.type !== "text" || second?.type !== "text") return null;
+  const textNodes = scene.nodes.filter((node) => node.type === "text");
+  const [first, second] = textNodes;
+  if (textNodes.length !== 2 || !first || !second) return null;
   const [title, body] = first.role === "title" ? [first, second] : [second, first];
   if (
     title.role !== "title" ||
@@ -201,10 +227,14 @@ function privatePresentationTemplateStructureSlot(
   )
     return null;
 
-  const slot = PrivatePresentationTemplateStructureSlotSchema.safeParse({
-    title: title.frame,
-    body: body.frame,
-  });
+  const chart = scene.nodes.find((node) => node.type === "chart");
+  if (scene.nodes.length === 3 && (chart?.chartType !== "bar" || (chart.rotation ?? 0) !== 0))
+    return null;
+
+  const frames = { title: title.frame, body: body.frame };
+  const slot = PrivatePresentationTemplateStructureSlotSchema.safeParse(
+    chart ? { ...frames, chart: chart.frame } : frames,
+  );
   return slot.success ? slot.data : null;
 }
 
@@ -221,11 +251,20 @@ function privatePresentationTemplateContentSlides(draft: PresentationDraft) {
 /** Extract frame geometry in visible content order, keeping gaps for unsupported slides. */
 export function privatePresentationTemplateStructure(
   draft: PresentationDraft,
+  format?: PrivatePresentationTemplateStructureRef["format"],
 ): PrivatePresentationTemplateStructure | null {
   const slots = privatePresentationTemplateContentSlides(draft).map(({ block }) =>
-    privatePresentationTemplateStructureSlot(block),
+    privatePresentationTemplateStructureSlot(block, format),
   );
+  if (format === "chart" && !slots.some((slot) => slot?.chart)) return null;
   return slots.some((slot) => slot !== null) ? { slots } : null;
+}
+
+export function privatePresentationTemplateStructureSlotMatches(
+  slot: PrivatePresentationTemplateStructureSlot | null | undefined,
+  visual?: "chart" | "diagram",
+) {
+  return !!slot && (slot.chart === undefined ? visual === undefined : visual === "chart");
 }
 
 /** Project section membership as anonymous positions in visible content order. */

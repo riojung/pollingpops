@@ -40,6 +40,7 @@ import {
   expectSourcePresentationBriefDiagramApproval,
   expectSourcePresentationBriefInsertion,
   expectSourcePresentationBriefInteractionApproval,
+  expectSourcePresentationBriefTemplateChartStructure,
   expectSourcePresentationBriefTemplatePolls,
   expectSourcePresentationBriefTemplateSections,
   expectSourcePresentationBriefTemplateStructure,
@@ -289,6 +290,36 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       { diagramSlideIndex: 0 },
       { templateStyle: intent.templateStyle },
       { templateStructure: intent.templateStructure },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(structuredIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
+  it("reuses owned template chart layouts under RLS and binds the format in the compact receipt", async () => {
+    const { intent, presentationId } =
+      await expectSourcePresentationBriefTemplateChartStructure(repository);
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const structuredIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [0, 1, 2],
+      [1],
+      { chartSlideIndex: 1 },
+      { diagramSlideIndex: 0 },
+      { templateStructure: intent.templateStructure },
+      { templateSections: intent.templateSections },
+      { templatePolls: intent.templatePolls },
     ];
     expect(rows).toEqual([
       {

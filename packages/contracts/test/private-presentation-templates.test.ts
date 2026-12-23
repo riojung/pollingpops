@@ -9,6 +9,7 @@ import {
   PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateSectionsSchema,
+  PrivatePresentationTemplateStructureRefSchema,
   PrivatePresentationTemplateStructureSchema,
   PrivatePresentationTemplateStyleResponseSchema,
   PrivatePresentationTemplateUseSchema,
@@ -18,6 +19,7 @@ import {
   privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
+  privatePresentationTemplateStructureSlotMatches,
   privatePresentationTemplateStyle,
   reviewPrivatePresentationTemplateSections,
 } from "../src/index.js";
@@ -88,6 +90,42 @@ const draft = PresentationDraftSchema.parse({
 const templateFrames = {
   title: { x: 10, y: 5, width: 75, height: 25 },
   body: { x: 24, y: 30, width: 70, height: 60 },
+};
+const chartFrames = {
+  title: templateFrames.title,
+  body: { x: 7, y: 33, width: 32, height: 57 },
+  chart: { x: 44, y: 36, width: 50, height: 59 },
+};
+
+const chartScene = createReviewedBriefPresentationScene(
+  { title: "Synthetic comparison", body: "Review two categories." },
+  id(101),
+  id(102),
+  "en-CA",
+  {
+    chart: {
+      sourceId: "chart-source",
+      locator: "Page 2",
+      quote: "Item | Sample value\nFirst group | 42\nSecond group | 16",
+    },
+    chartId: id(103),
+  },
+);
+const chartSlide = {
+  ...slide,
+  id: id(100),
+  scene: {
+    ...chartScene,
+    schemaVersion: 9 as const,
+    design: { theme: "midnight", font: "serif", spacing: "compact" } as const,
+    nodes: chartScene.nodes
+      .map((node) => {
+        if (node.type === "chart") return { ...node, frame: chartFrames.chart, rotation: 0 };
+        if (node.type === "text") return { ...node, frame: chartFrames[node.role], rotation: 0 };
+        return node;
+      })
+      .reverse(),
+  },
 };
 
 describe("private Presentation template polls", () => {
@@ -505,6 +543,146 @@ describe("private Presentation template structure", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("projects only the geometry of native bar charts and keeps visible text positions", () => {
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      schemaVersion: 18,
+      blocks: [
+        { ...chartSlide, id: id(104), hidden: true },
+        chartSlide,
+        interaction,
+        slide,
+        {
+          ...slide,
+          id: id(105),
+          scene: undefined,
+          textElements: [
+            { id: id(111), text: "Legacy title", role: "title", region: "top_left", order: 0 },
+          ],
+        },
+        { ...chartSlide, id: id(106) },
+      ],
+    });
+    const original = structuredClone(saved);
+    const legacyFrames = {
+      title: { x: 7, y: 7, width: 86, height: 20 },
+      body: { x: 7, y: 33, width: 86, height: 59 },
+    };
+    expect(privatePresentationTemplateStructure(saved)).toEqual({
+      slots: [null, legacyFrames, null],
+    });
+    expect(privatePresentationTemplateStructure(saved, "chart")).toEqual({
+      slots: [chartFrames, legacyFrames, null],
+    });
+    expect(saved).toEqual(original);
+    expect(
+      privatePresentationTemplateStructure({ ...saved, blocks: saved.blocks.slice(2) }, "chart"),
+    ).toEqual({ slots: [legacyFrames, null, chartFrames] });
+    expect(
+      privatePresentationTemplateStructure(
+        { ...saved, blocks: saved.blocks.slice(2, -1) },
+        "chart",
+      ),
+    ).toBeNull();
+  });
+
+  it("leaves chart slots empty for unsupported scenes and overlapping or invalid frames", () => {
+    const [chart, body, title] = chartSlide.scene.nodes;
+    const decoration = {
+      id: id(107),
+      type: "shape",
+      shape: "rectangle",
+      color: "blue",
+      label: "",
+      decorative: true,
+      frame: { x: 0, y: 0, width: 5, height: 10 },
+    };
+    for (const incompatibleScene of [
+      { nodes: [{ ...chart, chartType: "line" }, body, title] },
+      { nodes: [{ ...chart, rotation: 1 }, body, title] },
+      { nodes: [chart, { ...body, rotation: 1 }, title] },
+      { nodes: [chart, { ...body, frame: chartFrames.chart }, title] },
+      { nodes: [{ ...chart, frame: chartFrames.title }, body, title] },
+      { groups: [{ id: id(108), nodeIds: [chart!.id, body!.id] }] },
+      {
+        nodes: [chart, body, title, decoration],
+        readingOrder: [...chartSlide.scene.readingOrder, decoration.id],
+      },
+    ]) {
+      const saved = PresentationDraftSchema.parse({
+        ...draft,
+        schemaVersion: 18,
+        blocks: [
+          { ...chartSlide, id: id(109), scene: { ...chartSlide.scene, ...incompatibleScene } },
+          chartSlide,
+        ],
+      });
+      expect(privatePresentationTemplateStructure(saved, "chart")).toEqual({
+        slots: [null, chartFrames],
+      });
+    }
+    const malformed = structuredClone(chartSlide);
+    const malformedChart = malformed.scene.nodes[0];
+    if (malformedChart?.type !== "chart") throw new Error("Expected a native bar chart");
+    malformedChart.frame.x = 100;
+    expect(
+      privatePresentationTemplateStructure({ ...draft, blocks: [malformed] }, "chart"),
+    ).toBeNull();
+    expect(
+      privatePresentationTemplateStructure(
+        { ...draft, blocks: [{ ...chartSlide, mediaId: id(112) }] },
+        "chart",
+      ),
+    ).toBeNull();
+  });
+
+  it("requires a chart pin and at least one chart slot in the separate chart preview", () => {
+    const ref = { id: id(110), digest: "c".repeat(64) };
+    const style = { ...privatePresentationTemplateStyle(draft), ref };
+    const structure = { slots: [templateFrames, null], ref };
+    const chartStructure = { slots: [null, chartFrames], ref: { ...ref, format: "chart" } };
+    expect(PrivatePresentationTemplateStructureRefSchema.parse(chartStructure.ref)).toEqual(
+      chartStructure.ref,
+    );
+    expect(
+      PrivatePresentationTemplateStyleResponseSchema.parse({ style, structure, chartStructure }),
+    ).toEqual({ style, structure, chartStructure });
+    for (const invalid of [
+      { structure: { ...structure, ref: chartStructure.ref } },
+      { structure: { ...structure, slots: [chartFrames] } },
+      { chartStructure: structure },
+      { chartStructure: { ...chartStructure, slots: [templateFrames, null] } },
+      { chartStructure: { ...chartStructure, ref: { ...ref, format: "text" } } },
+      { chartStructure: { ...chartStructure, slots: [{ ...chartFrames, series: [42] }] } },
+      {
+        chartStructure: {
+          ...chartStructure,
+          slots: [
+            { ...chartFrames, chart: { ...chartFrames.chart, title: "Private chart title" } },
+          ],
+        },
+      },
+      {
+        chartStructure: { ...chartStructure, slots: [{ ...chartFrames, chart: chartFrames.body }] },
+      },
+    ]) {
+      expect(
+        PrivatePresentationTemplateStyleResponseSchema.safeParse({ style, ...invalid }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("matches text and chart slots only to slides with the corresponding approved visual", () => {
+    expect(privatePresentationTemplateStructureSlotMatches(templateFrames)).toBe(true);
+    expect(privatePresentationTemplateStructureSlotMatches(templateFrames, "chart")).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(chartFrames)).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(chartFrames, "chart")).toBe(true);
+    expect(privatePresentationTemplateStructureSlotMatches(templateFrames, "diagram")).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(chartFrames, "diagram")).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(undefined)).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(null, "chart")).toBe(false);
+  });
 });
 
 describe("private Presentation templates", () => {
@@ -564,6 +742,7 @@ describe("private Presentation templates", () => {
   it("allows only pinned template reuse on approved new-draft creation", () => {
     const templateStyle = { id: id(21), digest: "f".repeat(64) };
     const templateStructure = { id: templateStyle.id, digest: "b".repeat(64) };
+    const templateChartStructure = { ...templateStructure, format: "chart" };
     const templateSections = { id: templateStyle.id, digest: "c".repeat(64) };
     const review = {
       jobId: id(22),
@@ -580,6 +759,13 @@ describe("private Presentation templates", () => {
       CreateSourcePresentationBriefDraftSchema.parse({ ...create, templateStructure })
         .templateStructure,
     ).toEqual(templateStructure);
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...create,
+        chartSlideIndex: 0,
+        templateStructure: templateChartStructure,
+      }).templateStructure,
+    ).toEqual(templateChartStructure);
     expect(
       CreateSourcePresentationBriefDraftSchema.parse({
         ...create,
@@ -640,8 +826,10 @@ describe("private Presentation templates", () => {
     ).toBe(false);
     for (const pin of [
       { ...templateStructure, slots: [templateFrames] },
+      { ...templateChartStructure, slots: [chartFrames] },
       { ...templateStructure, digest: "wrong" },
       { ...templateStructure, id: id(29) },
+      { ...templateStructure, format: "text" },
     ]) {
       expect(
         CreateSourcePresentationBriefDraftSchema.safeParse({ ...create, templateStructure: pin })
@@ -654,7 +842,7 @@ describe("private Presentation templates", () => {
         mutationId: id(25),
         expectedRevision: 1,
         afterBlockId: id(26),
-        templateStructure,
+        templateStructure: templateChartStructure,
       }).success,
     ).toBe(false);
   });

@@ -12,6 +12,7 @@ import {
   authoringDraftContentHash,
   authoredPresentationSlideTransition,
   createSourcePresentationBriefDraft,
+  parseSourcePresentationDiagram,
   privatePresentationTemplateDraft,
   privatePresentationTemplateLimit,
   privatePresentationTemplatePollSlot,
@@ -162,10 +163,7 @@ export function privatePresentationTemplateStructureDigest(
   structure: PrivatePresentationTemplateStructure,
   format?: PrivatePresentationTemplateStructureRef["format"],
 ) {
-  const domain =
-    format === "chart"
-      ? "private-presentation-template-chart-structure-v1"
-      : "private-presentation-template-structure-v1";
+  const domain = `private-presentation-template${format ? `-${format}` : ""}-structure-v1`;
   return createHash("sha256")
     .update(stablePlatformJson([domain, structure]))
     .digest("hex");
@@ -225,11 +223,17 @@ function resolvePrivatePresentationTemplateSections(
 
 function resolvePrivatePresentationTemplateStructure(
   input: PresentationBriefCreation,
+  proposal: SourcePresentationBriefProposal,
   row: PrivatePresentationTemplateRow | undefined,
 ) {
   const pin = input.templateStructure;
   if (!pin) return undefined;
   const structure = row?.draft && privatePresentationTemplateStructure(row.draft, pin.format);
+  const diagram =
+    pin.format === "diagram" && input.diagramSlideIndex !== undefined
+      ? proposal.slides[input.diagramSlideIndex]?.diagram
+      : undefined;
+  const diagramSteps = diagram && parseSourcePresentationDiagram(diagram.quote)?.length;
   if (
     !structure ||
     privatePresentationTemplateStructureDigest(structure, pin.format) !== pin.digest ||
@@ -241,6 +245,7 @@ function resolvePrivatePresentationTemplateStructure(
           : index === input.diagramSlideIndex
             ? "diagram"
             : undefined,
+        index === input.diagramSlideIndex ? diagramSteps : undefined,
       ),
     )
   )
@@ -486,7 +491,7 @@ function briefProposalPresentationRecord(
   source: Awaited<ReturnType<typeof readPostgresPresentationBriefForCreation>>,
   template?: PrivatePresentationTemplateRow,
 ): PresentationRecord {
-  const structure = resolvePrivatePresentationTemplateStructure(input, template);
+  const structure = resolvePrivatePresentationTemplateStructure(input, source.proposal, template);
   const style = input.templateStyle
     ? resolvePrivatePresentationTemplateStyle(input.templateStyle, template)
     : undefined;

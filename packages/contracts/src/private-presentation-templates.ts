@@ -73,8 +73,9 @@ export type PrivatePresentationTemplateStyleRef = z.infer<
   typeof PrivatePresentationTemplateStyleRefSchema
 >;
 const templateChartStructureFormat = z.literal("chart");
+const templateDiagramStructureFormat = z.literal("diagram");
 export const PrivatePresentationTemplateStructureRefSchema = templateRefSchema.extend({
-  format: templateChartStructureFormat.optional(),
+  format: z.union([templateChartStructureFormat, templateDiagramStructureFormat]).optional(),
 });
 export type PrivatePresentationTemplateStructureRef = z.infer<
   typeof PrivatePresentationTemplateStructureRefSchema
@@ -96,11 +97,26 @@ function templateFramesAreDisjoint(a: PresentationSceneFrame, b: PresentationSce
   );
 }
 
+const templateDiagramAnchor = z.enum(["top", "right", "bottom", "left"]);
+const templateDiagramStructureSchema = z
+  .strictObject({
+    steps: z.array(PresentationSceneFrameSchema).min(2).max(4),
+    connectors: z
+      .array(z.strictObject({ from: templateDiagramAnchor, to: templateDiagramAnchor }))
+      .min(1)
+      .max(3),
+  })
+  .refine(({ steps, connectors }) => connectors.length === steps.length - 1, {
+    path: ["connectors"],
+    message: "Connect each pair of consecutive template diagram steps",
+  });
+
 const PrivatePresentationTemplateStructureSlotSchema = z
   .strictObject({
     title: PresentationSceneFrameSchema,
     body: PresentationSceneFrameSchema,
     chart: PresentationSceneFrameSchema.optional(),
+    diagram: templateDiagramStructureSchema.optional(),
   })
   .refine(
     ({ title, body }) => templateFramesAreDisjoint(title, body),
@@ -110,6 +126,20 @@ const PrivatePresentationTemplateStructureSlotSchema = z
     ({ title, body, chart }) =>
       !chart || (templateFramesAreDisjoint(title, chart) && templateFramesAreDisjoint(body, chart)),
     { path: ["chart"], message: "The template chart frame must not overlap text frames" },
+  )
+  .refine(({ chart, diagram }) => !chart || !diagram, {
+    path: ["diagram"],
+    message: "Use one visual per template layout",
+  })
+  .refine(
+    ({ title, body, diagram }) => {
+      if (!diagram) return true;
+      const frames = [title, body, ...diagram.steps];
+      return frames.every((frame, index) =>
+        frames.slice(index + 1).every((other) => templateFramesAreDisjoint(frame, other)),
+      );
+    },
+    { path: ["diagram", "steps"], message: "Template diagram and text frames must not overlap" },
   );
 export type PrivatePresentationTemplateStructureSlot = z.infer<
   typeof PrivatePresentationTemplateStructureSlotSchema
@@ -179,10 +209,11 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
     ref: PrivatePresentationTemplateStyleRefSchema,
   }),
   structure: PrivatePresentationTemplateStructureSchema.extend({ ref: templateRefSchema })
-    .refine(({ slots }) => slots.every((slot) => slot === null || !("chart" in slot)), {
-      path: ["slots"],
-      message: "Use text layouts for this template structure",
-    })
+    .refine(
+      ({ slots }) =>
+        slots.every((slot) => slot === null || !("chart" in slot || "diagram" in slot)),
+      { path: ["slots"], message: "Use text layouts for this template structure" },
+    )
     .optional(),
   chartStructure: PrivatePresentationTemplateStructureSchema.extend({
     ref: templateRefSchema.extend({ format: templateChartStructureFormat }),
@@ -190,6 +221,18 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
     .refine(({ slots }) => slots.some((slot) => slot?.chart !== undefined), {
       path: ["slots"],
       message: "Include a reusable chart layout",
+    })
+    .refine(({ slots }) => slots.every((slot) => slot === null || !("diagram" in slot)), {
+      path: ["slots"],
+      message: "Use text and chart layouts for this template structure",
+    })
+    .optional(),
+  diagramStructure: PrivatePresentationTemplateStructureSchema.extend({
+    ref: templateRefSchema.extend({ format: templateDiagramStructureFormat }),
+  })
+    .refine(({ slots }) => slots.some((slot) => slot?.diagram !== undefined), {
+      path: ["slots"],
+      message: "Include a reusable diagram layout",
     })
     .optional(),
   sections: PrivatePresentationTemplateSectionsSchema.extend({
@@ -200,6 +243,39 @@ export const PrivatePresentationTemplateStyleResponseSchema = z.object({
   }).optional(),
 });
 
+function privatePresentationTemplateDiagram(
+  scene: PresentationSceneDraft,
+): z.infer<typeof templateDiagramStructureSchema> | null {
+  const nodesById = new Map(scene.nodes.map((node) => [node.id, node]));
+  const steps = scene.readingOrder
+    .map((nodeId) => nodesById.get(nodeId))
+    .filter((node) => node?.type === "shape");
+  const edges = scene.nodes.filter((node) => node.type === "connector");
+  if (
+    steps.length < 2 ||
+    steps.length > 4 ||
+    edges.length !== steps.length - 1 ||
+    scene.nodes.length !== 2 + steps.length + edges.length ||
+    steps.some(
+      (step) =>
+        (step.shape !== "rectangle" && step.shape !== "rounded_rectangle") ||
+        (step.rotation ?? 0) !== 0,
+    )
+  )
+    return null;
+
+  const connectors: z.infer<typeof templateDiagramStructureSchema>["connectors"] = [];
+  for (const [index, nextStep] of steps.slice(1).entries()) {
+    const previousId = steps[index]!.id;
+    const edge = edges.find(
+      ({ from, to }) => from.nodeId === previousId && to.nodeId === nextStep.id,
+    );
+    if (!edge || edge.from.anchor === "center" || edge.to.anchor === "center") return null;
+    connectors.push({ from: edge.from.anchor, to: edge.to.anchor });
+  }
+  return { steps: steps.map(({ frame }) => frame), connectors };
+}
+
 function privatePresentationTemplateStructureSlot(
   block: ContentSlideDraft,
   format: PrivatePresentationTemplateStructureRef["format"],
@@ -207,7 +283,9 @@ function privatePresentationTemplateStructureSlot(
   const { scene } = block;
   if (
     !scene ||
-    (scene.nodes.length !== 2 && !(format === "chart" && scene.nodes.length === 3)) ||
+    scene.nodes.length < 2 ||
+    (scene.nodes.length === 3 && format !== "chart" && format !== "diagram") ||
+    (scene.nodes.length > 3 && format !== "diagram") ||
     scene.groups?.length ||
     block.mediaId !== null ||
     block.mediaAlt !== null ||
@@ -227,14 +305,17 @@ function privatePresentationTemplateStructureSlot(
   )
     return null;
 
-  const chart = scene.nodes.find((node) => node.type === "chart");
-  if (scene.nodes.length === 3 && (chart?.chartType !== "bar" || (chart.rotation ?? 0) !== 0))
-    return null;
-
-  const frames = { title: title.frame, body: body.frame };
-  const slot = PrivatePresentationTemplateStructureSlotSchema.safeParse(
-    chart ? { ...frames, chart: chart.frame } : frames,
-  );
+  const frames: PrivatePresentationTemplateStructureSlot = { title: title.frame, body: body.frame };
+  if (scene.nodes.length === 3) {
+    const chart = scene.nodes.find((node) => node.type === "chart");
+    if (chart?.chartType !== "bar" || (chart.rotation ?? 0) !== 0) return null;
+    frames.chart = chart.frame;
+  } else if (scene.nodes.length > 3) {
+    const diagram = privatePresentationTemplateDiagram(scene);
+    if (!diagram) return null;
+    frames.diagram = diagram;
+  }
+  const slot = PrivatePresentationTemplateStructureSlotSchema.safeParse(frames);
   return slot.success ? slot.data : null;
 }
 
@@ -257,14 +338,18 @@ export function privatePresentationTemplateStructure(
     privatePresentationTemplateStructureSlot(block, format),
   );
   if (format === "chart" && !slots.some((slot) => slot?.chart)) return null;
+  if (format === "diagram" && !slots.some((slot) => slot?.diagram)) return null;
   return slots.some((slot) => slot !== null) ? { slots } : null;
 }
 
 export function privatePresentationTemplateStructureSlotMatches(
   slot: PrivatePresentationTemplateStructureSlot | null | undefined,
   visual?: "chart" | "diagram",
+  diagramSteps?: number,
 ) {
-  return !!slot && (slot.chart === undefined ? visual === undefined : visual === "chart");
+  if (!slot) return false;
+  if (slot.diagram) return visual === "diagram" && slot.diagram.steps.length === diagramSteps;
+  return slot.chart === undefined ? visual === undefined : visual === "chart";
 }
 
 /** Project section membership as anonymous positions in visible content order. */

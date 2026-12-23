@@ -22,6 +22,8 @@ import {
   privatePresentationTemplateStructureSlotMatches,
   privatePresentationTemplateStyle,
   reviewPrivatePresentationTemplateSections,
+  type PresentationSceneDraft,
+  type PrivatePresentationTemplateStructureSlot,
 } from "../src/index.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -122,6 +124,70 @@ const chartSlide = {
       .map((node) => {
         if (node.type === "chart") return { ...node, frame: chartFrames.chart, rotation: 0 };
         if (node.type === "text") return { ...node, frame: chartFrames[node.role], rotation: 0 };
+        return node;
+      })
+      .reverse(),
+  },
+};
+
+const diagramFrames = {
+  title: templateFrames.title,
+  body: { x: 7, y: 32, width: 86, height: 24 },
+  diagram: {
+    steps: [
+      { x: 7, y: 63, width: 24, height: 20 },
+      { x: 37, y: 65, width: 25, height: 24 },
+      { x: 70, y: 72, width: 22, height: 20 },
+    ],
+    connectors: [
+      { from: "right", to: "left" },
+      { from: "top", to: "bottom" },
+    ],
+  },
+} satisfies PrivatePresentationTemplateStructureSlot;
+let diagramId = 121;
+const diagramScene = createReviewedBriefPresentationScene(
+  { title: "Private diagram title", body: "Private diagram body" },
+  id(119),
+  id(120),
+  "en-CA",
+  {
+    diagram: {
+      sourceId: "private-source",
+      locator: "Private locator",
+      quote: "1. Private start\n2. Private middle\n3. Private end",
+    },
+    diagramId: () => id(diagramId++),
+  },
+);
+let diagramStep = 0;
+let diagramConnector = 0;
+const diagramSlide = {
+  ...slide,
+  id: id(118),
+  scene: {
+    ...diagramScene,
+    schemaVersion: 9 as const,
+    nodes: diagramScene.nodes
+      .map((node) => {
+        if (node.type === "text") return { ...node, frame: diagramFrames[node.role], rotation: 0 };
+        if (node.type === "shape")
+          return {
+            ...node,
+            shape: diagramStep === 0 ? ("rectangle" as const) : node.shape,
+            frame: diagramFrames.diagram.steps[diagramStep++]!,
+            rotation: 0,
+            appearance: { fill: "muted" as const },
+          };
+        if (node.type === "connector") {
+          const anchors = diagramFrames.diagram.connectors[diagramConnector++]!;
+          return {
+            ...node,
+            label: "Private edge label",
+            from: { ...node.from, anchor: anchors.from },
+            to: { ...node.to, anchor: anchors.to },
+          };
+        }
         return node;
       })
       .reverse(),
@@ -685,6 +751,200 @@ describe("private Presentation template structure", () => {
   });
 });
 
+describe("private Presentation template sequence diagrams", () => {
+  it("projects only ordered frames and anchors alongside eligible text and chart slots", () => {
+    const saved = PresentationDraftSchema.parse({
+      ...draft,
+      schemaVersion: 18,
+      blocks: [
+        { ...diagramSlide, id: id(130), hidden: true },
+        slide,
+        interaction,
+        diagramSlide,
+        chartSlide,
+        { ...diagramSlide, id: id(131) },
+      ],
+    });
+    const original = structuredClone(saved);
+    const legacy = {
+      title: { x: 7, y: 7, width: 86, height: 20 },
+      body: { x: 7, y: 33, width: 86, height: 59 },
+    };
+    expect(privatePresentationTemplateStructure(saved)).toEqual({ slots: [legacy, null, null] });
+    expect(privatePresentationTemplateStructure(saved, "chart")).toEqual({
+      slots: [legacy, null, chartFrames],
+    });
+    expect(privatePresentationTemplateStructure(saved, "diagram")).toEqual({
+      slots: [legacy, diagramFrames, chartFrames],
+    });
+    expect(saved).toEqual(original);
+    expect(
+      privatePresentationTemplateStructure(
+        { ...saved, blocks: [slide, chartSlide, { ...slide, id: id(132) }, diagramSlide] },
+        "diagram",
+      ),
+    ).toBeNull();
+
+    const readingOrder = diagramSlide.scene.readingOrder.slice(0, -2);
+    const twoStepSlide = {
+      ...diagramSlide,
+      scene: {
+        ...diagramSlide.scene,
+        readingOrder,
+        nodes: diagramSlide.scene.nodes.filter(({ id }) => readingOrder.includes(id)),
+      },
+    };
+    expect(
+      privatePresentationTemplateStructure({ ...saved, blocks: [twoStepSlide] }, "diagram"),
+    ).toEqual({
+      slots: [
+        {
+          ...diagramFrames,
+          diagram: {
+            steps: diagramFrames.diagram.steps.slice(0, 2),
+            connectors: diagramFrames.diagram.connectors.slice(0, 1),
+          },
+        },
+      ],
+    });
+  });
+
+  it("skips diagrams with unsupported nodes, connections, or geometry", () => {
+    const scene = diagramSlide.scene;
+    const nodes = scene.nodes;
+    const [firstStep, secondStep, thirdStep] = scene.readingOrder
+      .map((nodeId) => nodes.find((node) => node.id === nodeId)!)
+      .filter((node) => node.type === "shape");
+    const [firstEdge, secondEdge] = nodes.filter((node) => node.type === "connector").reverse();
+    if (!firstStep || !secondStep || !thirdStep || !firstEdge || !secondEdge)
+      throw new Error("Expected a complete sequence");
+    const withNode = (replacement: PresentationSceneDraft["nodes"][number]) => ({
+      ...scene,
+      nodes: nodes.map((node) => (node.id === replacement.id ? replacement : node)),
+    });
+    const extraShape = { ...firstStep, id: id(133), frame: { x: 94, y: 94, width: 4, height: 4 } };
+    const extraEdge = { ...firstEdge, id: id(134) };
+    const scenes: PresentationSceneDraft[] = [
+      withNode({ ...firstStep, rotation: 1 }),
+      withNode({ ...firstStep, shape: "ellipse" }),
+      withNode({ ...secondStep, frame: firstStep.frame }),
+      withNode({ ...firstStep, frame: diagramFrames.body }),
+      withNode({ ...firstEdge, from: firstEdge.to, to: firstEdge.from }),
+      withNode({ ...firstEdge, from: { ...firstEdge.from, anchor: "center" } }),
+      withNode({ ...firstEdge, from: { ...firstEdge.from, nodeId: id(120) } }),
+      withNode({ ...firstEdge, to: { ...firstEdge.to, nodeId: thirdStep.id } }),
+      withNode({ ...secondEdge, from: firstEdge.from, to: firstEdge.to }),
+      {
+        ...scene,
+        nodes: nodes.filter(({ id: nodeId }) => nodeId !== firstEdge.id),
+        readingOrder: scene.readingOrder.filter((nodeId) => nodeId !== firstEdge.id),
+      },
+      {
+        ...scene,
+        nodes: [...nodes, extraShape],
+        readingOrder: [...scene.readingOrder, extraShape.id],
+      },
+      {
+        ...scene,
+        nodes: [...nodes, extraEdge],
+        readingOrder: [...scene.readingOrder, extraEdge.id],
+      },
+      {
+        ...scene,
+        readingOrder: scene.readingOrder.map((nodeId) =>
+          nodeId === firstStep.id
+            ? secondStep.id
+            : nodeId === secondStep.id
+              ? firstStep.id
+              : nodeId,
+        ),
+      },
+      { ...scene, groups: [{ id: id(135), nodeIds: [firstStep.id, thirdStep.id] }] },
+    ];
+    for (const invalid of scenes) {
+      const saved = PresentationDraftSchema.parse({
+        ...draft,
+        schemaVersion: 18,
+        blocks: [{ ...diagramSlide, scene: invalid, id: id(136) }, diagramSlide, slide],
+      });
+      expect(privatePresentationTemplateStructure(saved, "diagram")?.slots.slice(0, 2)).toEqual([
+        null,
+        diagramFrames,
+      ]);
+    }
+    for (const invalid of [
+      { ...diagramSlide, mediaId: id(137) },
+      { ...diagramSlide, scene: withNode({ ...firstStep, frame: { ...firstStep.frame, x: 100 } }) },
+    ]) {
+      expect(privatePresentationTemplateStructure({ ...draft, blocks: [invalid] }, "diagram")).toBe(
+        null,
+      );
+    }
+  });
+
+  it("requires a diagram pin and rejects private fields and invalid sequence frames", () => {
+    const ref = { id: id(138), digest: "d".repeat(64) };
+    const style = { ...privatePresentationTemplateStyle(draft), ref };
+    const structure = { slots: [templateFrames], ref };
+    const chartStructure = { slots: [chartFrames], ref: { ...ref, format: "chart" } };
+    const diagramStructure = {
+      slots: [templateFrames, chartFrames, diagramFrames],
+      ref: { ...ref, format: "diagram" },
+    };
+    const response = { style, structure, chartStructure, diagramStructure };
+    expect(PrivatePresentationTemplateStructureRefSchema.parse(diagramStructure.ref)).toEqual(
+      diagramStructure.ref,
+    );
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse(response)).toEqual(response);
+    for (const invalid of [
+      { structure: { ...structure, slots: [diagramFrames] } },
+      { chartStructure: { ...chartStructure, slots: [chartFrames, diagramFrames] } },
+      { diagramStructure: { ...diagramStructure, ref } },
+      { diagramStructure: { ...diagramStructure, ref: chartStructure.ref } },
+      { diagramStructure: { ...diagramStructure, slots: [templateFrames, chartFrames, null] } },
+      {
+        diagramStructure: {
+          ...diagramStructure,
+          slots: [{ ...diagramFrames, chart: chartFrames.chart }],
+        },
+      },
+    ]) {
+      expect(
+        PrivatePresentationTemplateStyleResponseSchema.safeParse({ ...response, ...invalid })
+          .success,
+      ).toBe(false);
+    }
+    const { steps, connectors } = diagramFrames.diagram;
+    for (const invalid of [
+      { steps: [] },
+      { steps: [steps[0]!] },
+      { steps: [steps[0]!, ...steps] },
+      { steps: [steps[0]!, { ...steps[1]!, x: 100 }, steps[2]!] },
+      { steps: [steps[0]!, { ...steps[1]!, label: "Private label" }, steps[2]!] },
+      { steps: [steps[0]!, diagramFrames.title, steps[2]!] },
+      { steps: [...steps, steps[0]!, steps[1]!] },
+      { connectors: [connectors[0]!] },
+      { connectors: [connectors[0]!, { ...connectors[1]!, from: "center" }] },
+      { connectors: [connectors[0]!, { ...connectors[1]!, nodeId: id(139) }] },
+    ]) {
+      const slot = { ...diagramFrames, diagram: { steps, connectors, ...invalid } };
+      expect(PrivatePresentationTemplateStructureSchema.safeParse({ slots: [slot] }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("matches an approved diagram only when its step count matches the template", () => {
+    expect(privatePresentationTemplateStructureSlotMatches(diagramFrames, "diagram", 3)).toBe(true);
+    expect(privatePresentationTemplateStructureSlotMatches(diagramFrames, "diagram", 2)).toBe(
+      false,
+    );
+    expect(privatePresentationTemplateStructureSlotMatches(diagramFrames, "diagram")).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(diagramFrames, "chart", 3)).toBe(false);
+    expect(privatePresentationTemplateStructureSlotMatches(diagramFrames)).toBe(false);
+  });
+});
+
 describe("private Presentation templates", () => {
   it("projects the first visible styled slide and omits private content and motion", () => {
     const styled = {
@@ -743,6 +1003,7 @@ describe("private Presentation templates", () => {
     const templateStyle = { id: id(21), digest: "f".repeat(64) };
     const templateStructure = { id: templateStyle.id, digest: "b".repeat(64) };
     const templateChartStructure = { ...templateStructure, format: "chart" };
+    const templateDiagramStructure = { ...templateStructure, format: "diagram" };
     const templateSections = { id: templateStyle.id, digest: "c".repeat(64) };
     const review = {
       jobId: id(22),
@@ -766,6 +1027,13 @@ describe("private Presentation templates", () => {
         templateStructure: templateChartStructure,
       }).templateStructure,
     ).toEqual(templateChartStructure);
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...create,
+        diagramSlideIndex: 0,
+        templateStructure: templateDiagramStructure,
+      }).templateStructure,
+    ).toEqual(templateDiagramStructure);
     expect(
       CreateSourcePresentationBriefDraftSchema.parse({
         ...create,
@@ -827,6 +1095,7 @@ describe("private Presentation templates", () => {
     for (const pin of [
       { ...templateStructure, slots: [templateFrames] },
       { ...templateChartStructure, slots: [chartFrames] },
+      { ...templateDiagramStructure, slots: [diagramFrames] },
       { ...templateStructure, digest: "wrong" },
       { ...templateStructure, id: id(29) },
       { ...templateStructure, format: "text" },
@@ -843,6 +1112,16 @@ describe("private Presentation templates", () => {
         expectedRevision: 1,
         afterBlockId: id(26),
         templateStructure: templateChartStructure,
+      }).success,
+    ).toBe(false);
+    expect(
+      InsertSourcePresentationBriefSlidesSchema.safeParse({
+        ...review,
+        mutationId: id(25),
+        expectedRevision: 1,
+        diagramSlideIndex: 0,
+        afterBlockId: id(26),
+        templateStructure: templateDiagramStructure,
       }).success,
     ).toBe(false);
   });

@@ -10,6 +10,7 @@ import {
   createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
   privatePresentationTemplatePollSlot,
+  privatePresentationTemplateStructureSlotMatches,
   reviewPrivatePresentationTemplateSections,
   sourcePresentationBriefPollTimerSeconds,
   sourcePresentationBriefRecommendedTheme,
@@ -134,7 +135,11 @@ function SlidePreview({
     return () => observer?.disconnect();
   }, []);
   const templateCopy = reviewedPresentationStyleCopy(locale);
-  const usesTemplateLayout = Boolean(templateSlot && !chart && !diagram);
+  const visualKind = chart ? "chart" : diagram ? "diagram" : undefined;
+  const usesTemplateLayout = privatePresentationTemplateStructureSlotMatches(
+    templateSlot,
+    visualKind,
+  );
   return (
     <div ref={root}>
       <div ref={viewport} className={styles.viewport} aria-hidden="true" inert>
@@ -158,7 +163,11 @@ function SlidePreview({
       ) : null}
       {templateSlot !== undefined && !usesTemplateLayout ? (
         <p className={styles.layoutNote}>
-          {chart || diagram ? templateCopy.visualFallback : templateCopy.slotFallback}
+          {visualKind
+            ? templateCopy.visualFallback
+            : templateSlot?.chart
+              ? templateCopy.chartRequiredFallback
+              : templateCopy.slotFallback}
         </p>
       ) : null}
     </div>
@@ -329,9 +338,11 @@ export function ReviewedBriefPresentation({
   );
   const noApplicableLayout = Boolean(
     templateStructure &&
-    !selection.some(
-      (index) =>
-        index !== chartSelection && index !== diagramSelection && templateStructure.slots[index],
+    !selection.some((index) =>
+      privatePresentationTemplateStructureSlotMatches(
+        templateStructure.slots[index],
+        index === chartSelection ? "chart" : index === diagramSelection ? "diagram" : undefined,
+      ),
     ),
   );
   const noApplicablePolls = Boolean(

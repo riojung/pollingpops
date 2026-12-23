@@ -801,7 +801,9 @@ exact retry of a committed remix recovers the new draft.
 The provider-backed Presentation review can preview a private template’s static slide design,
 experience preset, transition, and eligible title and body frame positions on new drafts.
 Authors can reuse style, layout, or both. Layout follows the original proposal slide order
-and preserves approved native charts and diagrams. Fresh creation verifies the reviewed
+and can place an approved bar chart in a matching private template's title, body, and chart
+frames. The chart's data and citations come from the current approved source. Diagrams and
+slides without a matching layout use their standard frames. Fresh creation verifies the reviewed
 digests against a single template snapshot under the current owner and workspace. Generation
 uses the original approved brief and source inputs. An unavailable template keeps the slide
 selections available for another review, and an exact retry recovers an already-created draft.
@@ -865,7 +867,7 @@ the facilitator can review and copy the eligible top-level shapes if they fit.
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
 Presentation structure in Create with AI, including longer decks, other interaction types and
-settings, and complex layouts.
+settings, and layouts for diagrams and other multi-object slides.
 Qualify grouped and rotated workshop objects and connectors with loose ends before expanding
 canvas reuse. Survey and Idea Board template pilots still need facilitator and participant
 validation. Organization publishing depends on curator permissions and review for the chosen

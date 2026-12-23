@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import {
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+  createReviewedBriefPresentationScene,
   ideaBoardBriefProposalRevision,
   presentationBriefProposalRevision,
   PrivatePresentationTemplateStyleResponseSchema,
@@ -3617,6 +3619,56 @@ for (const tag of ["", " @mobile"]) {
 
     await signInBeta(page, undefined, { returnTo: "/create" });
     await specialistLocale(page, "en-CA");
+    const chartFrame = { x: 5, y: 29, width: 50, height: 64 };
+    const templateSlide = e01Slide("Private chart template");
+    const templateScene = createReviewedBriefPresentationScene(
+      { title: "Private chart template", body: "Private chart notes" },
+      randomUUID(),
+      randomUUID(),
+      "en-CA",
+      {
+        chart: {
+          ...source,
+          quote: "Task | Private total\nPrivate chart category | 77\nAnother category | 82",
+        },
+        chartId: randomUUID(),
+      },
+    );
+    const templateSource = await createE01Deck(
+      page,
+      [
+        {
+          ...templateSlide,
+          scene: {
+            ...templateScene,
+            nodes: templateScene.nodes.map((node) =>
+              node.type === "chart"
+                ? { ...node, frame: chartFrame }
+                : node.type === "text" && node.role === "body"
+                  ? { ...node, frame: { x: 61, y: 30, width: 34, height: 62 } }
+                  : node,
+            ),
+          },
+        },
+      ],
+      PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+    );
+    const me = await page.request.get(`${api}/v1/auth/me`);
+    expect(me.status()).toBe(200);
+    const { creator } = await me.json();
+    const templateScope = new URLSearchParams({
+      expectedActorId: creator.userId,
+      expectedWorkspaceId: creator.workspaceId,
+    });
+    const chartTemplateId = randomUUID();
+    const template = await page.request.post(`${api}/v1/presentation-templates?${templateScope}`, {
+      data: {
+        id: chartTemplateId,
+        sourceId: templateSource.id,
+        sourceRevision: templateSource.draftRevision,
+      },
+    });
+    expect(template.status(), await template.text()).toBe(201);
     await page.goto("/create/ai");
     await page
       .getByRole("textbox", { name: "Describe what you want to create" })
@@ -3668,7 +3720,31 @@ for (const tag of ["", " @mobile"]) {
     await expect(chart).not.toBeChecked();
     await expect(chart).toBeDisabled();
     await slide.check();
+    const [chartLayoutPreview] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+          `/v1/presentation-templates/${chartTemplateId}/style`,
+      ),
+      review
+        .getByRole("combobox", { name: "Private template style" })
+        .selectOption(chartTemplateId),
+    ]);
+    expect(chartLayoutPreview.status()).toBe(200);
+    const approvedLayout = PrivatePresentationTemplateStyleResponseSchema.parse(
+      await chartLayoutPreview.json(),
+    ).chartStructure;
+    expect(approvedLayout?.ref).toMatchObject({ id: chartTemplateId, format: "chart" });
+    await review.getByRole("combobox", { name: "Reuse from template" }).selectOption("layout");
+    const create = review.getByRole("button", { name: "Create Presentation draft", exact: true });
+    await expect(create).toBeDisabled();
     await chart.check();
+    await expect(create).toBeEnabled();
+    await expect(review.locator('[data-node-type="chart"]')).toHaveAttribute(
+      "data-frame",
+      JSON.stringify(chartFrame),
+    );
+    await expect(review.getByText("Private chart category", { exact: true })).toHaveCount(0);
     await slide.uncheck();
     await expect(chart).toBeDisabled();
     await expect(chart).not.toBeChecked();
@@ -3746,6 +3822,7 @@ for (const tag of ["", " @mobile"]) {
       slideIndices: [0, 1],
       chartSlideIndex: 0,
       diagramSlideIndex: 1,
+      templateStructure: approvedLayout!.ref,
       reviewed: true,
     });
   });

@@ -23,6 +23,7 @@ import {
   sourcePresentationBriefSourceDigest,
   sourcePresentationBriefSources,
   type PrivatePresentationTemplatePolls,
+  type PrivatePresentationTemplateStructureSlot,
   type RoundBrief,
   type RoundBriefInputs,
 } from "../src/index.js";
@@ -929,5 +930,64 @@ describe("source-backed Presentation comparison chart", () => {
     expect(
       createSourcePresentationBriefDraft(brief, alreadyCited, [0], randomUUID, [], 0).blocks[0],
     ).toMatchObject({ citations: [{ locator: comparison.locator, excerpt: comparison.text }] });
+  });
+
+  it("reuses chart geometry only for the approved chart and preserves its generated data", () => {
+    const offered = withChart();
+    const structureSlot = {
+      title: { x: 9, y: 6, width: 82, height: 21 },
+      body: { x: 56, y: 36, width: 34, height: 55 },
+      chart: { x: 8, y: 36, width: 44, height: 55 },
+    };
+    const ids = Array.from({ length: 3 }, () => randomUUID());
+    const preview = (options: {
+      approved: boolean;
+      structureSlot?: PrivatePresentationTemplateStructureSlot;
+    }) => {
+      const nextId = ids.values();
+      return createSourcePresentationBriefSlideScene(
+        offered.slides[0]!,
+        {
+          index: 0,
+          slideCount: offered.slides.length,
+          theme: "ocean",
+          language: brief.language,
+          visual: options.approved ? { chart: comparisonCitation } : undefined,
+          structureSlot: options.structureSlot,
+        },
+        () => nextId.next().value!,
+      );
+    };
+    const standard = preview({ approved: true });
+    const approved = preview({ approved: true, structureSlot });
+    expect(approved).toEqual({
+      layout: "chart",
+      scene: {
+        ...standard.scene,
+        nodes: standard.scene.nodes.map((node) => ({
+          ...node,
+          frame: node.type === "text" ? structureSlot[node.role] : structureSlot.chart,
+        })),
+      },
+    });
+    expect(approved.scene.nodes[2]).toMatchObject({
+      categories: ["North", "South", "East"],
+      series: [{ name: "Visits (thousands)", values: [-2.5, 0, 12.5] }],
+    });
+    expect(approved.scene.readingOrder).toEqual(ids);
+    expect(preview({ approved: false, structureSlot })).toEqual(preview({ approved: false }));
+
+    const saveIds = [randomUUID(), ...ids].values();
+    const saved = createSourcePresentationBriefDraft(
+      brief,
+      offered,
+      [0],
+      () => saveIds.next().value!,
+      [],
+      0,
+      undefined,
+      { slots: [structureSlot] },
+    );
+    expect(saved.blocks[0]).toMatchObject({ scene: approved.scene });
   });
 });

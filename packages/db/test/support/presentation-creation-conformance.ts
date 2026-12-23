@@ -30,6 +30,7 @@ import {
   type PresentationRecord,
   type CreatorContext,
 } from "../../src/index.js";
+import { stablePlatformJson } from "../../src/platform-service.js";
 import { assistanceIdentity } from "./presentation-assistance-conformance.js";
 import { summaryMember } from "./session-summary-conformance.js";
 
@@ -970,6 +971,224 @@ export async function expectSourcePresentationBriefTemplateStructure(repository:
   await expect(save({ allowNewCreation: false })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
     code: "UNAUTHORIZED",
+  });
+  return { intent, presentationId: presentation.id };
+}
+
+export async function expectSourcePresentationBriefTemplateChartStructure(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, {
+    withChart: true,
+    withDiagram: true,
+    withInteractions: true,
+  });
+  await f.complete();
+  const { workspaceId, userId: actorId } = f.actor;
+  const scope = { workspaceId, actorId };
+  const peer = await assistanceIdentity(repository);
+  await summaryMember(repository, f.actor, peer, "editor");
+  await summaryMember(repository, peer, f.actor, "editor");
+  const privateContent = "Private annual template forecast";
+  const privateValues = [86753.132, 98247.461];
+  const textFrames = {
+    title: { x: 14, y: 10, width: 60, height: 15 },
+    body: { x: 14, y: 34, width: 60, height: 48 },
+  };
+  const chartFrames = {
+    title: { x: 12, y: 8, width: 72, height: 12 },
+    body: { x: 12, y: 26, width: 33, height: 56 },
+    chart: { x: 53, y: 23, width: 37, height: 62 },
+  };
+  const format = "chart" as const;
+  const saveTemplate = async ({ workspaceId, actorId }: typeof scope) => {
+    const proposal = f.output.presentationProposal!;
+    const draft = createSourcePresentationBriefDraft(
+      f.output.brief,
+      proposal,
+      [0, 1, 2],
+      randomUUID,
+      [1],
+      1,
+    );
+    draft.title = privateContent;
+    draft.sections = [
+      {
+        id: randomUUID(),
+        title: privateContent,
+        blockIds: [draft.blocks[1]!.id, draft.blocks[2]!.id],
+      },
+    ];
+    for (const [index, block] of draft.blocks.entries()) {
+      if (block.kind === "question" && block.question.type === "poll") {
+        block.question.prompt = privateContent;
+        block.question.timeLimitSeconds = 45;
+      } else if (block.kind === "content" && block.scene) {
+        block.speakerNotes = privateContent;
+        block.citations = [{ locator: privateContent, excerpt: privateContent }];
+        for (const node of block.scene.nodes) {
+          if (node.type === "text") {
+            node.text = privateContent;
+            node.frame = (index === 1 ? chartFrames : textFrames)[node.role];
+          } else if (node.type === "chart") {
+            node.frame = chartFrames.chart;
+            node.title = node.summary = privateContent;
+            node.categories = [`${privateContent} east`, `${privateContent} west`];
+            node.series = [{ name: privateContent, values: privateValues }];
+          }
+        }
+      }
+    }
+    const source = await f.presentations.createPresentation({
+      ...f.record({ ...f.actor, workspaceId, userId: actorId }),
+      title: draft.title,
+      draft,
+      draftSchemaVersion: draft.schemaVersion,
+    });
+    const { template } = await f.presentations.savePrivatePresentationTemplate({
+      workspaceId,
+      actorId,
+      id: randomUUID(),
+      sourceId: source.id,
+      sourceRevision: source.draftRevision,
+    });
+    const legacy = privatePresentationTemplateStructure(template.draft);
+    const structure = privatePresentationTemplateStructure(template.draft, format);
+    const sections = privatePresentationTemplateSections(template.draft);
+    const polls = privatePresentationTemplatePolls(template.draft);
+    if (!legacy || !sections || !polls || !structure) throw new Error("Expected reusable template");
+    expect(legacy).toEqual({ slots: [textFrames, null, textFrames] });
+    expect(structure).toEqual({ slots: [textFrames, chartFrames, textFrames] });
+    const digest = privatePresentationTemplateStructureDigest(structure, format);
+    expect(digest).not.toBe(privatePresentationTemplateStructureDigest(structure));
+    const legacyDigest = privatePresentationTemplateStructureDigest(legacy);
+    expect(legacyDigest).toBe(
+      createHash("sha256")
+        .update(stablePlatformJson(["private-presentation-template-structure-v1", legacy]))
+        .digest("hex"),
+    );
+    return {
+      legacyRef: { id: template.id, digest: legacyDigest },
+      structureRef: { id: template.id, digest, format },
+      sectionsRef: { id: template.id, digest: privatePresentationTemplateSectionsDigest(sections) },
+      pollsRef: { id: template.id, digest: privatePresentationTemplatePollsDigest(polls) },
+    };
+  };
+  const { legacyRef, structureRef, sectionsRef, pollsRef } = await saveTemplate(scope);
+  const peerRef = (await saveTemplate({ workspaceId, actorId: peer.userId })).structureRef;
+  const foreignRef = (await saveTemplate({ workspaceId: peer.workspaceId, actorId })).structureRef;
+  expect(peerRef.digest).toBe(structureRef.digest);
+  expect(foreignRef.digest).toBe(structureRef.digest);
+  const intent: PresentationBriefCreation = {
+    ...f.intent,
+    slideIndices: [2, 1, 0],
+    interactionIndices: [1],
+    chartSlideIndex: 1,
+    diagramSlideIndex: 0,
+    templateStructure: structureRef,
+    templateSections: sectionsRef,
+    templatePolls: pollsRef,
+  };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+  const chartOnly = { slideIndices: [1], diagramSlideIndex: undefined };
+  const unformattedChartRef = { ...legacyRef, digest: structureRef.digest };
+  for (const invalid of [
+    { ...structureRef, digest: "a".repeat(64) },
+    unformattedChartRef,
+    { ...legacyRef, format },
+    peerRef,
+    foreignRef,
+  ]) {
+    await expect(
+      save({ templateStructure: invalid, templateSections: undefined, templatePolls: undefined }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_STRUCTURE_UNAVAILABLE" });
+  }
+  await expect(save({ ...chartOnly, templateStructure: legacyRef })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  await expect(save({ ...chartOnly, chartSlideIndex: undefined })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  expect(await f.presentations.listPresentations(workspaceId)).toHaveLength(2);
+
+  const { presentation, status } = await save();
+  expect(status).toBe("created");
+  const { draft } = presentation;
+  const approvedChart = {
+    kind: "content",
+    speakerNotes: "Private cue for Information desk",
+    citations: expect.arrayContaining([
+      {
+        locator: "Visitor guide wait times",
+        excerpt: "Category | Wait (minutes)\nNorth | 8.5\nSouth | 12",
+      },
+    ]),
+    sourceDisclosure: { provider: "ollama", model: "local-fixture" },
+    scene: {
+      nodes: [
+        { type: "text", role: "title", text: "Information desk", frame: chartFrames.title },
+        {
+          type: "text",
+          role: "body",
+          text: "The information desk is next to the door.",
+          frame: chartFrames.body,
+        },
+        {
+          type: "chart",
+          chartType: "bar",
+          categories: ["North", "South"],
+          series: [{ name: "Wait (minutes)", values: [8.5, 12] }],
+          frame: chartFrames.chart,
+        },
+      ],
+    },
+  };
+  const approvedPoll = {
+    kind: "question",
+    question: { prompt: "Which service would you try first?", timeLimitSeconds: 45 },
+  };
+  expect(draft.blocks).toMatchObject([
+    {
+      kind: "content",
+      scene: { nodes: expect.arrayContaining([expect.objectContaining({ type: "connector" })]) },
+    },
+    approvedChart,
+    approvedPoll,
+    {
+      kind: "content",
+      scene: { nodes: [{ frame: textFrames.title }, { frame: textFrames.body }] },
+    },
+  ]);
+  expect(draft.sections).toMatchObject([{ blockIds: [draft.blocks[1]!.id, draft.blocks[2]!.id] }]);
+  const draftJson = JSON.stringify(draft);
+  for (const privateValue of [
+    privateContent,
+    structureRef.id,
+    structureRef.digest,
+    ...privateValues,
+  ])
+    expect(draftJson).not.toContain(String(privateValue));
+  expect(await f.presentations.listPresentationHistory(workspaceId, presentation.id)).toMatchObject(
+    [{ revision: 0, draft }],
+  );
+
+  const chartOnlySave = await save({ ...chartOnly, creationRequestId: randomUUID() });
+  expect(chartOnlySave.status).toBe("created");
+  expect(chartOnlySave.presentation.draft.blocks).toMatchObject([approvedChart, approvedPoll]);
+
+  await expect(save({ templateStructure: legacyRef })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ templateStructure: unformattedChartRef })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  expect(await f.presentations.deletePrivatePresentationTemplate(scope, structureRef.id)).toBe(
+    true,
+  );
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  await expect(f.jobs.cancel(f.job, new Date())).resolves.toBeTruthy();
+  await expect(save({ slideIndices: [0, 1, 2], allowNewCreation: false })).resolves.toEqual({
+    status: "duplicate",
+    presentation,
   });
   return { intent, presentationId: presentation.id };
 }

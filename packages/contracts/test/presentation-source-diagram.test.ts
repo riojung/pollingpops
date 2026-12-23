@@ -226,7 +226,8 @@ describe("source-backed Presentation sequence diagram", () => {
     ).toBe(false);
     const structureSlot = {
       title: { x: 10, y: 10, width: 80, height: 30 },
-      body: { x: 5, y: 50, width: 90, height: 40 },
+      body: { x: 5, y: 50, width: 40, height: 40 },
+      chart: { x: 50, y: 50, width: 45, height: 40 },
     };
     const approved = createSourcePresentationBriefDraft(
       brief,

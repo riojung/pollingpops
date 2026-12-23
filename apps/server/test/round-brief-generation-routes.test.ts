@@ -2,9 +2,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
   PresentationDraftSchema,
   QuizContentSchema,
   aiCreationIntentAccept,
+  createReviewedBriefPresentationScene,
   roundBriefExcerptLimits,
   roundBriefGoogleProvider,
   roundBriefLimits,
@@ -14,6 +16,7 @@ import {
   sourceIdeaBoardBriefProposalReviewAccept as boardAccept,
   sourcePresentationBriefProposalReviewAccept as presentationAccept,
   sourceSurveyBriefProposalReviewAccept as surveyAccept,
+  type CreateSourcePresentationBriefDraft,
   type RoundBriefInputs,
   type RoundBriefJob,
   type RoundTemplateSeedMode,
@@ -2019,8 +2022,100 @@ describe("reviewed sources to a Presentation", () => {
     text: "Task | Votes\nMatching | 2\nExplaining | 4",
   };
 
-  it("uses exact approved chart data and writes it only for a separately approved chart", async () => {
+  it("writes exact approved chart data into private template frames only after chart approval", async () => {
     const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const { workspaceId, userId: actorId, headers } = f.owner;
+    const workspace = createPresentationRepository(f.repository);
+    const templateId = randomUUID();
+    const sourceId = randomUUID();
+    const chartId = randomUUID();
+    const now = new Date();
+    const frames = {
+      title: { x: 5, y: 5, width: 90, height: 17 },
+      body: { x: 61, y: 30, width: 34, height: 62 },
+      chart: { x: 5, y: 29, width: 50, height: 64 },
+    };
+    const scene = createReviewedBriefPresentationScene(
+      { title: "PRIVATE_TEMPLATE_HEADING", body: "PRIVATE_TEMPLATE_TEXT" },
+      randomUUID(),
+      randomUUID(),
+      language,
+      {
+        chartId,
+        chart: {
+          sourceId: "private-chart",
+          locator: "PRIVATE_TEMPLATE_LOCATOR",
+          quote: "Task | Private total\nPRIVATE_TEMPLATE_CATEGORY | 77\nOther category | 82",
+        },
+      },
+    );
+    const templateDraft = PresentationDraftSchema.parse({
+      title: "Private comparison layout",
+      description: "",
+      schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+      blocks: [
+        {
+          id: randomUUID(),
+          kind: "content",
+          layout: "title_body",
+          textElements: [],
+          mediaId: null,
+          mediaAlt: null,
+          speakerNotes: "",
+          scene: {
+            ...scene,
+            nodes: scene.nodes.map((node) =>
+              node.type === "chart"
+                ? { ...node, frame: frames.chart }
+                : node.type === "text"
+                  ? { ...node, frame: frames[node.role] }
+                  : node,
+            ),
+          },
+        },
+      ],
+    });
+    await workspace.createPresentation({
+      id: sourceId,
+      workspaceId,
+      title: templateDraft.title,
+      description: templateDraft.description,
+      status: "draft",
+      draft: templateDraft,
+      draftRevision: 0,
+      draftSchemaVersion: templateDraft.schemaVersion,
+      currentVersionId: null,
+      folderId: null,
+      publishedDraftRevision: null,
+      lastEditedBy: actorId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await workspace.savePrivatePresentationTemplate({
+      id: templateId,
+      workspaceId,
+      actorId,
+      sourceId,
+      sourceRevision: 0,
+    });
+    const templateQuery = new URLSearchParams({
+      expectedActorId: actorId,
+      expectedWorkspaceId: workspaceId,
+    });
+    const preview = await f.server.inject({
+      url: `/v1/presentation-templates/${templateId}/style?${templateQuery}`,
+      headers,
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.headers["cache-control"]).toBe("private, no-store");
+    expect(preview.json().structure).toBeUndefined();
+    const { chartStructure } = preview.json();
+    expect(chartStructure).toEqual({
+      slots: [frames],
+      ref: { id: templateId, format: "chart", digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+    });
+    expect(preview.body).not.toContain("PRIVATE_TEMPLATE");
+    expect(preview.body).not.toContain(chartId);
     const offered = modelOutput();
     const proposal = {
       slides: offered.slides.map((slide, index) => ({
@@ -2066,7 +2161,10 @@ describe("reviewed sources to a Presentation", () => {
       slideIndices: [0],
       reviewed: true,
     };
-    const save = (payload: typeof confirmation & { chartSlideIndex?: number }) =>
+    const save = (
+      payload: typeof confirmation &
+        Pick<CreateSourcePresentationBriefDraft, "chartSlideIndex" | "templateStructure">,
+    ) =>
       f.server.inject({
         method: "POST",
         url: "/v1/presentations/source-brief-drafts",
@@ -2085,7 +2183,16 @@ describe("reviewed sources to a Presentation", () => {
     ).toEqual(["text", "text"]);
     expect(plain.body).not.toContain(chartExcerpt.locator);
 
-    const approved = { ...confirmation, chartSlideIndex: 0 };
+    const unapproved = await save({ ...confirmation, templateStructure: chartStructure.ref });
+    expect(unapproved.statusCode, unapproved.body).toBe(409);
+    expect(unapproved.json().error.code).toBe("PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
+    const approved = { ...confirmation, chartSlideIndex: 0, templateStructure: chartStructure.ref };
+    const stale = await save({
+      ...approved,
+      templateStructure: { ...chartStructure.ref, digest: "0".repeat(64) },
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE");
     const saved = await save(approved);
     expect(saved.statusCode, saved.body).toBe(201);
     const id = saved.json().presentation.id;
@@ -2097,12 +2204,18 @@ describe("reviewed sources to a Presentation", () => {
       series: [{ name: "Time (minutes)", values: [3.5, 6] }],
       summary: "Task · Matching: 3.5 · Explaining: 6",
     };
-    expect(chartBlock.scene.nodes).toContainEqual(expect.objectContaining(chart));
+    expect(chartBlock.scene.nodes).toMatchObject([
+      { type: "text", role: "title", frame: frames.title },
+      { type: "text", role: "body", frame: frames.body },
+      { ...chart, frame: frames.chart },
+    ]);
+    expect(JSON.stringify(chartBlock)).not.toContain("PRIVATE_TEMPLATE");
     expect(chartBlock.citations).toContainEqual({
       locator: chartExcerpt.locator,
       excerpt: chartExcerpt.text,
     });
     expect((await save(confirmation)).statusCode).toBe(409);
+    await workspace.deletePrivatePresentationTemplate({ workspaceId, actorId }, templateId);
     expect((await f.job(jobId, f.owner, true, presentationAccept)).json().status).toBe("canceled");
     const replay = await save(approved);
     expect(replay.statusCode, replay.body).toBe(200);
@@ -2115,7 +2228,6 @@ describe("reviewed sources to a Presentation", () => {
       payload: { expectedDraftRevision: 0 },
     });
     expect(published.statusCode, published.body).toBe(200);
-    const workspace = createPresentationRepository(f.repository);
     const record = await workspace.getPresentation(f.owner.workspaceId, id);
     const version = await workspace.getPresentationVersion(
       f.owner.workspaceId,
@@ -2127,7 +2239,11 @@ describe("reviewed sources to a Presentation", () => {
     });
     for (const delivered of [participant, shared.blocks[0]]) {
       expect(delivered).toMatchObject({
-        scene: { nodes: expect.arrayContaining([expect.objectContaining(chart)]) },
+        scene: {
+          nodes: expect.arrayContaining([
+            expect.objectContaining({ ...chart, frame: frames.chart }),
+          ]),
+        },
       });
       const publicView = JSON.stringify(delivered);
       expect(publicView).not.toContain(chartExcerpt.locator);

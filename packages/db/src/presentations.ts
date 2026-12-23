@@ -18,6 +18,7 @@ import {
   privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
+  privatePresentationTemplateStructureSlotMatches,
   privatePresentationTemplateStyle,
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
@@ -25,6 +26,7 @@ import {
   type PrivatePresentationTemplatePolls,
   type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
+  type PrivatePresentationTemplateStructureRef,
   type PrivatePresentationTemplateStyle,
   type PrivatePresentationTemplateStyleRef,
   type SourcePresentationBriefProposal,
@@ -158,9 +160,14 @@ export function privatePresentationTemplateStyleDigest(style: PrivatePresentatio
 
 export function privatePresentationTemplateStructureDigest(
   structure: PrivatePresentationTemplateStructure,
+  format?: PrivatePresentationTemplateStructureRef["format"],
 ) {
+  const domain =
+    format === "chart"
+      ? "private-presentation-template-chart-structure-v1"
+      : "private-presentation-template-structure-v1";
   return createHash("sha256")
-    .update(stablePlatformJson(["private-presentation-template-structure-v1", structure]))
+    .update(stablePlatformJson([domain, structure]))
     .digest("hex");
 }
 
@@ -222,15 +229,19 @@ function resolvePrivatePresentationTemplateStructure(
 ) {
   const pin = input.templateStructure;
   if (!pin) return undefined;
-  const structure = row?.draft && privatePresentationTemplateStructure(row.draft);
+  const structure = row?.draft && privatePresentationTemplateStructure(row.draft, pin.format);
   if (
     !structure ||
-    privatePresentationTemplateStructureDigest(structure) !== pin.digest ||
-    !input.slideIndices.some(
-      (index) =>
-        index !== input.chartSlideIndex &&
-        index !== input.diagramSlideIndex &&
+    privatePresentationTemplateStructureDigest(structure, pin.format) !== pin.digest ||
+    !input.slideIndices.some((index) =>
+      privatePresentationTemplateStructureSlotMatches(
         structure.slots[index],
+        index === input.chartSlideIndex
+          ? "chart"
+          : index === input.diagramSlideIndex
+            ? "diagram"
+            : undefined,
+      ),
     )
   )
     throw new PresentationCreationError("TEMPLATE_STRUCTURE_UNAVAILABLE");

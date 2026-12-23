@@ -8,12 +8,14 @@ import {
   PrivatePresentationTemplateUseResponseSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStyle,
   privatePresentationTemplateStructure,
 } from "@openround/contracts";
 import {
   PrivatePresentationTemplateError,
+  privatePresentationTemplatePollsDigest,
   privatePresentationTemplateSectionsDigest,
   privatePresentationTemplateStyleDigest,
   privatePresentationTemplateStructureDigest,
@@ -195,6 +197,7 @@ export function registerPrivatePresentationTemplateRoutes(
       const style = privatePresentationTemplateStyle(template.draft);
       const structure = privatePresentationTemplateStructure(template.draft);
       const sections = privatePresentationTemplateSections(template.draft);
+      const polls = privatePresentationTemplatePolls(template.draft);
       return PrivatePresentationTemplateStyleResponseSchema.parse({
         style: {
           ...style,
@@ -210,6 +213,12 @@ export function registerPrivatePresentationTemplateRoutes(
           sections: {
             ...sections,
             ref: { id: template.id, digest: privatePresentationTemplateSectionsDigest(sections) },
+          },
+        }),
+        ...(polls && {
+          polls: {
+            ...polls,
+            ref: { id: template.id, digest: privatePresentationTemplatePollsDigest(polls) },
           },
         }),
       });

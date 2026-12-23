@@ -8,6 +8,7 @@ import {
   PresentationDraftSchema,
   PresentationContentSchema,
   presentationBriefProposalRevision,
+  privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   privatePresentationTemplateStyle,
@@ -19,6 +20,7 @@ import {
   createPlatformRepository,
   createPresentationRepository,
   createRoundBriefJobRepository,
+  privatePresentationTemplatePollsDigest,
   privatePresentationTemplateSectionsDigest,
   privatePresentationTemplateStructureDigest,
   privatePresentationTemplateStyleDigest,
@@ -1107,6 +1109,167 @@ export async function expectSourcePresentationBriefTemplateSections(repository: 
   ).rejects.toMatchObject({ code: "CONFLICT" });
   await repository.deleteUserIdentity(actorId);
   await expect(save({ allowNewCreation: false })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  return { intent, presentationId: presentation.id };
+}
+
+export async function expectSourcePresentationBriefTemplatePolls(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, { withInteractions: true });
+  await f.complete();
+  const { workspaceId, userId: actorId } = f.actor;
+  const scope = { workspaceId, actorId };
+  const peer = await assistanceIdentity(repository);
+  await summaryMember(repository, f.actor, peer, "editor");
+  await summaryMember(repository, peer, f.actor, "editor");
+  const privatePrompt = "Template-only poll prompt";
+  const privateChoices = ["Template option A", "Template option B", "Template option C"];
+  const saveTemplate = async ({ workspaceId, actorId }: typeof scope) => {
+    const record = f.record({ ...f.actor, workspaceId, userId: actorId });
+    const draft = createSourcePresentationBriefDraft(
+      f.output.brief,
+      f.output.presentationProposal!,
+      [0, 1, 2],
+      randomUUID,
+      [1, 2],
+    );
+    for (const [blockIndex, choiceCount] of [
+      [2, 2],
+      [4, 3],
+    ] as const) {
+      const block = draft.blocks[blockIndex];
+      if (block?.kind !== "question" || block.question.type !== "poll")
+        throw new Error("Expected a template poll");
+      block.question.prompt = privatePrompt;
+      block.question.choices = privateChoices
+        .slice(0, choiceCount)
+        .map((label) => ({ id: randomUUID(), label, isCorrect: false }));
+      block.question.timeLimitSeconds = 45;
+    }
+    const source = await f.presentations.createPresentation({
+      ...record,
+      draft,
+      draftSchemaVersion: draft.schemaVersion,
+    });
+    const { template } = await f.presentations.savePrivatePresentationTemplate({
+      workspaceId,
+      actorId,
+      id: randomUUID(),
+      sourceId: source.id,
+      sourceRevision: source.draftRevision,
+    });
+    const polls = privatePresentationTemplatePolls(template.draft);
+    expect(polls).toEqual({
+      slots: [
+        null,
+        { choiceCount: 2, timeLimitSeconds: 45 },
+        { choiceCount: 3, timeLimitSeconds: 45 },
+      ],
+    });
+    if (!polls) throw new Error("Expected reusable template polls");
+    return {
+      pin: { id: template.id, digest: privatePresentationTemplatePollsDigest(polls) },
+      draft,
+    };
+  };
+  const { pin: templatePolls, draft: templateDraft } = await saveTemplate(scope);
+  const foreignActor = await saveTemplate({ workspaceId, actorId: peer.userId });
+  const foreignWorkspace = await saveTemplate({ workspaceId: peer.workspaceId, actorId });
+  expect(foreignActor.pin.digest).toBe(templatePolls.digest);
+  expect(foreignWorkspace.pin.digest).toBe(templatePolls.digest);
+  const stalePolls = { ...templatePolls, digest: "a".repeat(64) };
+  const intent: PresentationBriefCreation = {
+    ...f.intent,
+    interactionIndices: [2, 1],
+    templatePolls,
+  };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+  const admissions = await repository.countAuthoringJobsSince(workspaceId, new Date(0));
+  for (const templatePolls of [
+    stalePolls,
+    foreignActor.pin,
+    foreignWorkspace.pin,
+    { ...stalePolls, id: randomUUID() },
+  ]) {
+    await expect(save({ templatePolls })).rejects.toMatchObject({
+      code: "TEMPLATE_POLLS_UNAVAILABLE",
+    });
+  }
+  for (const interactionIndices of [[], [2]]) {
+    await expect(save({ interactionIndices })).rejects.toMatchObject({
+      code: "TEMPLATE_POLLS_UNAVAILABLE",
+    });
+  }
+  await expect(
+    save({ proposalRevision: "0".repeat(64), templatePolls: stalePolls }),
+  ).rejects.toMatchObject({
+    code: "SOURCE_CONFLICT",
+  });
+  await expect(save({ allowNewCreation: false, templatePolls: stalePolls })).rejects.toMatchObject({
+    code: "UNAVAILABLE",
+  });
+  expect(await f.presentations.listPresentations(workspaceId)).toHaveLength(2);
+
+  const [first, second] = await Promise.all([
+    save(),
+    save({ slideIndices: [1, 2], interactionIndices: [1, 2] }),
+  ]);
+  const { presentation } = first;
+  expect([first.status, second.status].sort()).toEqual(["created", "duplicate"]);
+  expect(second.presentation).toEqual(presentation);
+  const poll = (prompt: string, labels: string[], timeLimitSeconds: number) => ({
+    kind: "question",
+    question: {
+      type: "poll",
+      prompt,
+      choices: labels.map((label) => ({ label, isCorrect: false })),
+      timeLimitSeconds,
+      purpose: "opinion",
+      maxSelections: 1,
+      delivery: "main",
+      confidence: "off",
+      basePoints: 0,
+    },
+  });
+  expect(presentation.draft.blocks).toMatchObject([
+    { kind: "content" },
+    poll("Which service would you try first?", ["Book loans", "Printing"], 45),
+    { kind: "content" },
+    poll("Which notices interest you most?", ["Events", "New books"], 20),
+  ]);
+  const draftJson = JSON.stringify(presentation.draft);
+  for (const privateValue of [
+    templatePolls.id,
+    templatePolls.digest,
+    privatePrompt,
+    ...privateChoices,
+    ...templateDraft.blocks.flatMap((block) =>
+      block.kind === "question" && block.question.type === "poll"
+        ? [block.id, block.question.id, ...block.question.choices.map(({ id }) => id)]
+        : [block.id],
+    ),
+  ])
+    expect(draftJson).not.toContain(privateValue);
+  expect(await repository.countAuthoringJobsSince(workspaceId, new Date(0))).toBe(admissions);
+  expect(await f.presentations.listPresentationHistory(workspaceId, presentation.id)).toMatchObject(
+    [{ revision: 0, draft: presentation.draft }],
+  );
+
+  await expect(save({ templatePolls: undefined })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ templatePolls: stalePolls })).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await f.presentations.deletePrivatePresentationTemplate(scope, templatePolls.id)).toBe(
+    true,
+  );
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_POLLS_UNAVAILABLE",
+  });
+  await expect(f.jobs.cancel(f.job, new Date())).resolves.toBeTruthy();
+  await expect(save({ allowNewCreation: false })).resolves.toEqual({
+    status: "duplicate",
+    presentation,
+  });
+  await expect(save({ actorId: peer.userId, allowNewCreation: false })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
   return { intent, presentationId: presentation.id };
 }
 

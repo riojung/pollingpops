@@ -11,10 +11,13 @@ import {
 export * from "./presentation-spatial";
 import { z } from "zod";
 import {
+  privatePresentationTemplatePollSlot,
+  PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSectionsRefSchema,
   PrivatePresentationTemplateStructureRefSchema,
   PrivatePresentationTemplateStyleRefSchema,
   reviewPrivatePresentationTemplateSections,
+  type PrivatePresentationTemplatePolls,
   type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
   type PrivatePresentationTemplateStructureSlot,
@@ -7498,6 +7501,7 @@ export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefD
   templateStyle: z.lazy(() => PrivatePresentationTemplateStyleRefSchema).optional(),
   templateStructure: z.lazy(() => PrivatePresentationTemplateStructureRefSchema).optional(),
   templateSections: z.lazy(() => PrivatePresentationTemplateSectionsRefSchema).optional(),
+  templatePolls: z.lazy(() => PrivatePresentationTemplatePollsRefSchema).optional(),
 })
   .superRefine(requireSourcePresentationBriefApprovals)
   .refine(
@@ -7511,6 +7515,13 @@ export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefD
       return !templateSections || !templateId || templateSections.id === templateId;
     },
     { path: ["templateSections", "id"], message: "Use the same template for section grouping" },
+  )
+  .refine(
+    ({ templateStyle, templateStructure, templateSections, templatePolls }) => {
+      const templateId = templateStyle?.id ?? templateStructure?.id ?? templateSections?.id;
+      return !templatePolls || !templateId || templatePolls.id === templateId;
+    },
+    { path: ["templatePolls", "id"], message: "Use the same template for poll settings" },
   );
 export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
@@ -7540,6 +7551,8 @@ export function sourcePresentationBriefDestinationVersion(draft: PresentationDra
   return PresentationDraftSchema.safeParse(candidate).success ? candidate.schemaVersion : null;
 }
 
+export const sourcePresentationBriefPollTimerSeconds = 20;
+
 /** Build the approved subset in the proposal's order. Citations and cues use private draft fields. */
 export function createSourcePresentationBriefDraft(
   brief: RoundBrief,
@@ -7551,6 +7564,7 @@ export function createSourcePresentationBriefDraft(
   diagramSlideIndex?: number,
   structure?: PrivatePresentationTemplateStructure,
   grouping?: PrivatePresentationTemplateSections,
+  polls?: PrivatePresentationTemplatePolls,
 ): PresentationDraft {
   const review = SourcePresentationBriefSelectionSchema.parse({
     slideIndices,
@@ -7613,6 +7627,7 @@ export function createSourcePresentationBriefDraft(
     };
     const interaction = slide.interaction;
     if (!interaction || !selectedInteractions.has(index)) return [content];
+    const pollSlot = privatePresentationTemplatePollSlot(polls, index, interaction.choices.length);
     return [
       content,
       {
@@ -7628,7 +7643,7 @@ export function createSourcePresentationBriefDraft(
           confidence: "off",
           delivery: "main",
           linkedRecheckQuestionId: null,
-          timeLimitSeconds: 20,
+          timeLimitSeconds: pollSlot?.timeLimitSeconds ?? sourcePresentationBriefPollTimerSeconds,
           basePoints: 0,
           explanation: "",
           mediaId: null,

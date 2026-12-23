@@ -101,12 +101,12 @@ This file is not legal advice.
 
 ### BSD-2-Clause
 
-| Package        | Version | Project                                                       |
-| -------------- | ------- | ------------------------------------------------------------- |
-| domelementtype | 3.0.0   | [Project page](https://github.com/fb55/domelementtype#readme) |
-| domhandler     | 6.0.1   | [Project page](https://github.com/fb55/domhandler#readme)     |
-| domutils       | 4.0.2   | [Project page](https://github.com/fb55/domutils#readme)       |
-| entities       | 8.1.0   | [Project page](https://github.com/fb55/entities#readme)       |
+| Package        | Version      | Project                                                       |
+| -------------- | ------------ | ------------------------------------------------------------- |
+| domelementtype | 3.0.0        | [Project page](https://github.com/fb55/domelementtype#readme) |
+| domhandler     | 6.0.1        | [Project page](https://github.com/fb55/domhandler#readme)     |
+| domutils       | 4.1.2        | [Project page](https://github.com/fb55/domutils#readme)       |
+| entities       | 8.1.0, 9.0.0 | [Project page](https://github.com/fb55/entities#readme)       |
 
 ### BSD-3-Clause
 
@@ -125,7 +125,7 @@ This file is not legal advice.
 | light-my-request         | 6.6.0        | [Project page](https://github.com/fastify/light-my-request#readme)  |
 | protobufjs               | 7.6.6        | [Project page](https://protobufjs.github.io/protobuf.js/)           |
 | secure-json-parse        | 4.1.1        | [Project page](https://github.com/fastify/secure-json-parse#readme) |
-| source-map-js            | 1.2.2        | [Project page](https://github.com/7rulnik/source-map-js)            |
+| source-map-js            | 1.2.2, 1.3.0 | [Project page](https://github.com/7rulnik/source-map-js)            |
 
 ### CC-BY-4.0
 
@@ -220,7 +220,7 @@ This file is not legal advice.
 | depd                                  | 2.0.0               | [Project page](https://github.com/dougwilson/nodejs-depd#readme)                                    |
 | dequal                                | 2.0.3               | [Project page](https://github.com/lukeed/dequal#readme)                                             |
 | dfa                                   | 1.2.0               | [Project page](https://github.com/devongovett/dfa#readme)                                           |
-| dom-serializer                        | 3.1.1               | [Project page](https://github.com/cheeriojs/dom-serializer#readme)                                  |
+| dom-serializer                        | 3.2.0               | [Project page](https://github.com/cheeriojs/dom-serializer#readme)                                  |
 | emoji-regex                           | 8.0.0               | [Project page](https://mths.be/emoji-regex)                                                         |
 | engine.io                             | 6.6.13              | [Project page](https://github.com/socketio/socket.io/tree/main/packages/engine.io#readme)           |
 | engine.io-client                      | 6.6.7               | [Project page](https://github.com/socketio/socket.io/tree/main/packages/engine.io-client#readme)    |
@@ -254,7 +254,7 @@ This file is not legal advice.
 | jose                                  | 6.2.17              | [Project page](https://github.com/panva/jose)                                                       |
 | json-schema-ref-resolver              | 3.0.0               | [Project page](https://github.com/fastify/json-schema-ref-resolver#readme)                          |
 | json-schema-traverse                  | 1.0.0               | [Project page](https://github.com/epoberezkin/json-schema-traverse#readme)                          |
-| launder                               | 1.7.2               | [Project page](https://github.com/apostrophecms/apostrophe/tree/main/packages/launder#readme)       |
+| launder                               | 1.7.3               | [Project page](https://github.com/apostrophecms/apostrophe/tree/main/packages/launder#readme)       |
 | linebreak                             | 1.1.0               | [Project page](https://github.com/devongovett/linebreaker)                                          |
 | lodash.camelcase                      | 4.3.0               | [Project page](https://lodash.com/)                                                                 |
 | mime-db                               | 1.52.0              | [Project page](https://github.com/jshttp/mime-db#readme)                                            |
@@ -284,7 +284,7 @@ This file is not legal advice.
 | pino-abstract-transport               | 3.0.0               | [Project page](https://github.com/pinojs/pino-abstract-transport#readme)                            |
 | pino-std-serializers                  | 7.1.0               | [Project page](https://github.com/pinojs/pino-std-serializers#readme)                               |
 | png-js                                | 2.0.0               | [Project page](https://github.com/devongovett/png.js#readme)                                        |
-| postcss                               | 8.5.23, 8.5.30      | [Project page](https://postcss.org/)                                                                |
+| postcss                               | 8.5.23, 8.5.35      | [Project page](https://postcss.org/)                                                                |
 | postgres-array                        | 2.0.0               | [Project page](https://github.com/bendrucker/postgres-array#readme)                                 |
 | postgres-bytea                        | 1.0.1               | [Project page](https://github.com/bendrucker/postgres-bytea#readme)                                 |
 | postgres-date                         | 1.0.7               | [Project page](https://github.com/bendrucker/postgres-date#readme)                                  |
@@ -306,7 +306,7 @@ This file is not legal advice.
 | safe-regex2                           | 5.1.1               | [Project page](https://github.com/fastify/safe-regex2)                                              |
 | safe-stable-stringify                 | 2.5.0               | [Project page](https://github.com/BridgeAR/safe-stable-stringify#readme)                            |
 | safer-buffer                          | 2.1.2               | [Project page](https://github.com/ChALkeR/safer-buffer#readme)                                      |
-| sanitize-html                         | 2.18.1              | [Project page](https://github.com/apostrophecms/apostrophe/tree/main/packages/sanitize-html#readme) |
+| sanitize-html                         | 2.18.2              | [Project page](https://github.com/apostrophecms/apostrophe/tree/main/packages/sanitize-html#readme) |
 | scheduler                             | 0.28.0              | [Project page](https://react.dev/)                                                                  |
 | server-only                           | 0.0.1               | [Project page](https://reactjs.org/)                                                                |
 | set-cookie-parser                     | 2.7.2               | [Project page](https://github.com/nfriedly/set-cookie-parser)                                       |

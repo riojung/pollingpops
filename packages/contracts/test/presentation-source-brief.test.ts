@@ -22,6 +22,7 @@ import {
   sourcePresentationBriefExcerptsDigest,
   sourcePresentationBriefSourceDigest,
   sourcePresentationBriefSources,
+  type PrivatePresentationTemplatePolls,
   type RoundBrief,
   type RoundBriefInputs,
 } from "../src/index.js";
@@ -543,6 +544,52 @@ describe("source-backed Presentation brief", () => {
     expect(() =>
       createSourcePresentationBriefDraft(brief, proposal(), [0], randomUUID, [0]),
     ).toThrow();
+  });
+
+  it("uses only the approved poll timer at a matching original slide position", () => {
+    const offered = {
+      ...proposal(),
+      slides: [slides[0]!, slides[1]!, { ...slides[0]!, title: "Next steps" }].map((slide) => ({
+        ...slide,
+        interaction: { prompt: `${slide.title}?`, choices: ["First", "Second"] },
+      })),
+    };
+    const identifiers = Array.from({ length: 30 }, () => randomUUID());
+    const build = (polls?: PrivatePresentationTemplatePolls) => {
+      let cursor = 0;
+      return createSourcePresentationBriefDraft(
+        brief,
+        offered,
+        [2, 1, 0],
+        () => identifiers[cursor++]!,
+        [2, 1],
+        undefined,
+        undefined,
+        { slots: [null, templateFrames] },
+        { slots: [0, 1, 1] },
+        polls,
+      );
+    };
+    const original = build();
+    expect(original.blocks[2]).toMatchObject({
+      kind: "question",
+      question: { timeLimitSeconds: 20 },
+    });
+    const reused = build({
+      slots: [
+        { choiceCount: 2, timeLimitSeconds: 10 },
+        { choiceCount: 3, timeLimitSeconds: 90 },
+        { choiceCount: 2, timeLimitSeconds: 45 },
+      ],
+    });
+    expect(reused).toEqual({
+      ...original,
+      blocks: original.blocks.map((block, index) =>
+        block.kind === "question" && index === 4
+          ? { ...block, question: { ...block.question, timeLimitSeconds: 45 } }
+          : block,
+      ),
+    });
   });
 });
 

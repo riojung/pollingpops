@@ -6,6 +6,7 @@ import type {
   PresentationBlockDraft,
   PresentationSlideTransition,
   PresentationTextLanguage,
+  PrivatePresentationTemplatePollsRef,
   PrivatePresentationTemplateSectionsRef,
   PrivatePresentationTemplateStructureRef,
   PrivatePresentationTemplateStyleRef,
@@ -266,6 +267,7 @@ export class PresentationCreationError extends Error {
       | "UNAUTHORIZED"
       | "UNAVAILABLE"
       | "BRIEF_PROPOSAL_UNAVAILABLE"
+      | "TEMPLATE_POLLS_UNAVAILABLE"
       | "TEMPLATE_SECTIONS_UNAVAILABLE"
       | "TEMPLATE_STRUCTURE_UNAVAILABLE"
       | "TEMPLATE_STYLE_UNAVAILABLE"
@@ -316,6 +318,7 @@ export interface PresentationBriefCreation extends PresentationBriefProposalAcce
   templateStyle?: PrivatePresentationTemplateStyleRef;
   templateStructure?: PrivatePresentationTemplateStructureRef;
   templateSections?: PrivatePresentationTemplateSectionsRef;
+  templatePolls?: PrivatePresentationTemplatePollsRef;
 }
 
 export interface PresentationBriefInsertion extends PresentationBriefProposalAccess {

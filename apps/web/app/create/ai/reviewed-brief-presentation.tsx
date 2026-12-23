@@ -9,7 +9,9 @@ import {
   createReviewedBriefPresentationScene,
   createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
+  privatePresentationTemplatePollSlot,
   reviewPrivatePresentationTemplateSections,
+  sourcePresentationBriefPollTimerSeconds,
   sourcePresentationBriefRecommendedTheme,
   type PrivatePresentationTemplateStructureSlot,
   type PrivatePresentationTemplateStyle,
@@ -311,6 +313,14 @@ export function ReviewedBriefPresentation({
     !insertionOpen && styleReview.usesLayout ? styleReview.structure : undefined;
   const templateSections =
     !insertionOpen && styleReview.usesSections ? styleReview.sections : undefined;
+  const templatePolls = !insertionOpen && styleReview.usesPolls ? styleReview.polls : undefined;
+  const templatePollSlots =
+    templatePolls &&
+    source?.slides.map(
+      ({ interaction }, index) =>
+        interaction &&
+        privatePresentationTemplatePollSlot(templatePolls, index, interaction.choices.length),
+    );
   const sectionGroups = templateSections
     ? reviewPrivatePresentationTemplateSections(templateSections, slides, selection)
     : [];
@@ -324,6 +334,10 @@ export function ReviewedBriefPresentation({
         index !== chartSelection && index !== diagramSelection && templateStructure.slots[index],
     ),
   );
+  const noApplicablePolls = Boolean(
+    templatePollSlots &&
+    !selection.some((index) => pollSelection.includes(index) && templatePollSlots[index]),
+  );
   const theme = source && sourcePresentationBriefRecommendedTheme(source.slides);
   const canCreate =
     canSave &&
@@ -333,7 +347,8 @@ export function ReviewedBriefPresentation({
       !styleReview.choice ||
       (styleReview.style &&
         (!styleReview.usesLayout || (templateStructure && !noApplicableLayout)) &&
-        (!styleReview.usesSections || sectionGroups.length)),
+        (!styleReview.usesSections || sectionGroups.length) &&
+        (!styleReview.usesPolls || (templatePolls && !noApplicablePolls))),
     );
   const errors: Record<DraftError, string> = {
     draftInvalid: briefCopy.draftInvalid,
@@ -349,6 +364,7 @@ export function ReviewedBriefPresentation({
   const createDescription = [
     noApplicableLayout && "reviewed-presentation-template-layout-required",
     noApplicableSections && "reviewed-presentation-template-sections-required",
+    noApplicablePolls && "reviewed-presentation-template-polls-required",
   ]
     .filter(Boolean)
     .join(" ");
@@ -358,7 +374,7 @@ export function ReviewedBriefPresentation({
     if (!focusTemplateSelect.current) return;
     focusTemplateSelect.current = false;
     templateSelect.current?.focus();
-  }, [styleReview.style, styleReview.sectionsUnavailable]);
+  }, [styleReview.style, styleReview.sectionsUnavailable, styleReview.pollsUnavailable]);
   useEffect(() => {
     function stopRequest() {
       requestRef.current?.abort();
@@ -424,6 +440,7 @@ export function ReviewedBriefPresentation({
               ...(templateStyle ? { templateStyle: templateStyle.ref } : {}),
               ...(templateStructure ? { templateStructure: templateStructure.ref } : {}),
               ...(templateSections ? { templateSections: templateSections.ref } : {}),
+              ...(templatePolls ? { templatePolls: templatePolls.ref } : {}),
             })
           : CreateReviewedBriefPresentationSchema.safeParse({
               title: brief.title,
@@ -477,13 +494,15 @@ export function ReviewedBriefPresentation({
           return;
         }
         const rejectedTemplatePart =
-          caught.code === "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE"
-            ? "sections"
-            : caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE"
-              ? "layout"
-              : caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE"
-                ? "style"
-                : null;
+          caught.code === "PRESENTATION_TEMPLATE_POLLS_UNAVAILABLE"
+            ? "polls"
+            : caught.code === "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE"
+              ? "sections"
+              : caught.code === "PRESENTATION_TEMPLATE_STRUCTURE_UNAVAILABLE"
+                ? "layout"
+                : caught.code === "PRESENTATION_TEMPLATE_STYLE_UNAVAILABLE"
+                  ? "style"
+                  : null;
         if (!pending.presentationId && rejectedTemplatePart) {
           focusTemplateSelect.current = true;
           setAttempt(null);
@@ -629,6 +648,32 @@ export function ReviewedBriefPresentation({
               </div>
             </div>
           ) : null}
+          {!locked && (styleReview.pollsUnavailable || noApplicablePolls) ? (
+            <div className={styles.templateStyle}>
+              {noApplicablePolls ? (
+                <p
+                  className="muted"
+                  role="status"
+                  id="reviewed-presentation-template-polls-required"
+                >
+                  {templateCopy.noApplicablePolls}
+                </p>
+              ) : null}
+              <div className="button-row">
+                <button
+                  className="button-quiet"
+                  disabled={error === "stale"}
+                  onClick={() => {
+                    styleReview.removePolls();
+                    templateSelect.current?.focus();
+                  }}
+                  type="button"
+                >
+                  {templateCopy.removePolls}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </>
       ) : null}
       <fieldset
@@ -650,6 +695,8 @@ export function ReviewedBriefPresentation({
           const diagramGuideId = `reviewed-presentation-diagram-${index}-guide`;
           const diagramTitleId = `reviewed-presentation-diagram-${index}-title`;
           const pollGuideId = `reviewed-presentation-poll-${index}-guide`;
+          const pollTimerId = `reviewed-presentation-poll-${index}-timer`;
+          const pollSlot = templatePollSlots?.[index];
           return (
             <div className={styles.slide} key={index}>
               <label className={styles.check}>
@@ -766,10 +813,26 @@ export function ReviewedBriefPresentation({
                   <p id={pollGuideId} className="muted">
                     {sourceCopy.pollGuide}
                   </p>
+                  {templatePolls ? (
+                    <p id={pollTimerId} className="muted">
+                      {(pollSlot
+                        ? templateCopy.appliedPollTimer
+                        : templateCopy.defaultPollTimer
+                      ).replace(
+                        "{seconds}",
+                        formatNumber(
+                          locale,
+                          pollSlot?.timeLimitSeconds ?? sourcePresentationBriefPollTimerSeconds,
+                        ),
+                      )}
+                    </p>
+                  ) : null}
                   <label className={styles.check}>
                     <input
                       type="checkbox"
-                      aria-describedby={pollGuideId}
+                      aria-describedby={
+                        templatePolls ? `${pollGuideId} ${pollTimerId}` : pollGuideId
+                      }
                       checked={pollSelection.includes(index)}
                       disabled={!slideSelected}
                       onChange={(event) => {

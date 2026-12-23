@@ -2637,6 +2637,7 @@ function RoundBriefPreview({
           actorId={actorId}
           available={presentationsEnabled}
           brief={presentationReview.brief}
+          key={`${actorId}:${workspaceId}:${presentationReview.source?.jobId ?? ""}:${presentationReview.source?.proposalRevision ?? ""}`}
           locale={locale}
           onBack={backToPresentationBrief}
           onReviewFollowUpSurvey={

@@ -965,6 +965,156 @@ describe("Private template sections for generated Presentation slides", () => {
   );
 });
 
+describe("Private template poll timing for generated Presentation slides", () => {
+  const proposal = {
+    ...sourceWithChart,
+    slides: [
+      {
+        ...sourceWithChart.slides[0]!,
+        interaction: { prompt: "Which vegetables?", choices: ["Peas", "Beans"] },
+      },
+      {
+        ...sourceWithChart.slides[1]!,
+        interaction: { prompt: "Where should we start?", choices: ["Water", "Soil"] },
+      },
+    ],
+  };
+  const pollResponse = {
+    ...layoutResponse,
+    sections: {
+      ref: { id: templateSummary.id, digest: "e".repeat(64) },
+      slots: [0, 0],
+    },
+    polls: {
+      ref: { id: templateSummary.id, digest: "b".repeat(64) },
+      slots: [
+        { choiceCount: 3, timeLimitSeconds: 31 },
+        { choiceCount: 2, timeLimitSeconds: 45 },
+      ],
+    },
+  };
+
+  it("previews suggested timers at their original positions and requires separate poll approval", async () => {
+    fixture.request
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(pollResponse)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(proposal, true);
+    controls.includeSlide(3);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    expect(controls.markup()).toContain("Poll timing only");
+    expect(controls.markup()).toContain("Include template poll timing");
+    controls.stylePicker()!.review.setMode("polls");
+    const markup = controls.markup();
+    expect(markup).toMatch(/Which vegetables\?[\s\S]*?Default poll timer · 20 seconds/);
+    expect(markup).toMatch(/Where should we start\?[\s\S]*?Template poll timer · 45 seconds/);
+    expect(markup).toContain(
+      "Approve a poll on a selected slide that matches the template, or remove template poll timing.",
+    );
+    expect(markup).not.toContain("31 seconds");
+    expect(controls.checkbox(4).checked).toBe(false);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await controls.save("Create Presentation draft");
+    expect(fixture.request).toHaveBeenCalledTimes(2);
+
+    controls.setCheckbox(4, true);
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+    expect(body).toMatchObject({
+      slideIndices: [1],
+      interactionIndices: [1],
+      templatePolls: pollResponse.polls.ref,
+    });
+    expect(body).not.toHaveProperty("templateStyle");
+    expect(body).not.toHaveProperty("templateStructure");
+    expect(body).not.toHaveProperty("templateSections");
+  });
+
+  it.each(["create", "insert"] as const)(
+    "preserves existing approvals and exact retries before %s after a definitive poll timing conflict",
+    async (target) => {
+      fixture.request
+        .mockResolvedValueOnce({ templates: [templateSummary] })
+        .mockResolvedValueOnce(pollResponse)
+        .mockRejectedValueOnce(new TypeError("Network request failed"))
+        .mockRejectedValueOnce(
+          new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_POLLS_UNAVAILABLE", 409),
+        )
+        .mockResolvedValueOnce({ templates: [templateSummary] })
+        .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+      const controls = reviewControls(proposal, true);
+      controls.includeSlide(0);
+      controls.setCheckbox(1, true);
+      controls.setCheckbox(2, true);
+      controls.includeSlide(3);
+      controls.setCheckbox(4, true);
+      await Promise.resolve();
+      controls.stylePicker()!.review.select(templateSummary.id);
+      controls.stylePicker();
+      await Promise.resolve();
+      controls.stylePicker()!.review.setMode("both");
+      controls.stylePicker()!.review.setIncludeSections(true);
+      controls.stylePicker()!.review.setIncludePolls(true);
+      const focus = vi.fn();
+      controls.stylePicker()!.inputRef.current = { focus };
+      expect(controls.markup()).toContain("Template poll timer · 45 seconds");
+      controls.openInsertion();
+      expect(controls.markup()).not.toContain("Template poll timer");
+      controls.cancelInsertion();
+      expect(controls.markup()).toContain("Template poll timer · 45 seconds");
+
+      await controls.save("Create Presentation draft");
+      expect(controls.stylePicker()!.disabled).toBe(true);
+      await controls.save("Retry draft creation");
+      const initial = fixture.request.mock.calls[2]?.[1].body;
+      expect(fixture.request.mock.calls[3]?.[1].body).toBe(initial);
+      const approved = { slideIndices: [0, 1], interactionIndices: [0, 1], chartSlideIndex: 0 };
+      const design = {
+        templateStyle: styleResponse.style.ref,
+        templateStructure: layoutResponse.structure.ref,
+        templateSections: pollResponse.sections.ref,
+      };
+      expect(JSON.parse(initial)).toMatchObject({
+        ...approved,
+        ...design,
+        templatePolls: pollResponse.polls.ref,
+      });
+      expect(controls.locked()).toBe(false);
+      expect(controls.markup()).toContain("This template’s poll timing is unavailable.");
+      expect(controls.markup()).toContain("Section preview");
+      expect(controls.markup()).not.toContain("Template poll timer");
+      expect(focus).toHaveBeenCalledOnce();
+      expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+      if (target === "create") {
+        (controls.button("Remove template poll timing").onClick as () => void)();
+        await controls.save("Create Presentation draft");
+      } else {
+        await controls.insert({
+          id: reviewProps.workspaceId,
+          expectedRevision: 4,
+          afterBlockId: null,
+        });
+      }
+      const body = JSON.parse(fixture.request.mock.calls[5]?.[1].body);
+      expect(body).toMatchObject(approved);
+      expect(body).not.toHaveProperty("templatePolls");
+      if (target === "create") {
+        expect(body).toMatchObject(design);
+        expect(body.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+      } else {
+        expect(body).not.toHaveProperty("templateStyle");
+        expect(body).not.toHaveProperty("templateStructure");
+        expect(body).not.toHaveProperty("templateSections");
+      }
+    },
+  );
+});
+
 describe("Presentation review from a source-backed proposal", () => {
   it("names Google Gemini in the approval when it receives the reviewed brief", () => {
     const props = {

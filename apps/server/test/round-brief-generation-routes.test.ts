@@ -1555,8 +1555,12 @@ describe("reviewed sources to a Presentation", () => {
     })),
   });
 
-  async function start(f: Awaited<ReturnType<typeof fixture>>) {
-    const admitted = await f.submit(input, f.owner, presentationAccept);
+  async function start(f: Awaited<ReturnType<typeof fixture>>, includePoll = false) {
+    const admitted = await f.submit(
+      includePoll ? { ...input, presentationInteractions: true } : input,
+      f.owner,
+      presentationAccept,
+    );
     expect(admitted.statusCode, admitted.body).toBe(202);
     expect(admitted.json().status).toBe("pending");
     return admitted.json<RoundBriefJob>().id;
@@ -1587,6 +1591,8 @@ describe("reviewed sources to a Presentation", () => {
       const bodyFrame = { x: 48, y: 30, width: 44, height: 50 };
       const secondSlideId = randomUUID();
       const sectionId = randomUUID();
+      const pollId = randomUUID();
+      const pollTimer = 55;
       const draft = PresentationDraftSchema.parse({
         title: "PRIVATE_TEMPLATE_TITLE",
         description: "PRIVATE_TEMPLATE_DESCRIPTION",
@@ -1651,6 +1657,26 @@ describe("reviewed sources to a Presentation", () => {
                     ],
                   },
                 },
+                {
+                  id: pollId,
+                  kind: "question",
+                  question: {
+                    id: randomUUID(),
+                    type: "poll",
+                    purpose: "opinion",
+                    prompt: "PRIVATE_TEMPLATE_POLL",
+                    choices: [
+                      "PRIVATE_TEMPLATE_FIRST_CHOICE",
+                      "PRIVATE_TEMPLATE_SECOND_CHOICE",
+                    ].map((label) => ({ id: randomUUID(), label, isCorrect: false })),
+                    maxSelections: 1,
+                    timeLimitSeconds: pollTimer,
+                    basePoints: 0,
+                    explanation: "",
+                    mediaId: null,
+                    mediaAlt: null,
+                  },
+                },
               ]
             : []),
         ],
@@ -1691,7 +1717,7 @@ describe("reviewed sources to a Presentation", () => {
       expect(reviewed.statusCode, reviewed.body).toBe(200);
       expect(reviewed.headers["cache-control"]).toBe("private, no-store");
       expect(reviewed.body).not.toContain("PRIVATE_TEMPLATE");
-      const { style, structure, sections } = reviewed.json();
+      const { style, structure, sections, polls } = reviewed.json();
       if (reuseLayout) {
         expect(structure).toEqual({
           ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
@@ -1701,11 +1727,17 @@ describe("reviewed sources to a Presentation", () => {
           ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
           slots: [null, 0],
         });
+        expect(polls).toEqual({
+          ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+          slots: [null, { choiceCount: 2, timeLimitSeconds: pollTimer }],
+        });
         expect(reviewed.body).not.toContain(sectionId);
         expect(reviewed.body).not.toContain(secondSlideId);
+        expect(reviewed.body).not.toContain(pollId);
       } else {
         expect(structure).toBeUndefined();
         expect(sections).toBeUndefined();
+        expect(polls).toBeUndefined();
       }
       expect(style).toEqual({
         ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
@@ -1715,8 +1747,18 @@ describe("reviewed sources to a Presentation", () => {
       });
 
       const model = modelOutput();
-      f.provider.mockResolvedValueOnce(providerResponse(model));
-      const jobId = await start(f);
+      const generatedPoll = {
+        prompt: "Which fraction would you draw first?",
+        choices: ["One quarter", "One half"],
+      };
+      f.provider.mockResolvedValueOnce(
+        providerResponse({
+          slides: model.slides.map((slide, index) =>
+            reuseLayout && index === 1 ? { ...slide, interaction: generatedPoll } : slide,
+          ),
+        }),
+      );
+      const jobId = await start(f, reuseLayout);
       expect(await f.runOnce()).toBe("completed");
       const ready = await f.job(jobId, f.owner, false, presentationAccept);
       expect(ready.statusCode, ready.body).toBe(200);
@@ -1729,7 +1771,12 @@ describe("reviewed sources to a Presentation", () => {
         slideIndices: [1],
         reviewed: true,
         templateStyle: style.ref,
-        ...(reuseLayout && { templateStructure: structure.ref, templateSections: sections.ref }),
+        ...(reuseLayout && {
+          interactionIndices: [1],
+          templateStructure: structure.ref,
+          templateSections: sections.ref,
+          templatePolls: polls.ref,
+        }),
       };
       const apply = (payload = confirmation) =>
         f.server.inject({
@@ -1760,10 +1807,20 @@ describe("reviewed sources to a Presentation", () => {
         const ungrouped = await apply({
           ...confirmation,
           slideIndices: [0],
+          interactionIndices: [],
           templateStructure: undefined,
         });
         expect(ungrouped.statusCode, ungrouped.body).toBe(409);
         expect(ungrouped.json().error.code).toBe("PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE");
+        const stalePolls = await apply({
+          ...confirmation,
+          templatePolls: { ...polls.ref, digest: "3".repeat(64) },
+        });
+        expect(stalePolls.statusCode, stalePolls.body).toBe(409);
+        expect(stalePolls.json().error.code).toBe("PRESENTATION_TEMPLATE_POLLS_UNAVAILABLE");
+        const withoutApproval = await apply({ ...confirmation, interactionIndices: [] });
+        expect(withoutApproval.statusCode, withoutApproval.body).toBe(409);
+        expect(withoutApproval.json().error.code).toBe("PRESENTATION_TEMPLATE_POLLS_UNAVAILABLE");
       }
       const created = await apply();
       expect(created.statusCode, created.body).toBe(201);
@@ -1788,6 +1845,19 @@ describe("reviewed sources to a Presentation", () => {
                 ],
               },
             },
+            ...(reuseLayout
+              ? [
+                  {
+                    kind: "question",
+                    question: {
+                      type: "poll",
+                      prompt: generatedPoll.prompt,
+                      choices: generatedPoll.choices.map((label) => ({ label, isCorrect: false })),
+                      timeLimitSeconds: pollTimer,
+                    },
+                  },
+                ]
+              : []),
           ],
         },
       });
@@ -1797,7 +1867,7 @@ describe("reviewed sources to a Presentation", () => {
           {
             id: expect.any(String),
             title: "Quarters",
-            blockIds: [result?.draft.blocks[0]?.id],
+            blockIds: result?.draft.blocks.map(({ id }) => id),
           },
         ]);
         expect(result?.draft.sections?.[0]?.id).not.toBe(sectionId);
@@ -1810,6 +1880,24 @@ describe("reviewed sources to a Presentation", () => {
       expect((await apply({ ...confirmation, creationRequestId: randomUUID() })).statusCode).toBe(
         409,
       );
+      if (reuseLayout) {
+        const published = await f.server.inject({
+          method: "POST",
+          url: `/v1/presentations/${result!.id}/publish`,
+          headers,
+          payload: { expectedDraftRevision: 0 },
+        });
+        expect(published.statusCode, published.body).toBe(200);
+        const publishedRecord = await presentations.getPresentation(workspaceId, result!.id);
+        const version = await presentations.getPresentationVersion(
+          workspaceId,
+          publishedRecord!.currentVersionId!,
+        );
+        expect(version?.content.blocks[1]).toMatchObject({
+          kind: "question",
+          question: { prompt: generatedPoll.prompt, timeLimitSeconds: pollTimer },
+        });
+      }
       expect(f.provider).toHaveBeenCalledOnce();
     },
   );

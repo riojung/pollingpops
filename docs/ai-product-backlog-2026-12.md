@@ -791,11 +791,14 @@ points, confidence settings, and the Campus preset. Manual inspection found equi
 fraction answers marked incorrect. Facilitator review of answer keys remains required.
 
 Private Presentation templates use the same review and independent draft workflow. The
-author can save and reuse the editable slide content, interactions, layout, preset, and transition
-of a saved deck with no placed uploads. The template omits notes, excerpts, and source or AI
-provenance. The author can manage templates in My Presentation templates and reuse a reviewed
+author can save and reuse the editable slide content, interactions, layout, preset, transition,
+and reviewed image placements of a saved deck. The template omits notes, excerpts, and source or
+AI provenance. The author can manage templates in My Presentation templates and reuse a reviewed
 title and description without a provider job. The source revision is pinned when saving, and an
-exact retry of a committed remix recovers the new draft.
+exact retry of a committed remix recovers the new draft. Save and remix each verify that the
+placed images are available, scan-clean workspace assets. The private template and its remix
+each retain the assets while they are referenced. The generated Presentation flow continues to
+use only the selected template's style and structure settings.
 [Save and reuse a private Presentation template](quick-start.md#save-and-reuse-a-private-presentation-template)
 
 The provider-backed Presentation review can preview a private template’s static slide design,
@@ -866,9 +869,9 @@ the facilitator can review and copy the eligible top-level shapes if they fit.
 [Reuse a workshop canvas layout](quick-start.md#reuse-a-workshop-canvas-layout)
 
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
-question types and longer sequences. Qualify fillable placeholders, media reuse, and broader
-Presentation structure in Create with AI, including longer decks, other interaction types and
-settings, and layouts for branched diagrams and other multi-object slides.
+question types and longer sequences. Qualify fillable placeholders, placement and approval of
+images in Create with AI, and broader Presentation structure including longer decks, other
+interaction types and settings, and layouts for branched diagrams and other multi-object slides.
 Qualify grouped and rotated workshop objects and connectors with loose ends before expanding
 canvas reuse. Survey and Idea Board template pilots still need facilitator and participant
 validation. Organization publishing depends on curator permissions and review for the chosen
@@ -941,7 +944,9 @@ AI-18 has Round presets and scanned question images, editable Presentation chart
 diagrams from approved excerpts, a Survey respondent preview, and an Idea Board workshop
 preview with editable canvas templates from the saved Board. Representative visual qualification
 remains open.
-AI-19 supports private Round, Presentation, Survey, and Idea Board template review, saving, reuse into new drafts, and removal.
+AI-19 supports private Round, Presentation, Survey, and Idea Board template review, saving, reuse
+into new drafts, and removal. Direct Presentation remix also keeps reviewed workspace image
+placements in the editable draft.
 The Round review in Create with AI can seed new proposals with eligible structure and style.
 The Presentation review can apply a private template's eligible slide layouts, style,
 section grouping, and poll timing to a new draft. The Survey review can apply a private

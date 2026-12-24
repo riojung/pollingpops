@@ -563,20 +563,27 @@ database migration; permanent Library deletion uses migration
 
 Save a Presentation with a title and at least one slide or activity. In the editor, open
 **More options → Save as private template** and review the saved version. Save again and
-reopen the review if the Presentation changes. Use a deck without placed images or other
-uploaded media. The template keeps editable slides, activities, branches, and the deck’s
-experience and transition. Speaker notes, source citations, and authoring provenance
-stay with the source deck.
+reopen the review if the Presentation changes. The template keeps editable slides, activities,
+branches, the deck’s experience and transition, and the reviewed image placements and alt text.
+Images must be available in the same workspace and have passed scanning. If an image fails to
+load, retry its preview before saving. If the source image is unavailable, fix or remove the
+placement in the source deck, save, and reopen the review.
+Speaker notes, source citations, and authoring provenance stay with the source deck.
 
 From **Templates → Presentations → My Presentation templates**, preview a template and
-review the title and description for the new deck. **Create Presentation draft** opens
-an independent draft in the editor and uses zero AI jobs. Removing a template leaves its
-copies in the Library. If a save or creation could not be confirmed, use the retry in the
-review. You can reopen it in the same tab after reloading.
+review the images, title, and description for the new deck. Retry any failed preview before
+creating the draft. **Create Presentation draft** opens
+an independent editable draft in the editor and uses zero AI jobs. The template and each
+created draft retain their references to the existing workspace images. Removing a template
+leaves its copies in the Library. If a save or creation could not be confirmed, use the retry
+in the review. You can reopen it in the same tab after reloading.
 
 Private templates are available to their authors in the workspace where they saved them,
-while they have editing access. Apply migration `151_private_presentation_templates.sql`
-through the normal database migration workflow.
+while they have editing access. Removing a workspace member also removes their private
+Presentation templates that retain images there. Existing drafts keep their own image
+references. The database migration workflow creates private templates in
+`151_private_presentation_templates.sql` and adds template image retention in
+`155_private_presentation_template_media.sql`.
 
 ## Optional: enable visual Presentation import
 

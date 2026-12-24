@@ -525,13 +525,7 @@ function storageSafe(value: unknown): boolean {
   return Object.values(value).every(storageSafe);
 }
 
-function hasPlacedMedia(block: PresentationDraft["blocks"][number]) {
-  return block.kind === "question"
-    ? Boolean(block.question.mediaId)
-    : Boolean(block.mediaId || block.scene?.nodes.some(({ type }) => type === "image"));
-}
-
-/** Keep authored design and interactions. Source evidence and asset ownership stay on the deck. */
+/** Keep authored placements. The repository checks and retains the referenced workspace images. */
 export function privatePresentationTemplateDraft(
   draft: PresentationDraft,
 ): PresentationDraft | null {
@@ -546,7 +540,7 @@ export function privatePresentationTemplateDraft(
     slideTransitionEffect,
     blocks,
   } = draft;
-  if (!title.trim() || !blocks.length || blocks.some(hasPlacedMedia)) return null;
+  if (!title.trim() || !blocks.length) return null;
 
   const sanitized = PresentationDraftSchema.safeParse({
     title,
@@ -559,7 +553,7 @@ export function privatePresentationTemplateDraft(
     slideTransitionEffect,
     blocks: blocks.map((block) => {
       if (block.kind === "content") {
-        const { id, kind, layout, textElements, scene, hidden } = block;
+        const { id, kind, layout, textElements, scene, hidden, mediaId, mediaAlt } = block;
         return {
           id,
           kind,
@@ -567,13 +561,13 @@ export function privatePresentationTemplateDraft(
           textElements,
           scene,
           hidden,
-          mediaId: null,
-          mediaAlt: null,
+          mediaId,
+          mediaAlt: mediaId ? mediaAlt : null,
           speakerNotes: "",
         };
       }
       const { id, kind, branches, question } = block;
-      const design = { ...question, mediaAlt: null };
+      const design = { ...question, mediaAlt: question.mediaId ? question.mediaAlt : null };
       delete design.sourceCitations;
       delete design.recoveryPackSource;
       return { id, kind, branches, question: design };

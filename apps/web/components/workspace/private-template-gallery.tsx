@@ -45,6 +45,7 @@ import {
 } from "../../lib/private-template-intent";
 import { clientUuid } from "../../lib/uuid";
 import { useLocale } from "../locale-provider";
+import { usePrivatePresentationPreview } from "./private-presentation-preview";
 import { StarterTemplatePreview } from "./starter-template-preview";
 import styles from "./template-gallery.module.css";
 import { useWorkspace } from "./workspace-provider";
@@ -176,7 +177,9 @@ function PrivateTemplateCatalog({
   const listEndpoint = `${endpoint}?${query}`;
   const [templates, setTemplates] = useState<Summary[] | "loading" | "error">("loading");
   const [summary, setSummary] = useState<Selection | null>(null);
-  const [detail, setDetail] = useState<Detail | "loading" | "error" | "missing">("loading");
+  const [detail, setDetail] = useState<
+    Detail | "loading" | "error" | "missing" | "mediaUnavailable"
+  >("loading");
   const [defaults, setDefaults] = useState<DraftDefaults>({ title: "", description: "" });
   const [busy, setBusy] = useState<"copy" | "remove" | null>(null);
   const [error, setError] = useState<
@@ -199,8 +202,15 @@ function PrivateTemplateCatalog({
   const [invalid, setInvalid] = useState(false);
   const ready = typeof detail === "object";
   const draft = ready ? detail.draft : undefined;
+  const mediaUnavailable = detail === "mediaUnavailable";
+  const previewDraft = draft && "blocks" in draft ? draft : undefined;
+  const privatePreview = usePrivatePresentationPreview(
+    previewDraft,
+    previewDraft && summary ? { actorId, workspaceId, presentationId: summary.id } : undefined,
+  );
   const pagesUnavailable = Boolean(draft && "pages" in draft && kind === "survey" && !surveyPages);
-  const canCreate = creationEnabled && !pagesUnavailable;
+  const canCreate = creationEnabled && !pagesUnavailable && !mediaUnavailable;
+  const canRemove = ready || mediaUnavailable;
   const access = useRef(false);
   const listRequest = useRef<AbortController | null>(null);
   const detailRequest = useRef<AbortController | null>(null);
@@ -273,7 +283,7 @@ function PrivateTemplateCatalog({
     return `${endpoint}/${encodeURIComponent(id)}${action}?${query}`;
   }
 
-  async function preview(item: Selection) {
+  async function preview(item: Selection, retainDefaults = false) {
     if (!access.current || mutation.current) return;
     const pending =
       attempts.current.get(item.id) ??
@@ -284,6 +294,10 @@ function PrivateTemplateCatalog({
     detailRequest.current = request;
     setSummary(item);
     setDetail("loading");
+    if (kind === "presentation" && !retainDefaults) {
+      const { title, description } = pending ?? item;
+      setDefaults({ title, description });
+    }
     setError(pending ? "unconfirmed" : null);
     setLaunchDenial(undefined);
     setConfirmRemove(false);
@@ -295,13 +309,22 @@ function PrivateTemplateCatalog({
       );
       if (!access.current || request.signal.aborted) return;
       if (template.id !== item.id) throw new Error("Unexpected template");
-      const { title, description } = attempts.current.get(item.id) ?? template.draft;
-      setDefaults({ title, description });
+      const attempt = attempts.current.get(item.id);
+      if (attempt || !retainDefaults) {
+        const { title, description } = attempt ?? template.draft;
+        setDefaults({ title, description });
+      }
       setDetail(template);
     } catch (caught) {
       if (!access.current || request.signal.aborted) return;
       if (denied(caught, format.identityChanged)) {
         invalidate();
+      } else if (
+        kind === "presentation" &&
+        caught instanceof ApiClientError &&
+        caught.code === "PRESENTATION_TEMPLATE_MEDIA_UNAVAILABLE"
+      ) {
+        setDetail("mediaUnavailable");
       } else if (
         (kind === "survey" || kind === "idea-board") &&
         caught instanceof ApiClientError &&
@@ -330,7 +353,11 @@ function PrivateTemplateCatalog({
     if (!access.current || !summary || mutation.current || confirmRemove) return;
     const { id } = summary;
     const previous = attempts.current.get(id);
-    if (!previous && (!canCreate || typeof detail === "string" || !defaults.title.trim())) return;
+    if (
+      !previous &&
+      (!canCreate || typeof detail === "string" || privatePreview.blocked || !defaults.title.trim())
+    )
+      return;
     const result = format.useSchema.safeParse(previous ?? { requestId: clientUuid(), ...defaults });
     if (!result.success) {
       setError("copyUnavailable");
@@ -383,15 +410,19 @@ function PrivateTemplateCatalog({
       ) {
         attempts.current.delete(id);
         clearPrivateTemplateIntent(key);
-        if (kind !== "round" && caught.code === format.notFound) {
-          setDetail("missing");
-          setTemplates((current) =>
-            Array.isArray(current) ? current.filter((item) => item.id !== id) : current,
+        if (kind === "presentation" && caught.code === "PRESENTATION_TEMPLATE_MEDIA_UNAVAILABLE") {
+          setDetail("mediaUnavailable");
+        } else {
+          if (kind !== "round" && caught.code === format.notFound) {
+            setDetail("missing");
+            setTemplates((current) =>
+              Array.isArray(current) ? current.filter((item) => item.id !== id) : current,
+            );
+          }
+          setError(
+            caught.code === "SURVEY_PAGES_NOT_ENABLED" ? "pagedUnavailable" : "copyUnavailable",
           );
         }
-        setError(
-          caught.code === "SURVEY_PAGES_NOT_ENABLED" ? "pagedUnavailable" : "copyUnavailable",
-        );
       } else {
         setError("unconfirmed");
       }
@@ -408,12 +439,13 @@ function PrivateTemplateCatalog({
     if (
       !access.current ||
       !confirmRemove ||
-      typeof detail === "string" ||
+      !summary ||
+      !canRemove ||
       mutation.current ||
-      attempts.current.has(detail.id)
+      attempts.current.has(summary.id)
     )
       return;
-    const { id } = detail;
+    const { id } = summary;
     const request = new AbortController();
     mutation.current = request;
     setBusy("remove");
@@ -551,7 +583,11 @@ function PrivateTemplateCatalog({
           content={
             draft
               ? "blocks" in draft
-                ? { kind: "presentation", draft }
+                ? {
+                    kind: "presentation",
+                    draft,
+                    privatePreview,
+                  }
                 : "items" in draft
                   ? { kind: "survey", draft, nativePreview: true }
                   : "identityMode" in draft
@@ -565,7 +601,7 @@ function PrivateTemplateCatalog({
           onClose={closePreview}
           loading={detail === "loading"}
           error={detail === "error" ? previewCopy.loadError : undefined}
-          onRetry={() => void preview(summary)}
+          onRetry={() => void preview(summary, kind === "presentation")}
           metadata={
             ready && (canCreate || attempt) ? (
               <>
@@ -607,16 +643,24 @@ function PrivateTemplateCatalog({
           useNote={
             kind === "idea-board"
               ? privateIdeaBoardTemplateCopy(locale).copyNote
-              : canCreate || attempt
-                ? undefined
-                : kind === "survey"
-                  ? creationEnabled
-                    ? privateSurveyTemplateCopy(locale).pagedUnavailable
-                    : t("templateLibrary.surveyUnavailable")
-                  : t("templateLibrary.presentationUnavailable")
+              : kind === "presentation" && ready && (canCreate || attempt)
+                ? privatePresentationTemplateCopy(locale).useNote
+                : canCreate || attempt || mediaUnavailable
+                  ? undefined
+                  : kind === "survey"
+                    ? creationEnabled
+                      ? privateSurveyTemplateCopy(locale).pagedUnavailable
+                      : t("templateLibrary.surveyUnavailable")
+                    : t("templateLibrary.presentationUnavailable")
           }
-          recoveryWithoutPreview={Boolean(attempt && (detail === "error" || detail === "missing"))}
-          useDisabled={Boolean(busy || confirmRemove || (!attempt && !defaults.title.trim()))}
+          recoveryWithoutPreview={Boolean(
+            attempt && (detail === "error" || detail === "missing" || mediaUnavailable),
+          )}
+          useDisabled={Boolean(
+            busy ||
+            confirmRemove ||
+            (!attempt && (privatePreview.blocked || !defaults.title.trim())),
+          )}
           useLabel={
             busy === "copy"
               ? kind === "presentation"
@@ -639,7 +683,20 @@ function PrivateTemplateCatalog({
                     : copy[error]}
                 </p>
               ) : null}
-              {ready && !attempt ? (
+              {mediaUnavailable ? (
+                <>
+                  <p role="alert">{privatePresentationTemplateCopy(locale).mediaUnavailable}</p>
+                  <button
+                    className="button-quiet"
+                    type="button"
+                    disabled={Boolean(busy || confirmRemove)}
+                    onClick={() => void preview(summary, true)}
+                  >
+                    {previewCopy.retry}
+                  </button>
+                </>
+              ) : null}
+              {canRemove && !attempt ? (
                 confirmRemove ? (
                   <>
                     <p role="status">{copy.confirmRemove}</p>

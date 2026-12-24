@@ -8,6 +8,7 @@ import type * as ApiModule from "../../lib/api";
 import { flushPromises, hookHarness } from "../canvas-artifact-links/test-support";
 import { PrivateTemplateSaveReview } from "./private-template-save-review";
 import { PrivateTemplateGallery } from "./private-template-gallery";
+import { PresentationTemplateSlides } from "./presentation-template-preview";
 import { StarterTemplatePreview } from "./starter-template-preview";
 
 const ids = {
@@ -92,8 +93,21 @@ const summary = {
   createdAt: "2026-12-17T12:00:00.000Z",
 };
 const receipt = { template: { ...summary, draft } };
+const draftWithImage = {
+  ...draft,
+  blocks: [
+    {
+      ...draft.blocks[0]!,
+      mediaId: ids.presentation,
+      mediaAlt: "Reference image",
+    },
+    { ...draft.blocks[0]!, id: ids.request },
+  ],
+};
 const scope = `expectedActorId=${ids.actor}&expectedWorkspaceId=${ids.workspace}`;
 const base = "/v1/presentation-templates";
+const missingMedia = () =>
+  new ApiClientError("Image unavailable", "PRESENTATION_TEMPLATE_MEDIA_UNAVAILABLE", 409);
 
 function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(node)) return node.flatMap(elements);
@@ -204,6 +218,17 @@ describe("private Presentation templates", () => {
     await flushPromises();
     const preview = editor.render();
     expect(renderToStaticMarkup(preview)).toContain("A sanitized slide title");
+    expect(renderToStaticMarkup(preview)).toContain("Images shown in this preview are included");
+    expect(
+      elements(preview).find(({ type }) => type === PresentationTemplateSlides)?.props,
+    ).toMatchObject({
+      privatePreview: {
+        scope: {
+          expectedIdentity: { actorId: ids.actor, workspaceId: ids.workspace },
+          presentationId: ids.source,
+        },
+      },
+    });
     expect(mocked.fetch.mock.calls.map(([path]) => path)).toEqual([
       `${base}/source/${ids.source}?${scope}`,
     ]);
@@ -219,6 +244,49 @@ describe("private Presentation templates", () => {
     expect(renderToStaticMarkup(editor.render())).toContain(
       "/templates?type=presentations&amp;scope=private",
     );
+  });
+
+  it("blocks a fresh save until the visible image loads and keeps an observed failure when leaving the slide", async () => {
+    const editor = review();
+    mocked.uuid.mockReturnValue(ids.template);
+    mocked.fetch
+      .mockResolvedValueOnce({ sourceRevision: editor.source.revision, draft: draftWithImage })
+      .mockRejectedValueOnce(new TypeError("connection lost"));
+    const privatePreview = () =>
+      (
+        elements(editor.render()).find(({ type }) => type === PresentationTemplateSlides)!
+          .props as React.ComponentProps<typeof PresentationTemplateSlides>
+      ).privatePreview!;
+    const button = (label: string) =>
+      elements(editor.render()).find(
+        ({ type, props }) => type === "button" && props.children === label,
+      )!;
+
+    editor.render();
+    await flushPromises();
+    expect(button("Save private template").props.disabled).toBe(true);
+    click(editor.render(), "Save private template");
+    expect(mocked.fetch).toHaveBeenCalledOnce();
+    const firstVisit = privatePreview();
+    firstVisit.onVerification(ids.presentation, "unavailable");
+    privatePreview().navigate(1);
+    expect(privatePreview().slide).toBe(1);
+    expect(button("Save private template").props.disabled).toBe(true);
+    privatePreview().retry();
+    expect(privatePreview().slide).toBe(0);
+    firstVisit.onVerification(ids.presentation, "loaded");
+    expect(button("Save private template").props.disabled).toBe(true);
+    privatePreview().onVerification(ids.presentation, "loaded");
+    expect(button("Save private template").props.disabled).toBe(false);
+    click(editor.render(), "Save private template");
+    await flushPromises();
+    privatePreview().onVerification(ids.presentation, "unavailable");
+    expect(button("Retry save").props.disabled).toBe(false);
+    mocked.fetch.mockResolvedValueOnce({ template: summary });
+    click(editor.render(), "Retry save");
+    await flushPromises();
+    expect(mocked.fetch.mock.calls[2]![1].body).toBe(mocked.fetch.mock.calls[1]![1].body);
+    expect(renderToStaticMarkup(editor.render())).toContain("Private template saved.");
   });
 
   it("recovers the same uncertain save after a reload, even when the source revision moves", async () => {
@@ -282,6 +350,29 @@ describe("private Presentation templates", () => {
     expect(markup).not.toContain(">Save private template</button>");
   });
 
+  it("requires a fresh review when an image becomes unavailable before a save is confirmed", async () => {
+    const editor = review();
+    mocked.fetch
+      .mockResolvedValueOnce({ sourceRevision: editor.source.revision, draft })
+      .mockRejectedValueOnce(missingMedia())
+      .mockRejectedValueOnce(missingMedia());
+    editor.render();
+    await flushPromises();
+    click(editor.render(), "Save private template");
+    await flushPromises();
+
+    const failed = editor.render();
+    expect(renderToStaticMarkup(failed)).toContain("Replace or remove the image in the editor");
+    expect(renderToStaticMarkup(failed)).not.toContain("Retry save");
+    expect(storage.size).toBe(0);
+    click(failed, "delivery.common.retry");
+    await flushPromises();
+    const secondReview = renderToStaticMarkup(editor.render());
+    expect(secondReview).toContain("Replace or remove the image in the editor");
+    expect(secondReview).not.toContain("Save private template");
+    expect(mocked.fetch.mock.calls[2]![0]).toBe(`${base}/source/${ids.source}?${scope}`);
+  });
+
   it("creates a separate editable draft by replaying the same edited values after a network failure", async () => {
     mocked.fetch
       .mockResolvedValueOnce({ templates: [summary] })
@@ -297,6 +388,16 @@ describe("private Presentation templates", () => {
     expect(renderToStaticMarkup(<StarterTemplatePreview {...first} />)).toContain(
       "A sanitized slide title",
     );
+    expect(first.useNote).toContain("images shown in this preview");
+    expect(first.content).toMatchObject({
+      kind: "presentation",
+      privatePreview: {
+        scope: {
+          expectedIdentity: { actorId: ids.actor, workspaceId: ids.workspace },
+          presentationId: ids.template,
+        },
+      },
+    });
     const title = elements(first.metadata).find(({ type }) => type === "input")!;
     (title.props.onChange as (event: { target: { value: string } }) => void)({
       target: { value: "New handoff presentation" },
@@ -321,6 +422,115 @@ describe("private Presentation templates", () => {
     expect(mocked.fetch.mock.calls[3]![1].body).toBe(mocked.fetch.mock.calls[2]![1].body);
     expect(mocked.push).toHaveBeenCalledOnce();
     expect(mocked.push).toHaveBeenCalledWith(`/presentation/${ids.presentation}`);
+  });
+
+  it("recovers a pending copy when image verification fails on the preview", async () => {
+    const intentKey = `pollingpops:private-presentation-template:v1:${ids.actor}:${ids.workspace}:use:${ids.template}`;
+    const intent = { requestId: ids.request, title: draft.title, description: draft.description };
+    storage.set(intentKey, JSON.stringify(intent));
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [summary] })
+      .mockRejectedValueOnce(missingMedia())
+      .mockResolvedValueOnce({ presentation: { id: ids.presentation } });
+    const catalog = gallery();
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+
+    const unavailable = catalog.dialog();
+    expect(unavailable.recoveryWithoutPreview).toBe(true);
+    expect(unavailable.useLabel).toBe("Retry creating draft");
+    expect(renderToStaticMarkup(unavailable.actionNotice)).toContain(
+      "An image in this template is no longer available.",
+    );
+    expect(renderToStaticMarkup(unavailable.actionNotice)).not.toContain("Remove template");
+    unavailable.onUse?.();
+    await flushPromises();
+    expect(mocked.fetch.mock.calls[2]![1].body).toBe(JSON.stringify(intent));
+    expect(mocked.push).toHaveBeenCalledWith(`/presentation/${ids.presentation}`);
+    expect(storage.size).toBe(0);
+  });
+
+  it("allows removal after the server rejects a copy because an image is unavailable", async () => {
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [summary] })
+      .mockResolvedValueOnce(receipt)
+      .mockRejectedValueOnce(missingMedia())
+      .mockResolvedValueOnce(undefined);
+    const catalog = gallery();
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    catalog.dialog().onUse?.();
+    await flushPromises();
+
+    const unavailable = catalog.dialog();
+    expect(unavailable.content).toBeUndefined();
+    expect(unavailable.onUse).toBeUndefined();
+    expect(renderToStaticMarkup(unavailable.actionNotice)).toContain(
+      "An image in this template is no longer available.",
+    );
+    expect(storage.size).toBe(0);
+    click(unavailable.actionNotice, "Remove template");
+    click(catalog.dialog().actionNotice, "Remove saved template");
+    await flushPromises();
+    expect(mocked.fetch).toHaveBeenLastCalledWith(
+      `${base}/${ids.template}?${scope}`,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("retries gallery preview after an image becomes unavailable and retains edited remix defaults", async () => {
+    mocked.fetch
+      .mockResolvedValueOnce({ templates: [summary] })
+      .mockResolvedValueOnce(receipt)
+      .mockRejectedValueOnce(missingMedia())
+      .mockRejectedValueOnce(missingMedia())
+      .mockResolvedValueOnce(receipt)
+      .mockResolvedValueOnce({ presentation: { id: ids.presentation } });
+    const catalog = gallery();
+    catalog.render();
+    await flushPromises();
+    click(catalog.render(), "Preview");
+    await flushPromises();
+    const field = (tag: string) =>
+      elements(catalog.dialog().metadata).find(({ type }) => type === tag)!.props;
+    function change(tag: string, value: string) {
+      (field(tag).onChange as (event: { target: { value: string } }) => void)({
+        target: { value },
+      });
+    }
+    change("input", "Edited title");
+    change("textarea", "Edited description");
+    catalog.dialog().onUse?.();
+    await flushPromises();
+    expect(catalog.dialog().useLabel).toBe("Create Presentation draft");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      click(catalog.dialog().actionNotice, "Try again");
+      await flushPromises();
+      expect(mocked.fetch).toHaveBeenLastCalledWith(
+        `${base}/${ids.template}?${scope}`,
+        expect.objectContaining({ cache: "no-store" }),
+      );
+    }
+    expect(field("input").value).toBe("Edited title");
+    expect(field("textarea").value).toBe("Edited description");
+    catalog.dialog().onUse?.();
+    await flushPromises();
+    expect(mocked.fetch).toHaveBeenLastCalledWith(
+      `${base}/${ids.template}/use?${scope}`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          requestId: ids.request,
+          title: "Edited title",
+          description: "Edited description",
+        }),
+      }),
+    );
+    expect(mocked.uuid).toHaveBeenCalledTimes(2);
   });
 
   it("requires removal confirmation and treats a missing template as a successful retry", async () => {

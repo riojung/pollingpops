@@ -356,6 +356,7 @@ test("focused beta specs keep specialist browser environments", (t) => {
     "presentation-advanced-interactions",
     "presentation-interaction-map",
     "presentation-private-sharing",
+    "private-presentation-templates",
   ];
   const runner = fixture(t, [
     "tests/beta-e2e/presentation-question-suggestions.spec.ts",

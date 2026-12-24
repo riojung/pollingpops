@@ -353,7 +353,7 @@ jobs:
           node scripts/ci/browser-diagnostics.mjs
           --output "$RUNNER_TEMP/browser-beta-diagnostics/resources.jsonl" --
           pnpm test:e2e:beta --project="${{ matrix.project }}"
-          --grep-invert='presentation-(translation|question-suggestions|private-sharing|text-assistance)\.spec\.ts' --reporter=github,line,html
+          --grep-invert='(?:presentation-(translation|question-suggestions|private-sharing|text-assistance)|private-presentation-templates)\.spec\.ts' --reporter=github,line,html
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-beta
           PLAYWRIGHT_HTML_OPEN: never
@@ -435,6 +435,7 @@ jobs:
           pnpm test:e2e:beta tests/beta-e2e/presentation-visual-import.spec.ts
           tests/beta-e2e/presentation-static-export.spec.ts
           tests/beta-e2e/presentation-private-sharing.spec.ts
+          tests/beta-e2e/private-presentation-templates.spec.ts
           --project="${{ matrix.project }}" --output=test-results-visual-import
           --reporter=github,line,html
         env:

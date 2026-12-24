@@ -323,6 +323,7 @@ export interface MemoryRepositoryLifecycleExtension {
   deleteLibraryShareMetadata?(shareId: string): void;
   deleteOrganizationGroupMembership?(organizationId: string, userId: string): (() => void) | void;
   deleteRoundSummaryApprovalsForMember?(workspaceId: string, userId: string): (() => void) | void;
+  expireMemberPresentationTemplatesWithMedia?(workspaceId: string, userId: string): void;
   activePresentationAssistanceJobs?(workspaceId: string, now: Date): number;
   deleteCollaborationGroupMetadata?(groupId: string): void;
   deleteCanvasBoardMetadata?(boardId: string): void;
@@ -738,6 +739,10 @@ export class MemoryRepository implements Repository {
     return () => {
       for (const rollback of undo.reverse()) rollback();
     };
+  }
+  expireMemberPresentationTemplatesWithMedia(workspaceId: string, userId: string) {
+    for (const { lifecycle } of this.lifecycleExtensions.values())
+      lifecycle.expireMemberPresentationTemplatesWithMedia?.(workspaceId, userId);
   }
   deleteLibraryShareMetadata(shareId: string) {
     for (const { lifecycle } of this.lifecycleExtensions.values())
@@ -1310,31 +1315,32 @@ export class MemoryRepository implements Repository {
   }
 
   async removeWorkspaceMember(workspaceId: string, userId: string) {
-    const key = `${workspaceId}:${userId}`;
-    const membership = this.workspaceMembers.get(key);
-    if (!membership || membership.role === "owner") return false;
-    this.workspaceMembers.delete(key);
-    this.deleteRoundSummaryApprovalsForMember(workspaceId, userId);
-    for (const session of this.creatorSessions.values()) {
-      if (session.userId === userId && session.activeWorkspaceId === workspaceId) {
-        const fallback = [...this.workspaceMembers.values()].find(
-          (candidate) => candidate.userId === userId,
-        );
-        if (fallback) {
-          session.activeWorkspaceId = fallback.workspaceId;
-          const policy =
-            this.workspaces.get(fallback.workspaceId)?.sessionPolicy ?? DEFAULT_SESSION_POLICY;
-          session.idleTimeoutMinutes = policy.idleTimeoutMinutes;
-          session.idleExpiresAt = new Date(
-            Math.min(
-              session.idleExpiresAt.getTime(),
-              session.lastActivityAt.getTime() + (policy.idleTimeoutMinutes * 60 + 60) * 1_000,
-            ),
+    const { memoryStore } = getMemoryPlatformRepository(this);
+    return memoryStore.read(() => {
+      const membership = this.workspaceMembers.get(`${workspaceId}:${userId}`);
+      if (!membership || membership.role === "owner") return false;
+      memoryStore.removeWorkspaceMembership(workspaceId, userId);
+      for (const session of this.creatorSessions.values()) {
+        if (session.userId === userId && session.activeWorkspaceId === workspaceId) {
+          const fallback = [...this.workspaceMembers.values()].find(
+            (candidate) => candidate.userId === userId,
           );
-        } else session.revoked = true;
+          if (fallback) {
+            session.activeWorkspaceId = fallback.workspaceId;
+            const policy =
+              this.workspaces.get(fallback.workspaceId)?.sessionPolicy ?? DEFAULT_SESSION_POLICY;
+            session.idleTimeoutMinutes = policy.idleTimeoutMinutes;
+            session.idleExpiresAt = new Date(
+              Math.min(
+                session.idleExpiresAt.getTime(),
+                session.lastActivityAt.getTime() + (policy.idleTimeoutMinutes * 60 + 60) * 1_000,
+              ),
+            );
+          } else session.revoked = true;
+        }
       }
-    }
-    return true;
+      return true;
+    });
   }
 
   async createWorkspaceInvitation(input: WorkspaceInvitationRecord) {
@@ -4630,6 +4636,18 @@ export class MemoryRepository implements Repository {
     return this.replaceMediaReferencesState(workspaceId, ownerType, ownerId, mediaIds, createdAt);
   }
 
+  hasCleanSharedMedia(workspaceId: string, mediaIds: string[]) {
+    return mediaIds.every((mediaId) => {
+      const asset = this.mediaAssets.get(mediaId);
+      return (
+        asset?.workspaceId === workspaceId &&
+        asset.scanStatus === "clean" &&
+        !this.ideaBoardMediaOwners.has(mediaId) &&
+        !this.canvasBoardMediaOwners.has(mediaId)
+      );
+    });
+  }
+
   validateMediaReferences(
     workspaceId: string,
     mediaIds: string[],
@@ -6679,7 +6697,9 @@ export class MemoryRepository implements Repository {
           await Promise.all(
             ownedWorkspaceIdList.map((workspaceId) => this.listMediaReferences(workspaceId)),
           )
-        ).flat(),
+        )
+          .flat()
+          .filter(({ ownerType }) => ownerType !== "private_presentation_template"),
         sessions: sessions.map(
           ({ hostTokenHash: _hostTokenHash, joinPasswordHash: _joinPasswordHash, ...session }) => ({
             ...session,

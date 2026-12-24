@@ -315,8 +315,7 @@ function snapshotPrivatePresentationTemplate(source: PresentationRecord, revisio
   if (source.draftRevision !== revision)
     throw new PrivatePresentationTemplateError("SOURCE_CHANGED");
   const draft = privatePresentationTemplateDraft(source.draft);
-  if (!draft || presentationMediaIds(draft).length)
-    throw new PrivatePresentationTemplateError("SOURCE_UNAVAILABLE");
+  if (!draft) throw new PrivatePresentationTemplateError("SOURCE_UNAVAILABLE");
   return draft;
 }
 
@@ -400,6 +399,13 @@ function privatePresentationTemplateError(error: unknown): never {
       case "DELETED":
         throw new PrivatePresentationTemplateError("IMPORT_TARGET_UNAVAILABLE");
     }
+  }
+  if (
+    error instanceof Error &&
+    (error as { constraint?: string }).constraint ===
+      "private_presentation_template_media_available"
+  ) {
+    throw new PrivatePresentationTemplateError("MEDIA_UNAVAILABLE");
   }
   throw error;
 }
@@ -1099,7 +1105,7 @@ export class MemoryPresentationRepository
   private readonly creations = new Map<string, PresentationCreationReceipt>();
   private readonly privateTemplates = new Map<
     string,
-    PrivatePresentationTemplateScope & PrivatePresentationTemplateRow
+    PrivatePresentationTemplateScope & PrivatePresentationTemplateRow & { mediaOwnerId: string }
   >();
   private readonly creationLocks = new Map<string, Promise<void>>();
   private readonly erasedTemplateActors = new Set<string>();
@@ -1111,7 +1117,9 @@ export class MemoryPresentationRepository
       | "listFolders"
       | "folders"
       | "replaceMediaReferences"
+      | "replaceMediaReferencesState"
       | "validateMediaReferences"
+      | "hasCleanSharedMedia"
       | "isLibraryArtifactReferenced"
       | "markLibraryArtifactDeleted"
       | "deleteLibraryArtifactMetadata"
@@ -1154,9 +1162,12 @@ export class MemoryPresentationRepository
     // Other lifecycle extensions can still be erasing data when this collection has been cleared.
     this.erasedTemplateActors.add(userId);
     for (const workspaceId of ownedWorkspaceIds) this.erasedTemplateWorkspaces.add(workspaceId);
-    for (const [key, template] of this.privateTemplates)
-      if (template.actorId === userId || ownedWorkspaceIds.has(template.workspaceId))
+    for (const [key, template] of this.privateTemplates) {
+      if (template.actorId === userId || ownedWorkspaceIds.has(template.workspaceId)) {
+        this.releasePrivateTemplateMedia(template);
         this.privateTemplates.delete(key);
+      }
+    }
     for (const [requestId, receipt] of this.creations)
       if (ownedWorkspaceIds.has(receipt.workspaceId)) this.creations.delete(requestId);
     for (const [id, presentation] of this.presentations) {
@@ -1221,12 +1232,24 @@ export class MemoryPresentationRepository
       )
         throw new FolderError("NOT_FOUND", "Selected folder not found in this content library");
     }
-    this.repository?.validateMediaReferences(
+    const mediaIds = presentationMediaIds(created.draft);
+    this.repository?.validateMediaReferences(created.workspaceId, mediaIds);
+    const historyId = randomUUID();
+    this.repository?.replaceMediaReferencesState(
       created.workspaceId,
-      presentationMediaIds(created.draft),
+      "presentation_draft",
+      created.id,
+      mediaIds,
+      created.createdAt,
+    );
+    this.repository?.replaceMediaReferencesState(
+      created.workspaceId,
+      "presentation_history",
+      historyId,
+      mediaIds,
+      created.createdAt,
     );
     this.presentations.set(input.id, created);
-    const historyId = randomUUID();
     this.history.set(`${input.id}:0`, {
       id: historyId,
       workspaceId: input.workspaceId,
@@ -1238,26 +1261,11 @@ export class MemoryPresentationRepository
       mutationId: null,
       createdAt: input.createdAt,
     });
-    return { created, historyId };
+    return created;
   }
 
   async createPresentation(input: PresentationRecord) {
-    const { created, historyId } = this.insertPresentation(input);
-    await this.repository?.replaceMediaReferences(
-      input.workspaceId,
-      "presentation_draft",
-      input.id,
-      presentationMediaIds(created.draft),
-      input.createdAt,
-    );
-    await this.repository?.replaceMediaReferences(
-      input.workspaceId,
-      "presentation_history",
-      historyId,
-      presentationMediaIds(created.draft),
-      input.createdAt,
-    );
-    return clone(created);
+    return clone(this.insertPresentation(input));
   }
 
   private async serializeCreation<T>(requestId: string, work: () => T): Promise<Awaited<T>> {
@@ -1367,6 +1375,26 @@ export class MemoryPresentationRepository
     );
   }
 
+  private releasePrivateTemplateMedia(template: { workspaceId: string; mediaOwnerId: string }) {
+    this.repository?.removeMediaReferencesForOwners(template.workspaceId, [
+      { ownerType: "private_presentation_template", ownerId: template.mediaOwnerId },
+    ]);
+  }
+
+  expireMemberPresentationTemplatesWithMedia(workspaceId: string, userId: string) {
+    for (const template of this.privateTemplates.values()) {
+      if (
+        template.workspaceId === workspaceId &&
+        template.actorId === userId &&
+        template.draft &&
+        presentationMediaIds(template.draft).length
+      ) {
+        this.releasePrivateTemplateMedia(template);
+        template.draft = null;
+      }
+    }
+  }
+
   async listPrivatePresentationTemplates(scope: PrivatePresentationTemplateScope) {
     return this.withPrivatePresentationTemplateAuthority(scope, () =>
       this.activePrivateTemplates(scope).sort(
@@ -1383,6 +1411,11 @@ export class MemoryPresentationRepository
         ? privatePresentationTemplateRecord(row.id, row.draft, row.createdAt)
         : null;
     });
+  }
+
+  async privatePresentationTemplateImagesAvailable(workspaceId: string, draft: PresentationDraft) {
+    const mediaIds = presentationMediaIds(draft);
+    return this.repository?.hasCleanSharedMedia(workspaceId, mediaIds) ?? mediaIds.length === 0;
   }
 
   async savePrivatePresentationTemplate(
@@ -1406,8 +1439,27 @@ export class MemoryPresentationRepository
       );
       if (this.activePrivateTemplates(input).length >= privatePresentationTemplateLimit)
         throw new PrivatePresentationTemplateError("TEMPLATE_LIMIT");
+      const mediaIds = presentationMediaIds(draft);
+      if (!this.repository!.hasCleanSharedMedia(workspaceId, mediaIds))
+        throw new PrivatePresentationTemplateError("MEDIA_UNAVAILABLE");
       const createdAt = new Date();
-      this.privateTemplates.set(key, { workspaceId, actorId, id, requestHash, draft, createdAt });
+      const mediaOwnerId = randomUUID();
+      this.repository!.replaceMediaReferencesState(
+        workspaceId,
+        "private_presentation_template",
+        mediaOwnerId,
+        mediaIds,
+        createdAt,
+      );
+      this.privateTemplates.set(key, {
+        workspaceId,
+        actorId,
+        id,
+        requestHash,
+        draft,
+        createdAt,
+        mediaOwnerId,
+      });
       return {
         status: "created" as const,
         template: privatePresentationTemplateRecord(id, draft, createdAt),
@@ -1419,6 +1471,7 @@ export class MemoryPresentationRepository
     return this.withPrivatePresentationTemplateAuthority(scope, () => {
       const row = this.privateTemplates.get(privatePresentationTemplateKey(scope, id));
       if (!row?.draft) return false;
+      this.releasePrivateTemplateMedia(row);
       row.draft = null;
       return true;
     });
@@ -1441,9 +1494,13 @@ export class MemoryPresentationRepository
         if (!row?.draft) throw new PrivatePresentationTemplateError("TEMPLATE_UNAVAILABLE");
         // Match the database's workspace-scoped lookup and globally unique receipt insert.
         if (receipt) throw new PrivatePresentationTemplateError("IDEMPOTENCY_CONFLICT");
+        if (
+          !this.repository!.hasCleanSharedMedia(input.workspaceId, presentationMediaIds(row.draft))
+        )
+          throw new PrivatePresentationTemplateError("MEDIA_UNAVAILABLE");
         const record = presentationFromPrivateTemplate(input, row.draft, metadata);
         const audit = privatePresentationTemplateCreationAudit(input, record);
-        const { created } = this.insertPresentation(record);
+        const created = this.insertPresentation(record);
         this.recordCreatedPresentation(identity, created);
         this.repository!.audits.push(audit);
         return { status: "created" as const, presentationId: created.id };
@@ -1471,7 +1528,7 @@ export class MemoryPresentationRepository
       const record = sourcePresentationRecord(input, job.output, buildDraft);
       if (job.expiresAt.getTime() <= Date.now())
         throw new PresentationCreationError("SOURCE_NOT_FOUND");
-      const { created: presentation } = this.insertPresentation(record);
+      const presentation = this.insertPresentation(record);
       if (identity) this.recordCreatedPresentation(identity, presentation);
       this.repository!.audits.push(sourcePresentationAudit(input, presentation, job));
       return { status: "created" as const, presentation: clone(presentation) };
@@ -1498,7 +1555,7 @@ export class MemoryPresentationRepository
           : undefined;
         const record = briefProposalPresentationRecord(input, source, template);
         assertPresentationBriefCreationUnexpired(source, new Date());
-        const { created: presentation } = this.insertPresentation(record);
+        const presentation = this.insertPresentation(record);
         this.recordCreatedPresentation(identity, presentation);
         repository.audits.push(briefProposalCreationAudit(input, presentation, source.proposal));
         return { status: "created" as const, presentation: clone(presentation) };
@@ -2406,6 +2463,18 @@ export class PostgresPresentationRepository implements PresentationRepository {
     });
   }
 
+  async privatePresentationTemplateImagesAvailable(workspaceId: string, draft: PresentationDraft) {
+    const mediaIds = presentationMediaIds(draft);
+    if (!mediaIds.length) return true;
+    return this.transaction(workspaceId, async (client) => {
+      const { rows } = await client.query<{ available: boolean }>(
+        "SELECT openround_private_presentation_template_media_available($1, $2) AS available",
+        [workspaceId, mediaIds],
+      );
+      return rows[0]!.available;
+    });
+  }
+
   async savePrivatePresentationTemplate(
     input: SavePrivatePresentationTemplateInput,
     allowNewSave = true,
@@ -2484,6 +2553,13 @@ export class PostgresPresentationRepository implements PresentationRepository {
         if (!allowNewCreation) throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
         const row = await this.readPrivatePresentationTemplate(client, input, input.id);
         if (!row?.draft) throw new PrivatePresentationTemplateError("TEMPLATE_UNAVAILABLE");
+        const mediaIds = presentationMediaIds(row.draft);
+        if (mediaIds.length) {
+          await client.query(
+            "SELECT openround_assert_private_presentation_template_media($1, $2)",
+            [input.workspaceId, mediaIds],
+          );
+        }
         const record = presentationFromPrivateTemplate(input, row.draft, metadata);
         const presentation = await this.insertPresentation(
           client,

@@ -1170,6 +1170,7 @@ export type MediaReferenceOwnerType =
   | "presentation_version"
   | "presentation_history"
   | "presentation_visual_import"
+  | "private_presentation_template"
   | "recovery_pack_draft"
   | "recovery_pack_version"
   | "recovery_pack_history"

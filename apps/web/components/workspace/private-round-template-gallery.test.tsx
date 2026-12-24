@@ -66,11 +66,12 @@ vi.mock("react", async (original) => {
       const index = hooks.cursor++;
       return (hooks.slots[index] ??= { current: initial });
     },
-    useState: <T,>(initial: T) => {
+    useState: <T,>(initial: T | (() => T)) => {
       if (!mocked.hooks) return react.useState(initial);
       const hooks = mocked.hooks;
       const index = hooks.cursor++;
-      if (!(index in hooks.slots)) hooks.slots[index] = initial;
+      if (!(index in hooks.slots))
+        hooks.slots[index] = typeof initial === "function" ? (initial as () => T)() : initial;
       return [
         hooks.slots[index],
         (next: T | ((current: T) => T)) => {

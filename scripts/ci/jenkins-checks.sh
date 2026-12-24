@@ -352,6 +352,7 @@ beta_profile() {
   local visual_import='tests/beta-e2e/presentation-visual-import.spec.ts'
   local static_export='tests/beta-e2e/presentation-static-export.spec.ts'
   local sharing='tests/beta-e2e/presentation-private-sharing.spec.ts'
+  local private_presentation_templates='tests/beta-e2e/private-presentation-templates.spec.ts'
   local localized_visual='tests/beta-e2e/option-b-localized-visual-import.spec.ts'
   local advanced_interactions='tests/beta-e2e/presentation-advanced-interactions.spec.ts'
   local interaction_map='tests/beta-e2e/presentation-interaction-map.spec.ts'
@@ -370,8 +371,8 @@ beta_profile() {
   local translation_spec='' suggestions_spec='' text_spec='' survey_source_spec='' board_source_spec=''
   local file exact record_beta_coverage=false
   if (($# == 0)); then
-    main_specs=(--grep-invert='(?:presentation-(translation|question-suggestions|private-sharing|text-assistance)|survey-source-brief|idea-board-source-brief)\.spec\.ts')
-    visual_specs=("$visual_import" "$static_export" "$sharing")
+    main_specs=(--grep-invert='(?:presentation-(translation|question-suggestions|private-sharing|text-assistance)|private-presentation-templates|survey-source-brief|idea-board-source-brief)\.spec\.ts')
+    visual_specs=("$visual_import" "$static_export" "$sharing" "$private_presentation_templates")
     translation_spec=$translation
     suggestions_spec=$suggestions
     text_spec=$text
@@ -394,7 +395,7 @@ beta_profile() {
         "$text") text_spec=$exact ;;
         "$survey_source") survey_source_spec=$exact ;;
         "$board_source") board_source_spec=$exact ;;
-        "$visual_import"|"$static_export"|"$sharing"|"$localized_visual"|"$advanced_interactions"|"$interaction_map")
+        "$visual_import"|"$static_export"|"$sharing"|"$private_presentation_templates"|"$localized_visual"|"$advanced_interactions"|"$interaction_map")
           visual_specs+=("$exact") ;;
         *) main_specs+=("$exact") ;;
       esac

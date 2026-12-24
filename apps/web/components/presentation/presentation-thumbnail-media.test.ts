@@ -3,6 +3,7 @@ import { AUTH_CHANGE_EVENT } from "../../lib/api";
 import type * as ApiModule from "../../lib/api";
 import {
   readPresentationThumbnailMedia,
+  retryPresentationThumbnailMedia,
   type PresentationThumbnailMediaScope,
   type ThumbnailMediaSnapshot,
 } from "./presentation-thumbnail-media";
@@ -53,6 +54,20 @@ afterEach(async () => {
 });
 
 describe("authorized filmstrip media readers", () => {
+  it("sends confirmed identity for a private preview and does not share a generic read", async () => {
+    fixture.request.mockResolvedValue({ downloadUrl: "https://storage.example/private" });
+    const expectedIdentity = { actorId: "creator", workspaceId: "workspace" };
+    const privatePreview = read("image", { ...scope, expectedIdentity });
+    read("image", { ...scope, expectedIdentity });
+    read("image");
+    await settle();
+    expect(fixture.request.mock.calls.map(([path]) => path)).toEqual([
+      "/v1/media/image?expectedActorId=creator&expectedWorkspaceId=workspace",
+      "/v1/media/image",
+    ]);
+    expect(privatePreview.current()?.status).toBe("ready");
+  });
+
   it("coalesces mounted readers but isolates actor and deck contexts and discards the last signed URL", async () => {
     fixture.request.mockResolvedValue({
       downloadUrl: "https://storage.example/private?signature=one",
@@ -230,6 +245,42 @@ describe("authorized filmstrip media readers", () => {
     // Existing invalidated subscribers cannot borrow the freshly authorized mount's URL.
     expect(loaded.current()).toEqual({ status: "unavailable" });
     expect(pending.current()).toEqual({ status: "unavailable" });
+  });
+
+  it("reauthorizes once per explicit retry for failed private images, including a failed storage GET", async () => {
+    const privateScope = {
+      ...scope,
+      expectedIdentity: { actorId: "creator", workspaceId: "workspace" },
+    };
+    fixture.request
+      .mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ downloadUrl: "https://storage.example/image?signature=broken" })
+      .mockResolvedValueOnce({ downloadUrl: "https://storage.example/image?signature=working" });
+    const current = read("image", privateScope);
+    const duplicate = read("image", privateScope);
+    await settle();
+    expect(current.current()).toEqual({ status: "unavailable" });
+    retryPresentationThumbnailMedia(privateScope, "image");
+    retryPresentationThumbnailMedia(privateScope, "image");
+    await settle();
+    expect(fixture.request).toHaveBeenCalledTimes(2);
+    expect(duplicate.current()).toEqual(current.current());
+    current.imageFailed("https://storage.example/image?signature=broken");
+    expect(current.current()).toEqual({ status: "unavailable" });
+    retryPresentationThumbnailMedia(privateScope, "image");
+    await settle();
+    expect(current.current()).toEqual({
+      status: "ready",
+      source: "https://storage.example/image?signature=working",
+    });
+    expect(fixture.request).toHaveBeenLastCalledWith(
+      "/v1/media/image?expectedActorId=creator&expectedWorkspaceId=workspace",
+      expect.objectContaining({ cache: "no-store" }),
+    );
+    dispatch(AUTH_CHANGE_EVENT);
+    retryPresentationThumbnailMedia(privateScope, "image");
+    await settle();
+    expect(fixture.request).toHaveBeenCalledTimes(3);
   });
 
   it("reauthorizes after a workspace invalidation and never retains a failed URL", async () => {

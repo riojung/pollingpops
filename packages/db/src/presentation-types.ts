@@ -153,6 +153,7 @@ const privatePresentationTemplateMessages = {
   SOURCE_UNAVAILABLE: "The source Presentation is unavailable",
   SOURCE_CHANGED: "The source Presentation changed. Preview the current draft before saving.",
   TEMPLATE_UNAVAILABLE: "The private Presentation template is unavailable",
+  MEDIA_UNAVAILABLE: "A Presentation image is unavailable for this template",
   TEMPLATE_LIMIT: "Remove a private Presentation template before saving another",
   IDEMPOTENCY_CONFLICT: "This request was already used for a different template operation",
   IMPORT_TARGET_UNAVAILABLE: "The Presentation created from this template is unavailable",
@@ -177,6 +178,10 @@ export interface PresentationRepository {
     scope: PrivatePresentationTemplateScope,
     id: string,
   ): Promise<PrivatePresentationTemplateRecord | null>;
+  privatePresentationTemplateImagesAvailable(
+    workspaceId: string,
+    draft: PresentationDraft,
+  ): Promise<boolean>;
   savePrivatePresentationTemplate(
     input: SavePrivatePresentationTemplateInput,
     allowNewSave?: boolean,

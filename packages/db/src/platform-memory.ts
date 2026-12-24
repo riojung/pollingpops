@@ -36,6 +36,7 @@ export class MemoryPlatformStore implements PlatformStore {
   private tail: Promise<void> = Promise.resolve();
   busy = false;
   private rollbackActions: Array<() => void> = [];
+  private commitActions: Array<() => void> = [];
   constructor(
     readonly repository: MemoryRepository,
     private readonly bound = false,
@@ -188,6 +189,18 @@ export class MemoryPlatformStore implements PlatformStore {
     if (!this.bound && this.root().busy && memoryTransaction.getStore()?.root() !== this.root())
       await this.root().tail;
     return work();
+  }
+  removeWorkspaceMembership(workspaceId: string, userId: string) {
+    this.repository.workspaceMembers.delete(`${workspaceId}:${userId}`);
+    const undo = this.repository.deleteRoundSummaryApprovalsForMember(workspaceId, userId);
+    const expireTemplates = () =>
+      this.repository.expireMemberPresentationTemplatesWithMedia(workspaceId, userId);
+    const root = this.root();
+    if (memoryTransaction.getStore()?.root() === root) {
+      root.rollbackActions.push(undo);
+      // Media deletion claims can run during a platform transaction.
+      root.commitActions.push(expireTemplates);
+    } else expireTemplates();
   }
   get<T>(kind: string, id: string) {
     return this.read(() => this.getSync<T>(kind, id));
@@ -351,13 +364,9 @@ export class MemoryPlatformStore implements PlatformStore {
         (workspace) => workspace.id,
       ),
     );
-    for (const [key, membership] of this.repository.workspaceMembers) {
-      if (membership.userId === userId && affected.has(membership.workspaceId)) {
-        this.repository.workspaceMembers.delete(key);
-        this.root().rollbackActions.push(
-          this.repository.deleteRoundSummaryApprovalsForMember(membership.workspaceId, userId),
-        );
-      }
+    for (const membership of this.repository.workspaceMembers.values()) {
+      if (membership.userId === userId && affected.has(membership.workspaceId))
+        this.removeWorkspaceMembership(membership.workspaceId, userId);
     }
     // Keep the selected workspace pinned. Missing membership makes creator authorization
     // fail until the user explicitly selects another workspace; never redirect stale writes.
@@ -603,13 +612,8 @@ export class MemoryPlatformStore implements PlatformStore {
     );
   }
   async deleteUserMemberships(user: string) {
-    for (const [key, member] of this.repository.workspaceMembers) {
-      if (member.userId === user) {
-        this.repository.workspaceMembers.delete(key);
-        this.root().rollbackActions.push(
-          this.repository.deleteRoundSummaryApprovalsForMember(member.workspaceId, user),
-        );
-      }
+    for (const member of this.repository.workspaceMembers.values()) {
+      if (member.userId === user) this.removeWorkspaceMembership(member.workspaceId, user);
     }
   }
   async transaction<T>(_scope: string, work: (store: PlatformStore) => Promise<T>): Promise<T> {
@@ -634,7 +638,9 @@ export class MemoryPlatformStore implements PlatformStore {
     root.rollbackActions = [];
     try {
       const scoped = new MemoryPlatformStore(this.repository, true, root);
-      return await memoryTransaction.run(scoped, () => work(scoped));
+      const result = await memoryTransaction.run(scoped, () => work(scoped));
+      for (const commit of root.commitActions) commit();
+      return result;
     } catch (error) {
       for (const undo of root.rollbackActions.reverse()) undo();
       root.records.clear();
@@ -652,6 +658,7 @@ export class MemoryPlatformStore implements PlatformStore {
       throw error;
     } finally {
       root.rollbackActions = [];
+      root.commitActions = [];
       root.busy = false;
       release();
     }

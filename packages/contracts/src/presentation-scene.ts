@@ -348,27 +348,34 @@ const textNode = z
       });
     }
   });
+const imageMediaFields = {
+  // Match PostgreSQL UUID canonicalization for memory authorization and retention lookups.
+  // This is an authorization reference, never an unrestricted URL or storage path.
+  mediaId: z.string().uuid().toLowerCase(),
+  altText: plainText(300).nullable(),
+  fit: PresentationSceneImageFitSchema.optional(),
+  focalPoint: PresentationSceneFocalPointSchema.optional(),
+};
+function requireImageFocalPointCoverFit(
+  node: { fit?: PresentationSceneImageFit },
+  context: z.RefinementCtx,
+) {
+  if ("focalPoint" in node && node.fit !== "cover") {
+    context.addIssue({
+      code: "custom",
+      path: ["focalPoint"],
+      message: "Image focal points require cover fit",
+    });
+  }
+}
+export const PresentationSceneImagePlacementSchema = z
+  .strictObject({ frame: PresentationSceneFrameSchema, ...imageMediaFields })
+  .superRefine(requireImageFocalPointCoverFit);
 const imageNode = z
-  .object({
-    ...framedNode,
-    type: z.literal("image"),
-    // Match PostgreSQL UUID canonicalization for memory authorization and retention lookups.
-    // This is an authorization reference, never an unrestricted URL or storage path.
-    mediaId: z.string().uuid().toLowerCase(),
-    altText: plainText(300).nullable(),
-    fit: PresentationSceneImageFitSchema.optional(),
-    focalPoint: PresentationSceneFocalPointSchema.optional(),
-  })
-  .strict()
+  .strictObject({ ...framedNode, type: z.literal("image"), ...imageMediaFields })
   .superRefine((node, context) => {
     applyPaintedBounds(node, context);
-    if ("focalPoint" in node && node.fit !== "cover") {
-      context.addIssue({
-        code: "custom",
-        path: ["focalPoint"],
-        message: "Image focal points require cover fit",
-      });
-    }
+    requireImageFocalPointCoverFit(node, context);
   });
 const shapeNode = z
   .object({

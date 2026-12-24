@@ -29,6 +29,7 @@ import {
   ReviewedPresentationStylePicker,
   type useReviewedPresentationTemplateStyle,
 } from "./reviewed-presentation-style-picker";
+import { ReviewedPresentationTemplateImage } from "./reviewed-presentation-template-images";
 
 type EffectSlot = { deps: readonly unknown[]; cleanup: void | (() => void) };
 type TestHooks = { cursor: number; slots: unknown[]; effects?: (() => void)[] };
@@ -36,6 +37,7 @@ type TestHooks = { cursor: number; slots: unknown[]; effects?: (() => void)[] };
 const fixture = vi.hoisted(() => ({
   hooks: null as TestHooks | null,
   request: vi.fn(),
+  imagesRequest: vi.fn(),
   replace: vi.fn(),
 }));
 
@@ -45,7 +47,10 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("../../../lib/api", async (original) => ({
   ...(await original<typeof ApiModule>()),
-  apiFetch: fixture.request,
+  apiFetch: (path: string, options: unknown) =>
+    /\/presentation-templates\/[^/]+\/images\?/.test(path)
+      ? fixture.imagesRequest(path, options)
+      : fixture.request(path, options),
 }));
 vi.mock("react", async (original) => {
   const react = await original<typeof ReactModule>();
@@ -74,6 +79,9 @@ vi.mock("react", async (original) => {
     },
     useMemo<T>(compute: () => T, deps: readonly unknown[]) {
       return fixture.hooks ? compute() : react.useMemo(compute, deps);
+    },
+    useCallback<T extends (...args: never[]) => unknown>(callback: T, deps: readonly unknown[]) {
+      return fixture.hooks ? callback : react.useCallback(callback, deps);
     },
     useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
       const hooks = fixture.hooks;
@@ -225,6 +233,27 @@ const diagramLayoutResponse = {
 } satisfies ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
 const diagramFrame = "left:8%;top:61%;width:22%;height:14%";
 
+const templateImage = {
+  mediaId: "ad529752-e6c9-422d-961b-45f41cb1dcdd",
+  altText: "Seedling tray in afternoon sun",
+  fit: "cover" as const,
+  frame: { x: 54, y: 18, width: 36, height: 62 },
+  focalPoint: { x: 25, y: 70 },
+};
+const imagesResponse = {
+  images: {
+    ref: { id: templateSummary.id, digest: "b".repeat(64) },
+    slots: [
+      {
+        title: { x: 10, y: 12, width: 36, height: 24 },
+        body: { x: 10, y: 40, width: 36, height: 42 },
+        image: templateImage,
+      },
+      null,
+    ],
+  },
+};
+
 function elements(tree: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
   if (!isValidElement<Record<string, unknown>>(tree)) return [];
@@ -301,6 +330,23 @@ function reviewControls(source?: SourcePresentationSlideReview, runEffects = fal
           }
         | undefined;
     },
+    imageControls() {
+      const card = render().find(({ type }) => type === ReviewedPresentationTemplateImage);
+      if (!card) return undefined;
+      const props = card.props as Parameters<typeof ReviewedPresentationTemplateImage>[0];
+      const input = elements(ReviewedPresentationTemplateImage(props)).find(
+        ({ type }) => type === "input",
+      )?.props;
+      return {
+        input,
+        onVerification: props.onVerification,
+        approve(checked = true) {
+          (input?.onChange as (event: { target: { checked: boolean } }) => void)({
+            target: { checked },
+          });
+        },
+      };
+    },
     includeSlide(index: number) {
       setCheckbox(index, true);
     },
@@ -340,6 +386,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   fixture.request.mockReset();
   fixture.replace.mockReset();
+});
+
+beforeEach(() => {
+  fixture.imagesRequest.mockReset().mockResolvedValue({ images: null });
 });
 
 describe("Presentation review from an edited brief", () => {
@@ -559,6 +609,323 @@ describe("Private template styles for generated Presentation slides", () => {
     expect(latest).toMatchObject({ slideIndices: [0], chartSlideIndex: 0 });
     expect(latest).not.toHaveProperty("templateStyle");
     expect(latest.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+  });
+});
+
+describe("Private template images for generated Presentation slides", () => {
+  beforeEach(() => {
+    fixture.request
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(styleResponse);
+    fixture.imagesRequest.mockResolvedValueOnce(imagesResponse);
+  });
+
+  async function selectTemplate(controls: ReturnType<typeof reviewControls>) {
+    controls.stylePicker();
+    expect(fixture.imagesRequest).not.toHaveBeenCalled();
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+  }
+
+  it("requires scoped image loading, a selected slide, and per-image approval before preview or save", async () => {
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    await selectTemplate(controls);
+    const query = `expectedActorId=${reviewProps.actorId}&expectedWorkspaceId=${reviewProps.workspaceId}`;
+    expect(fixture.imagesRequest).toHaveBeenCalledExactlyOnceWith(
+      `/v1/presentation-templates/${templateSummary.id}/images?${query}`,
+      { cache: "no-store", signal: expect.any(AbortSignal) },
+    );
+    expect(controls.imageControls()?.input?.disabled).toBe(true);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    expect(controls.imageControls()?.input?.disabled).toBe(true);
+    controls.includeSlide(0);
+    controls.includeSlide(1);
+    expect(controls.imageControls()?.input?.disabled).toBe(false);
+    expect(controls.markup()).toContain("Include the template image on slide 1");
+    expect(controls.markup()).not.toContain('data-node-type="image"');
+    controls.imageControls()!.approve();
+    const preview = controls.markup();
+    expect(preview).toContain('data-node-type="image"');
+    expect(preview).toContain('data-image-fit="cover"');
+    expect(preview).toContain("--native-image-position:25% 70%");
+    expect(preview).toContain('data-native-palette="ink"');
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).toMatchObject({
+      slideIndices: [0, 1],
+      templateStyle: styleResponse.style.ref,
+      templateImages: { ...imagesResponse.images.ref, slideIndices: [0] },
+    });
+    expect(fixture.request.mock.calls[2]?.[1].body).not.toContain(templateImage.mediaId);
+  });
+
+  it("preserves the approved image and its digest when template style is retried", async () => {
+    fixture.request
+      .mockReset()
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockRejectedValueOnce(new TypeError("Style request failed"))
+      .mockResolvedValueOnce(styleResponse)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    await selectTemplate(controls);
+    controls.includeSlide(0);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    expect(controls.markup()).toContain("This template style is unavailable.");
+
+    controls.stylePicker()!.review.retryStyle();
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    expect(controls.imageControls()?.input?.checked).toBe(true);
+    expect(fixture.imagesRequest).toHaveBeenCalledTimes(1);
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[3]?.[1].body)).toMatchObject({
+      templateStyle: styleResponse.style.ref,
+      templateImages: { ...imagesResponse.images.ref, slideIndices: [0] },
+    });
+  });
+
+  it("supports an image-only draft with a source visual on a different selected slide", async () => {
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const source = {
+      ...sourceProposal,
+      slides: [sourceProposal.slides[0]!, { ...sourceProposal.slides[1]!, chart: sourceChart }],
+    };
+    const controls = reviewControls(source, true);
+    await selectTemplate(controls);
+    expect(controls.markup()).toContain("Images only");
+    controls.stylePicker()!.review.setMode("images");
+    controls.includeSlide(1);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    controls.includeSlide(0);
+    controls.setCheckbox(2, true);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "unavailable");
+    expect(controls.imageControls()?.input?.disabled).toBe(true);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.markup()).toContain(
+      "Approve a template image or remove template images to continue.",
+    );
+    controls.imageControls()!.approve();
+    controls.imageControls()!.onVerification(templateImage.mediaId, "unavailable");
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.imageControls()?.input?.disabled).toBe(false);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+    expect(body).toMatchObject({
+      slideIndices: [0, 1],
+      chartSlideIndex: 1,
+      templateImages: { ...imagesResponse.images.ref, slideIndices: [0] },
+    });
+    expect(body).not.toHaveProperty("templateStyle");
+  });
+
+  it.each([
+    ["chart", sourceWithChart],
+    ["diagram", sourceWithDiagram],
+  ] as const)("guards approval conflicts with a source %s on the same slide", async (_, source) => {
+    const controls = reviewControls(source, true);
+    await selectTemplate(controls);
+    controls.includeSlide(0);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.setCheckbox(1, true);
+    expect(controls.imageControls()?.input?.disabled).toBe(true);
+    controls.setCheckbox(1, false);
+    controls.imageControls()!.approve();
+    expect(controls.checkbox(1).disabled).toBe(true);
+    controls.setCheckbox(0, false);
+    expect(controls.imageControls()?.input?.checked).toBe(false);
+  });
+
+  it("hides image review during insertion and omits the previously approved image from the request", async () => {
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    await selectTemplate(controls);
+    controls.includeSlide(0);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    controls.openInsertion();
+    expect(controls.imageControls()).toBeUndefined();
+    expect(controls.markup()).not.toContain('data-node-type="image"');
+    controls.cancelInsertion();
+    expect(controls.imageControls()?.input?.checked).toBe(true);
+    await controls.insert({ id: reviewProps.workspaceId, expectedRevision: 4, afterBlockId: null });
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).not.toHaveProperty(
+      "templateImages",
+    );
+  });
+
+  it("retries byte for byte and can remove stale imagery while preserving selected slides and polls", async () => {
+    const source = {
+      ...sourceProposal,
+      slides: [
+        { ...sourceProposal.slides[0]!, interaction: { prompt: "Choose?", choices: ["A", "B"] } },
+        sourceProposal.slides[1]!,
+      ],
+    };
+    fixture.request
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_IMAGES_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(source, true);
+    await selectTemplate(controls);
+    controls.includeSlide(0);
+    controls.setCheckbox(1, true);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    await controls.save("Create Presentation draft");
+    await controls.save("Retry draft creation");
+    const initial = fixture.request.mock.calls[2]?.[1].body;
+    expect(fixture.request.mock.calls[3]?.[1].body).toBe(initial);
+    expect(controls.markup()).toContain("The approved template images are no longer available.");
+    expect(controls.markup()).not.toContain('data-node-type="image"');
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    (controls.button("Review template images again").onClick as () => void)();
+    const remove = controls.button("Remove template images");
+    const retrySignal: AbortSignal = fixture.imagesRequest.mock.calls[1]?.[1].signal;
+    expect(retrySignal.aborted).toBe(false);
+    (remove.onClick as () => void)();
+    await controls.save("Create Presentation draft");
+    expect(retrySignal.aborted).toBe(true);
+    const latest = JSON.parse(fixture.request.mock.calls[4]?.[1].body);
+    expect(latest).toMatchObject({
+      slideIndices: [0],
+      interactionIndices: [0],
+      templateStyle: styleResponse.style.ref,
+    });
+    expect(latest).not.toHaveProperty("templateImages");
+    expect(latest.creationRequestId).not.toBe(JSON.parse(initial).creationRequestId);
+  });
+
+  it("leaves Images only on explicit removal and keeps the selected slides", async () => {
+    fixture.request
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_IMAGES_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    await selectTemplate(controls);
+    controls.stylePicker()!.review.setMode("images");
+    controls.includeSlide(0);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    await controls.save("Create Presentation draft");
+
+    const removeImages = controls.button("Remove template images");
+    (removeImages.onClick as () => void)();
+    expect(controls.stylePicker()?.review.choice).toBeNull();
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[3]?.[1].body);
+    expect(body.slideIndices).toEqual([0]);
+    expect(body).not.toHaveProperty("templateStyle");
+    expect(body).not.toHaveProperty("templateImages");
+  });
+
+  it("keeps template sections and approved poll timing when leaving Images only", async () => {
+    const ref = { id: templateSummary.id, digest: "a".repeat(64) };
+    const templateSettings = {
+      ...styleResponse,
+      sections: { ref, slots: [0, 0] },
+      polls: { ref, slots: [{ choiceCount: 2, timeLimitSeconds: 35 }] },
+    };
+    fixture.request
+      .mockReset()
+      .mockResolvedValueOnce({ templates: [templateSummary] })
+      .mockResolvedValueOnce(templateSettings)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const source = {
+      ...sourceProposal,
+      slides: [
+        { ...sourceProposal.slides[0]!, interaction: { prompt: "Choose?", choices: ["A", "B"] } },
+        sourceProposal.slides[1]!,
+      ],
+    };
+    const controls = reviewControls(source, true);
+    await selectTemplate(controls);
+    controls.includeSlide(0);
+    controls.includeSlide(2);
+    controls.setCheckbox(1, true);
+    const picker = controls.stylePicker()!.review;
+    picker.setMode("images");
+    picker.setIncludeSections(true);
+    picker.setIncludePolls(true);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+
+    (controls.button("Remove template images").onClick as () => void)();
+    expect(controls.stylePicker()?.review.mode).toBe("sections");
+    expect(controls.button("Create Presentation draft").disabled).toBe(false);
+    await controls.save("Create Presentation draft");
+    const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+    expect(body).toMatchObject({
+      slideIndices: [0, 1],
+      interactionIndices: [0],
+      templateSections: ref,
+      templatePolls: ref,
+    });
+    expect(body).not.toHaveProperty("templateStyle");
+    expect(body).not.toHaveProperty("templateImages");
+  });
+
+  it("requires a fresh image approval or removal after starting a re-review", async () => {
+    const updated = {
+      images: {
+        ...imagesResponse.images,
+        ref: { ...imagesResponse.images.ref, digest: "a".repeat(64) },
+      },
+    };
+    let failRefetch: (error: Error) => void = () => {};
+    fixture.imagesRequest
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            failRefetch = reject;
+          }),
+      )
+      .mockResolvedValueOnce(updated);
+    fixture.request
+      .mockRejectedValueOnce(
+        new ApiClientError("Unavailable", "PRESENTATION_TEMPLATE_IMAGES_UNAVAILABLE", 409),
+      )
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    await selectTemplate(controls);
+    controls.includeSlide(0);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    await controls.save("Create Presentation draft");
+    const reviewAgain = () =>
+      (controls.button("Review template images again").onClick as () => void)();
+
+    reviewAgain();
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.button("Remove template images").disabled).toBe(false);
+    failRefetch(new TypeError("The image review request failed"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    expect(controls.button("Remove template images").disabled).toBe(false);
+
+    reviewAgain();
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    expect(controls.imageControls()?.input?.checked).toBe(false);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    controls.imageControls()!.approve();
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[3]?.[1].body)).toMatchObject({
+      slideIndices: [0],
+      templateStyle: styleResponse.style.ref,
+      templateImages: { ...updated.images.ref, slideIndices: [0] },
+    });
   });
 });
 

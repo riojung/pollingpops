@@ -14,6 +14,7 @@ import {
   reviewPrivatePresentationTemplateSections,
   sourcePresentationBriefPollTimerSeconds,
   sourcePresentationBriefRecommendedTheme,
+  type PrivatePresentationTemplateImageSlot,
   type PrivatePresentationTemplateStructureSlot,
   type PrivatePresentationTemplateStyle,
   type ReviewedBriefPresentationSlide,
@@ -30,17 +31,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NativeSceneDataView } from "../../../components/presentation/native-scene-data-view";
 import { NativeSceneFitFeedback } from "../../../components/presentation/native-scene-fit-feedback";
 import { NativeSceneView } from "../../../components/presentation/native-scene-view";
+import type { PresentationThumbnailMediaScope } from "../../../components/presentation/presentation-thumbnail-media";
 import { ApiClientError, apiFetch, AUTH_CHANGE_EVENT } from "../../../lib/api";
 import { aiCreationDirectionCopy } from "../../../lib/i18n/ai-creation-direction-copy";
 import { formatNumber } from "../../../lib/i18n/format";
 import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentation-copy";
 import { reviewedPresentationDesignCopy } from "../../../lib/i18n/reviewed-presentation-design-copy";
+import { reviewedPresentationImageCopy } from "../../../lib/i18n/reviewed-presentation-image-copy";
 import { reviewedPresentationInsertionCopy } from "../../../lib/i18n/reviewed-presentation-insertion-copy";
 import { reviewedPresentationStyleCopy } from "../../../lib/i18n/reviewed-presentation-style-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
 import { sourcePresentationCopy } from "../../../lib/i18n/source-presentation-copy";
+import { starterPreviewCopy } from "../../../lib/i18n/starter-preview-copy";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../../lib/idle-session";
 import { clientUuid } from "../../../lib/uuid";
 import styles from "./reviewed-brief-presentation.module.css";
@@ -52,6 +56,11 @@ import {
   ReviewedPresentationStylePicker,
   useReviewedPresentationTemplateStyle,
 } from "./reviewed-presentation-style-picker";
+import {
+  renderReviewedPresentationImage,
+  ReviewedPresentationTemplateImage,
+  useReviewedPresentationTemplateImages,
+} from "./reviewed-presentation-template-images";
 
 export function reviewedBriefSlides(brief: RoundBrief): ReviewedBriefPresentationSlide[] {
   const copy = reviewedPresentationCopy(brief.language);
@@ -94,6 +103,8 @@ function SlidePreview({
   theme,
   templateStyle,
   templateSlot,
+  imageSlot,
+  imageScope,
 }: {
   slide: ReviewedBriefPresentationSlide;
   chart?: SourcePresentationBriefChart;
@@ -106,6 +117,8 @@ function SlidePreview({
   theme?: SourcePresentationBriefTheme;
   templateStyle?: PrivatePresentationTemplateStyle;
   templateSlot?: PrivatePresentationTemplateStructureSlot | null;
+  imageSlot?: PrivatePresentationTemplateImageSlot;
+  imageScope?: PresentationThumbnailMediaScope;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -117,14 +130,33 @@ function SlidePreview({
     const visual = chart ? { chart } : diagram ? { diagram } : undefined;
     const recommended = createSourcePresentationBriefSlideScene(
       slide,
-      { index, slideCount, theme, language, visual, structureSlot: templateSlot ?? undefined },
+      {
+        index,
+        slideCount,
+        theme,
+        language,
+        visual,
+        structureSlot: templateSlot ?? undefined,
+        imageSlot,
+      },
       () => `node-${nextNode++}`,
     );
     return {
       layout: recommended.layout,
       scene: applyPrivatePresentationTemplateSceneStyle(recommended.scene, templateStyle),
     };
-  }, [chart, diagram, index, language, slide, slideCount, templateSlot, templateStyle, theme]);
+  }, [
+    chart,
+    diagram,
+    imageSlot,
+    index,
+    language,
+    slide,
+    slideCount,
+    templateSlot,
+    templateStyle,
+    theme,
+  ]);
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
@@ -138,11 +170,9 @@ function SlidePreview({
   }, []);
   const templateCopy = reviewedPresentationStyleCopy(locale);
   const visualKind = chart ? "chart" : diagram ? "diagram" : undefined;
-  const usesTemplateLayout = privatePresentationTemplateStructureSlotMatches(
-    templateSlot,
-    visualKind,
-    diagramStepCount,
-  );
+  const usesTemplateLayout =
+    imageSlot ||
+    privatePresentationTemplateStructureSlotMatches(templateSlot, visualKind, diagramStepCount);
   const visualFallback =
     diagram && templateSlot?.diagram
       ? templateCopy.diagramStepCountFallback
@@ -162,6 +192,10 @@ function SlidePreview({
             motionStatic
             locale={locale}
             contentLocale={language}
+            renderImage={
+              imageScope &&
+              ((id, alt) => renderReviewedPresentationImage(imageScope, locale, id, alt))
+            }
           />
         </div>
       </div>
@@ -291,6 +325,7 @@ export function ReviewedBriefPresentation({
   const router = useRouter();
   const copy = reviewedPresentationCopy(locale);
   const designCopy = reviewedPresentationDesignCopy(locale);
+  const imageCopy = reviewedPresentationImageCopy(locale);
   const templateCopy = reviewedPresentationStyleCopy(locale);
   const insertionCopy = reviewedPresentationInsertionCopy(locale);
   const briefCopy = roundBriefCopy(locale);
@@ -327,6 +362,13 @@ export function ReviewedBriefPresentation({
     enabled: available && Boolean(source),
     onIdentityChanged,
   });
+  const imageReview = useReviewedPresentationTemplateImages({
+    actorId,
+    workspaceId,
+    choice: styleReview.choice,
+    enabled: available && Boolean(source),
+    onIdentityChanged,
+  });
   const templateStyle =
     !insertionOpen && styleReview.usesStyle ? (styleReview.style ?? undefined) : undefined;
   const templateStructure =
@@ -334,6 +376,39 @@ export function ReviewedBriefPresentation({
   const templateSections =
     !insertionOpen && styleReview.usesSections ? styleReview.sections : undefined;
   const templatePolls = !insertionOpen && styleReview.usesPolls ? styleReview.polls : undefined;
+  const templateImages = insertionOpen ? undefined : imageReview.images;
+  const hasTemplateImages = Boolean(
+    templateImages?.slots.some((slot, index) => slot && slides[index]),
+  );
+  const imageIndices = templateImages
+    ? slides.flatMap((_, index) =>
+        selection.includes(index) &&
+        imageReview.approvals.includes(index) &&
+        index !== chartSelection &&
+        index !== diagramSelection
+          ? [index]
+          : [],
+      )
+    : [];
+  const imagesPending = imageIndices.some((index) => {
+    const image = templateImages?.slots[index]?.image;
+    return image && imageReview.verification[image.mediaId] !== "loaded";
+  });
+  const needsImageApproval =
+    imageReview.requiresApproval || (styleReview.mode === "images" && imageIndices.length === 0);
+  const imageStatus =
+    imageReview.error === "load"
+      ? imageCopy.loadError
+      : !needsImageApproval
+        ? null
+        : imageReview.pending
+          ? starterPreviewCopy(locale).loading
+          : imageReview.requiresApproval && !hasTemplateImages
+            ? imageCopy.approvalExpired
+            : imageCopy.approveOrRemove;
+  const canRetryImageReview =
+    imageReview.error ||
+    (imageReview.requiresApproval && !imageReview.pending && !hasTemplateImages);
   const templatePollSlots =
     templatePolls &&
     source?.slides.map(
@@ -370,7 +445,9 @@ export function ReviewedBriefPresentation({
       attempt ||
       !source ||
       !styleReview.choice ||
-      (styleReview.style &&
+      ((styleReview.style || styleReview.mode === "images") &&
+        !needsImageApproval &&
+        !imagesPending &&
         (!styleReview.usesLayout || (templateStructure && !noApplicableLayout)) &&
         (!styleReview.usesSections || sectionGroups.length) &&
         (!styleReview.usesPolls || (templatePolls && !noApplicablePolls))),
@@ -390,6 +467,7 @@ export function ReviewedBriefPresentation({
     noApplicableLayout && "reviewed-presentation-template-layout-required",
     noApplicableSections && "reviewed-presentation-template-sections-required",
     noApplicablePolls && "reviewed-presentation-template-polls-required",
+    needsImageApproval && "reviewed-presentation-template-image-status",
   ]
     .filter(Boolean)
     .join(" ");
@@ -399,7 +477,12 @@ export function ReviewedBriefPresentation({
     if (!focusTemplateSelect.current) return;
     focusTemplateSelect.current = false;
     templateSelect.current?.focus();
-  }, [styleReview.style, styleReview.sectionsUnavailable, styleReview.pollsUnavailable]);
+  }, [
+    styleReview.style,
+    styleReview.sectionsUnavailable,
+    styleReview.pollsUnavailable,
+    imageReview.error,
+  ]);
   useEffect(() => {
     function stopRequest() {
       requestRef.current?.abort();
@@ -466,6 +549,9 @@ export function ReviewedBriefPresentation({
               ...(templateStructure ? { templateStructure: templateStructure.ref } : {}),
               ...(templateSections ? { templateSections: templateSections.ref } : {}),
               ...(templatePolls ? { templatePolls: templatePolls.ref } : {}),
+              ...(templateImages && imageIndices.length
+                ? { templateImages: { ...templateImages.ref, slideIndices: imageIndices } }
+                : {}),
             })
           : CreateReviewedBriefPresentationSchema.safeParse({
               title: brief.title,
@@ -516,6 +602,12 @@ export function ReviewedBriefPresentation({
       if (caught instanceof ApiClientError) {
         if (caught.status === 401 || caught.code === "PRESENTATION_BRIEF_IDENTITY_CHANGED") {
           onIdentityChanged();
+          return;
+        }
+        if (!pending.presentationId && caught.code === "PRESENTATION_TEMPLATE_IMAGES_UNAVAILABLE") {
+          focusTemplateSelect.current = true;
+          setAttempt(null);
+          imageReview.reject();
           return;
         }
         const rejectedTemplatePart =
@@ -636,7 +728,50 @@ export function ReviewedBriefPresentation({
             locale={locale}
             disabled={locked || error === "stale"}
             inputRef={templateSelect}
+            hasImages={hasTemplateImages}
           />
+          {imageStatus && !locked ? (
+            <div className={styles.templateStyle}>
+              <p
+                role={imageReview.error === "approval" ? "alert" : "status"}
+                className="muted"
+                id="reviewed-presentation-template-image-status"
+              >
+                {imageStatus}
+              </p>
+              <div className="button-row">
+                {canRetryImageReview ? (
+                  <button
+                    className="button-quiet"
+                    disabled={error === "stale"}
+                    onClick={() => {
+                      imageReview.retry();
+                      templateSelect.current?.focus();
+                    }}
+                    type="button"
+                  >
+                    {imageReview.requiresApproval
+                      ? imageCopy.reviewAgain
+                      : starterPreviewCopy(locale).retry}
+                  </button>
+                ) : null}
+                {needsImageApproval ? (
+                  <button
+                    className="button-quiet"
+                    disabled={error === "stale"}
+                    onClick={() => {
+                      imageReview.remove();
+                      styleReview.leaveImagesOnly();
+                      templateSelect.current?.focus();
+                    }}
+                    type="button"
+                  >
+                    {imageCopy.remove}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           {sectionGroups.length ? (
             <SectionPreview
               groups={sectionGroups}
@@ -722,6 +857,8 @@ export function ReviewedBriefPresentation({
           const pollGuideId = `reviewed-presentation-poll-${index}-guide`;
           const pollTimerId = `reviewed-presentation-poll-${index}-timer`;
           const pollSlot = templatePollSlots?.[index];
+          const imageSlot = templateImages?.slots[index];
+          const imageApproved = imageIndices.includes(index);
           return (
             <div className={styles.slide} key={index}>
               <label className={styles.check}>
@@ -735,6 +872,7 @@ export function ReviewedBriefPresentation({
                     );
                     if (!include) {
                       setPollSelection((current) => current.filter((item) => item !== index));
+                      imageReview.approve(index, false);
                       if (chartSelected) setChartSelection(null);
                       if (diagramSelected) setDiagramSelection(null);
                     }
@@ -760,10 +898,30 @@ export function ReviewedBriefPresentation({
                 templateSlot={
                   templateStructure ? (templateStructure.slots[index] ?? null) : undefined
                 }
+                imageSlot={imageApproved && imageSlot ? imageSlot : undefined}
+                imageScope={imageApproved ? imageReview.scope : undefined}
               />
               <p className={styles.text} lang={brief.language}>
                 {slide.body}
               </p>
+              {imageSlot && imageReview.scope ? (
+                <ReviewedPresentationTemplateImage
+                  index={index}
+                  locale={locale}
+                  scope={imageReview.scope}
+                  image={imageSlot.image}
+                  approved={imageApproved}
+                  slideSelected={slideSelected}
+                  visualSelected={chartSelected || diagramSelected}
+                  sourceVisual={Boolean(chart || (diagram && diagramSteps))}
+                  verification={imageReview.verification[imageSlot.image.mediaId]}
+                  onVerification={imageReview.onVerification}
+                  onApprove={(include) => {
+                    if (!include || (slideSelected && !chartSelected && !diagramSelected))
+                      imageReview.approve(index, include);
+                  }}
+                />
+              ) : null}
               {chart ? (
                 <div className={styles.chart}>
                   <h3>{sourceCopy.sourceChart}</h3>
@@ -785,8 +943,11 @@ export function ReviewedBriefPresentation({
                       type="checkbox"
                       aria-describedby={chartGuideId}
                       checked={chartSelected}
-                      disabled={!slideSelected}
-                      onChange={(event) => setChartSelection(event.target.checked ? index : null)}
+                      disabled={!slideSelected || imageApproved}
+                      onChange={(event) => {
+                        if (event.target.checked) imageReview.approve(index, false);
+                        setChartSelection(event.target.checked ? index : null);
+                      }}
                     />
                     <span>{sourceCopy.includeChart.replace("{number}", number)}</span>
                   </label>
@@ -816,8 +977,11 @@ export function ReviewedBriefPresentation({
                       type="checkbox"
                       aria-describedby={diagramGuideId}
                       checked={diagramSelected}
-                      disabled={!slideSelected}
-                      onChange={(event) => setDiagramSelection(event.target.checked ? index : null)}
+                      disabled={!slideSelected || imageApproved}
+                      onChange={(event) => {
+                        if (event.target.checked) imageReview.approve(index, false);
+                        setDiagramSelection(event.target.checked ? index : null);
+                      }}
                     />
                     <span>{sourceCopy.includeDiagram.replace("{number}", number)}</span>
                   </label>
@@ -970,6 +1134,7 @@ export function ReviewedBriefPresentation({
                 disabled={locked || !canSave}
                 onClick={() => {
                   setError(null);
+                  imageReview.clearVerification();
                   setInsertionOpen(true);
                 }}
               >

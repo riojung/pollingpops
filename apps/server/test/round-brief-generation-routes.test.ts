@@ -1906,6 +1906,179 @@ describe("reviewed sources to a Presentation", () => {
     },
   );
 
+  it("projects private template images separately and applies only an approved placement", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const { userId: actorId, workspaceId, headers } = f.owner;
+    const scope = { actorId, workspaceId };
+    const presentations = createPresentationRepository(f.repository);
+    const mediaIds = [randomUUID(), randomUUID()];
+    const now = new Date();
+    for (const id of mediaIds)
+      await f.repository.createMediaAsset({
+        id,
+        workspaceId,
+        objectKey: `private-fixture/${id}.png`,
+        mimeType: "image/png",
+        sizeBytes: 128,
+        scanStatus: "clean",
+        altText: "Upload metadata",
+        createdAt: now,
+      });
+    const title = { x: 8, y: 9, width: 84, height: 20 };
+    const body = { x: 8, y: 33, width: 37, height: 48 };
+    const frame = { x: 52, y: 33, width: 40, height: 48 };
+    const blocks = mediaIds.map((mediaId, index) => {
+      const scene = createReviewedBriefPresentationScene(
+        { title: "Private template heading", body: "Private template body" },
+        randomUUID(),
+        randomUUID(),
+        language,
+      );
+      const image = {
+        id: randomUUID(),
+        type: "image",
+        mediaId,
+        altText: `Teaching diagram ${index + 1}`,
+        frame,
+        fit: "cover",
+        focalPoint: { x: 25, y: 75 },
+      };
+      return {
+        id: randomUUID(),
+        kind: "content",
+        layout: "title_body",
+        textElements: [],
+        mediaId: null,
+        mediaAlt: null,
+        speakerNotes: "Private template notes",
+        scene: {
+          ...scene,
+          nodes: [
+            ...scene.nodes.map((node) =>
+              node.type === "text"
+                ? { ...node, frame: node.role === "title" ? title : body }
+                : node,
+            ),
+            image,
+          ],
+          readingOrder: [...scene.readingOrder, image.id],
+        },
+      };
+    });
+    const draft = PresentationDraftSchema.parse({
+      title: "Private template title",
+      schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
+      blocks,
+    });
+    const sourceId = randomUUID();
+    const templateId = randomUUID();
+    await presentations.createPresentation({
+      id: sourceId,
+      workspaceId,
+      title: draft.title,
+      description: draft.description,
+      status: "draft",
+      draft,
+      draftRevision: 0,
+      draftSchemaVersion: draft.schemaVersion,
+      currentVersionId: null,
+      publishedDraftRevision: null,
+      lastEditedBy: actorId,
+      folderId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await presentations.savePrivatePresentationTemplate({
+      ...scope,
+      id: templateId,
+      sourceId,
+      sourceRevision: 0,
+    });
+
+    const endpoint = `/v1/presentation-templates/${templateId}`;
+    const query = new URLSearchParams({
+      expectedActorId: actorId,
+      expectedWorkspaceId: workspaceId,
+    });
+    const style = await f.server.inject({ url: `${endpoint}/style?${query}`, headers });
+    expect(style.statusCode, style.body).toBe(200);
+    expect(style.body).not.toContain(mediaIds[0]);
+    const reviewer = await f.signIn();
+    const otherScope = new URLSearchParams({
+      expectedActorId: reviewer.userId,
+      expectedWorkspaceId: reviewer.workspaceId,
+    });
+    expect(
+      (
+        await f.server.inject({
+          url: `${endpoint}/images?${otherScope}`,
+          headers: reviewer.headers,
+        })
+      ).statusCode,
+    ).toBe(404);
+    const preview = await f.server.inject({ url: `${endpoint}/images?${query}`, headers });
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.headers["cache-control"]).toBe("private, no-store");
+    const { images } = preview.json();
+    expect(images).toMatchObject({
+      ref: { id: templateId, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+      slots: mediaIds.map((mediaId, index) => ({
+        title,
+        body,
+        image: { mediaId, altText: `Teaching diagram ${index + 1}`, frame },
+      })),
+    });
+    expect(preview.body).not.toMatch(/Private template|private-fixture|Upload metadata/u);
+
+    f.provider.mockResolvedValueOnce(providerResponse(modelOutput()));
+    const jobId = await start(f);
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(jobId, f.owner, false, presentationAccept);
+    expect(ready.statusCode, ready.body).toBe(200);
+    const providerBody = String(f.provider.mock.calls[0]?.[1]?.body);
+    expect(providerBody).not.toMatch(/Private template|Teaching diagram/u);
+    expect(providerBody).not.toContain(mediaIds[1]);
+    const command = {
+      jobId,
+      creationContext: scope,
+      creationRequestId: randomUUID(),
+      proposalRevision: ready.json().result.presentationProposalRevision,
+      slideIndices: [0, 1],
+      templateImages: { ...images.ref, slideIndices: [1] },
+      reviewed: true,
+    };
+    const apply = (payload = command) =>
+      f.server.inject({
+        method: "POST",
+        url: "/v1/presentations/source-brief-drafts",
+        headers,
+        payload,
+      });
+    const stale = await apply({
+      ...command,
+      templateImages: { ...command.templateImages, digest: "0".repeat(64) },
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("PRESENTATION_TEMPLATE_IMAGES_UNAVAILABLE");
+    const created = await apply();
+    expect(created.statusCode, created.body).toBe(201);
+    const record = await presentations.getPresentation(workspaceId, created.json().presentation.id);
+    expect(JSON.stringify(record?.draft)).not.toContain(mediaIds[0]);
+    expect(record?.draft.blocks[1]).toMatchObject({
+      scene: {
+        nodes: [
+          { text: "Quarters", frame: title },
+          { text: modelOutput().slides[1]!.body, frame: body },
+          { type: "image", mediaId: mediaIds[1], altText: "Teaching diagram 2", frame },
+        ],
+      },
+    });
+    await presentations.deletePrivatePresentationTemplate(scope, templateId);
+    const retry = await apply();
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json()).toEqual(created.json());
+  });
+
   it("sends the exact reviewed inputs and saves only selected native slides through a retry-safe Apply", async () => {
     const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
     const model = modelOutput();

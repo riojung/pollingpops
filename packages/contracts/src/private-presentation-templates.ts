@@ -16,6 +16,7 @@ import {
   PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
   PresentationSceneDesignSchema,
   PresentationSceneFrameSchema,
+  PresentationSceneImagePlacementSchema,
   type PresentationSceneDraft,
   type PresentationSceneFrame,
 } from "./presentation-scene";
@@ -90,6 +91,22 @@ export type PrivatePresentationTemplatePollsRef = z.infer<
 >;
 
 const maxTemplateContentSlots = 3;
+export const PrivatePresentationTemplateImagesRefSchema = templateRefSchema.extend({
+  slideIndices: z
+    .array(
+      z
+        .number()
+        .int()
+        .min(0)
+        .max(maxTemplateContentSlots - 1),
+    )
+    .min(1)
+    .max(maxTemplateContentSlots)
+    .refine((indices) => new Set(indices).size === indices.length, "Approve each image once"),
+});
+export type PrivatePresentationTemplateImagesRef = z.infer<
+  typeof PrivatePresentationTemplateImagesRefSchema
+>;
 
 function templateFramesAreDisjoint(a: PresentationSceneFrame, b: PresentationSceneFrame) {
   return (
@@ -154,6 +171,41 @@ export const PrivatePresentationTemplateStructureSchema = z.strictObject({
 export type PrivatePresentationTemplateStructure = z.infer<
   typeof PrivatePresentationTemplateStructureSchema
 >;
+
+const privatePresentationTemplateImagePlacement = PresentationSceneImagePlacementSchema.safeExtend({
+  altText: PresentationSceneImagePlacementSchema.shape.altText
+    .unwrap()
+    .refine((altText) => Boolean(altText.trim()), "Describe the template image"),
+});
+const privatePresentationTemplateImageSlotSchema = z
+  .strictObject({
+    title: PresentationSceneFrameSchema,
+    body: PresentationSceneFrameSchema,
+    image: privatePresentationTemplateImagePlacement,
+  })
+  .refine(
+    ({ title, body, image }) =>
+      templateFramesAreDisjoint(title, body) &&
+      templateFramesAreDisjoint(title, image.frame) &&
+      templateFramesAreDisjoint(body, image.frame),
+    "Template title, body, and image frames must not overlap",
+  );
+export type PrivatePresentationTemplateImageSlot = z.infer<
+  typeof privatePresentationTemplateImageSlotSchema
+>;
+const privatePresentationTemplateImagesSchema = z.strictObject({
+  slots: z
+    .array(privatePresentationTemplateImageSlotSchema.nullable())
+    .min(1)
+    .max(maxTemplateContentSlots)
+    .refine((slots) => slots.some((slot) => slot !== null), "Include a reusable image placement"),
+});
+export type PrivatePresentationTemplateImages = z.infer<
+  typeof privatePresentationTemplateImagesSchema
+>;
+export const PrivatePresentationTemplateImagesResponseSchema = z.strictObject({
+  images: privatePresentationTemplateImagesSchema.extend({ ref: templateRefSchema }).nullable(),
+});
 
 export const PrivatePresentationTemplateSectionsSchema = z.strictObject({
   slots: z
@@ -276,6 +328,22 @@ function privatePresentationTemplateDiagram(
   return { steps: steps.map(({ frame }) => frame), connectors };
 }
 
+function templateTextFrames(scene: PresentationSceneDraft) {
+  const textNodes = scene.nodes.filter((node) => node.type === "text");
+  const [first, second] = textNodes;
+  if (textNodes.length !== 2 || !first || !second) return null;
+  const [title, body] = first.role === "title" ? [first, second] : [second, first];
+  if (
+    title.role !== "title" ||
+    body.role !== "body" ||
+    (title.rotation ?? 0) !== 0 ||
+    (body.rotation ?? 0) !== 0
+  )
+    return null;
+
+  return { title: title.frame, body: body.frame };
+}
+
 function privatePresentationTemplateStructureSlot(
   block: ContentSlideDraft,
   format: PrivatePresentationTemplateStructureRef["format"],
@@ -293,19 +361,8 @@ function privatePresentationTemplateStructureSlot(
   )
     return null;
 
-  const textNodes = scene.nodes.filter((node) => node.type === "text");
-  const [first, second] = textNodes;
-  if (textNodes.length !== 2 || !first || !second) return null;
-  const [title, body] = first.role === "title" ? [first, second] : [second, first];
-  if (
-    title.role !== "title" ||
-    body.role !== "body" ||
-    (title.rotation ?? 0) !== 0 ||
-    (body.rotation ?? 0) !== 0
-  )
-    return null;
-
-  const frames: PrivatePresentationTemplateStructureSlot = { title: title.frame, body: body.frame };
+  const frames: PrivatePresentationTemplateStructureSlot | null = templateTextFrames(scene);
+  if (!frames) return null;
   if (scene.nodes.length === 3) {
     const chart = scene.nodes.find((node) => node.type === "chart");
     if (chart?.chartType !== "bar" || (chart.rotation ?? 0) !== 0) return null;
@@ -327,6 +384,34 @@ function privatePresentationTemplateContentSlides(draft: PresentationDraft) {
     if (slides.length === maxTemplateContentSlots) break;
   }
   return slides;
+}
+
+function privatePresentationTemplateImageSlot(
+  block: ContentSlideDraft,
+): PrivatePresentationTemplateImageSlot | null {
+  const { scene } = block;
+  if (!scene || scene.nodes.length !== 3 || scene.groups?.length) return null;
+
+  const textFrames = templateTextFrames(scene);
+  const image = scene.nodes.find((node) => node.type === "image");
+  if (!textFrames || !image || (image.rotation ?? 0) !== 0) return null;
+
+  const { mediaId, altText, frame, fit, focalPoint } = image;
+  const slot = privatePresentationTemplateImageSlotSchema.safeParse({
+    ...textFrames,
+    image: { mediaId, altText, frame, ...(fit && { fit }), ...(focalPoint && { focalPoint }) },
+  });
+  return slot.success ? slot.data : null;
+}
+
+/** Project editable image placements in visible content order while keeping unsupported gaps. */
+export function privatePresentationTemplateImages(
+  draft: PresentationDraft,
+): PrivatePresentationTemplateImages | null {
+  const slots = privatePresentationTemplateContentSlides(draft).map(({ block }) =>
+    privatePresentationTemplateImageSlot(block),
+  );
+  return slots.some((slot) => slot !== null) ? { slots } : null;
 }
 
 /** Extract frame geometry in visible content order, keeping gaps for unsupported slides. */

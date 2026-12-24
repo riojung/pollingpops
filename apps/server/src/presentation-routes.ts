@@ -697,6 +697,7 @@ export async function registerPresentationRoutes(
         templateStructure: command.input.templateStructure,
         templateSections: command.input.templateSections,
         templatePolls: command.input.templatePolls,
+        templateImages: command.input.templateImages,
       });
       return reply.code(status === "created" ? 201 : 200).send({
         presentation: { id: presentation.id },
@@ -740,6 +741,14 @@ export async function registerPresentationRoutes(
             409,
             "PRESENTATION_TEMPLATE_SECTIONS_UNAVAILABLE",
             "The reviewed template sections are unavailable for these slides. Review the grouping again before creating the draft.",
+            request.id,
+          );
+        case "TEMPLATE_IMAGES_UNAVAILABLE":
+          return apiError(
+            reply,
+            409,
+            "PRESENTATION_TEMPLATE_IMAGES_UNAVAILABLE",
+            "The approved template images are no longer available. Review the images before creating the draft.",
             request.id,
           );
         case "TEMPLATE_POLLS_UNAVAILABLE":

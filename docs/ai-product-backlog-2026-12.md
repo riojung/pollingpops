@@ -797,8 +797,7 @@ AI provenance. The author can manage templates in My Presentation templates and 
 title and description without a provider job. The source revision is pinned when saving, and an
 exact retry of a committed remix recovers the new draft. Save and remix each verify that the
 placed images are available, scan-clean workspace assets. The private template and its remix
-each retain the assets while they are referenced. The generated Presentation flow continues to
-use only the selected template's style and structure settings.
+each retain the assets while they are referenced.
 [Save and reuse a private Presentation template](quick-start.md#save-and-reuse-a-private-presentation-template)
 
 The provider-backed Presentation review can preview a private template’s static slide design,
@@ -828,6 +827,14 @@ the timer and approves the generated poll. Unmatched polls keep their standard t
 The save verifies the owner-scoped timing reference and keeps it tied to the exact
 retry. Template prompts and choices stay outside the provider request and new draft.
 [Reuse private Presentation template poll timing](quick-start.md#reuse-private-presentation-template-poll-timing)
+
+Create with AI can also reuse an eligible native image at each of the first three visible
+template content positions. The author separately approves an image for each selected proposal
+slide and previews it in its saved frames. The private template supplies the image, alt text,
+crop, and frame geometry. The reviewed proposal supplies the wording. This step happens after
+generation. Fresh creation rechecks the pinned template, current authoring access, and selected
+scan-clean images. Exact retries recover the committed draft after template removal.
+[Reuse private Presentation template images](quick-start.md#reuse-private-presentation-template-images)
 
 Private Survey templates support revision-bound review of a saved Survey, including a reviewed
 AI draft. They retain editable polls, ratings, required settings, and page groupings. Templates
@@ -869,9 +876,9 @@ the facilitator can review and copy the eligible top-level shapes if they fit.
 [Reuse a workshop canvas layout](quick-start.md#reuse-a-workshop-canvas-layout)
 
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
-question types and longer sequences. Qualify fillable placeholders, placement and approval of
-images in Create with AI, and broader Presentation structure including longer decks, other
-interaction types and settings, and layouts for branched diagrams and other multi-object slides.
+question types and longer sequences. Qualify fillable placeholders and AI image reuse with
+facilitators. Extend Presentation structure to longer decks, other interaction types and settings,
+and layouts for branched diagrams and other multi-object slides.
 Qualify grouped and rotated workshop objects and connectors with loose ends before expanding
 canvas reuse. Survey and Idea Board template pilots still need facilitator and participant
 validation. Organization publishing depends on curator permissions and review for the chosen

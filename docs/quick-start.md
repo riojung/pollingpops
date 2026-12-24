@@ -974,6 +974,26 @@ You can change the timers in the Presentation editor after saving. Review anothe
 or remove template poll timing if the matched settings become unavailable. The preview and
 save use zero additional AI jobs.
 
+### Reuse private Presentation template images
+
+After generating slides in **Create with AI**, choose a private Presentation template. Use
+**Images only** under **Reuse from template** to keep the proposal's styling, or approve
+images alongside the template's style and other available settings.
+
+Select a slide and review its template image. To approve the image for slide 2, for example,
+select **Include the template image on slide 2**. The combined preview uses the proposal's
+wording and the template's image, alt text, crop, and frame positions. Use one visual per
+slide. Choose the template image, an offered chart, or an offered sequence diagram. In
+**Images only**, approve at least one image or remove image reuse before saving.
+
+Image reuse covers the first three visible template slide positions. An eligible template
+slide has separate title, body, and single-image frames, and the image has alt text. The
+new draft keeps the chosen image editable. Previews and approved image placement use zero
+additional AI jobs. The provider receives the approved brief and sources during generation.
+
+If an approved image becomes unavailable, review the template images again or remove the
+approvals to continue with your selected slides and polls.
+
 ### Create a Survey from a reviewed brief
 
 With the beta builder and Surveys enabled, open **Create → Create with AI** and prepare a

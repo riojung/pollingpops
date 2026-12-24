@@ -13,11 +13,13 @@ import { z } from "zod";
 import {
   privatePresentationTemplatePollSlot,
   privatePresentationTemplateStructureSlotMatches,
+  PrivatePresentationTemplateImagesRefSchema,
   PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSectionsRefSchema,
   PrivatePresentationTemplateStructureRefSchema,
   PrivatePresentationTemplateStyleRefSchema,
   reviewPrivatePresentationTemplateSections,
+  type PrivatePresentationTemplateImageSlot,
   type PrivatePresentationTemplatePolls,
   type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
@@ -7303,6 +7305,7 @@ export function createSourcePresentationBriefSlideScene(
     language,
     visual,
     structureSlot,
+    imageSlot,
   }: {
     index: number;
     slideCount: number;
@@ -7310,6 +7313,7 @@ export function createSourcePresentationBriefSlideScene(
     language: SupportedLocale;
     visual?: SourcePresentationVisual;
     structureSlot?: PrivatePresentationTemplateStructureSlot;
+    imageSlot?: PrivatePresentationTemplateImageSlot;
   },
   id: () => string,
 ): { scene: PresentationSceneDraft; layout: SourcePresentationBriefLayout } {
@@ -7323,6 +7327,32 @@ export function createSourcePresentationBriefSlideScene(
     visual && ("chart" in visual ? { ...visual, chartId: id() } : { ...visual, diagramId: id }),
   );
   const design = { theme, font: "sans", spacing: "relaxed" } as const;
+  if (imageSlot && !visual) {
+    const imageId = id();
+    const { frame, focalPoint } = imageSlot.image;
+    const nodes = scene.nodes.map((node) =>
+      node.type === "text" ? { ...node, frame: { ...imageSlot[node.role] } } : node,
+    );
+    return {
+      scene: {
+        ...scene,
+        design,
+        nodes: [
+          ...nodes,
+          {
+            ...imageSlot.image,
+            id: imageId,
+            type: "image",
+            frame: { ...frame },
+            ...(focalPoint && { focalPoint: { ...focalPoint } }),
+          },
+        ],
+        readingOrder: [...scene.readingOrder, imageId],
+      },
+      layout: "text",
+    };
+  }
+
   const visualLayout = visual ? ("chart" in visual ? "chart" : "diagram") : undefined;
   const diagramSteps =
     visual && "diagram" in visual
@@ -7529,6 +7559,7 @@ export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefD
   templateStructure: z.lazy(() => PrivatePresentationTemplateStructureRefSchema).optional(),
   templateSections: z.lazy(() => PrivatePresentationTemplateSectionsRefSchema).optional(),
   templatePolls: z.lazy(() => PrivatePresentationTemplatePollsRefSchema).optional(),
+  templateImages: z.lazy(() => PrivatePresentationTemplateImagesRefSchema).optional(),
 })
   .superRefine(requireSourcePresentationBriefApprovals)
   .refine(
@@ -7549,6 +7580,26 @@ export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefD
       return !templatePolls || !templateId || templatePolls.id === templateId;
     },
     { path: ["templatePolls", "id"], message: "Use the same template for poll settings" },
+  )
+  .refine(
+    ({ templateImages, templateStyle, templateStructure, templateSections, templatePolls }) => {
+      const templateId =
+        templateStyle?.id ?? templateStructure?.id ?? templateSections?.id ?? templatePolls?.id;
+      return !templateImages || !templateId || templateImages.id === templateId;
+    },
+    { path: ["templateImages", "id"], message: "Use the same template for image placements" },
+  )
+  .refine(
+    ({ templateImages, slideIndices, chartSlideIndex, diagramSlideIndex }) =>
+      !templateImages ||
+      templateImages.slideIndices.every(
+        (index) =>
+          slideIndices.includes(index) && index !== chartSlideIndex && index !== diagramSlideIndex,
+      ),
+    {
+      path: ["templateImages", "slideIndices"],
+      message: "Select the image’s slide and approve one visual on that slide",
+    },
   );
 export type CreateSourcePresentationBriefDraft = z.infer<
   typeof CreateSourcePresentationBriefDraftSchema
@@ -7592,6 +7643,7 @@ export function createSourcePresentationBriefDraft(
   structure?: PrivatePresentationTemplateStructure,
   grouping?: PrivatePresentationTemplateSections,
   polls?: PrivatePresentationTemplatePolls,
+  templateImageSlots?: readonly (PrivatePresentationTemplateImageSlot | null)[],
 ): PresentationDraft {
   const review = SourcePresentationBriefSelectionSchema.parse({
     slideIndices,
@@ -7648,6 +7700,7 @@ export function createSourcePresentationBriefDraft(
           language: brief.language,
           visual: chart ? { chart } : diagram ? { diagram } : undefined,
           structureSlot: structure?.slots[index] ?? undefined,
+          imageSlot: templateImageSlots?.[index] ?? undefined,
         },
         id,
       ).scene,

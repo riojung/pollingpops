@@ -51,6 +51,10 @@ import {
   presentationSourceJobFixture,
   sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
+import {
+  expectSourcePresentationBriefTemplateImages,
+  sourcePresentationBriefTemplateImagesFixture,
+} from "./support/presentation-template-images-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
 import { presentationSharingFixture } from "./support/presentation-sharing-conformance.js";
 import { summaryMember } from "./support/session-summary-conformance.js";
@@ -409,6 +413,81 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         created_at: expect.any(Date),
       },
     ]);
+  });
+  it("retains approved template images under RLS and binds the sorted approval in the compact receipt", async () => {
+    const { intent, presentationId } = await expectSourcePresentationBriefTemplateImages(
+      repository,
+      async (mediaId) => {
+        await administrator.pool.query(
+          "UPDATE media_assets SET scan_status='rejected' WHERE id=$1",
+          [mediaId],
+        );
+      },
+    );
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const imageIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [0, 1, 2],
+      [2],
+      { templateImages: { ...intent.templateImages, slideIndices: [1, 2] } },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(imageIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
+  it("waits for the selected asset lock and leaves no receipt when revocation wins", async () => {
+    const { owned, intent, presentations } =
+      await sourcePresentationBriefTemplateImagesFixture(repository);
+    const blocker = await administrator.pool.connect();
+    let applying: Promise<unknown> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      const {
+        rows: [blocking],
+      } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await blocker.query("UPDATE media_assets SET scan_status='rejected' WHERE id=$1", [
+        owned.mediaIds[1],
+      ]);
+      applying = presentations.createPresentationFromBriefProposal(intent);
+      void applying.catch(() => {});
+      await expect
+        .poll(async () => {
+          const { rowCount } = await administrator.pool.query(
+            `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+             AND position('openround_assert_private_presentation_template_media' in query) > 0`,
+            [blocking!.pid],
+          );
+          return rowCount;
+        })
+        .toBe(1);
+      await blocker.query("COMMIT");
+      await expect(applying).rejects.toMatchObject({ code: "TEMPLATE_IMAGES_UNAVAILABLE" });
+      expect(await presentations.listPresentations(intent.workspaceId)).toHaveLength(1);
+      expect(
+        (
+          await administrator.pool.query(
+            "SELECT request_id FROM presentation_creation_receipts WHERE workspace_id=$1",
+            [intent.workspaceId],
+          )
+        ).rowCount,
+      ).toBe(0);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await applying?.catch(() => {});
+    }
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     const { intent } = await expectSourcePresentationBriefInsertion(repository);

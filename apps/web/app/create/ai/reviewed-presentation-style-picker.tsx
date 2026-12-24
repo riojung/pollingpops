@@ -6,6 +6,7 @@ import {
 import { useEffect, useId, useState, type Ref } from "react";
 import { useLocale } from "../../../components/locale-provider";
 import { privatePresentationTemplateCopy } from "../../../lib/i18n/private-presentation-template-copy";
+import { reviewedPresentationImageCopy } from "../../../lib/i18n/reviewed-presentation-image-copy";
 import { reviewedPresentationStyleCopy } from "../../../lib/i18n/reviewed-presentation-style-copy";
 import { starterPreviewCopy } from "../../../lib/i18n/starter-preview-copy";
 import styles from "./reviewed-brief-presentation.module.css";
@@ -18,7 +19,7 @@ type TemplateSummary = { id: string; title: string };
 type ScopedChoice = TemplateSummary & { scope: string };
 type Catalog = { scope: string; revision: number; templates: TemplateSummary[] | null };
 type ReviewedTemplate = ReturnType<typeof PrivatePresentationTemplateStyleResponseSchema.parse>;
-const templateModes = ["style", "layout", "both", "sections", "polls"] as const;
+const templateModes = ["style", "layout", "both", "sections", "polls", "images"] as const;
 type TemplateMode = (typeof templateModes)[number];
 type RejectedTemplatePart = "style" | "layout" | "sections" | "polls";
 
@@ -38,20 +39,27 @@ export function useReviewedPresentationTemplateStyle({
     expectedWorkspaceId: workspaceId,
   }).toString();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [revision, setRevision] = useState(0);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [styleRevision, setStyleRevision] = useState(0);
   const [selection, setSelection] = useState<ScopedChoice | null>(null);
   const [mode, setMode] = useState<TemplateMode>("style");
   const [includeSections, setIncludeSections] = useState(false);
   const [includePolls, setIncludePolls] = useState(false);
   const [loaded, setLoaded] = useState<{
     choice: ScopedChoice;
+    revision: number;
     response: ReviewedTemplate | null;
     rejected?: RejectedTemplatePart;
   } | null>(null);
   const choice = selection?.scope === scope ? selection : null;
   const templates =
-    catalog?.scope === scope && catalog.revision === revision ? catalog.templates : undefined;
-  const selected = enabled && choice && loaded?.choice === choice ? loaded : null;
+    catalog?.scope === scope && catalog.revision === catalogRevision
+      ? catalog.templates
+      : undefined;
+  const selected =
+    enabled && choice && loaded?.choice === choice && loaded.revision === styleRevision
+      ? loaded
+      : null;
   const style = selected?.response === null ? null : selected?.response.style;
   const structure =
     selected?.response?.diagramStructure ??
@@ -81,15 +89,15 @@ export function useReviewedPresentationTemplateStyle({
         const { templates } = PrivatePresentationTemplateListResponseSchema.parse(response);
         setCatalog({
           scope,
-          revision,
+          revision: catalogRevision,
           templates: templates.map(({ id, title }) => ({ id, title })),
         });
       },
-      () => setCatalog({ scope, revision, templates: null }),
+      () => setCatalog({ scope, revision: catalogRevision, templates: null }),
       onIdentityChanged,
       identityChangedCode,
     );
-  }, [enabled, onIdentityChanged, revision, scope]);
+  }, [catalogRevision, enabled, onIdentityChanged, scope]);
 
   useEffect(() => {
     if (!enabled || !choice) return;
@@ -107,15 +115,15 @@ export function useReviewedPresentationTemplateStyle({
         ) {
           throw new Error("Unexpected template reference");
         }
-        setLoaded({ choice, response: template });
+        setLoaded({ choice, revision: styleRevision, response: template });
       },
-      () => setLoaded({ choice, response: null }),
+      () => setLoaded({ choice, revision: styleRevision, response: null }),
       onIdentityChanged,
       identityChangedCode,
     );
-  }, [choice, enabled, onIdentityChanged, scope]);
+  }, [choice, enabled, onIdentityChanged, scope, styleRevision]);
 
-  const reloadTemplates = () => setRevision((current) => current + 1);
+  const reloadTemplates = () => setCatalogRevision((current) => current + 1);
   function select(id: string) {
     const template = templates?.find((item) => item.id === id);
     if (id && !template) return;
@@ -147,7 +155,7 @@ export function useReviewedPresentationTemplateStyle({
         if (!polls) return;
         setIncludePolls(false);
         setIncludeSections(false);
-      } else if (next !== "style" && !structure) return;
+      } else if (next !== "style" && next !== "images" && !structure) return;
       setMode(next);
     },
     setIncludeSections(include: boolean) {
@@ -170,13 +178,27 @@ export function useReviewedPresentationTemplateStyle({
     },
     select,
     reloadTemplates,
+    leaveImagesOnly() {
+      if (activeMode !== "images") return;
+      if (usesSections) {
+        setIncludeSections(false);
+        setMode("sections");
+      } else if (usesPolls) {
+        setIncludePolls(false);
+        setMode("polls");
+      } else {
+        select("");
+      }
+    },
     retryStyle() {
-      if (choice) setSelection({ ...choice });
+      // Keep the scoped template selection stable so image approval survives a settings retry.
+      if (choice) setStyleRevision((current) => current + 1);
     },
     reject(part: RejectedTemplatePart) {
       if (choice) {
         setLoaded({
           choice,
+          revision: styleRevision,
           response: part === "sections" || part === "polls" ? (selected?.response ?? null) : null,
           rejected: part,
         });
@@ -191,11 +213,13 @@ export function ReviewedPresentationStylePicker({
   locale,
   disabled,
   inputRef,
+  hasImages,
 }: {
   review: ReturnType<typeof useReviewedPresentationTemplateStyle>;
   locale: SupportedLocale;
   disabled: boolean;
   inputRef: Ref<HTMLSelectElement>;
+  hasImages: boolean;
 }) {
   const { t } = useLocale();
   const copy = reviewedPresentationStyleCopy(locale);
@@ -218,7 +242,15 @@ export function ReviewedPresentationStylePicker({
     pollsUnavailable,
   } = review;
   const choiceListed = templates?.some(({ id }) => id === choice?.id);
-  const availableParts = { style, layout: structure, both: structure, sections, polls };
+  const availableParts = {
+    style,
+    layout: structure,
+    both: structure,
+    sections,
+    polls,
+    images: hasImages,
+  };
+  const modeLabels = { ...copy.modes, images: reviewedPresentationImageCopy(locale).mode };
   const availableModes = templateModes.filter(
     (option) => option === mode || option === "style" || availableParts[option],
   );
@@ -265,7 +297,7 @@ export function ReviewedPresentationStylePicker({
           {previewCopy.loading}
         </p>
       ) : null}
-      {style && availableModes.length > 1 ? (
+      {choice && (style || hasImages || mode === "images") && availableModes.length > 1 ? (
         <>
           <label className="field">
             <span>{copy.modeLabel}</span>
@@ -285,9 +317,9 @@ export function ReviewedPresentationStylePicker({
                 <option
                   key={option}
                   value={option}
-                  disabled={option !== "style" && !availableParts[option]}
+                  disabled={option !== mode && option !== "style" && !availableParts[option]}
                 >
-                  {copy.modes[option]}
+                  {modeLabels[option]}
                 </option>
               ))}
             </select>
@@ -347,7 +379,7 @@ export function ReviewedPresentationStylePicker({
           ) : null}
         </div>
       ) : null}
-      {style === null || layoutUnavailable || sectionsUnavailable ? (
+      {(style === null && mode !== "images") || layoutUnavailable || sectionsUnavailable ? (
         <p role="alert" className="error">
           {sectionsUnavailable
             ? copy.sectionsUnavailable
@@ -368,7 +400,9 @@ export function ReviewedPresentationStylePicker({
           </button>
         </div>
       ) : null}
-      {!disabled && (style === null || sectionsUnavailable || pollsUnavailable) && choiceListed ? (
+      {!disabled &&
+      ((style === null && mode !== "images") || sectionsUnavailable || pollsUnavailable) &&
+      choiceListed ? (
         <div className="button-row">
           <button className="button-quiet" onClick={review.retryStyle} type="button">
             {previewCopy.retry}

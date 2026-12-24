@@ -20,6 +20,7 @@ import {
   presentationCreationFixture,
   sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
+import { expectSourcePresentationBriefTemplateImages } from "./support/presentation-template-images-conformance.js";
 describe("Presentation creation persistence", () => {
   it("projects the first visible slide without notes and keeps previews workspace scoped", async () => {
     const fixture = await presentationCreationFixture(new MemoryRepository());
@@ -77,6 +78,12 @@ describe("Presentation creation persistence", () => {
   });
   it("reuses compatible approved poll timers from an owned template and recovers after removal", async () => {
     await expectSourcePresentationBriefTemplatePolls(new MemoryRepository());
+  });
+  it("retains only approved template images and recovers the save after revocation", async () => {
+    const repository = new MemoryRepository();
+    await expectSourcePresentationBriefTemplateImages(repository, (mediaId) => {
+      repository.mediaAssets.get(mediaId)!.scanStatus = "rejected";
+    });
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     await expectSourcePresentationBriefInsertion(new MemoryRepository());

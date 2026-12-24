@@ -14,6 +14,7 @@ import {
   createSourcePresentationBriefDraft,
   parseSourcePresentationDiagram,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateImages,
   privatePresentationTemplateLimit,
   privatePresentationTemplatePollSlot,
   privatePresentationTemplatePolls,
@@ -24,6 +25,7 @@ import {
   sourcePresentationBriefDestinationVersion,
   type AuthoringDraft,
   type PresentationDraft,
+  type PrivatePresentationTemplateImages,
   type PrivatePresentationTemplatePolls,
   type PrivatePresentationTemplateSections,
   type PrivatePresentationTemplateStructure,
@@ -181,6 +183,29 @@ export function privatePresentationTemplatePollsDigest(polls: PrivatePresentatio
   return createHash("sha256")
     .update(stablePlatformJson(["private-presentation-template-polls-v1", polls]))
     .digest("hex");
+}
+
+export function privatePresentationTemplateImagesDigest(images: PrivatePresentationTemplateImages) {
+  return createHash("sha256")
+    .update(stablePlatformJson(["private-presentation-template-images-v1", images]))
+    .digest("hex");
+}
+
+function resolvePrivatePresentationTemplateImages(
+  { templateImages }: PresentationBriefCreation,
+  row: PrivatePresentationTemplateRow | undefined,
+) {
+  if (!templateImages) return undefined;
+  const images = row?.draft && privatePresentationTemplateImages(row.draft);
+  if (
+    !images ||
+    privatePresentationTemplateImagesDigest(images) !== templateImages.digest ||
+    templateImages.slideIndices.some((index) => images.slots[index] == null)
+  )
+    throw new PresentationCreationError("TEMPLATE_IMAGES_UNAVAILABLE");
+  return images.slots.map((slot, index) =>
+    templateImages.slideIndices.includes(index) ? slot : null,
+  );
 }
 
 function resolvePrivatePresentationTemplatePolls(
@@ -389,6 +414,27 @@ function privatePresentationTemplateCreationAudit(
   };
 }
 
+function privatePresentationTemplateMediaUnavailable(error: unknown) {
+  return (
+    error instanceof Error &&
+    (error as { constraint?: string }).constraint ===
+      "private_presentation_template_media_available"
+  );
+}
+
+async function lockPostgresPrivatePresentationTemplateMedia(
+  client: PoolClient,
+  workspaceId: string,
+  draft: PresentationDraft,
+) {
+  const mediaIds = presentationMediaIds(draft);
+  if (mediaIds.length)
+    await client.query("SELECT openround_assert_private_presentation_template_media($1, $2)", [
+      workspaceId,
+      mediaIds,
+    ]);
+}
+
 function privatePresentationTemplateError(error: unknown): never {
   if (error instanceof PresentationCreationError) {
     switch (error.code) {
@@ -400,11 +446,7 @@ function privatePresentationTemplateError(error: unknown): never {
         throw new PrivatePresentationTemplateError("IMPORT_TARGET_UNAVAILABLE");
     }
   }
-  if (
-    error instanceof Error &&
-    (error as { constraint?: string }).constraint ===
-      "private_presentation_template_media_available"
-  ) {
+  if (privatePresentationTemplateMediaUnavailable(error)) {
     throw new PrivatePresentationTemplateError("MEDIA_UNAVAILABLE");
   }
   throw error;
@@ -433,6 +475,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     templateStructure: input.templateStructure,
     templateSections: input.templateSections,
     templatePolls: input.templatePolls,
+    templateImages: input.templateImages,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
@@ -449,6 +492,10 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     templateSections,
     templatePolls,
   } = parsed.data;
+  const templateImages = parsed.data.templateImages && {
+    ...parsed.data.templateImages,
+    slideIndices: parsed.data.templateImages.slideIndices.toSorted((left, right) => left - right),
+  };
   const slideIndices = parsed.data.slideIndices.toSorted((left, right) => left - right);
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
     (left, right) => left - right,
@@ -464,9 +511,14 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
       templateStructure,
       templateSections,
       templatePolls,
+      templateImages,
     },
     templateId:
-      templateStructure?.id ?? templateStyle?.id ?? templateSections?.id ?? templatePolls?.id,
+      templateStructure?.id ??
+      templateStyle?.id ??
+      templateSections?.id ??
+      templatePolls?.id ??
+      templateImages?.id,
     identity: {
       requestId: creationRequestId,
       intentHash: createHash("sha256")
@@ -485,6 +537,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             ...(templateStructure === undefined ? [] : [{ templateStructure }]),
             ...(templateSections === undefined ? [] : [{ templateSections }]),
             ...(templatePolls === undefined ? [] : [{ templatePolls }]),
+            ...(templateImages === undefined ? [] : [{ templateImages }]),
           ]),
         )
         .digest("hex"),
@@ -503,6 +556,7 @@ function briefProposalPresentationRecord(
     : undefined;
   const sections = resolvePrivatePresentationTemplateSections(input, template);
   const polls = resolvePrivatePresentationTemplatePolls(input, source.proposal, template);
+  const images = resolvePrivatePresentationTemplateImages(input, template);
   const reviewedDraft = createSourcePresentationBriefDraft(
     source.brief,
     source.proposal,
@@ -514,6 +568,7 @@ function briefProposalPresentationRecord(
     structure,
     sections,
     polls,
+    images,
   );
   const draft = style ? applyPrivatePresentationTemplateStyle(reviewedDraft, style) : reviewedDraft;
   return {
@@ -1554,6 +1609,11 @@ export class MemoryPresentationRepository
           ? this.privateTemplates.get(privatePresentationTemplateKey(input, templateId))
           : undefined;
         const record = briefProposalPresentationRecord(input, source, template);
+        if (
+          input.templateImages &&
+          !repository.hasCleanSharedMedia(input.workspaceId, presentationMediaIds(record.draft))
+        )
+          throw new PresentationCreationError("TEMPLATE_IMAGES_UNAVAILABLE");
         assertPresentationBriefCreationUnexpired(source, new Date());
         const presentation = this.insertPresentation(record);
         this.recordCreatedPresentation(identity, presentation);
@@ -2553,13 +2613,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
         if (!allowNewCreation) throw new PrivatePresentationTemplateError("AUTHORING_UNAVAILABLE");
         const row = await this.readPrivatePresentationTemplate(client, input, input.id);
         if (!row?.draft) throw new PrivatePresentationTemplateError("TEMPLATE_UNAVAILABLE");
-        const mediaIds = presentationMediaIds(row.draft);
-        if (mediaIds.length) {
-          await client.query(
-            "SELECT openround_assert_private_presentation_template_media($1, $2)",
-            [input.workspaceId, mediaIds],
-          );
-        }
+        await lockPostgresPrivatePresentationTemplateMedia(client, input.workspaceId, row.draft);
         const record = presentationFromPrivateTemplate(input, row.draft, metadata);
         const presentation = await this.insertPresentation(
           client,
@@ -2652,10 +2706,18 @@ export class PostgresPresentationRepository implements PresentationRepository {
         await client.query("SELECT set_config('app.user_id', $1, true)", [input.actorId]);
         template = await this.readPrivatePresentationTemplate(client, input, templateId);
       }
-      const presentation = await this.insertPresentation(
-        client,
-        briefProposalPresentationRecord(input, source, template),
-      );
+      const record = briefProposalPresentationRecord(input, source, template);
+      if (input.templateImages)
+        await lockPostgresPrivatePresentationTemplateMedia(
+          client,
+          input.workspaceId,
+          record.draft,
+        ).catch((error: unknown) => {
+          if (privatePresentationTemplateMediaUnavailable(error))
+            throw new PresentationCreationError("TEMPLATE_IMAGES_UNAVAILABLE");
+          throw error;
+        });
+      const presentation = await this.insertPresentation(client, record);
       await this.recordCreatedPresentation(client, identity, presentation);
       await this.repository.insertAuditEvent(
         client,

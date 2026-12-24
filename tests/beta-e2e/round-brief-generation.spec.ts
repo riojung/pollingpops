@@ -3544,6 +3544,149 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
   });
 }
 
+test("an author approves one native template image and retries the same Presentation draft @mobile", async ({
+  page,
+}) => {
+  const templateId = randomUUID();
+  const mediaIds = [randomUUID(), randomUUID()];
+  const draftId = randomUUID();
+  const digest = "a".repeat(64);
+  const proposal = {
+    sourceDigest: sourcePresentationBriefExcerptsDigest([firstExcerpt]),
+    provider: "ollama",
+    model: "qwen3:8b",
+    slides: ["Reading the leaves", "Observing young trees"].map((title) => ({
+      title,
+      body: "Check for wilting when inspecting young trees.",
+      speakerNotes: "Ask volunteers what they noticed.",
+      citations: [{ sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote }],
+    })),
+  } satisfies SourcePresentationBriefProposal;
+  const { posts, requestIds } = await stubGeneration(page, firstGeneration, {
+    brief,
+    summary: [],
+    presentationProposal: proposal,
+    presentationProposalRevision: presentationBriefProposalRevision(proposal),
+  });
+  await generateBriefWithSource(page);
+  const saved = await createE01Deck(page, [e01Slide("Private image template")], 7);
+  const account = await page.request.get(`${api}/v1/auth/me`);
+  const { creator } = await account.json();
+  const scope = new URLSearchParams({
+    expectedActorId: creator.userId,
+    expectedWorkspaceId: creator.workspaceId,
+  });
+  const template = await page.request.post(`${api}/v1/presentation-templates?${scope}`, {
+    data: { id: templateId, sourceId: saved.id, sourceRevision: saved.draftRevision },
+  });
+  expect(template.status(), await template.text()).toBe(201);
+
+  const origin = new URL(page.url()).origin;
+  const headers = {
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "content-type",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "access-control-allow-origin": origin,
+  };
+  const titleFrame = { x: 8, y: 9, width: 84, height: 20 };
+  const stylePath = `/v1/presentation-templates/${templateId}/style`;
+  await page.route(`**${stylePath}?*`, (route) => route.fulfill({ status: 503, headers }), {
+    times: 1,
+  });
+  await page.route(`**/v1/presentation-templates/${templateId}/images?*`, (route) =>
+    route.fulfill({
+      headers,
+      json: {
+        images: {
+          ref: { id: templateId, digest },
+          slots: mediaIds.map((mediaId, index) => ({
+            title: titleFrame,
+            body: { x: 8, y: 33, width: 37, height: 48 },
+            image: {
+              mediaId,
+              altText: `Template teaching diagram ${index + 1}`,
+              frame: { x: 52, y: 33, width: 40, height: 48 },
+            },
+          })),
+        },
+      },
+    }),
+  );
+  await page.route(`${origin}/synthetic-template-image.png`, (route) =>
+    route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAGElEQVR4nGNQjliKFYmWBWNFDKMaBoUGAD21j3EPCkrmAAAAAElFTkSuQmCC",
+        "base64",
+      ),
+    }),
+  );
+  for (const mediaId of mediaIds)
+    await page.route(`**/v1/media/${mediaId}?*`, (route) => {
+      expect(new URL(route.request().url()).searchParams.toString()).toBe(scope.toString());
+      return route.fulfill({
+        headers,
+        json: { downloadUrl: `${origin}/synthetic-template-image.png` },
+      });
+    });
+  const writes: string[] = [];
+  await page.route("**/v1/presentations/source-brief-drafts", async (route) => {
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    writes.push(route.request().postData() ?? "");
+    if (writes.length === 1) return route.abort("failed");
+    return route.fulfill({ headers, json: { presentation: { id: draftId } } });
+  });
+
+  await page.getByRole("button", { name: "Review Presentation inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
+  const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+  await review.getByRole("combobox", { name: "Private template style" }).selectOption(templateId);
+  const reuse = review.getByRole("combobox", { name: "Reuse from template" });
+  await reuse.selectOption({ label: "Images only" });
+  await review.getByRole("checkbox", { name: /Include slide 1:/u }).check();
+  await review.getByRole("checkbox", { name: /Include slide 2:/u }).check();
+  const image1 = review.getByRole("checkbox", { name: "Include the template image on slide 1" });
+  const image2 = review.getByRole("checkbox", { name: "Include the template image on slide 2" });
+  const create = review.getByRole("button", { name: "Create Presentation draft", exact: true });
+  await expect(image1).not.toBeChecked();
+  await expect(image2).not.toBeChecked();
+  await expect(create).toBeDisabled();
+  await image2.check();
+  await expect(create).toBeEnabled();
+
+  await reuse.selectOption({ label: "Style only" });
+  const [preview] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === stylePath),
+    review.getByRole("button", { name: "Try again", exact: true }).click(),
+  ]);
+  expect(preview.status()).toBe(200);
+  await reuse.selectOption({ label: "Images only" });
+  await expect(image2).toBeChecked();
+  const editableImage = review.locator('[data-node-type="image"]');
+  await expect(editableImage).toHaveCount(1);
+  await expect(editableImage.locator('img[alt="Template teaching diagram 2"]')).toHaveJSProperty(
+    "naturalWidth",
+    16,
+  );
+  expect(JSON.stringify(posts[1]?.body)).not.toContain(templateId);
+  expect(JSON.stringify(posts[1]?.body)).not.toContain(mediaIds[1]);
+
+  await create.click();
+  await review.getByRole("button", { name: "Retry draft creation", exact: true }).click();
+  await expect(page).toHaveURL(`/presentation/${draftId}`);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toBe(writes[0]);
+  expect(JSON.parse(writes[0]!)).toEqual({
+    creationRequestId: expect.any(String),
+    creationContext: { actorId: creator.userId, workspaceId: creator.workspaceId },
+    jobId: requestIds[1],
+    proposalRevision: presentationBriefProposalRevision(proposal),
+    slideIndices: [0, 1],
+    templateImages: { id: templateId, digest, slideIndices: [1] },
+    reviewed: true,
+  });
+});
+
 for (const tag of ["", " @mobile"]) {
   test(`an author checks exact source values and steps before approving Presentation visuals${tag}`, async ({
     page,

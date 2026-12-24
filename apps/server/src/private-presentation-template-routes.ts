@@ -1,5 +1,6 @@
 import {
   PrivatePresentationTemplateDetailResponseSchema,
+  PrivatePresentationTemplateImagesResponseSchema,
   PrivatePresentationTemplateListResponseSchema,
   PrivatePresentationTemplateSaveResponseSchema,
   PrivatePresentationTemplateSaveSchema,
@@ -8,6 +9,7 @@ import {
   PrivatePresentationTemplateUseResponseSchema,
   PrivatePresentationTemplateUseSchema,
   privatePresentationTemplateDraft,
+  privatePresentationTemplateImages,
   privatePresentationTemplatePolls,
   privatePresentationTemplateSections,
   privatePresentationTemplateStyle,
@@ -15,6 +17,7 @@ import {
 } from "@openround/contracts";
 import {
   PrivatePresentationTemplateError,
+  privatePresentationTemplateImagesDigest,
   privatePresentationTemplatePollsDigest,
   privatePresentationTemplateSectionsDigest,
   privatePresentationTemplateStyleDigest,
@@ -197,6 +200,23 @@ export function registerPrivatePresentationTemplateRoutes(
         return errorResponse(reply, "MEDIA_UNAVAILABLE");
       return PrivatePresentationTemplateDetailResponseSchema.parse({
         template: { ...template, createdAt: template.createdAt.toISOString() },
+      });
+    }),
+  );
+  app.get(
+    `${path}/:id/images`,
+    scoped(async (request, reply, scope) => {
+      const { id } = idParams.parse(request.params);
+      if (!(await workspaceEnabled(scope.workspaceId)))
+        return errorResponse(reply, "AUTHORING_UNAVAILABLE");
+      const template = await presentations.getPrivatePresentationTemplate(scope, id);
+      if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      const images = privatePresentationTemplateImages(template.draft);
+      return PrivatePresentationTemplateImagesResponseSchema.parse({
+        images: images && {
+          ...images,
+          ref: { id: template.id, digest: privatePresentationTemplateImagesDigest(images) },
+        },
       });
     }),
   );

@@ -4642,6 +4642,7 @@ export class MemoryRepository implements Repository {
       return (
         asset?.workspaceId === workspaceId &&
         asset.scanStatus === "clean" &&
+        ["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType) &&
         !this.ideaBoardMediaOwners.has(mediaId) &&
         !this.canvasBoardMediaOwners.has(mediaId)
       );

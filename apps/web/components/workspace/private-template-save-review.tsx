@@ -45,6 +45,7 @@ import { PrivateIdeaBoardTemplatePreview } from "../idea-boards/private-idea-boa
 import { useLocale } from "../locale-provider";
 import { GuardedLink } from "../navigation-guard";
 import { PresentationTemplateSlides } from "./presentation-template-preview";
+import { usePrivatePresentationPreview } from "./private-presentation-preview";
 import { SurveyTemplateQuestions } from "./survey-template-questions";
 
 const formats = {
@@ -75,7 +76,7 @@ type Format = keyof typeof formats;
 type Source = { id: string; actorId: string; workspaceId: string; revision: number };
 type Projection = ReturnType<(typeof formats)[Format]["source"]["parse"]>;
 type Intent = ReturnType<(typeof formats)[Format]["save"]["parse"]>;
-type Failure = "accessChanged" | "unavailable" | "stale" | "limit";
+type Failure = "accessChanged" | "unavailable" | "stale" | "limit" | "mediaUnavailable";
 type Review =
   | { kind: "loading" | "previewFailed" | "saved" | Failure }
   | { kind: "preview"; projection: Projection }
@@ -92,6 +93,8 @@ function terminalFailure(error: unknown, kind: Format): Failure | undefined {
     return "accessChanged";
   if (error.code === `${codePrefix}SOURCE_CHANGED` || error.code === "IDEMPOTENCY_CONFLICT")
     return "stale";
+  if (kind === "presentation" && error.code === "PRESENTATION_TEMPLATE_MEDIA_UNAVAILABLE")
+    return "mediaUnavailable";
   if (error.code === `${codePrefix}LIMIT`) return "limit";
   if (error.code === `${codePrefix}SOURCE_UNAVAILABLE` || [400, 404].includes(error.status))
     return "unavailable";
@@ -217,14 +220,25 @@ export function PrivateTemplateSaveReview({
     };
   }, [allowNewSave, loadPreview, open, saved, source.revision]);
 
+  const projection = "projection" in review ? review.projection : undefined;
+  const current =
+    allowNewSave && saved && projection?.sourceRevision === source.revision
+      ? projection
+      : undefined;
+  const previewDraft = open && current && "blocks" in current.draft ? current.draft : undefined;
+  const privatePreview = usePrivatePresentationPreview(
+    previewDraft,
+    previewDraft
+      ? { actorId: source.actorId, workspaceId: source.workspaceId, presentationId: sourceId }
+      : undefined,
+  );
+
   async function saveTemplate() {
     if (!open || !active.current || saveRequest.current) return;
-    const projection =
-      review.kind === "preview" || review.kind === "attempt" ? review.projection : undefined;
     const intent =
       pending.current ??
-      (allowNewSave && saved && projection?.sourceRevision === source.revision
-        ? { id: clientUuid(), sourceId, sourceRevision: projection.sourceRevision }
+      (current && !privatePreview.blocked
+        ? { id: clientUuid(), sourceId, sourceRevision: current.sourceRevision }
         : null);
     if (!intent) return;
     const request = new AbortController();
@@ -268,11 +282,6 @@ export function PrivateTemplateSaveReview({
     }
   }
 
-  const projection = "projection" in review ? review.projection : undefined;
-  const current =
-    allowNewSave && saved && projection?.sourceRevision === source.revision
-      ? projection
-      : undefined;
   const saving = review.kind === "attempt" && review.saving;
   return (
     <RoundWorkspaceDialog open={open} title={copy.save.review} onClose={onClose}>
@@ -283,9 +292,13 @@ export function PrivateTemplateSaveReview({
       ) : (
         <>
           {review.kind === "loading" ? <p role="status">{t("delivery.common.loading")}</p> : null}
-          {review.kind === "previewFailed" ? (
+          {review.kind === "previewFailed" || review.kind === "mediaUnavailable" ? (
             <>
-              <p role="alert">{copy.save.previewFailed}</p>
+              <p role="alert">
+                {review.kind === "mediaUnavailable"
+                  ? privatePresentationTemplateCopy(locale).save.mediaUnavailable
+                  : copy.save.previewFailed}
+              </p>
               <button className="button-quiet" type="button" onClick={() => void loadPreview()}>
                 {t("delivery.common.retry")}
               </button>
@@ -322,6 +335,7 @@ export function PrivateTemplateSaveReview({
                   key={current.sourceRevision}
                   draft={current.draft}
                   contentLocale={locale}
+                  privatePreview={open ? privatePreview : undefined}
                 />
               )}
             </>
@@ -333,7 +347,7 @@ export function PrivateTemplateSaveReview({
           {current || review.kind === "attempt" ? (
             <button
               className="button"
-              disabled={saving}
+              disabled={saving || (!hasPendingSave && privatePreview.blocked)}
               type="button"
               onClick={() => void saveTemplate()}
             >

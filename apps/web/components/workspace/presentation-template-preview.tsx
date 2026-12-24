@@ -18,6 +18,8 @@ import {
   type PresentationTemplateId,
 } from "../../lib/presentation-templates";
 import { useLocale } from "../locale-provider";
+import { canvasAssetsMessages } from "../../lib/i18n/canvas-assets-messages";
+import { privatePresentationTemplateCopy } from "../../lib/i18n/private-presentation-template-copy";
 import { presentationTemplateCopy } from "../../lib/i18n/presentation-template-copy";
 import { formatNumber } from "../../lib/i18n/format";
 import { sectionsSpatialCopy } from "../../lib/i18n/sections-spatial-copy";
@@ -28,7 +30,9 @@ import { branchNavigationCopy } from "../presentation/branch-navigation-copy";
 import { ContentSlideView } from "../presentation/content-slide-view";
 import type { NativeSceneInteractionRuntime } from "../presentation/native-scene-interaction-view";
 import { handleModalKeyDown } from "../presentation/presentation-modal-focus";
+import { PresentationThumbnailImage } from "../presentation/presentation-thumbnail-image";
 import styles from "./presentation-template-preview.module.css";
+import type { PrivatePresentationPreview } from "./private-presentation-preview";
 import { TemplateGuide } from "./template-guide";
 
 function templateThumbnail(
@@ -110,14 +114,33 @@ export function PresentationTemplateSlide({
   contentLocale = "en-CA",
   design,
   interactionRuntime,
+  privatePreview,
 }: {
   block: PresentationDraft["blocks"][number];
   contentLocale?: SupportedLocale;
   design?: PresentationSceneDesign;
   interactionRuntime?: NativeSceneInteractionRuntime;
+  privatePreview?: PrivatePresentationPreview;
 }) {
   const { locale } = useLocale();
   const copy = presentationTemplateCopy(locale);
+  const scope = privatePreview?.scope;
+  const imageCopy = scope && canvasAssetsMessages(locale);
+  const renderImage =
+    scope && imageCopy
+      ? (mediaId: string, altText: string | null) => (
+          <PresentationThumbnailImage
+            scope={scope}
+            mediaId={mediaId}
+            altText={altText}
+            onVerification={privatePreview?.onVerification}
+            labels={{
+              loading: imageCopy["canvas.assets.imageLoading"],
+              unavailable: imageCopy["canvas.assets.imageUnavailable"],
+            }}
+          />
+        )
+      : undefined;
   if (block.kind === "content")
     return (
       <ContentSlideView
@@ -125,6 +148,8 @@ export function PresentationTemplateSlide({
         contentLocale={contentLocale}
         designOverride={design}
         interactionRuntime={interactionRuntime}
+        media={block.mediaId && renderImage?.(block.mediaId, block.mediaAlt ?? null)}
+        renderSceneImage={renderImage}
         variant="preview"
       />
     );
@@ -132,6 +157,11 @@ export function PresentationTemplateSlide({
     <article className={styles.activity} lang={contentLocale}>
       <p lang={locale}>{copy("Audience activity")}</p>
       <h1>{block.question.prompt}</h1>
+      {block.question.mediaId && renderImage ? (
+        <div className={styles.activityImage} lang="">
+          {renderImage(block.question.mediaId, block.question.mediaAlt ?? null)}
+        </div>
+      ) : null}
       {"choices" in block.question ? (
         <ul>
           {block.question.choices.map((choice) => (
@@ -155,6 +185,7 @@ function renderTemplateSlide({
   locale,
   onNavigate,
   reviewStage,
+  privatePreview,
 }: {
   draft: PresentationDraft;
   index: number;
@@ -162,6 +193,7 @@ function renderTemplateSlide({
   locale: SupportedLocale;
   onNavigate: (index: number) => void;
   reviewStage?: RefObject<HTMLDivElement | null>;
+  privatePreview?: PrivatePresentationPreview;
 }) {
   const copy = presentationTemplateCopy(locale);
   const branchCopy = branchNavigationCopy(locale);
@@ -227,9 +259,11 @@ function renderTemplateSlide({
         tabIndex={reviewStage ? 0 : undefined}
       >
         <PresentationTemplateSlide
+          key={privatePreview?.visit}
           block={block}
           contentLocale={contentLocale}
           design={resolvePresentationContentDesign(draft.blocks, block.id)}
+          privatePreview={privatePreview}
           interactionRuntime={
             reviewTargets && block.kind === "content"
               ? {
@@ -310,21 +344,53 @@ function renderTemplateSlide({
 export function PresentationTemplateSlides({
   draft,
   contentLocale,
+  privatePreview,
 }: {
   draft: PresentationDraft;
   contentLocale: SupportedLocale;
+  privatePreview?: PrivatePresentationPreview;
 }) {
   const { locale } = useLocale();
   const [index, setIndex] = useState(0);
   const reviewStage = useRef<HTMLDivElement>(null);
-  return renderTemplateSlide({
-    draft,
-    index,
-    contentLocale,
-    locale,
-    onNavigate: setIndex,
-    reviewStage,
-  });
+  const copy = privatePresentationTemplateCopy(locale);
+  return (
+    <>
+      {privatePreview?.failed ? (
+        <div className={styles.imageRetry} lang={locale}>
+          {privatePreview.canRetry ? (
+            <p key="failed" role="alert">
+              {copy.previewImageUnavailable}
+            </p>
+          ) : (
+            <p key="retrying" role="status">
+              {canvasAssetsMessages(locale)["canvas.assets.imageLoading"]}
+            </p>
+          )}
+          <button
+            className="button-quiet"
+            type="button"
+            disabled={!privatePreview.canRetry}
+            onClick={() => {
+              reviewStage.current?.focus({ preventScroll: true });
+              privatePreview.retry();
+            }}
+          >
+            {copy.retryImages}
+          </button>
+        </div>
+      ) : null}
+      {renderTemplateSlide({
+        draft,
+        index: privatePreview?.slide ?? index,
+        contentLocale,
+        locale,
+        onNavigate: privatePreview?.navigate ?? setIndex,
+        reviewStage,
+        privatePreview,
+      })}
+    </>
+  );
 }
 
 export function PresentationTemplatePreview({

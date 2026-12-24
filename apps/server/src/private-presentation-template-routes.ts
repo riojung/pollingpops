@@ -49,7 +49,12 @@ const errors = {
   SOURCE_UNAVAILABLE: [
     404,
     "PRESENTATION_TEMPLATE_SOURCE_UNAVAILABLE",
-    "Save a titled Presentation with at least one item and no uploaded media before making a template",
+    "Save a titled Presentation with at least one item before making a template",
+  ],
+  MEDIA_UNAVAILABLE: [
+    409,
+    "PRESENTATION_TEMPLATE_MEDIA_UNAVAILABLE",
+    "A template image cannot be reused. Check that the image is available in this workspace and has passed scanning.",
   ],
   SOURCE_CHANGED: [
     409,
@@ -153,6 +158,8 @@ export function registerPrivatePresentationTemplateRoutes(
         return errorResponse(reply, "SOURCE_UNAVAILABLE");
       const draft = privatePresentationTemplateDraft(source.draft);
       if (!draft) return errorResponse(reply, "SOURCE_UNAVAILABLE");
+      if (!(await presentations.privatePresentationTemplateImagesAvailable(workspaceId, draft)))
+        return errorResponse(reply, "MEDIA_UNAVAILABLE");
       return PrivatePresentationTemplateSourceResponseSchema.parse({
         sourceRevision: source.draftRevision,
         draft,
@@ -181,6 +188,13 @@ export function registerPrivatePresentationTemplateRoutes(
       const { id } = idParams.parse(request.params);
       const template = await presentations.getPrivatePresentationTemplate(scope, id);
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
+      if (
+        !(await presentations.privatePresentationTemplateImagesAvailable(
+          scope.workspaceId,
+          template.draft,
+        ))
+      )
+        return errorResponse(reply, "MEDIA_UNAVAILABLE");
       return PrivatePresentationTemplateDetailResponseSchema.parse({
         template: { ...template, createdAt: template.createdAt.toISOString() },
       });

@@ -3,6 +3,7 @@ import { apiFetch, AUTH_CHANGE_EVENT } from "../../lib/api";
 export interface PresentationThumbnailMediaScope {
   actorKey: string;
   presentationId: string;
+  expectedIdentity?: { actorId: string; workspaceId: string };
 }
 export type ThumbnailMediaSnapshot =
   { status: "loading" } | { status: "ready"; source: string } | { status: "unavailable" };
@@ -27,6 +28,20 @@ let removeEvents: (() => void) | undefined;
 const REAUTHORIZE_MS = 4 * 60 * 1000;
 const MAX_CONCURRENT = 3;
 const EXPIRY_MARGIN_MS = 30 * 1000;
+
+export function presentationThumbnailMediaKey(
+  scope: PresentationThumbnailMediaScope,
+  mediaId: string,
+) {
+  return JSON.stringify([
+    scope.actorKey,
+    scope.presentationId,
+    scope.expectedIdentity?.actorId,
+    scope.expectedIdentity?.workspaceId,
+    mediaId,
+  ]);
+}
+
 function refreshDelay(url: URL) {
   const stamped = url.searchParams.get("X-Amz-Date");
   const expires = url.searchParams.get("X-Amz-Expires");
@@ -93,11 +108,21 @@ function pump() {
     const controller = new AbortController();
     read.controller = controller;
     running++;
-    void apiFetch<{ downloadUrl: string }>(`/v1/media/${encodeURIComponent(read.mediaId)}`, {
-      credentials: "include",
-      cache: "no-store",
-      signal: controller.signal,
-    })
+    const identity = read.scope.expectedIdentity;
+    const query = identity
+      ? `?${new URLSearchParams({
+          expectedActorId: identity.actorId,
+          expectedWorkspaceId: identity.workspaceId,
+        })}`
+      : "";
+    void apiFetch<{ downloadUrl: string }>(
+      `/v1/media/${encodeURIComponent(read.mediaId)}${query}`,
+      {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    )
       .then(({ downloadUrl }) => {
         if (!read.active || controller.signal.aborted) return;
         const url = new URL(downloadUrl);
@@ -121,7 +146,17 @@ function pump() {
   }
 }
 
-/** Only mounted readers share authorization; failures are terminal until a fresh mount. */
+/** Retry only the failed authorization held by a mounted private preview. */
+export function retryPresentationThumbnailMedia(
+  scope: PresentationThumbnailMediaScope,
+  mediaId: string,
+) {
+  if (!scope.expectedIdentity) return;
+  const read = reads.get(presentationThumbnailMediaKey(scope, mediaId));
+  if (read?.snapshot.status === "unavailable") enqueue(read);
+}
+
+/** Only mounted readers share authorization. */
 export function readPresentationThumbnailMedia(
   scope: PresentationThumbnailMediaScope,
   mediaId: string,
@@ -131,7 +166,7 @@ export function readPresentationThumbnailMedia(
     listener({ status: "unavailable" });
     return { release() {}, imageFailed(_source: string) {} };
   }
-  const key = JSON.stringify([scope.actorKey, scope.presentationId, mediaId]);
+  const key = presentationThumbnailMediaKey(scope, mediaId);
   let read = reads.get(key);
   if (!read) {
     read = {

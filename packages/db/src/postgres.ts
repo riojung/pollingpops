@@ -9438,6 +9438,7 @@ export class PostgresRepository implements Repository {
         const mediaReferences = await queryWorkspaceData(
           `SELECT workspace_id, media_id, owner_type, owner_id, created_at
            FROM media_references WHERE workspace_id = ANY($1::uuid[])
+             AND owner_type <> 'private_presentation_template'
            ORDER BY created_at, media_id, owner_type, owner_id`,
         );
         const sessions = await queryWorkspaceData(
@@ -10032,6 +10033,11 @@ export class PostgresRepository implements Repository {
         await client.query("DELETE FROM presentation_practice_assignments WHERE actor_id = $1", [
           userId,
         ]);
+        // Lock memberships before templates, as the membership-delete trigger does.
+        await client.query(
+          "SELECT workspace_id FROM workspace_members WHERE user_id = $1 ORDER BY workspace_id FOR UPDATE",
+          [userId],
+        );
         await this.eraseAuthoringIdentity(client, userId);
         await client.query("DELETE FROM external_identities WHERE user_id = $1", [userId]);
         await client.query("DELETE FROM workspace_members WHERE user_id = $1", [userId]);

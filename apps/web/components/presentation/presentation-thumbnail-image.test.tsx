@@ -7,6 +7,7 @@ import {
   ThumbnailImagePlaceholder,
 } from "./presentation-thumbnail-image";
 import type { ThumbnailMediaSnapshot } from "./presentation-thumbnail-media";
+import type * as ThumbnailMediaModule from "./presentation-thumbnail-media";
 const fixture = vi.hoisted(() => ({
   reads: [] as {
     scope: unknown;
@@ -17,7 +18,8 @@ const fixture = vi.hoisted(() => ({
   }[],
   hooks: null as { cursor: number; slots: unknown[]; effects: (() => void)[] } | null,
 }));
-vi.mock("./presentation-thumbnail-media", () => ({
+vi.mock("./presentation-thumbnail-media", async (original) => ({
+  ...(await original<typeof ThumbnailMediaModule>()),
   readPresentationThumbnailMedia: (
     scope: unknown,
     mediaId: string,
@@ -90,11 +92,17 @@ describe("private thumbnail image component", () => {
     const hooks = { cursor: 0, slots: [] as unknown[], effects: [] as (() => void)[] };
     let scope = { actorKey: "first:workspace", presentationId: "deck-a" };
     let tree: ReactElement<Record<string, any>>;
+    const onVerification = vi.fn();
     function render(flush = true) {
       hooks.cursor = 0;
       fixture.hooks = hooks;
       try {
-        tree = PresentationThumbnailImage({ scope, mediaId: "image", altText: "Reference" });
+        tree = PresentationThumbnailImage({
+          scope,
+          mediaId: "image",
+          altText: "Reference",
+          onVerification,
+        });
       } finally {
         fixture.hooks = null;
       }
@@ -107,6 +115,9 @@ describe("private thumbnail image component", () => {
     expect(tree!.props.src).toBe("https://storage.example/old-actor");
     expect(tree!.props.referrerPolicy).toBe("no-referrer");
     expect(tree!.props.style).toBeUndefined();
+    expect(onVerification).not.toHaveBeenCalledWith("image", "loaded");
+    tree!.props.onLoad();
+    expect(onVerification).toHaveBeenCalledWith("image", "loaded");
     tree!.props.onError();
     expect(fixture.reads[0]!.imageFailed).toHaveBeenCalledWith("https://storage.example/old-actor");
     // Ordinary parent edits and fresh equivalent scope objects retain the mounted read.
@@ -126,6 +137,9 @@ describe("private thumbnail image component", () => {
     render();
     expect(tree!.props.src).toBe("https://storage.example/new-actor");
     fixture.reads[1]!.emit({ status: "unavailable" });
+    onVerification.mockClear();
+    tree!.props.onLoad();
+    expect(onVerification).not.toHaveBeenCalled();
     render();
     expect(isValidElement(tree!)).toBe(true);
     expect(tree!.type).toBe(ThumbnailImagePlaceholder);

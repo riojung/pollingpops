@@ -1153,14 +1153,60 @@ describe("private Presentation templates", () => {
     expect(draft).toEqual(original);
   });
 
-  it("declines incomplete decks and decks with referenced media in any authored block", () => {
+  it("declines incomplete decks", () => {
     expect(privatePresentationTemplateDraft({ ...draft, title: "" })).toBeNull();
     expect(privatePresentationTemplateDraft({ ...draft, blocks: [] })).toBeNull();
+  });
+
+  it("preserves editable legacy, native, and activity image placements", () => {
+    const image = {
+      id: id(8),
+      type: "image" as const,
+      mediaId: id(14),
+      altText: "Workshop agenda diagram",
+      frame: { x: 62, y: 52, width: 24, height: 25 },
+      fit: "cover" as const,
+      focalPoint: { x: 20, y: 40 },
+    };
     const withMedia = PresentationDraftSchema.parse({
       ...draft,
-      blocks: [slide, { ...interaction, question: { ...interaction.question, mediaId: id(8) } }],
+      blocks: [
+        {
+          ...slide,
+          id: id(15),
+          scene: undefined,
+          textElements: [
+            { id: id(18), role: "title", text: "Workshop", region: "middle_center", order: 0 },
+          ],
+          mediaId: id(16),
+          mediaAlt: "Whiteboard",
+        },
+        {
+          ...slide,
+          scene: {
+            ...slide.scene,
+            nodes: [...slide.scene.nodes, image],
+            readingOrder: [...slide.scene.readingOrder, image.id],
+          },
+        },
+        {
+          ...interaction,
+          question: { ...interaction.question, mediaId: id(17), mediaAlt: "Card sorting" },
+        },
+      ],
     });
-    expect(privatePresentationTemplateDraft(withMedia)).toBeNull();
+    const snapshot = privatePresentationTemplateDraft(withMedia);
+    expect(snapshot?.blocks).toMatchObject([
+      { mediaId: id(16), mediaAlt: "Whiteboard", speakerNotes: "" },
+      {
+        scene: { nodes: [...slide.scene.nodes, image] },
+        mediaId: null,
+        mediaAlt: null,
+        speakerNotes: "",
+      },
+      { question: { mediaId: id(17), mediaAlt: "Card sorting" } },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain("Only the source deck retains this excerpt.");
   });
 
   it("accepts only scoped revision and intent fields and rejects unsafe draft titles", () => {

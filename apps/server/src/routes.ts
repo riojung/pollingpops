@@ -339,7 +339,7 @@ function apiError(
   return reply.code(status).send({ error: { code, message, requestId, details } });
 }
 
-const MediaUploadIdentityQuerySchema = z
+const MediaIdentityQuerySchema = z
   .object({
     expectedActorId: AuthoringRequestIdSchema.optional(),
     expectedWorkspaceId: AuthoringRequestIdSchema.optional(),
@@ -349,20 +349,15 @@ const MediaUploadIdentityQuerySchema = z
       (expectedActorId === undefined) === (expectedWorkspaceId === undefined),
   );
 
-function requireExpectedMediaUploadIdentity(
+function requireExpectedMediaIdentity(
   creator: Pick<CreatorContext, "userId" | "workspaceId">,
   request: FastifyRequest,
   reply: FastifyReply,
+  identityChangedCode: "ROUND_BRIEF_IDENTITY_CHANGED" | "PRESENTATION_TEMPLATE_IDENTITY_CHANGED",
 ) {
-  const identity = MediaUploadIdentityQuerySchema.safeParse(request.query);
+  const identity = MediaIdentityQuerySchema.safeParse(request.query);
   if (!identity.success)
-    return apiError(
-      reply,
-      400,
-      "VALIDATION_ERROR",
-      "The media upload request is invalid",
-      request.id,
-    );
+    return apiError(reply, 400, "VALIDATION_ERROR", "The media request is invalid", request.id);
   const { expectedActorId, expectedWorkspaceId } = identity.data;
   if (
     expectedActorId !== undefined &&
@@ -371,7 +366,7 @@ function requireExpectedMediaUploadIdentity(
     return apiError(
       reply,
       409,
-      "ROUND_BRIEF_IDENTITY_CHANGED",
+      identityChangedCode,
       "The signed-in account or active workspace changed",
       request.id,
     );
@@ -3860,7 +3855,10 @@ export async function registerRoutes(
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
-    if (requireExpectedMediaUploadIdentity(creator, request, reply) !== true) return;
+    if (
+      requireExpectedMediaIdentity(creator, request, reply, "ROUND_BRIEF_IDENTITY_CHANGED") !== true
+    )
+      return;
     if (!(await operationalFeatures()).effective.mediaUploads)
       return apiError(
         reply,
@@ -3903,7 +3901,10 @@ export async function registerRoutes(
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
     if (requireWorkspaceRole(creator, ["owner", "editor"], reply, request.id) !== true) return;
-    if (requireExpectedMediaUploadIdentity(creator, request, reply) !== true) return;
+    if (
+      requireExpectedMediaIdentity(creator, request, reply, "ROUND_BRIEF_IDENTITY_CHANGED") !== true
+    )
+      return;
     const { id } = IdParamsSchema.parse(request.params);
     // Board images must keep board visibility and expiry checks on every read.
     // Check provenance before fetching the asset: deleting a board cascades its
@@ -3948,8 +3949,18 @@ export async function registerRoutes(
   });
 
   app.get("/v1/media/:id", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const creator = await auth.requireCreator(request, reply);
     if (!creator) return;
+    if (
+      requireExpectedMediaIdentity(
+        creator,
+        request,
+        reply,
+        "PRESENTATION_TEMPLATE_IDENTITY_CHANGED",
+      ) !== true
+    )
+      return;
     const { id } = IdParamsSchema.parse(request.params);
     if ((await ideaBoards.isBoardMedia(id)) || (await canvasBoards.isCanvasMedia(id)))
       return apiError(reply, 404, "NOT_FOUND", "Media not found", request.id);

@@ -10,14 +10,17 @@ import {
   type PresentationDraft,
 } from "@openround/contracts";
 import { createPlatformRepository, MemoryRepository } from "@openround/db";
+import { assistanceIdentity } from "../../../packages/db/test/support/presentation-assistance-conformance.js";
 import {
   legacySourceProposalImportHash,
   presentationSourceJobFixture,
 } from "../../../packages/db/test/support/presentation-creation-conformance.js";
+import { summaryMember } from "../../../packages/db/test/support/session-summary-conformance.js";
 import { buildApp } from "../src/app.js";
 import { MemorySessionCache } from "../src/cache.js";
 import { ConfigSchema } from "../src/config.js";
 import { verifyEmailAndSignIn } from "./support/email-auth.js";
+import { designSceneBlock } from "./support/presentation-native-scene.js";
 
 let app: FastifyInstance | undefined;
 afterEach(async () => {
@@ -804,13 +807,27 @@ describe("reviewed source insertion into an existing Presentation", () => {
 });
 
 describe("private Presentation template API", () => {
-  async function templateFixture() {
+  async function templateFixture(withImage = false) {
     const f = await fixture();
     const created = await f.post();
     expect(created.statusCode, created.body).toBe(201);
     const { presentation } = created.json<{
       presentation: { id: string; draft: PresentationDraft };
     }>();
+    const mediaId = withImage ? randomUUID() : null;
+    if (mediaId) {
+      await f.repository.createMediaAsset({
+        id: mediaId,
+        workspaceId: f.workspaceId,
+        objectKey: `templates/${mediaId}.png`,
+        mimeType: "image/png",
+        sizeBytes: 128,
+        scanStatus: "pending",
+        altText: "Upload metadata",
+        createdAt: new Date(),
+      });
+    }
+    const block = mediaId ? designSceneBlock([mediaId]) : presentation.draft.blocks[0];
     const saved = await f.app.inject({
       method: "PUT",
       url: `/v1/presentations/${presentation.id}/draft`,
@@ -821,7 +838,7 @@ describe("private Presentation template API", () => {
         schemaVersion: 2,
         draft: {
           ...presentation.draft,
-          blocks: [{ ...presentation.draft.blocks[0], speakerNotes: "Private facilitator note" }],
+          blocks: [{ ...block, speakerNotes: "Private facilitator note" }],
         },
       },
     });
@@ -842,7 +859,7 @@ describe("private Presentation template API", () => {
         headers: { cookie: f.cookie },
         payload,
       });
-    return { ...f, presentation, templates };
+    return { ...f, presentation, templates, mediaId };
   }
 
   it("previews a sanitized snapshot, saves once, and recovers a remix after removal", async () => {
@@ -894,6 +911,138 @@ describe("private Presentation template API", () => {
       ),
     ).toMatchObject([{ metadata: { source: "private_presentation_template" } }]);
     expect(await repository.countAuthoringJobsSince(workspaceId, new Date(0))).toBe(0);
+  });
+
+  it("rechecks image availability during review, save and remix", async () => {
+    const { templates, presentation, repository, presentations, workspaceId, mediaId } =
+      await templateFixture(true);
+    const loadSingleImage = vi.spyOn(repository, "getMediaAsset");
+    const sourcePath = `/source/${presentation.id}`;
+    const save = { id: randomUUID(), sourceId: presentation.id, sourceRevision: 1 };
+    const unavailable = { error: { code: "PRESENTATION_TEMPLATE_MEDIA_UNAVAILABLE" } };
+    const pendingPreview = await templates(sourcePath);
+    expect(pendingPreview.statusCode, pendingPreview.body).toBe(409);
+    expect(pendingPreview.json()).toMatchObject(unavailable);
+    const prematureSave = await templates("", "POST", save);
+    expect(prematureSave.statusCode, prematureSave.body).toBe(409);
+    expect(prematureSave.json()).toMatchObject(unavailable);
+
+    const asset = repository.mediaAssets.get(mediaId!)!;
+    asset.scanStatus = "clean";
+    const reviewed = await templates(sourcePath);
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    expect(reviewed.json().draft.blocks[0].scene.nodes).toContainEqual(
+      expect.objectContaining({ type: "image", mediaId, altText: expect.any(String) }),
+    );
+    expect(reviewed.body).not.toContain(asset.objectKey);
+    expect((await templates("", "POST", save)).statusCode).toBe(201);
+    const style = await templates(`/${save.id}/style`);
+    expect(style.statusCode, style.body).toBe(200);
+    expect(style.body).not.toContain(mediaId);
+
+    const intent = { requestId: randomUUID(), title: "Next workshop", description: "" };
+    const usePath = `/${save.id}/use`;
+    asset.scanStatus = "rejected";
+    const unavailableTemplate = await templates(`/${save.id}`);
+    expect(unavailableTemplate.statusCode, unavailableTemplate.body).toBe(409);
+    expect(unavailableTemplate.json()).toMatchObject(unavailable);
+    const rejected = await templates(usePath, "POST", intent);
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(rejected.json()).toMatchObject(unavailable);
+    expect(await presentations.listPresentations(workspaceId)).toHaveLength(1);
+
+    asset.scanStatus = "clean";
+    const copied = await templates(usePath, "POST", intent);
+    expect(copied.statusCode, copied.body).toBe(201);
+    expect(
+      await presentations.getPresentation(workspaceId, copied.json().presentation.id),
+    ).toMatchObject({
+      draft: { blocks: reviewed.json().draft.blocks },
+    });
+    asset.scanStatus = "rejected";
+    expect((await templates("", "POST", save)).statusCode).toBe(200);
+    const exactRetry = await templates(usePath, "POST", intent);
+    expect(exactRetry.statusCode, exactRetry.body).toBe(200);
+    expect(exactRetry.json()).toEqual(copied.json());
+    expect(await presentations.listPresentations(workspaceId)).toHaveLength(2);
+    expect(loadSingleImage).not.toHaveBeenCalled();
+  });
+
+  it("rejects scoped media previews after the account or workspace changes", async () => {
+    const { app, actor, workspaceId, cookie, repository, mediaId, storage } =
+      await templateFixture(true);
+    repository.mediaAssets.get(mediaId!)!.scanStatus = "clean";
+    const url = `/v1/media/${mediaId}`;
+    const correct = { expectedActorId: actor.userId, expectedWorkspaceId: workspaceId };
+    const signDownload = vi
+      .spyOn(storage, "createDownloadUrl")
+      .mockResolvedValue("https://storage.example.test/review-image.png");
+    for (const query of [
+      { ...correct, expectedActorId: randomUUID() },
+      { ...correct, expectedWorkspaceId: randomUUID() },
+    ]) {
+      const response = await app.inject({
+        method: "GET",
+        url: `${url}?${new URLSearchParams(query)}`,
+        headers: { cookie },
+      });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json().error.code).toBe("PRESENTATION_TEMPLATE_IDENTITY_CHANGED");
+    }
+    const missingWorkspace = await app.inject({
+      method: "GET",
+      url: `${url}?expectedActorId=${actor.userId}`,
+      headers: { cookie },
+    });
+    expect(missingWorkspace.statusCode, missingWorkspace.body).toBe(400);
+    expect(signDownload).not.toHaveBeenCalled();
+
+    for (const target of [url, `${url}?${new URLSearchParams(correct)}`]) {
+      const response = await app.inject({ method: "GET", url: target, headers: { cookie } });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json().media.id).toBe(mediaId);
+    }
+  });
+
+  it("lets the owner delete an image retained only by a removed editor's template", async () => {
+    const {
+      app,
+      actor,
+      cookie,
+      mediaId,
+      presentation,
+      presentations,
+      repository,
+      storage,
+      workspaceId,
+    } = await templateFixture(true);
+    repository.mediaAssets.get(mediaId!)!.scanStatus = "clean";
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, actor, editor, "editor");
+    await presentations.savePrivatePresentationTemplate({
+      workspaceId,
+      actorId: editor.userId,
+      id: randomUUID(),
+      sourceId: presentation.id,
+      sourceRevision: 1,
+    });
+    await presentations.archivePresentation(workspaceId, presentation.id, true);
+    expect(await presentations.deletePresentation(workspaceId, presentation.id)).toBe("deleted");
+
+    const deleteObject = vi.spyOn(storage, "deleteAsset").mockResolvedValue(undefined);
+    const deleteImage = () =>
+      app.inject({ method: "DELETE", url: `/v1/media/${mediaId}`, headers: { cookie } });
+    expect((await deleteImage()).statusCode).toBe(409);
+    const removal = await app.inject({
+      method: "DELETE",
+      url: `/v1/workspace/members/${editor.userId}`,
+      headers: { cookie },
+    });
+    expect(removal.statusCode, removal.body).toBe(204);
+    const deleted = await deleteImage();
+    expect(deleted.statusCode, deleted.body).toBe(204);
+    expect(deleteObject).toHaveBeenCalledOnce();
   });
 
   it("rejects an outdated draft review or a changed account and workspace", async () => {

@@ -17,6 +17,7 @@ import { templateGuideCopy } from "../../lib/i18n/template-guide-copy";
 import { starterPreviewCopy } from "../../lib/i18n/starter-preview-copy";
 import { handleModalKeyDown } from "../presentation/presentation-modal-focus";
 import { PresentationTemplateSlides } from "./presentation-template-preview";
+import type { PrivatePresentationPreview } from "./private-presentation-preview";
 import { TemplateGuide } from "./template-guide";
 import { SurveyTemplateQuestions } from "./survey-template-questions";
 import styles from "./template-guide.module.css";
@@ -56,7 +57,11 @@ export function StarterTemplatePreview({
   content?:
     | StarterPreviewContent
     | { kind: "idea-board"; draft: PrivateIdeaBoardTemplateDraft }
-    | { kind: "presentation"; draft: PresentationDraft };
+    | {
+        kind: "presentation";
+        draft: PresentationDraft;
+        privatePreview?: PrivatePresentationPreview;
+      };
   guide?: StarterGuide;
   contentLocale: SupportedLocale;
   uiLocale: SupportedLocale;
@@ -196,6 +201,7 @@ export function StarterTemplatePreview({
               key={id}
               draft={content.draft}
               contentLocale={contentLocale}
+              privatePreview={content.privatePreview}
             />
           ) : content?.kind === "survey" && content.nativePreview ? (
             <SurveyTemplateQuestions key={id} draft={content.draft} locale={uiLocale} />

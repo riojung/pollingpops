@@ -415,8 +415,8 @@ unpublished Library draft and opens it in the regular editor. An exact retry in 
 recovers that draft. The handoff uses the existing creation receipts and zero additional AI jobs.
 [Create a Presentation from a brief](quick-start.md#create-a-presentation-from-a-reviewed-brief)
 
-The local Ollama pilot can propose up to three slides from the reviewed brief alone or with
-approved sources. Brief-only generation sends only the approved brief and flags slides and
+The standard provider-backed review can propose up to three slides from the reviewed brief alone
+or with approved sources. Brief-only generation sends only the approved brief and flags slides and
 polls for review without citations. The browser preview is still available without a generation
 job. A source-backed turn can include a Library Round from My workspace, a built-in starter,
 and selected pasted or scanned excerpts. The creator reviews the exact text before spending
@@ -426,6 +426,15 @@ source-backed slide has an exact quotation and source locator. The creator check
 the quoted passage, then chooses the slides to save. Citations and facilitator cues stay in
 private draft fields. The saved text and layout remain editable, and the original creation
 receipt supports exact retry.
+
+Creators can choose **Extended** during input review to request four to six concise slides from
+the same approved brief and sources. The approved length is carried by the job and enforced on
+its result. Later slides keep per-slide and per-poll approval, citations, and revision-bound
+creation or insertion. The extended mode uses the existing provider output and usage limits.
+In a local Ollama smoke test on a synthetic English fractions brief, Qwen3 8B returned six
+brief-only slides in 15.8 seconds and five source-backed slides in 16.2 seconds. The application
+validated one exact citation on each of the five sourced slides.
+[Review Presentation length](quick-start.md#generate-cited-presentation-slides-from-reviewed-sources)
 
 Each cited slide can also offer one unscored opinion poll. The creator reviews its exact
 question and choices, then approves it separately from the slide. Approved polls follow their
@@ -876,9 +885,12 @@ the facilitator can review and copy the eligible top-level shapes if they fit.
 [Reuse a workshop canvas layout](quick-start.md#reuse-a-workshop-canvas-layout)
 
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
-question types and longer sequences. Qualify fillable placeholders and AI image reuse with
-facilitators. Extend Presentation structure to longer decks, other interaction types and settings,
-and layouts for branched diagrams and other multi-object slides.
+question types and longer sequences. Qualify fillable placeholders, AI image reuse, and extended
+Presentation proposals with facilitators. Private template style can cover an extended deck.
+Position-based layout, section, poll timing, and image reuse cover the first three visible
+template slide positions.
+Extend Presentation structure to other interaction types and settings and to layouts for branched
+diagrams and other multi-object slides.
 Qualify grouped and rotated workshop objects and connectors with loose ends before expanding
 canvas reuse. Survey and Idea Board template pilots still need facilitator and participant
 validation. Organization publishing depends on curator permissions and review for the chosen
@@ -929,10 +941,11 @@ AI-06 has local review, manual editing and per-turn AI rewriting of individual q
 undo, rehearsal of the selected questions, and Apply into a new Library draft. Rewrite
 quality and full Recovery Loop delivery and reporting qualification remain open.
 AI-07 supports local provider generation for Presentations from a reviewed brief alone or with
-cited Library Round and starter metadata or selected excerpts. Creators can approve cited
-slides, opinion polls, a source-backed bar chart, and an editable sequence diagram individually
-when creating a draft or inserting into an existing one at a reviewed position. Citation
-quality and facilitator and participant qualification remain pending.
+cited Library Round and starter metadata or selected excerpts. Standard proposals contain up to
+three slides. Extended proposals contain four to six. Creators can approve cited slides, opinion
+polls, a source-backed bar chart, and an editable sequence diagram individually when creating a
+draft or inserting into an existing one at a reviewed position. Citation quality and facilitator
+and participant qualification remain pending.
 AI-08 supports editable Survey creation with local provider generation from a reviewed brief
 alone or with approved sources. Creators approve questions individually, group them when page
 authoring is enabled, and preview the selected Survey using the respondent controls.

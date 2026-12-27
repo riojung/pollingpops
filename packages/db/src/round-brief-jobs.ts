@@ -252,6 +252,7 @@ function validateAdmission(input: AdmitRoundBriefJob): RoundBriefJobPayload {
     !roundBriefPrivateTemplateTurnAllowed(payload) ||
     (payload.briefOnly && !presentationBrief && !surveyBrief && !boardBrief) ||
     ((payload.presentationInteractions ||
+      payload.presentationLength ||
       payload.presentationChartSourceIds ||
       payload.presentationDiagramSourceIds) &&
       !presentationBrief) ||

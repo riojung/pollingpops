@@ -3252,6 +3252,18 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
         },
       ],
     };
+    if (expired) {
+      for (const [title, quote] of [
+        ["Comparing observations", "Wilting leaves"],
+        ["Recording signs of drought", "drought stress"],
+      ]) {
+        presentationProposal.slides.push({
+          ...presentationProposal.slides[0],
+          title,
+          citations: [{ sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote }],
+        });
+      }
+    }
     const proposalRevision = presentationBriefProposalRevision(presentationProposal);
     const { posts, requestIds } = await stubGeneration(page, firstGeneration, {
       brief: editedBrief,
@@ -3381,12 +3393,16 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
     expect(posts).toHaveLength(1);
     expect(writes).toEqual([]);
 
+    const length = inputs.getByRole("combobox", { name: "Presentation length" });
+    if (expired) await length.selectOption("extended");
     await inputs.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
     const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
     await expect(review.getByRole("heading", { name: "Review Presentation slides" })).toBeFocused();
     await expect(review.getByText(firstQuote, { exact: true })).toBeVisible();
     await expect(review.getByText("young trees", { exact: true })).toBeVisible();
-    await expect(review.getByText("Source citations", { exact: true })).toHaveCount(2);
+    await expect(review.getByText("Source citations", { exact: true })).toHaveCount(
+      presentationProposal.slides.length,
+    );
     await expect(review.getByText(/AI-generated claims are unverified/i)).toBeVisible();
     await expect
       .poll(() =>
@@ -3401,6 +3417,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       excerpts: [firstExcerpt],
       presentationBrief: editedBrief,
       presentationInteractions: true,
+      ...(expired ? { presentationLength: "extended" } : {}),
     });
     expect(accepts).toEqual([sourcePresentationBriefProposalReviewAccept]);
     const first = review.getByRole("checkbox", { name: /Include slide 1:/u });
@@ -3519,6 +3536,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       await reviewInputs.click();
       await expect(inputs.getByText(editedBrief.title, { exact: true })).toBeVisible();
       await expect(inputs.getByText(firstExcerpt.text, { exact: true })).toBeVisible();
+      await expect(length).toHaveValue("extended");
       expect(posts).toHaveLength(2);
     } else {
       await expect(page).toHaveURL(`/presentation/${draftId}`, { timeout: 20_000 });
@@ -3685,6 +3703,134 @@ test("an author approves one native template image and retries the same Presenta
     templateImages: { id: templateId, digest, slideIndices: [1] },
     reviewed: true,
   });
+});
+
+test("reviews extended Presentation length and saves a sixth slide and its poll", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const editedBrief = { ...brief, title: "Extended field guide" };
+  const slides = Array.from({ length: 6 }, (_, index) => ({
+    title: `Observation topic ${index + 1}`,
+    body: "Check for wilting when inspecting young trees.",
+    speakerNotes: "Ask volunteers what they noticed.",
+    citations: [{ sourceId: firstExcerpt.id, locator: firstExcerpt.locator, quote: firstQuote }],
+    ...(index === 5 ? { interaction: treeObservationPoll } : {}),
+  }));
+  const presentationProposal = {
+    sourceDigest: sourcePresentationBriefExcerptsDigest([firstExcerpt]),
+    provider: "ollama",
+    model: "qwen3:8b",
+    slides,
+  };
+  const proposalRevision = presentationBriefProposalRevision(presentationProposal);
+  const result = {
+    brief: editedBrief,
+    summary: [],
+    presentationProposal,
+    presentationProposalRevision: proposalRevision,
+  };
+  const { posts, requestIds, statusChecks } = await stubGeneration(
+    page,
+    firstGeneration,
+    { admissionResponse: "lost", steps: [{ status: "ready", result }] },
+    result,
+  );
+  const draftId = randomUUID();
+  const saves: unknown[] = [];
+  await page.route("**/v1/presentations/source-brief-drafts", async (route) => {
+    const headers = {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-headers": "content-type",
+      "access-control-allow-methods": "POST, OPTIONS",
+      "access-control-allow-origin": new URL(page.url()).origin,
+    };
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    saves.push(route.request().postDataJSON());
+    await route.fulfill({ status: 201, headers, json: { presentation: { id: draftId } } });
+  });
+
+  await generateBriefWithSource(page);
+  await page.getByRole("textbox", { name: "Title", exact: true }).fill(editedBrief.title);
+  const openInputs = page.getByRole("button", { name: "Review Presentation inputs", exact: true });
+  await openInputs.click();
+  const inputs = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+  const length = inputs.getByRole("combobox", { name: "Presentation length" });
+  const generate = inputs.getByRole("button", { name: "Generate Presentation slides" });
+  await expect(length).toHaveValue("standard");
+  await length.selectOption("extended");
+  await inputs.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await openInputs.click();
+  await expect(length).toHaveValue("extended");
+  expect(posts).toHaveLength(1);
+  await generate.click();
+  const checkStatus = inputs.getByRole("button", { name: "Check generation status" });
+  await expect(checkStatus).toBeEnabled();
+  await expect(length).toBeDisabled();
+  await checkStatus.click();
+  const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
+  await expect(review.getByRole("checkbox", { name: /Include slide [1-6]:/u })).toHaveCount(6);
+  expect(statusChecks).toEqual(requestIds);
+  expect(posts).toHaveLength(2);
+  expect(posts[1]?.body).toMatchObject({
+    presentationBrief: editedBrief,
+    presentationLength: "extended",
+    excerpts: [firstExcerpt],
+  });
+
+  await review.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await openInputs.click();
+  await expect(length).toHaveValue("extended");
+  await generate.click();
+  const lastSlide = review.getByRole("checkbox", { name: "Include slide 6: Observation topic 6" });
+  const poll = review.getByRole("checkbox", { name: "Include poll for slide 6" });
+  await expect(poll).toBeDisabled();
+  await lastSlide.check();
+  await poll.check();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+      ),
+    )
+    .toBe(true);
+  await review.getByRole("button", { name: "Create Presentation draft", exact: true }).click();
+  await expect(page).toHaveURL(`/presentation/${draftId}`);
+  expect(saves).toEqual([
+    expect.objectContaining({
+      jobId: requestIds[2],
+      proposalRevision,
+      slideIndices: [5],
+      interactionIndices: [5],
+    }),
+  ]);
+  expect(posts[2]?.body).toEqual(posts[1]?.body);
+});
+
+test("a new creation brief starts with Standard Presentation length", async ({ page }) => {
+  const newBrief = { ...brief, title: "Preparing for a pollinator survey" };
+  await stubGeneration(page, { brief, summary: [] }, { brief: newBrief, summary: [] });
+  await openPromptOnlyBrief(page);
+  const openInputs = page.getByRole("button", { name: "Review Presentation inputs", exact: true });
+  const inputs = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+  const length = inputs.getByRole("combobox", { name: "Presentation length" });
+  await openInputs.click();
+  await length.selectOption("extended");
+  await inputs.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await page.getByRole("button", { name: "Discard brief", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Describe what you want to create", exact: true })
+    .fill("Help volunteers prepare to survey pollinators.");
+  await page.getByRole("button", { name: "Review turn inputs", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and generate", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+    newBrief.title,
+  );
+  await openInputs.click();
+  await expect(length).toHaveValue("standard");
 });
 
 for (const tag of ["", " @mobile"]) {
@@ -4412,6 +4558,7 @@ test("a Presentation context limit during admission allows reducing and reviewin
     exact: true,
   });
   const review = page.getByRole("region", { name: "Review Presentation inputs", exact: true });
+  const length = review.getByRole("combobox", { name: "Presentation length" });
   const generate = review.getByRole("button", {
     name: "Generate Presentation slides",
     exact: true,
@@ -4427,6 +4574,7 @@ test("a Presentation context limit during admission allows reducing and reviewin
   }
   expect(posts).toHaveLength(1);
 
+  await length.selectOption("extended");
   await generate.click();
   await expect(
     page.getByRole("alert").filter({
@@ -4447,6 +4595,11 @@ test("a Presentation context limit during admission allows reducing and reviewin
 
   await reviewButton.click();
   await expect(review.getByRole("heading", { name: "Review Presentation inputs" })).toBeFocused();
+  await expect(length).toHaveValue("extended");
+  await length.selectOption("standard");
+  await review.getByRole("button", { name: "Back to brief", exact: true }).click();
+  await reviewButton.click();
+  await expect(length).toHaveValue("standard");
   for (const text of [
     editedBrief.title,
     editedBrief.objective,
@@ -4481,6 +4634,7 @@ test("a Presentation context limit during admission allows reducing and reviewin
         language: editedBrief.language,
         excerpts: [firstExcerpt, secondExcerpt],
         presentationBrief: editedBrief,
+        presentationLength: "extended",
         presentationInteractions: true,
         catalog: { round: approved.round?.ref, starter: approved.starter?.ref },
       },

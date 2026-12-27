@@ -397,6 +397,7 @@ export const RoundBriefGenerationRequestFieldsSchema = z.strictObject({
   questionRewrite: RoundQuestionRewriteRequestSchema.optional(),
   presentationBrief: RoundBriefSchema.optional(),
   presentationInteractions: z.literal(true).optional(),
+  presentationLength: z.literal("extended").optional(),
   presentationChartSourceIds: z
     .array(SourcePresentationBriefChartSourceIdSchema)
     .min(1)
@@ -485,6 +486,7 @@ export function isSourceSurveyBriefTurn(input: SourceBriefTurn) {
   return (
     !input.presentationBrief &&
     !input.presentationInteractions &&
+    !input.presentationLength &&
     !input.presentationChartSourceIds &&
     !input.presentationDiagramSourceIds &&
     !input.boardBrief &&
@@ -496,6 +498,7 @@ export function isSourceIdeaBoardBriefTurn(input: SourceBriefTurn) {
   return (
     !input.presentationBrief &&
     !input.presentationInteractions &&
+    !input.presentationLength &&
     !input.presentationChartSourceIds &&
     !input.presentationDiagramSourceIds &&
     !input.surveyBrief &&
@@ -516,6 +519,13 @@ function hasValidBriefOnlyBasis(turn: SourceBriefTurn) {
 const briefOnlyBasisIssue = {
   path: ["briefOnly"],
   message: "Approve exactly one artifact brief without sources or history",
+};
+
+const validPresentationLengthTurn = (turn: SourceBriefTurn) =>
+  !turn.presentationLength || isSourcePresentationBriefTurn(turn);
+const presentationLengthTurnIssue = {
+  path: ["presentationLength"],
+  message: "Approve a Presentation brief to request an extended deck",
 };
 
 const validPresentationChartTurn = (turn: SourceBriefTurn) =>
@@ -552,6 +562,7 @@ export const RoundBriefGenerationRequestSchema = RoundBriefGenerationRequestFiel
   hasValidBriefOnlyBasis,
   briefOnlyBasisIssue,
 )
+  .refine(validPresentationLengthTurn, presentationLengthTurnIssue)
   .refine(validPresentationChartTurn, presentationChartTurnIssue)
   .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue)
   .refine(roundBriefPrivateTemplateTurnAllowed, privateTemplateTurnIssue);
@@ -560,6 +571,7 @@ export const CreateRoundBriefJobSchema = RoundBriefGenerationRequestFieldsSchema
   requestId: AuthoringRequestIdSchema,
 })
   .refine(hasValidBriefOnlyBasis, briefOnlyBasisIssue)
+  .refine(validPresentationLengthTurn, presentationLengthTurnIssue)
   .refine(validPresentationChartTurn, presentationChartTurnIssue)
   .refine(validPresentationDiagramTurn, presentationDiagramTurnIssue)
   .refine(roundBriefPrivateTemplateTurnAllowed, privateTemplateTurnIssue);
@@ -692,6 +704,7 @@ export function roundBriefGenerationMatchesInput(
     | "questionRewrite"
     | "presentationBrief"
     | "presentationInteractions"
+    | "presentationLength"
     | "presentationChartSourceIds"
     | "presentationDiagramSourceIds"
     | "surveyBrief"
@@ -703,6 +716,7 @@ export function roundBriefGenerationMatchesInput(
     result.brief.language !== input.language ||
     (result.creationIntent &&
       (input.questionBrief || input.presentationBrief || input.surveyBrief || input.boardBrief)) ||
+    (input.presentationLength && !input.presentationBrief) ||
     !approvedPresentationVisualSourcesMatchExcerpts(input)
   )
     return false;
@@ -742,7 +756,13 @@ export function roundBriefGenerationMatchesInput(
           : proposal.suggestions;
     if (!sourceBriefCitationsMatchBasis(items, proposal.basis)) return false;
     if ("slides" in proposal) {
-      if (!sourcePresentationBriefDiagramsMatchBasis(proposal)) return false;
+      const { min, max } = presentationBriefSlideLimits[input.presentationLength ?? "standard"];
+      if (
+        proposal.slides.length < min ||
+        proposal.slides.length > max ||
+        !sourcePresentationBriefDiagramsMatchBasis(proposal)
+      )
+        return false;
       const diagram = proposal.slides.find(({ diagram }) => diagram)?.diagram;
       if (
         diagram &&
@@ -7164,6 +7184,19 @@ const SourcePresentationBriefSlideSchema = ReviewedBriefPresentationSlideSchema.
   diagram: SourcePresentationBriefDiagramSchema.optional(),
 });
 
+export const presentationBriefSlideLimits = {
+  standard: { min: 1, max: 3 },
+  extended: { min: 4, max: 6 },
+} as const;
+
+/** Change only the slide bounds, preserving the format's slide shape and refinements. */
+export function extendedPresentationBriefModelOutput<Slide extends z.ZodType>(
+  schema: z.ZodObject<{ slides: z.ZodArray<Slide> }>,
+) {
+  const { min, max } = presentationBriefSlideLimits.extended;
+  return schema.safeExtend({ slides: z.array(schema.shape.slides.element).min(min).max(max) });
+}
+
 const SourcePresentationBriefModelSlideSchema = SourcePresentationBriefSlideSchema.omit({
   chart: true,
   diagram: true,
@@ -7171,14 +7204,17 @@ const SourcePresentationBriefModelSlideSchema = SourcePresentationBriefSlideSche
   citations: z.array(SourceBriefModelCitationSchema).min(1).max(2),
 });
 export const SourcePresentationBriefModelOutputSchema = z.strictObject({
-  slides: z.array(SourcePresentationBriefModelSlideSchema).min(1).max(3),
+  slides: z
+    .array(SourcePresentationBriefModelSlideSchema)
+    .min(1)
+    .max(presentationBriefSlideLimits.standard.max),
 });
 
 export const SourcePresentationBriefSlidesOnlyModelOutputSchema = z.strictObject({
   slides: z
     .array(SourcePresentationBriefModelSlideSchema.omit({ interaction: true }))
     .min(1)
-    .max(3),
+    .max(presentationBriefSlideLimits.standard.max),
 });
 
 const SourcePresentationBriefChartModelSlideSchema = SourcePresentationBriefModelSlideSchema.extend(
@@ -7192,7 +7228,12 @@ function proposesAtMostOneChart({ slides }: { slides: { chartSourceId: string | 
 }
 
 export const SourcePresentationBriefChartModelOutputSchema = z
-  .strictObject({ slides: z.array(SourcePresentationBriefChartModelSlideSchema).min(1).max(3) })
+  .strictObject({
+    slides: z
+      .array(SourcePresentationBriefChartModelSlideSchema)
+      .min(1)
+      .max(presentationBriefSlideLimits.standard.max),
+  })
   .refine(proposesAtMostOneChart, { path: ["slides"], message: "Propose at most one chart" });
 
 export const SourcePresentationBriefChartSlidesOnlyModelOutputSchema = z
@@ -7200,7 +7241,7 @@ export const SourcePresentationBriefChartSlidesOnlyModelOutputSchema = z
     slides: z
       .array(SourcePresentationBriefChartModelSlideSchema.omit({ interaction: true }))
       .min(1)
-      .max(3),
+      .max(presentationBriefSlideLimits.standard.max),
   })
   .refine(proposesAtMostOneChart, { path: ["slides"], message: "Propose at most one chart" });
 
@@ -7208,13 +7249,16 @@ const PromptPresentationBriefModelSlideSchema = SourcePresentationBriefModelSlid
   citations: true,
 });
 export const PromptPresentationBriefModelOutputSchema = z.strictObject({
-  slides: z.array(PromptPresentationBriefModelSlideSchema).min(1).max(3),
+  slides: z
+    .array(PromptPresentationBriefModelSlideSchema)
+    .min(1)
+    .max(presentationBriefSlideLimits.standard.max),
 });
 export const PromptPresentationBriefSlidesOnlyModelOutputSchema = z.strictObject({
   slides: z
     .array(PromptPresentationBriefModelSlideSchema.omit({ interaction: true }))
     .min(1)
-    .max(3),
+    .max(presentationBriefSlideLimits.standard.max),
 });
 
 function sourcePresentationBriefDiagramsMatchBasis({
@@ -7247,7 +7291,10 @@ export const SourcePresentationBriefProposalSchema = z
     sourceDigest: AuthoringContentHashSchema,
     provider: z.string().trim().min(1).max(120).refine(roundBriefDraftText),
     model: z.string().trim().min(1).max(120).refine(roundBriefDraftText),
-    slides: z.array(SourcePresentationBriefSlideSchema).min(1).max(3),
+    slides: z
+      .array(SourcePresentationBriefSlideSchema)
+      .min(1)
+      .max(presentationBriefSlideLimits.extended.max),
     basis: z.literal("reviewed-brief").optional(),
   })
   .refine(({ slides, basis }) => sourceBriefCitationsMatchBasis(slides, basis))
@@ -7497,8 +7544,14 @@ export function presentationBriefProposalRevision(proposal: SourcePresentationBr
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parsed))));
 }
 
-const sourcePresentationBriefIndex = z.number().int().min(0).max(2);
-const sourcePresentationBriefIndices = z.array(sourcePresentationBriefIndex).max(3);
+const sourcePresentationBriefIndex = z
+  .number()
+  .int()
+  .min(0)
+  .max(presentationBriefSlideLimits.extended.max - 1);
+const sourcePresentationBriefIndices = z
+  .array(sourcePresentationBriefIndex)
+  .max(presentationBriefSlideLimits.extended.max);
 const SourcePresentationBriefSlideIndicesSchema = sourcePresentationBriefIndices
   .min(1)
   .refine((indices) => new Set(indices).size === indices.length, "Select each slide once");

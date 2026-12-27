@@ -6,6 +6,7 @@ import {
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
+  expectExtendedPresentationBriefCreation,
   expectSourcePresentationBriefChartApproval,
   expectSourcePresentationBriefCreation,
   expectSourcePresentationBriefDiagramApproval,
@@ -60,6 +61,9 @@ describe("Presentation creation persistence", () => {
       }),
     ).rejects.toMatchObject({ code: "TEMPLATE_STYLE_UNAVAILABLE" });
     expect(await f.presentations.listPresentations(f.actor.workspaceId)).toEqual([]);
+  });
+  it("creates and inserts the approved sixth slide and its poll on exact retry", async () => {
+    await expectExtendedPresentationBriefCreation(new MemoryRepository());
   });
   it("applies a current owned template style and recovers the save after template removal", async () => {
     await expectSourcePresentationBriefTemplateStyle(new MemoryRepository());

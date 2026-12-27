@@ -330,7 +330,7 @@ export async function expectReviewedBriefPresentationCreation(repository: Reposi
 
 export async function sourcePresentationBriefFixture(
   repository: Repository,
-  { withInteractions = false, withChart = false, withDiagram = false } = {},
+  { withInteractions = false, withChart = false, withDiagram = false, extended = false } = {},
 ) {
   const f = await presentationCreationFixture(repository);
   const now = new Date();
@@ -419,6 +419,20 @@ export async function sourcePresentationBriefFixture(
             choices: ["Events", "New books"],
           },
         },
+        ...(extended
+          ? [
+              { title: "Arrival route", body: "Morning visitors enter on Pine Street." },
+              { title: "Help on arrival", body: "The information desk is next to the door." },
+              {
+                title: "Find the notice board",
+                body: "Notices are on the east wall.",
+                interaction: {
+                  prompt: "Which notice would you read first?",
+                  choices: ["Events", "New books"],
+                },
+              },
+            ]
+          : []),
       ].map(({ title, body, interaction }, index) => ({
         title,
         body,
@@ -446,6 +460,7 @@ export async function sourcePresentationBriefFixture(
       prompt: brief.objective,
       language: brief.language,
       presentationBrief: brief,
+      ...(extended ? { presentationLength: "extended" as const } : {}),
       ...(withInteractions ? { presentationInteractions: true as const } : {}),
       ...(withChart ? { presentationChartSourceIds: [chartExcerpt.id] } : {}),
       ...(withDiagram ? { presentationDiagramSourceIds: [diagramExcerpt.id] } : {}),
@@ -511,6 +526,53 @@ export async function sourcePresentationBriefFixture(
     });
   }
   return { ...f, jobs, job, output, review, intent, complete };
+}
+
+export async function expectExtendedPresentationBriefCreation(repository: Repository) {
+  const f = await sourcePresentationBriefFixture(repository, {
+    extended: true,
+    withInteractions: true,
+  });
+  await f.complete();
+  const selection = { ...f.intent, slideIndices: [5], interactionIndices: [5] };
+  const created = await f.presentations.createPresentationFromBriefProposal(selection);
+  const acceptedBlocks = [
+    {
+      kind: "content",
+      scene: {
+        nodes: expect.arrayContaining([expect.objectContaining({ text: "Find the notice board" })]),
+      },
+      citations: [{ locator: "Visitor guide", excerpt: "Notices are on the east wall." }],
+    },
+    {
+      kind: "question",
+      question: { prompt: "Which notice would you read first?", purpose: "opinion" },
+    },
+  ];
+  expect(created.status).toBe("created");
+  expect(created.presentation.draft.blocks).toMatchObject(acceptedBlocks);
+  await expect(
+    f.presentations.createPresentationFromBriefProposal(selection),
+  ).resolves.toMatchObject({
+    status: "duplicate",
+    presentation: { id: created.presentation.id },
+  });
+
+  const target = f.record();
+  const existing = target.draft.blocks[0]!;
+  await f.presentations.createPresentation(target);
+  const insertion: PresentationBriefInsertion = {
+    ...f.review,
+    slideIndices: [5],
+    interactionIndices: [5],
+    presentationId: target.id,
+    mutationId: randomUUID(),
+    expectedRevision: target.draftRevision,
+    afterBlockId: existing.id,
+  };
+  const saved = await f.presentations.insertPresentationBriefProposal(insertion);
+  expect(saved?.draft.blocks).toMatchObject([existing, ...acceptedBlocks]);
+  expect(await f.presentations.insertPresentationBriefProposal(insertion)).toEqual(saved);
 }
 
 export async function expectSourcePresentationBriefCreation(repository: Repository) {

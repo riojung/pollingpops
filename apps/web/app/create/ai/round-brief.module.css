@@ -100,6 +100,17 @@
   white-space: pre-wrap;
 }
 
+.presentationLength {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.presentationLength > span {
+  color: var(--ui-text-strong);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
 .templateSeedPicker {
   display: grid;
   gap: 0.5rem;

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   requestRoundBriefOutput,
   roundBriefContextViolation,
+  roundBriefProviderInput,
   validateRoundBriefOutput,
 } from "../src/round-brief-generation.js";
 
@@ -64,6 +65,90 @@ function respondWith(output: unknown) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Round brief generation", () => {
+  it("sends and validates an extended prompt-only Presentation within the existing token limit", async () => {
+    const turn = {
+      prompt: brief.objective,
+      language: brief.language,
+      presentationBrief: brief,
+      presentationLength: "extended" as const,
+      presentationInteractions: true as const,
+      briefOnly: true as const,
+      excerpts: [],
+    };
+    const input = roundBriefProviderInput(turn);
+    const slides = Array.from({ length: 6 }, (_, index) => ({
+      title: `Compare strip ${index + 1}`,
+      body: "Check that the wholes are the same size.",
+      speakerNotes: "Invite an explanation.",
+      ...(index === 5 && {
+        interaction: { prompt: "Which approach would you try?", choices: ["Draw", "Measure"] },
+      }),
+    }));
+    const fetcher = respondWith({ slides });
+    const raw = await requestRoundBriefOutput(provider, input);
+    const sent = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+    expect(sent.format.properties.slides).toMatchObject({ minItems: 4, maxItems: 6 });
+    expect(sent.messages[0].content).toContain("4 to 6");
+    expect(sent.messages[0].content).not.toContain("up to three");
+    expect(sent.messages[0].content).toContain("two brief bullet lines separated by newlines");
+    expect(sent.messages[0].content).not.toContain("two or three short bullet lines");
+    expect(sent.options.num_predict).toBe(2_048);
+    expect(
+      validateRoundBriefOutput(raw, input, undefined, provider).presentationProposal,
+    ).toMatchObject({
+      basis: "reviewed-brief",
+      slides: slides.map((slide) => ({ ...slide, citations: [] })),
+    });
+    expect(() =>
+      validateRoundBriefOutput({ slides: slides.slice(0, 3) }, input, undefined, provider),
+    ).toThrow("invalid_response");
+    expect(() =>
+      validateRoundBriefOutput({ slides: [...slides, slides[0]] }, input, undefined, provider),
+    ).toThrow("invalid_response");
+    expect(() =>
+      validateRoundBriefOutput(
+        raw,
+        { ...input, presentationLength: undefined },
+        undefined,
+        provider,
+      ),
+    ).toThrow("invalid_response");
+  });
+
+  it("keeps the exact approved data and single-chart limit in an extended sourced Presentation", () => {
+    const chartExcerpt = {
+      id: "comparison",
+      locator: "page 3",
+      text: "Task | Seconds\nSorting | 20\nChecking | 30",
+    };
+    const input = {
+      prompt: brief.objective,
+      language: brief.language,
+      presentationBrief: brief,
+      presentationLength: "extended" as const,
+      presentationChartSourceIds: [chartExcerpt.id],
+      excerpts: [chartExcerpt],
+    };
+    const textSlide = {
+      title: "Compare marked times",
+      body: "Review the two task times.",
+      speakerNotes: "Discuss each task.",
+      citations: [{ sourceId: chartExcerpt.id, quote: "Sorting | 20" }],
+      chartSourceId: null,
+    };
+    const chartSlide = { ...textSlide, chartSourceId: chartExcerpt.id };
+    const slides = [textSlide, textSlide, textSlide, chartSlide];
+    const result = validateRoundBriefOutput({ slides }, input, undefined, provider);
+    expect(result.presentationProposal?.slides[3]?.chart).toEqual({
+      sourceId: chartExcerpt.id,
+      locator: chartExcerpt.locator,
+      quote: chartExcerpt.text,
+    });
+    expect(() =>
+      validateRoundBriefOutput({ slides: [...slides, chartSlide] }, input, undefined, provider),
+    ).toThrow("invalid_response");
+  });
+
   it("retains a structured draft recommendation and explicit follow-up from the planning turn", async () => {
     const creationIntent = {
       format: "presentation",

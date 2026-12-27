@@ -42,6 +42,7 @@ import {
   expectSourcePresentationBriefInteractionApproval,
   expectSourcePresentationBriefTemplateChartStructure,
   expectSourcePresentationBriefTemplateDiagramStructure,
+  expectSourcePresentationBriefTemplateFills,
   expectSourcePresentationBriefTemplatePolls,
   expectSourcePresentationBriefTemplateSections,
   expectSourcePresentationBriefTemplateStructure,
@@ -53,6 +54,7 @@ import {
 } from "./support/presentation-creation-conformance.js";
 import {
   expectSourcePresentationBriefTemplateImages,
+  expectSourcePresentationBriefTemplateImagesAndFills,
   sourcePresentationBriefTemplateImagesFixture,
 } from "./support/presentation-template-images-conformance.js";
 import { assistanceIdentity } from "./support/presentation-assistance-conformance.js";
@@ -362,6 +364,31 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       },
     ]);
   });
+  it("saves author fills under RLS with only their canonical intent hash in the receipt", async () => {
+    const { intent, presentationId } = await expectSourcePresentationBriefTemplateFills(repository);
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const filledIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [0, 1, 2],
+      { templateStructure: intent.templateStructure },
+      { templateFills: intent.templateFills.toReversed() },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(filledIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
   it("applies owned template sections under RLS and binds the pin in the compact receipt", async () => {
     const { intent, presentationId } =
       await expectSourcePresentationBriefTemplateSections(repository);
@@ -443,6 +470,34 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         workspace_id: intent.workspaceId,
         presentation_id: presentationId,
         intent_hash: createHash("sha256").update(JSON.stringify(imageIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
+  it("applies template images and fills under RLS and binds both approvals in a single receipt", async () => {
+    const { intent, presentationId } =
+      await expectSourcePresentationBriefTemplateImagesAndFills(repository);
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const combinedIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [1, 2],
+      [2],
+      { templateStructure: intent.templateStructure },
+      { templateImages: intent.templateImages },
+      { templateFills: intent.templateFills },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(combinedIntent)).digest("hex"),
         created_at: expect.any(Date),
       },
     ]);

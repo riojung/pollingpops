@@ -1,6 +1,7 @@
 import type {
   ApplyPresentationAuthoringJob,
   AuthoringDraft,
+  CreateSourcePresentationBriefDraft,
   PresentationContent,
   PresentationDraft,
   PresentationBlockDraft,
@@ -327,6 +328,7 @@ export interface PresentationBriefCreation extends PresentationBriefProposalAcce
   templateSections?: PrivatePresentationTemplateSectionsRef;
   templatePolls?: PrivatePresentationTemplatePollsRef;
   templateImages?: PrivatePresentationTemplateImagesRef;
+  templateFills?: CreateSourcePresentationBriefDraft["templateFills"];
 }
 
 export interface PresentationBriefInsertion extends PresentationBriefProposalAccess {

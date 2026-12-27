@@ -698,6 +698,7 @@ export async function registerPresentationRoutes(
         templateSections: command.input.templateSections,
         templatePolls: command.input.templatePolls,
         templateImages: command.input.templateImages,
+        templateFills: command.input.templateFills,
       });
       return reply.code(status === "created" ? 201 : 200).send({
         presentation: { id: presentation.id },

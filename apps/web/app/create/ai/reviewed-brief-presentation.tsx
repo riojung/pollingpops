@@ -9,6 +9,8 @@ import {
   createReviewedBriefPresentationScene,
   createSourcePresentationBriefSlideScene,
   parseSourcePresentationDiagram,
+  privatePresentationTemplateFillMaxLength,
+  PrivatePresentationTemplateFillTextSchema,
   privatePresentationTemplatePollSlot,
   privatePresentationTemplateStructureSlotMatches,
   reviewPrivatePresentationTemplateSections,
@@ -39,7 +41,10 @@ import { reviewedPresentationCopy } from "../../../lib/i18n/reviewed-presentatio
 import { reviewedPresentationDesignCopy } from "../../../lib/i18n/reviewed-presentation-design-copy";
 import { reviewedPresentationImageCopy } from "../../../lib/i18n/reviewed-presentation-image-copy";
 import { reviewedPresentationInsertionCopy } from "../../../lib/i18n/reviewed-presentation-insertion-copy";
-import { reviewedPresentationStyleCopy } from "../../../lib/i18n/reviewed-presentation-style-copy";
+import {
+  reviewedPresentationPlaceholderCopy,
+  reviewedPresentationStyleCopy,
+} from "../../../lib/i18n/reviewed-presentation-style-copy";
 import { reviewedBriefGenerationCopy } from "../../../lib/i18n/reviewed-brief-generation-copy";
 import { roundBriefCopy } from "../../../lib/i18n/round-brief-copy";
 import { roundQuestionProposalCopy } from "../../../lib/i18n/round-question-proposal-copy";
@@ -105,6 +110,7 @@ function SlidePreview({
   templateSlot,
   imageSlot,
   imageScope,
+  placeholderText,
 }: {
   slide: ReviewedBriefPresentationSlide;
   chart?: SourcePresentationBriefChart;
@@ -119,6 +125,7 @@ function SlidePreview({
   templateSlot?: PrivatePresentationTemplateStructureSlot | null;
   imageSlot?: PrivatePresentationTemplateImageSlot;
   imageScope?: PresentationThumbnailMediaScope;
+  placeholderText?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -138,6 +145,7 @@ function SlidePreview({
         visual,
         structureSlot: templateSlot ?? undefined,
         imageSlot,
+        placeholderText,
       },
       () => `node-${nextNode++}`,
     );
@@ -151,6 +159,7 @@ function SlidePreview({
     imageSlot,
     index,
     language,
+    placeholderText,
     slide,
     slideCount,
     templateSlot,
@@ -327,6 +336,7 @@ export function ReviewedBriefPresentation({
   const designCopy = reviewedPresentationDesignCopy(locale);
   const imageCopy = reviewedPresentationImageCopy(locale);
   const templateCopy = reviewedPresentationStyleCopy(locale);
+  const placeholderCopy = reviewedPresentationPlaceholderCopy(locale);
   const insertionCopy = reviewedPresentationInsertionCopy(locale);
   const briefCopy = roundBriefCopy(locale);
   const sourceCopy = sourcePresentationCopy(locale);
@@ -340,6 +350,10 @@ export function ReviewedBriefPresentation({
   const [pollSelection, setPollSelection] = useState<number[]>([]);
   const [chartSelection, setChartSelection] = useState<number | null>(null);
   const [diagramSelection, setDiagramSelection] = useState<number | null>(null);
+  const [placeholderEdits, setPlaceholderEdits] = useState<{
+    key: string;
+    values: Record<number, string>;
+  } | null>(null);
   const [attempt, setAttempt] = useState<SaveAttempt | null>(null);
   const [insertionOpen, setInsertionOpen] = useState(false);
   const [refreshDestination, setRefreshDestination] = useState(0);
@@ -373,6 +387,27 @@ export function ReviewedBriefPresentation({
     !insertionOpen && styleReview.usesStyle ? (styleReview.style ?? undefined) : undefined;
   const templateStructure =
     !insertionOpen && styleReview.usesLayout ? styleReview.structure : undefined;
+  const templateFillKey =
+    templateStructure &&
+    `${workspaceId}:${actorId}:${source?.jobId}:${source?.proposalRevision}:${templateStructure.ref.id}:${templateStructure.ref.digest}`;
+  const placeholderValues =
+    placeholderEdits?.key === templateFillKey ? placeholderEdits?.values : undefined;
+  const fillableSlides = slides.map((_, index) => {
+    const placeholder = templateStructure?.slots[index]?.placeholder;
+    if (
+      !placeholder ||
+      !selection.includes(index) ||
+      chartSelection === index ||
+      diagramSelection === index
+    )
+      return undefined;
+    const value = placeholderValues?.[index] ?? "";
+    const parsed = value.trim()
+      ? PrivatePresentationTemplateFillTextSchema.safeParse(value)
+      : undefined;
+    return { placeholder, value, text: parsed?.data, invalid: parsed?.success === false };
+  });
+  const hasInvalidFill = fillableSlides.some((fill) => fill?.invalid);
   const templateSections =
     !insertionOpen && styleReview.usesSections ? styleReview.sections : undefined;
   const templatePolls = !insertionOpen && styleReview.usesPolls ? styleReview.polls : undefined;
@@ -448,7 +483,8 @@ export function ReviewedBriefPresentation({
       ((styleReview.style || styleReview.mode === "images") &&
         !needsImageApproval &&
         !imagesPending &&
-        (!styleReview.usesLayout || (templateStructure && !noApplicableLayout)) &&
+        (!styleReview.usesLayout ||
+          (templateStructure && !noApplicableLayout && !hasInvalidFill)) &&
         (!styleReview.usesSections || sectionGroups.length) &&
         (!styleReview.usesPolls || (templatePolls && !noApplicablePolls))),
     );
@@ -516,6 +552,9 @@ export function ReviewedBriefPresentation({
       const interactionIndices = slideIndices.filter(
         (index) => source?.slides[index]?.interaction && pollSelection.includes(index),
       );
+      const templateFills = fillableSlides.flatMap((fill, slideIndex) =>
+        fill?.text ? [{ slideIndex, text: fill.text }] : [],
+      );
       const sourceSelection = source && {
         ...review,
         jobId: source.jobId,
@@ -552,6 +591,7 @@ export function ReviewedBriefPresentation({
               ...(templateImages && imageIndices.length
                 ? { templateImages: { ...templateImages.ref, slideIndices: imageIndices } }
                 : {}),
+              ...(templateFills.length ? { templateFills } : {}),
             })
           : CreateReviewedBriefPresentationSchema.safeParse({
               title: brief.title,
@@ -859,6 +899,10 @@ export function ReviewedBriefPresentation({
           const pollSlot = templatePollSlots?.[index];
           const imageSlot = templateImages?.slots[index];
           const imageApproved = imageIndices.includes(index);
+          const fill = fillableSlides[index];
+          const hasPlaceholderText = Boolean(fill?.value.trim());
+          const canSelectSourceVisual = slideSelected && !imageApproved && !hasPlaceholderText;
+          const fieldId = `reviewed-presentation-placeholder-${index}`;
           return (
             <div className={styles.slide} key={index}>
               <label className={styles.check}>
@@ -884,6 +928,39 @@ export function ReviewedBriefPresentation({
                   {after}
                 </span>
               </label>
+              {fill && templateFillKey ? (
+                <div className={styles.placeholder}>
+                  <label className="field" htmlFor={fieldId}>
+                    <span className="muted">{placeholderCopy.label}</span>
+                    <bdi lang="">{fill.placeholder.label}</bdi>
+                    <input
+                      aria-describedby={`${fieldId}-guide`}
+                      aria-invalid={fill.invalid || undefined}
+                      className="input"
+                      dir="auto"
+                      disabled={error === "stale"}
+                      id={fieldId}
+                      lang={brief.language}
+                      maxLength={privatePresentationTemplateFillMaxLength}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        setPlaceholderEdits((current) => ({
+                          key: templateFillKey,
+                          values: {
+                            ...(current?.key === templateFillKey ? current.values : {}),
+                            [index]: value,
+                          },
+                        }));
+                      }}
+                      type="text"
+                      value={fill.value}
+                    />
+                  </label>
+                  <p className="muted" id={`${fieldId}-guide`}>
+                    {fill.invalid ? placeholderCopy.invalid : placeholderCopy.guide}
+                  </p>
+                </div>
+              ) : null}
               <SlidePreview
                 slide={slide}
                 chart={chartSelected ? chart : undefined}
@@ -895,6 +972,7 @@ export function ReviewedBriefPresentation({
                 slideCount={slides.length}
                 theme={theme}
                 templateStyle={templateStyle}
+                placeholderText={fill?.text}
                 templateSlot={
                   templateStructure ? (templateStructure.slots[index] ?? null) : undefined
                 }
@@ -937,14 +1015,16 @@ export function ReviewedBriefPresentation({
                   </div>
                   <p id={chartGuideId} className="muted">
                     {sourceCopy.chartGuide}
+                    {hasPlaceholderText ? ` ${placeholderCopy.visualConflict}` : null}
                   </p>
                   <label className={styles.check}>
                     <input
                       type="checkbox"
                       aria-describedby={chartGuideId}
                       checked={chartSelected}
-                      disabled={!slideSelected || imageApproved}
+                      disabled={!canSelectSourceVisual}
                       onChange={(event) => {
+                        if (event.target.checked && !canSelectSourceVisual) return;
                         if (event.target.checked) imageReview.approve(index, false);
                         setChartSelection(event.target.checked ? index : null);
                       }}
@@ -971,14 +1051,16 @@ export function ReviewedBriefPresentation({
                   </div>
                   <p id={diagramGuideId} className="muted">
                     {sourceCopy.diagramGuide}
+                    {hasPlaceholderText ? ` ${placeholderCopy.visualConflict}` : null}
                   </p>
                   <label className={styles.check}>
                     <input
                       type="checkbox"
                       aria-describedby={diagramGuideId}
                       checked={diagramSelected}
-                      disabled={!slideSelected || imageApproved}
+                      disabled={!canSelectSourceVisual}
                       onChange={(event) => {
+                        if (event.target.checked && !canSelectSourceVisual) return;
                         if (event.target.checked) imageReview.approve(index, false);
                         setDiagramSelection(event.target.checked ? index : null);
                       }}

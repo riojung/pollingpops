@@ -292,7 +292,9 @@ function reviewControls(source?: SourcePresentationSlideReview, runEffects = fal
     return match.props;
   };
   const checkbox = (index: number) => {
-    const match = render().filter(({ type }) => type === "input")[index];
+    const match = render().filter(
+      ({ type, props }) => type === "input" && props.type === "checkbox",
+    )[index];
     if (!match) throw new Error(`Missing checkbox ${index}`);
     return match.props;
   };
@@ -305,6 +307,13 @@ function reviewControls(source?: SourcePresentationSlideReview, runEffects = fal
     button,
     checkbox,
     setCheckbox,
+    fillText(value: string) {
+      const input = render().find(({ type, props }) => type === "input" && props.type === "text");
+      if (!input) throw new Error("Missing template text field");
+      (input.props.onChange as (event: { currentTarget: { value: string } }) => void)({
+        currentTarget: { value },
+      });
+    },
     markup(messages?: Messages) {
       const review = renderReview();
       return renderToStaticMarkup(
@@ -930,6 +939,15 @@ describe("Private template images for generated Presentation slides", () => {
 });
 
 describe("Private template layouts for generated Presentation slides", () => {
+  const placeholderSlot = {
+    ...firstTemplateSlot,
+    body: { x: 8, y: 33, width: 86, height: 31 },
+    placeholder: {
+      label: "Workshop reminder",
+      frame: { x: 8, y: 72, width: 78, height: 16 },
+    },
+  };
+
   beforeEach(() => {
     fixture.request.mockResolvedValueOnce({ templates: [templateSummary] });
   });
@@ -973,6 +991,100 @@ describe("Private template layouts for generated Presentation slides", () => {
     });
     expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).not.toHaveProperty("templateStyle");
   });
+
+  it("previews a fill and an approved template image on separate slides and retries the exact payload", async () => {
+    fixture.imagesRequest.mockResolvedValueOnce({
+      images: { ...imagesResponse.images, slots: [null, imagesResponse.images.slots[0]] },
+    });
+    fixture.request
+      .mockResolvedValueOnce({
+        ...layoutResponse,
+        structure: {
+          ...layoutResponse.structure,
+          slots: [placeholderSlot, null],
+        },
+      })
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(sourceProposal, true);
+    controls.includeSlide(0);
+    controls.includeSlide(1);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    expect(controls.button("Create Presentation draft").disabled).toBe(true);
+    await Promise.resolve();
+    expect(controls.markup()).not.toContain("Workshop reminder");
+    controls.stylePicker()!.review.setMode("layout");
+    expect(controls.markup()).toContain("Workshop reminder");
+    expect(controls.markup()).not.toContain("left:8%;top:72%;width:78%;height:16%");
+    controls.fillText("  Bring your workshop notes.  ");
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    const preview = controls.markup();
+    expect(preview).toMatch(
+      /left:8%;top:72%;width:78%;height:16%[\s\S]*Bring your workshop notes\./u,
+    );
+    expect(preview).toContain(sourceProposal.slides[0]?.body);
+    expect(preview).toContain('data-node-type="image"');
+    expect(preview).toContain("--native-image-position:25% 70%");
+    controls.setCheckbox(0, false);
+    expect(controls.markup()).not.toContain("Bring your workshop notes.");
+    controls.includeSlide(0);
+    await controls.save("Create Presentation draft");
+    const body = fixture.request.mock.calls[2]?.[1].body;
+    expect(JSON.parse(body)).toMatchObject({
+      slideIndices: [0, 1],
+      templateStructure: layoutResponse.structure.ref,
+      templateImages: { ...imagesResponse.images.ref, slideIndices: [1] },
+      templateFills: [{ slideIndex: 0, text: "Bring your workshop notes." }],
+    });
+    expect(body).not.toContain("Workshop reminder");
+    expect(body).not.toContain(templateImage.mediaId);
+    await controls.save("Retry draft creation");
+    expect(fixture.request.mock.calls[3]?.[1].body).toBe(body);
+  });
+
+  it.each([
+    ["chart", sourceWithChart, "chartSlideIndex"],
+    ["diagram", sourceWithDiagram, "diagramSlideIndex"],
+  ] as const)(
+    "keeps the entered template text until the author clears it for a %s",
+    async (_, proposal, visualKey) => {
+      fixture.request
+        .mockResolvedValueOnce({
+          ...layoutResponse,
+          structure: { ...layoutResponse.structure, slots: [placeholderSlot, secondTemplateSlot] },
+        })
+        .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+      const controls = reviewControls(proposal, true);
+      controls.includeSlide(0);
+      controls.includeSlide(2);
+      await Promise.resolve();
+      controls.stylePicker()!.review.select(templateSummary.id);
+      controls.stylePicker();
+      await Promise.resolve();
+      controls.stylePicker()!.review.setMode("layout");
+
+      controls.fillText("Bring the workshop notes.");
+      expect(controls.checkbox(1).disabled).toBe(true);
+      expect(controls.markup()).toContain(
+        "Clear the template text on this slide to use a chart or diagram.",
+      );
+      expect(controls.button("Create Presentation draft").disabled).toBe(false);
+
+      controls.fillText("");
+      expect(controls.checkbox(1).disabled).toBe(false);
+      controls.setCheckbox(1, true);
+      await controls.save("Create Presentation draft");
+      const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+      expect(body).toMatchObject({
+        slideIndices: [0, 1],
+        templateStructure: layoutResponse.structure.ref,
+        [visualKey]: 0,
+      });
+      expect(body).not.toHaveProperty("templateFills");
+    },
+  );
 
   it.each([
     ["chart", sourceWithChart, "data-chart-type"],

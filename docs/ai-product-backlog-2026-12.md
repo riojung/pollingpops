@@ -875,6 +875,13 @@ activity stay with the source workshop. When the structured layout exceeds the s
 the facilitator can review and copy the eligible top-level shapes if they fit.
 [Reuse a workshop canvas layout](quick-start.md#reuse-a-workshop-canvas-layout)
 
+Eligible text-only Presentation layouts also support one explicitly marked text placeholder
+per slide. Authors can fill an optional field in the generated slide review and see its
+native frame and fit check before saving. The selected template snapshot determines which
+slots can be filled. The author’s text is saved as an editable native text box alongside the
+reviewed content and citations, without another provider job.
+[Fill a template text placeholder](quick-start.md#fill-a-presentation-template-text-placeholder)
+
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
 question types and longer sequences. Qualify fillable placeholders and AI image reuse with
 facilitators. Extend Presentation structure to longer decks, other interaction types and settings,
@@ -956,8 +963,9 @@ into new drafts, and removal. Direct Presentation remix also keeps reviewed work
 placements in the editable draft.
 The Round review in Create with AI can seed new proposals with eligible structure and style.
 The Presentation review can apply a private template's eligible slide layouts, style,
-section grouping, and poll timing to a new draft. The Survey review can apply a private
-template's page grouping and required settings to generated questions. The Idea Board
+section grouping, and poll timing to a new draft. Authors can also fill eligible text
+placeholders and approve template images. The Survey review can apply a private template's
+page grouping and required settings to generated questions. The Idea Board
 review can apply participant identity, moderation, and vote settings to an approved
 workshop proposal. Facilitators can also
 preview and reuse eligible nested frames, shapes, and connectors from an owned workshop canvas.

@@ -914,8 +914,8 @@ from a prompt or approved sources. Select one of your saved templates and review
 previews before creating a new draft. The style uses the first visible slide with a native
 design for its theme, palette, font, and spacing. It also carries the deck’s experience preset
 and saved transition. The proposed content, source citations, and reviewed visual selections
-come from the current proposal. Template text, media, notes, and motion backgrounds remain with
-the template. Style selection uses zero additional AI jobs.
+come from the current proposal. The template retains its slide wording, media, notes, and motion
+backgrounds. Style selection uses zero additional AI jobs.
 
 If the template becomes unavailable before creation, choose another template or **Default
 style**. Your slide and activity selections stay available. If creation committed and the
@@ -927,7 +927,7 @@ into an existing Presentation, they use the standard insertion workflow.
 After choosing a **Private template style**, use **Reuse from template** to choose
 **Layout only** or **Layout and style** when the template offers eligible layouts. Review the
 slide previews and fit checks before saving. Layout reuse takes the title and body positions
-from simple two-text-frame slides among the template's first three visible content slides.
+from eligible text slides among the template's first three visible content slides.
 An eligible bar-chart slide can also supply three nonoverlapping frames for the title, body,
 and chart. Approve a proposed bar chart at the matching position to use those frames. Its
 labels and values come from the current approved source.
@@ -943,6 +943,23 @@ Select at least one slide marked **Template layout** to save with layout reuse.
 The new draft keeps the wording, citations, notes, and interactions from your reviewed
 proposal. Layout reuse uses zero additional AI jobs. If the template layout changes or
 becomes unavailable, choose an available reuse option and review the updated previews.
+
+### Fill a Presentation template text placeholder
+
+On a native Presentation slide with a title and body, select **Text** in the canvas toolbar
+to add one extra box. Use a short label in double braces as the entire text, such as
+`{{Facilitator reminder}}`. Use **Arrange** to keep all three frames separate and unrotated.
+Use a slide without charts, shapes, or images. Save the deck and then save it as a private
+template. A direct copy from My Presentation templates keeps the text you authored.
+
+In **Create with AI**, generate a Presentation proposal and select the private template's
+layout. Include the matching text slide and enter your text in the labeled field. Check the
+updated slide preview and fit check before selecting **Create Presentation draft**. Leave
+the field blank to omit the extra box. The saved presentation has an editable native text
+box and preserves the reviewed slide title, body, and citations. Polling Pops fills the box
+locally, using zero additional AI jobs. Clear a slide’s template text before selecting a
+source chart or diagram for that slide. You can approve template images on other slides
+in the same draft.
 
 ### Reuse private Presentation template sections
 

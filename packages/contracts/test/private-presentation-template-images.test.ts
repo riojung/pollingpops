@@ -8,6 +8,7 @@ import {
   createSourcePresentationBriefDraft,
   createSourcePresentationBriefSlideScene,
   privatePresentationTemplateImages,
+  privatePresentationTemplateStructure,
   type ContentSlideDraft,
   type PresentationSceneNode,
   type RoundBrief,
@@ -72,6 +73,27 @@ function template(...blocks: ContentSlideDraft[]) {
 }
 
 const ref = { id: id(92), digest: "a".repeat(64) };
+const brief: RoundBrief = {
+  title: "Garden induction",
+  audience: "Volunteers",
+  durationMinutes: 8,
+  language: "en-CA",
+  style: "Briefing",
+  objective: "Plan the first watering rota.",
+  assumptions: [],
+};
+const proposal: SourcePresentationBriefProposal = {
+  basis: "reviewed-brief",
+  sourceDigest: "a".repeat(64),
+  provider: "synthetic",
+  model: "synthetic",
+  slides: ["Tasks", "Tools", "Roster"].map((title) => ({
+    title,
+    body: "Check the soil.\n\nUse the right tools.",
+    speakerNotes: "Ask for volunteers.",
+    citations: [],
+  })),
+};
 
 describe("private Presentation template image placements", () => {
   it("projects the first three visible positions with gaps and only the approved placement fields", () => {
@@ -235,27 +257,6 @@ describe("private Presentation template image placements", () => {
   });
 
   it("shares editable approved image geometry between preview and saved proposal positions", () => {
-    const brief: RoundBrief = {
-      title: "Garden induction",
-      audience: "Volunteers",
-      durationMinutes: 8,
-      language: "en-CA",
-      style: "Briefing",
-      objective: "Plan the first watering rota.",
-      assumptions: [],
-    };
-    const proposal: SourcePresentationBriefProposal = {
-      basis: "reviewed-brief",
-      sourceDigest: "a".repeat(64),
-      provider: "synthetic",
-      model: "synthetic",
-      slides: ["Tasks", "Tools", "Roster"].map((title) => ({
-        title,
-        body: "Check the soil.\n\nUse the right tools.",
-        speakerNotes: "Ask for volunteers.",
-        citations: [],
-      })),
-    };
     const structureSlot = {
       title: { x: 4, y: 5, width: 90, height: 23 },
       body: { x: 4, y: 32, width: 90, height: 59 },
@@ -311,5 +312,97 @@ describe("private Presentation template image placements", () => {
         () => previewIds.next().value!,
       ),
     ).toEqual({ scene: withImage.scene, layout: "text" });
+  });
+
+  it("applies reviewed placeholder text and images at separate original slide positions", () => {
+    const second = contentSlide(30);
+    const label = "Private reminder label";
+    const frame = imageSlot.image.frame;
+    const source = template(
+      contentSlide(10),
+      { ...contentSlide(20), hidden: true },
+      withNodes(second, [
+        ...second.scene!.nodes.filter((node) => node.type === "text"),
+        { type: "text", id: id(34), role: "body", text: `{{${label}}}`, frame },
+      ]),
+      contentSlide(40),
+    );
+    const structure = privatePresentationTemplateStructure(source);
+    const images = privatePresentationTemplateImages(source);
+    expect(structure).toEqual({
+      slots: [
+        null,
+        { title: imageSlot.title, body: imageSlot.body, placeholder: { label, frame } },
+        null,
+      ],
+    });
+    expect(images).toEqual({ slots: [imageSlot, null, imageSlot] });
+
+    const review = CreateSourcePresentationBriefDraftSchema.parse({
+      jobId: id(93),
+      proposalRevision: "b".repeat(64),
+      creationContext: { actorId: id(94), workspaceId: id(95) },
+      creationRequestId: id(96),
+      reviewed: true,
+      slideIndices: [2, 1],
+      templateStructure: ref,
+      templateFills: [{ slideIndex: 1, text: "  Bring the blue watering can.  " }],
+      templateImages: { ...ref, slideIndices: [2] },
+    });
+    let nextId = 100;
+    const saved = createSourcePresentationBriefDraft(
+      brief,
+      proposal,
+      review.slideIndices,
+      () => id(nextId++),
+      undefined,
+      undefined,
+      undefined,
+      structure ?? undefined,
+      undefined,
+      undefined,
+      images?.slots.map((slot, index) =>
+        review.templateImages?.slideIndices.includes(index) ? slot : null,
+      ),
+      review.templateFills,
+    );
+    expect(saved.blocks).toMatchObject([
+      {
+        kind: "content",
+        scene: {
+          nodes: [
+            { type: "text", role: "title", text: "Tools" },
+            { type: "text", role: "body", text: proposal.slides[1]!.body },
+            { type: "text", role: "body", text: "Bring the blue watering can.", frame, lang: "en" },
+          ],
+        },
+      },
+      {
+        kind: "content",
+        scene: {
+          nodes: [
+            { type: "text", role: "title", text: "Roster" },
+            { type: "text", role: "body", text: proposal.slides[2]!.body },
+            { type: "image", ...imageSlot.image },
+          ],
+        },
+      },
+    ]);
+    const stored = JSON.stringify(saved);
+    for (const text of [
+      label,
+      privateTitle,
+      privateBody,
+      second.speakerNotes,
+      second.citations?.[0]?.excerpt,
+    ])
+      expect(stored).not.toContain(text);
+
+    expect(
+      CreateSourcePresentationBriefDraftSchema.safeParse({
+        ...review,
+        templateImages: { ...ref, slideIndices: [1] },
+      }).success,
+    ).toBe(false);
   });
 });

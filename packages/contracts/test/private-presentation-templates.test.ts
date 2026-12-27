@@ -1,11 +1,15 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   applyPrivatePresentationTemplateStyle,
   CreateSourcePresentationBriefDraftSchema,
   createReviewedBriefPresentationScene,
+  createSourcePresentationBriefSlideScene,
   InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
+  PresentationSceneSchema,
   PresentationSectionSchema,
+  PrivatePresentationTemplateFillTextSchema,
   PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSaveSchema,
   PrivatePresentationTemplateSectionsSchema,
@@ -462,6 +466,153 @@ describe("private Presentation template sections", () => {
     expect(reviewPrivatePresentationTemplateSections({ slots: [0, null, 0] }, slides, [1])).toEqual(
       [],
     );
+  });
+});
+
+describe("private Presentation template text placeholders", () => {
+  const frame = { x: 10, y: 77, width: 80, height: 14 };
+  const structure = {
+    title: templateFrames.title,
+    body: { x: 10, y: 35, width: 80, height: 35 },
+    placeholder: { label: "Facilitator reminder", frame },
+  };
+
+  it("initializes when the private template module is imported first", () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        'await import("./src/private-presentation-templates.ts")',
+      ],
+      { cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  }, 15_000);
+
+  it("rejects embedded controls in fill text while retaining ordinary Unicode", () => {
+    for (const control of [
+      "\f",
+      "\v",
+      "\u0007",
+      "\u007f",
+      "\r",
+      "\n",
+      "\t",
+      "\u0085",
+      "\u2028",
+      "\u2029",
+    ]) {
+      const text = `Before${control}after`;
+      expect(
+        PrivatePresentationTemplateFillTextSchema.safeParse(text).success,
+        JSON.stringify(text),
+      ).toBe(false);
+    }
+    expect(PrivatePresentationTemplateFillTextSchema.parse("  À bientôt 👋🏽  ")).toBe(
+      "À bientôt 👋🏽",
+    );
+  });
+
+  it("projects one explicitly marked body frame without copying the template content", () => {
+    const nodes = slide.scene.nodes.map((node) =>
+      node.type === "text" ? { ...node, frame: structure[node.role] } : node,
+    );
+    const marker = {
+      id: id(175),
+      type: "text",
+      role: "body",
+      text: "{{Facilitator reminder}}",
+      frame,
+    };
+    const withMarker = (text: string, placement = frame) =>
+      PresentationDraftSchema.parse({
+        ...draft,
+        blocks: [
+          {
+            ...slide,
+            scene: {
+              ...slide.scene,
+              nodes: [...nodes, { ...marker, text, frame: placement }],
+              readingOrder: [...slide.scene.readingOrder, marker.id],
+            },
+          },
+        ],
+      });
+
+    expect(privatePresentationTemplateStructure(withMarker(marker.text))).toEqual({
+      slots: [structure],
+    });
+    expect(privatePresentationTemplateStructure(withMarker("Private old content"))).toBeNull();
+    expect(
+      privatePresentationTemplateStructure(withMarker(marker.text, structure.body)),
+    ).toBeNull();
+  });
+
+  it("places only the author’s text in the native preview and leaves generated text intact", () => {
+    const reviewed = { title: "Current slide", body: "Current cited body", speakerNotes: "" };
+    const options = {
+      index: 0,
+      slideCount: 1,
+      theme: "paper",
+      language: "fr-FR",
+      structureSlot: structure,
+    } as const;
+    let sequence = 170;
+    const nextId = () => id(sequence++);
+    const { scene } = createSourcePresentationBriefSlideScene(
+      reviewed,
+      { ...options, placeholderText: "Ramassez les cartes." },
+      nextId,
+    );
+    expect(scene.nodes.filter((node) => node.type === "text").map(({ text }) => text)).toEqual([
+      reviewed.title,
+      reviewed.body,
+      "Ramassez les cartes.",
+    ]);
+    expect(PresentationSceneSchema.parse(scene).nodes[2]).toMatchObject({
+      frame,
+      role: "body",
+      lang: "fr",
+    });
+    expect(scene.readingOrder[2]).toBe(scene.nodes[2]?.id);
+    expect(
+      createSourcePresentationBriefSlideScene(reviewed, options, nextId).scene.nodes,
+    ).toHaveLength(2);
+  });
+
+  it("accepts only one non-blank fill per selected text slide using a pinned template layout", () => {
+    const request = {
+      jobId: id(171),
+      creationContext: { actorId: id(172), workspaceId: id(173) },
+      creationRequestId: id(174),
+      proposalRevision: "c".repeat(64),
+      slideIndices: [0, 1],
+      reviewed: true,
+      templateStructure: { id: id(175), digest: "d".repeat(64) },
+      templateFills: [{ slideIndex: 0, text: "  Use the blue cards.  " }],
+    };
+    expect(CreateSourcePresentationBriefDraftSchema.parse(request).templateFills).toEqual([
+      { slideIndex: 0, text: "Use the blue cards." },
+    ]);
+    for (const overrides of [
+      { templateStructure: undefined },
+      { templateFills: [{ slideIndex: 2, text: "Not selected" }] },
+      { templateFills: [{ slideIndex: 3, text: "Beyond the first three slots" }] },
+      { templateFills: [{ slideIndex: 0, text: " " }] },
+      { templateFills: [{ slideIndex: 0, text: "Before\fafter" }] },
+      { templateFills: [{ slideIndex: 0, text: "x".repeat(161) }] },
+      { templateFills: [...request.templateFills, ...request.templateFills] },
+      { chartSlideIndex: 0 },
+      { diagramSlideIndex: 0 },
+    ]) {
+      expect(
+        CreateSourcePresentationBriefDraftSchema.safeParse({ ...request, ...overrides }).success,
+      ).toBe(false);
+    }
   });
 });
 

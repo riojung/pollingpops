@@ -223,6 +223,10 @@ function hasControlCharacters(value: string, allowTextWhitespace = false) {
   });
 }
 
+export function presentationScenePlainTextIsSafe(value: string): boolean {
+  return !hasControlCharacters(value, true);
+}
+
 const identifier = z
   .string()
   .min(1)
@@ -231,12 +235,9 @@ const identifier = z
     message: "Use a nonblank stable identifier without control characters",
   });
 const plainText = (maximum: number) =>
-  z
-    .string()
-    .max(maximum)
-    .refine((value) => !hasControlCharacters(value, true), {
-      message: "Use plain text without control characters",
-    });
+  z.string().max(maximum).refine(presentationScenePlainTextIsSafe, {
+    message: "Use plain text without control characters",
+  });
 
 /** Finite percentages within a fixed slide, independent of Canvas world coordinates. */
 export const PresentationSceneFrameSchema = z

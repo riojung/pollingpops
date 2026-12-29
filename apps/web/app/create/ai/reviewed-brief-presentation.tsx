@@ -373,6 +373,7 @@ export function ReviewedBriefPresentation({
   const styleReview = useReviewedPresentationTemplateStyle({
     actorId,
     workspaceId,
+    slideCount: slides.length,
     enabled: available && Boolean(source),
     onIdentityChanged,
   });

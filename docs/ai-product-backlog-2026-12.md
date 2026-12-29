@@ -822,7 +822,7 @@ selections available for another review, and an exact retry recovers an already-
 [Reuse a private Presentation template style](quick-start.md#reuse-a-private-presentation-template-style)
 · [Reuse a private Presentation template layout](quick-start.md#reuse-a-private-presentation-template-layout)
 
-The generated Presentation review can also reuse section grouping on the first three visible
+The generated Presentation review can also reuse section grouping at matching visible
 content positions. Authors can review the groups on their own or alongside style and layout.
 Each group takes its title from its first selected slide and includes the approved polls
 for its slides. Empty groups are omitted. The server checks the
@@ -837,8 +837,8 @@ The save verifies the owner-scoped timing reference and keeps it tied to the exa
 retry. Template prompts and choices stay outside the provider request and new draft.
 [Reuse private Presentation template poll timing](quick-start.md#reuse-private-presentation-template-poll-timing)
 
-Create with AI can also reuse an eligible native image at each of the first three visible
-template content positions. The author separately approves an image for each selected proposal
+Create with AI can also reuse an eligible native image at a matching visible template
+content position. The author separately approves an image for each selected proposal
 slide and previews it in its saved frames. The private template supplies the image, alt text,
 crop, and frame geometry. The reviewed proposal supplies the wording. This step happens after
 generation. Fresh creation rechecks the pinned template, current authoring access, and selected
@@ -891,11 +891,15 @@ slots can be filled. The author’s text is saved as an editable native text box
 reviewed content and citations, without another provider job.
 [Fill a template text placeholder](quick-start.md#fill-a-presentation-template-text-placeholder)
 
+Extended Presentation proposals can reuse eligible layouts, text placeholders, sections,
+poll timers, and images through the sixth visible template content position. All selections
+follow the original proposal order. An author who reviewed the earlier three-position
+preview can still create a draft using that exact review.
+[Reuse a private Presentation template layout](quick-start.md#reuse-a-private-presentation-template-layout)
+
 **Pending.** Qualify generated Round questions with facilitators and expand to additional
-question types and longer sequences. Qualify fillable placeholders, AI image reuse, and extended
-Presentation proposals with facilitators. Private template style can cover an extended deck.
-Position-based layout, section, poll timing, and image reuse cover the first three visible
-template slide positions.
+question types and longer sequences. Validate extended Presentation creation and template
+reuse with facilitators.
 Extend Presentation structure to other interaction types and settings and to layouts for branched
 diagrams and other multi-object slides.
 Qualify grouped and rotated workshop objects and connectors with loose ends before expanding

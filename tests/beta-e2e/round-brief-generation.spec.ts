@@ -18,6 +18,7 @@ import {
   surveyBriefProposalRevision,
   type ApplyRoundQuestionProposal,
   type BrandTheme,
+  type PrivatePresentationTemplateImageSlot,
   type RoundBriefInputs,
   type SourcePresentationBriefProposal,
   type RoundBrief,
@@ -3212,6 +3213,30 @@ const treeObservationPoll = {
   choices: ["The leaves", "The soil"],
 };
 
+function privateTemplatePoll(prompt: string, timeLimitSeconds: number) {
+  return {
+    id: randomUUID(),
+    kind: "question" as const,
+    question: {
+      id: randomUUID(),
+      type: "poll" as const,
+      purpose: "opinion" as const,
+      prompt,
+      choices: ["Private choice one", "Private choice two"].map((label) => ({
+        id: randomUUID(),
+        label,
+        isCorrect: false,
+      })),
+      maxSelections: 1,
+      timeLimitSeconds,
+      basePoints: 0,
+      explanation: "",
+      mediaId: null,
+      mediaAlt: null,
+    },
+  };
+}
+
 for (const { name, mobile, expired, styled, reuseLayout } of [
   { name: "retries saving the approved subset", mobile: false, expired: false },
   { name: "retries saving the approved slide and poll @mobile", mobile: true, expired: false },
@@ -3344,27 +3369,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
                     readingOrder: [...secondSlide.scene!.readingOrder, placeholderId],
                   },
                 },
-                {
-                  id: randomUUID(),
-                  kind: "question" as const,
-                  question: {
-                    id: randomUUID(),
-                    type: "poll" as const,
-                    purpose: "opinion" as const,
-                    prompt: "Private template poll prompt",
-                    choices: ["Private choice one", "Private choice two"].map((label) => ({
-                      id: randomUUID(),
-                      label,
-                      isCorrect: false,
-                    })),
-                    maxSelections: 1,
-                    timeLimitSeconds: templatePollTimer,
-                    basePoints: 0,
-                    explanation: "",
-                    mediaId: null,
-                    mediaAlt: null,
-                  },
-                },
+                privateTemplatePoll("Private template poll prompt", templatePollTimer),
               ]
             : []),
         ],
@@ -3468,6 +3473,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
         picker.selectOption(templateStyleId),
       ]);
       expect(preview.status()).toBe(200);
+      expect(new URL(preview.url()).searchParams.has("slotRange")).toBe(false);
       const template = PrivatePresentationTemplateStyleResponseSchema.parse(await preview.json());
       stylePin = template.style.ref;
       if (reuseLayout) {
@@ -3517,7 +3523,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       const rendered = review.locator('[data-node-type="text"]').filter({ hasText: reminder });
       await expect(rendered).toHaveCount(0);
       await field.pressSequentially("Bring");
-      await page.keyboard.insertText("\u000ca notebook.");
+      await page.keyboard.insertText("\u2028a notebook.");
       await expect(field).toHaveAttribute("aria-invalid", "true");
       await expect(field).toHaveAccessibleDescription("Enter a single line of plain text.");
       await expect(create).toBeDisabled();
@@ -3592,6 +3598,36 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
   });
 }
 
+async function stubPresentationTemplateImages(
+  page: Page,
+  templateId: string,
+  digest: string,
+  slots: (PrivatePresentationTemplateImageSlot | null)[],
+  scope: URLSearchParams,
+  headers: Record<string, string>,
+) {
+  const pngUrl = `${new URL(page.url()).origin}/synthetic-template-image.png`;
+  await page.route(`**/v1/presentation-templates/${templateId}/images?*`, (route) =>
+    route.fulfill({ headers, json: { images: { ref: { id: templateId, digest }, slots } } }),
+  );
+  await page.route(pngUrl, (route) =>
+    route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAGElEQVR4nGNQjliKFYmWBWNFDKMaBoUGAD21j3EPCkrmAAAAAElFTkSuQmCC",
+        "base64",
+      ),
+    }),
+  );
+  for (const slot of slots) {
+    if (!slot) continue;
+    await page.route(`**/v1/media/${slot.image.mediaId}?*`, (route) => {
+      expect(new URL(route.request().url()).searchParams.toString()).toBe(scope.toString());
+      return route.fulfill({ headers, json: { downloadUrl: pngUrl } });
+    });
+  }
+}
+
 test("an author approves one native template image and retries the same Presentation draft @mobile", async ({
   page,
 }) => {
@@ -3641,42 +3677,22 @@ test("an author approves one native template image and retries the same Presenta
   await page.route(`**${stylePath}?*`, (route) => route.fulfill({ status: 503, headers }), {
     times: 1,
   });
-  await page.route(`**/v1/presentation-templates/${templateId}/images?*`, (route) =>
-    route.fulfill({
-      headers,
-      json: {
-        images: {
-          ref: { id: templateId, digest },
-          slots: mediaIds.map((mediaId, index) => ({
-            title: titleFrame,
-            body: { x: 8, y: 33, width: 37, height: 48 },
-            image: {
-              mediaId,
-              altText: `Template teaching diagram ${index + 1}`,
-              frame: { x: 52, y: 33, width: 40, height: 48 },
-            },
-          })),
-        },
+  await stubPresentationTemplateImages(
+    page,
+    templateId,
+    digest,
+    mediaIds.map((mediaId, index) => ({
+      title: titleFrame,
+      body: { x: 8, y: 33, width: 37, height: 48 },
+      image: {
+        mediaId,
+        altText: `Template teaching diagram ${index + 1}`,
+        frame: { x: 52, y: 33, width: 40, height: 48 },
       },
-    }),
+    })),
+    scope,
+    headers,
   );
-  await page.route(`${origin}/synthetic-template-image.png`, (route) =>
-    route.fulfill({
-      contentType: "image/png",
-      body: Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAGElEQVR4nGNQjliKFYmWBWNFDKMaBoUGAD21j3EPCkrmAAAAAElFTkSuQmCC",
-        "base64",
-      ),
-    }),
-  );
-  for (const mediaId of mediaIds)
-    await page.route(`**/v1/media/${mediaId}?*`, (route) => {
-      expect(new URL(route.request().url()).searchParams.toString()).toBe(scope.toString());
-      return route.fulfill({
-        headers,
-        json: { downloadUrl: `${origin}/synthetic-template-image.png` },
-      });
-    });
   const writes: string[] = [];
   await page.route("**/v1/presentations/source-brief-drafts", async (route) => {
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
@@ -3688,7 +3704,14 @@ test("an author approves one native template image and retries the same Presenta
   await page.getByRole("button", { name: "Review Presentation inputs", exact: true }).click();
   await page.getByRole("button", { name: "Generate Presentation slides", exact: true }).click();
   const review = page.getByRole("region", { name: "Review Presentation slides", exact: true });
-  await review.getByRole("combobox", { name: "Private template style" }).selectOption(templateId);
+  const [images] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/v1/presentation-templates/${templateId}/images`,
+    ),
+    review.getByRole("combobox", { name: "Private template style" }).selectOption(templateId),
+  ]);
+  expect(new URL(images.url()).searchParams.has("slotRange")).toBe(false);
   const reuse = review.getByRole("combobox", { name: "Reuse from template" });
   await reuse.selectOption({ label: "Images only" });
   await review.getByRole("checkbox", { name: /Include slide 1:/u }).check();
@@ -3735,9 +3758,7 @@ test("an author approves one native template image and retries the same Presenta
   });
 });
 
-test("reviews extended Presentation length and saves a sixth slide and its poll", async ({
-  page,
-}) => {
+test("reviews extended Presentation length and saves late template slots", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   const editedBrief = { ...brief, title: "Extended field guide" };
   const slides = Array.from({ length: 6 }, (_, index) => ({
@@ -3766,15 +3787,93 @@ test("reviews extended Presentation length and saves a sixth slide and its poll"
     { admissionResponse: "lost", steps: [{ status: "ready", result }] },
     result,
   );
+
+  await generateBriefWithSource(page);
+  const templateId = randomUUID();
+  const titleFrame = { x: 19, y: 12, width: 66, height: 20 };
+  const fillFrame = { x: 8, y: 78, width: 84, height: 14 };
+  const fillText = "Bring a notebook for observations.";
+  const templatePollTimer = 55;
+  const templateSlide = e01Slide("Private wording on slide six");
+  const placeholderId = randomUUID();
+  const finalPoll = privateTemplatePoll("Private poll on slide six", templatePollTimer);
+  const saved = await createE01Deck(
+    page,
+    [
+      ...slides.slice(0, 5).map((_, index) => e01Slide(`Private wording on slide ${index + 1}`)),
+      {
+        ...templateSlide,
+        scene: {
+          ...templateSlide.scene!,
+          schemaVersion: 9,
+          design: { theme: "midnight", palette: "ink", font: "serif", spacing: "compact" },
+          nodes: [
+            ...templateSlide.scene!.nodes.map((node) =>
+              node.type === "text" && node.role === "title" ? { ...node, frame: titleFrame } : node,
+            ),
+            {
+              id: placeholderId,
+              type: "text",
+              role: "body",
+              text: "{{Field reminder}}",
+              frame: fillFrame,
+            },
+          ],
+          readingOrder: [...templateSlide.scene!.readingOrder, placeholderId],
+        },
+      },
+      finalPoll,
+    ],
+    18,
+    [
+      {
+        id: randomUUID(),
+        title: "Private late section",
+        blockIds: [templateSlide.id, finalPoll.id],
+      },
+    ],
+  );
+  const account = await page.request.get(`${api}/v1/auth/me`);
+  const { creator } = await account.json();
+  const scope = new URLSearchParams({
+    expectedActorId: creator.userId,
+    expectedWorkspaceId: creator.workspaceId,
+  });
+  const templateRoot = `/v1/presentation-templates/${templateId}`;
+  const template = await page.request.post(`${api}/v1/presentation-templates?${scope}`, {
+    data: { id: templateId, sourceId: saved.id, sourceRevision: saved.draftRevision },
+  });
+  expect(template.status(), await template.text()).toBe(201);
+
+  const headers = {
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "content-type",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "access-control-allow-origin": new URL(page.url()).origin,
+  };
+  const imageDigest = "a".repeat(64);
+  const image = {
+    mediaId: randomUUID(),
+    altText: "Private diagram on slide five",
+    frame: { x: 52, y: 33, width: 40, height: 48 },
+  };
+  await stubPresentationTemplateImages(
+    page,
+    templateId,
+    imageDigest,
+    [
+      null,
+      null,
+      null,
+      null,
+      { title: titleFrame, body: { x: 8, y: 35, width: 37, height: 40 }, image },
+    ],
+    scope,
+    headers,
+  );
   const draftId = randomUUID();
   const saves: unknown[] = [];
   await page.route("**/v1/presentations/source-brief-drafts", async (route) => {
-    const headers = {
-      "access-control-allow-credentials": "true",
-      "access-control-allow-headers": "content-type",
-      "access-control-allow-methods": "POST, OPTIONS",
-      "access-control-allow-origin": new URL(page.url()).origin,
-    };
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 204, headers });
       return;
@@ -3783,7 +3882,6 @@ test("reviews extended Presentation length and saves a sixth slide and its poll"
     await route.fulfill({ status: 201, headers, json: { presentation: { id: draftId } } });
   });
 
-  await generateBriefWithSource(page);
   await page.getByRole("textbox", { name: "Title", exact: true }).fill(editedBrief.title);
   const openInputs = page.getByRole("button", { name: "Review Presentation inputs", exact: true });
   await openInputs.click();
@@ -3805,8 +3903,11 @@ test("reviews extended Presentation length and saves a sixth slide and its poll"
   await expect(review.getByRole("checkbox", { name: /Include slide [1-6]:/u })).toHaveCount(6);
   expect(statusChecks).toEqual(requestIds);
   expect(posts).toHaveLength(2);
-  expect(posts[1]?.body).toMatchObject({
+  expect(posts[1]?.body).toEqual({
+    prompt: editedBrief.objective,
+    language: editedBrief.language,
     presentationBrief: editedBrief,
+    presentationInteractions: true,
     presentationLength: "extended",
     excerpts: [firstExcerpt],
   });
@@ -3815,11 +3916,71 @@ test("reviews extended Presentation length and saves a sixth slide and its poll"
   await openInputs.click();
   await expect(length).toHaveValue("extended");
   await generate.click();
+  const [preview, images] = await Promise.all([
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `${templateRoot}/style`,
+    ),
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `${templateRoot}/images`,
+    ),
+    review.getByRole("combobox", { name: "Private template style" }).selectOption(templateId),
+  ]);
+  for (const response of [preview, images]) {
+    expect(response.status()).toBe(200);
+    expect(new URL(response.url()).searchParams.get("slotRange")).toBe("extended");
+  }
+  const { style, structure, sections, polls } =
+    PrivatePresentationTemplateStyleResponseSchema.parse(await preview.json());
+  expect(structure?.slots[5]).toMatchObject({
+    title: titleFrame,
+    placeholder: { frame: fillFrame },
+  });
+  expect(sections?.slots).toEqual([null, null, null, null, null, 0]);
+  expect(polls?.slots[5]).toEqual({ choiceCount: 2, timeLimitSeconds: templatePollTimer });
+  await review.getByRole("combobox", { name: "Reuse from template" }).selectOption("both");
+  await expect(review.locator('[data-native-palette="ink"]')).toHaveCount(6);
+  await expect(
+    review.locator('[data-node-type="text"]').filter({ hasText: "Observation topic 6" }),
+  ).toHaveAttribute("data-frame", JSON.stringify(titleFrame));
+
+  await review.getByRole("checkbox", { name: "Include slide 5: Observation topic 5" }).check();
+  const includeImage = review.getByRole("checkbox", {
+    name: "Include the template image on slide 5",
+  });
+  await expect(includeImage).not.toBeChecked();
+  await includeImage.check();
+  const editableImage = review.locator('[data-node-type="image"]');
+  await expect(editableImage).toHaveAttribute("data-frame", JSON.stringify(image.frame));
+  await expect(editableImage.locator(`img[alt="${image.altText}"]`)).toHaveJSProperty(
+    "naturalWidth",
+    16,
+  );
+
   const lastSlide = review.getByRole("checkbox", { name: "Include slide 6: Observation topic 6" });
   const poll = review.getByRole("checkbox", { name: "Include poll for slide 6" });
   await expect(poll).toBeDisabled();
   await lastSlide.check();
+  await review.getByRole("textbox", { name: /Field reminder/u }).fill(fillText);
+  await expect(
+    review.locator('[data-node-type="text"]').filter({ hasText: fillText }),
+  ).toHaveAttribute("data-frame", JSON.stringify(fillFrame));
+  const includeSections = review.getByRole("checkbox", { name: "Include sections", exact: true });
+  const includePollTiming = review.getByRole("checkbox", { name: "Include template poll timing" });
+  await expect(includeSections).not.toBeChecked();
+  await expect(includePollTiming).not.toBeChecked();
+  await includeSections.check();
+  await includePollTiming.check();
+  await expect(
+    review.getByText(`Template poll timer · ${templatePollTimer} seconds`),
+  ).toBeVisible();
+  const create = review.getByRole("button", { name: "Create Presentation draft", exact: true });
+  await expect(create).toBeDisabled();
   await poll.check();
+  const sectionPreview = review.getByRole("region", { name: "Section preview" });
+  await expect(
+    sectionPreview.getByRole("listitem").filter({ hasText: "Observation topic 6" }),
+  ).toContainText(treeObservationPoll.prompt);
+  await expect(review.getByText(/^Private (?:wording|poll|late section)/u)).toHaveCount(0);
   await expect
     .poll(() =>
       page.evaluate(
@@ -3827,16 +3988,26 @@ test("reviews extended Presentation length and saves a sixth slide and its poll"
       ),
     )
     .toBe(true);
-  await review.getByRole("button", { name: "Create Presentation draft", exact: true }).click();
+  await create.click();
   await expect(page).toHaveURL(`/presentation/${draftId}`);
   expect(saves).toEqual([
-    expect.objectContaining({
+    {
+      creationRequestId: expect.any(String),
+      creationContext: { actorId: creator.userId, workspaceId: creator.workspaceId },
       jobId: requestIds[2],
       proposalRevision,
-      slideIndices: [5],
+      slideIndices: [4, 5],
       interactionIndices: [5],
-    }),
+      templateStyle: style.ref,
+      templateStructure: structure?.ref,
+      templateSections: sections?.ref,
+      templatePolls: polls?.ref,
+      templateFills: [{ slideIndex: 5, text: fillText }],
+      templateImages: { id: templateId, digest: imageDigest, slideIndices: [4] },
+      reviewed: true,
+    },
   ]);
+  expect(posts).toHaveLength(3);
   expect(posts[2]?.body).toEqual(posts[1]?.body);
 });
 

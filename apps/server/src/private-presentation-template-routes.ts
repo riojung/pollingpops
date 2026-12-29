@@ -14,6 +14,7 @@ import {
   privatePresentationTemplateSections,
   privatePresentationTemplateStyle,
   privatePresentationTemplateStructure,
+  type PrivatePresentationTemplateSlotRange,
 } from "@openround/contracts";
 import {
   PrivatePresentationTemplateError,
@@ -36,7 +37,15 @@ const scopeQuery = z.strictObject({
   expectedActorId: z.uuid().toLowerCase(),
   expectedWorkspaceId: z.uuid().toLowerCase(),
 });
+const projectionScopeQuery = scopeQuery.extend({ slotRange: z.literal("extended").optional() });
 const mutationOptions = { bodyLimit: 8 * 1024 };
+
+type ScopedHandler = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+  scope: { workspaceId: string; actorId: string },
+  slotRange: PrivatePresentationTemplateSlotRange,
+) => Promise<unknown>;
 
 const errors = {
   UNAUTHORIZED: [
@@ -107,17 +116,14 @@ export function registerPrivatePresentationTemplateRoutes(
   },
 ) {
   function scoped(
-    handler: (
-      request: FastifyRequest,
-      reply: FastifyReply,
-      scope: { workspaceId: string; actorId: string },
-    ) => Promise<unknown>,
+    handler: ScopedHandler,
+    querySchema: z.ZodType<z.infer<typeof projectionScopeQuery>> = scopeQuery,
   ) {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       reply.header("cache-control", "private, no-store");
       const creator = await auth.requireCreator(request, reply);
       if (!creator) return;
-      const query = scopeQuery.parse(request.query);
+      const query = querySchema.parse(request.query);
       const { workspaceId, userId: actorId } = creator;
       if (
         query.expectedActorId !== actorId.toLowerCase() ||
@@ -127,7 +133,12 @@ export function registerPrivatePresentationTemplateRoutes(
       if (creator.role !== "owner" && creator.role !== "editor")
         return errorResponse(reply, "UNAUTHORIZED");
       try {
-        return await handler(request, reply, { workspaceId, actorId });
+        return await handler(
+          request,
+          reply,
+          { workspaceId, actorId },
+          query.slotRange ?? "standard",
+        );
       } catch (error) {
         if (error instanceof PrivatePresentationTemplateError)
           return errorResponse(reply, error.code);
@@ -135,6 +146,7 @@ export function registerPrivatePresentationTemplateRoutes(
       }
     };
   }
+  const scopedProjection = (handler: ScopedHandler) => scoped(handler, projectionScopeQuery);
 
   app.get(
     path,
@@ -205,13 +217,13 @@ export function registerPrivatePresentationTemplateRoutes(
   );
   app.get(
     `${path}/:id/images`,
-    scoped(async (request, reply, scope) => {
+    scopedProjection(async (request, reply, scope, slotRange) => {
       const { id } = idParams.parse(request.params);
       if (!(await workspaceEnabled(scope.workspaceId)))
         return errorResponse(reply, "AUTHORING_UNAVAILABLE");
       const template = await presentations.getPrivatePresentationTemplate(scope, id);
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
-      const images = privatePresentationTemplateImages(template.draft);
+      const images = privatePresentationTemplateImages(template.draft, slotRange);
       return PrivatePresentationTemplateImagesResponseSchema.parse({
         images: images && {
           ...images,
@@ -222,18 +234,26 @@ export function registerPrivatePresentationTemplateRoutes(
   );
   app.get(
     `${path}/:id/style`,
-    scoped(async (request, reply, scope) => {
+    scopedProjection(async (request, reply, scope, slotRange) => {
       const { id } = idParams.parse(request.params);
       if (!(await workspaceEnabled(scope.workspaceId)))
         return errorResponse(reply, "AUTHORING_UNAVAILABLE");
       const template = await presentations.getPrivatePresentationTemplate(scope, id);
       if (!template) return errorResponse(reply, "TEMPLATE_UNAVAILABLE");
       const style = privatePresentationTemplateStyle(template.draft);
-      const structure = privatePresentationTemplateStructure(template.draft);
-      const chartStructure = privatePresentationTemplateStructure(template.draft, "chart");
-      const diagramStructure = privatePresentationTemplateStructure(template.draft, "diagram");
-      const sections = privatePresentationTemplateSections(template.draft);
-      const polls = privatePresentationTemplatePolls(template.draft);
+      const structure = privatePresentationTemplateStructure(template.draft, undefined, slotRange);
+      const chartStructure = privatePresentationTemplateStructure(
+        template.draft,
+        "chart",
+        slotRange,
+      );
+      const diagramStructure = privatePresentationTemplateStructure(
+        template.draft,
+        "diagram",
+        slotRange,
+      );
+      const sections = privatePresentationTemplateSections(template.draft, slotRange);
+      const polls = privatePresentationTemplatePolls(template.draft, slotRange);
       return PrivatePresentationTemplateStyleResponseSchema.parse({
         style: {
           ...style,

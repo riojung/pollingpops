@@ -931,7 +931,7 @@ into an existing Presentation, they use the standard insertion workflow.
 After choosing a **Private template style**, use **Reuse from template** to choose
 **Layout only** or **Layout and style** when the template offers eligible layouts. Review the
 slide previews and fit checks before saving. Layout reuse takes the title and body positions
-from eligible text slides among the template's first three visible content slides.
+from eligible visible content slides in the template.
 An eligible bar-chart slide can also supply three nonoverlapping frames for the title, body,
 and chart. Approve a proposed bar chart at the matching position to use those frames. Its
 labels and values come from the current approved source.
@@ -942,9 +942,10 @@ title, body, step frames, and arrow attachment points. Approve a diagram with th
 number of steps at the matching position. The step labels, order, and citations come
 from the approved source. Slides without a matching template layout use their
 standard layouts.
-Select at least one slide marked **Template layout** to save with layout reuse. An extended
-proposal can use the template's overall style across the deck. Layout, section grouping,
-poll timing, and image reuse cover the first three visible template slide positions.
+Select at least one slide marked **Template layout** to save with layout reuse. In an
+**Extended** proposal, layout, text placeholders, section grouping, poll timing, and image
+reuse can match up to six visible template slide positions. **Standard** proposals can match
+up to three. The template's overall style can apply across the draft.
 
 The new draft keeps the wording, citations, notes, and interactions from your reviewed
 proposal. Layout reuse uses zero additional AI jobs. If the template layout changes or
@@ -972,7 +973,7 @@ in the same draft.
 In the review for a generated Presentation, choose a private template with sections. Select
 **Sections only** under **Reuse from template**, or choose **Include sections** alongside
 style or layout. The section preview shows the grouping for the slides and polls you selected.
-Grouping follows the first three visible content slides of the template. Unchecking a slide
+Grouping follows the original positions of the visible template slides. Unchecking a slide
 keeps the original proposal positions, and groups without selected slides are omitted.
 
 Each new section takes its title from its first selected slide, and an approved poll stays
@@ -989,8 +990,7 @@ timing** with another template option.
 
 The timer applies when an unscored single-choice poll is the only activity directly after a
 visible template slide, and the suggested poll matches that slide's original position and
-number of choices. Reuse covers the first three visible content positions. Check the timer in
-the poll preview, then approve the slide and poll. Other approved polls keep the standard
+number of choices. Check the timer in the poll preview, then approve the slide and poll. Other approved polls keep the standard
 20-second timer. The new draft uses the wording and choices you reviewed in the proposal.
 
 You can change the timers in the Presentation editor after saving. Review another template
@@ -1009,9 +1009,8 @@ wording and the template's image, alt text, crop, and frame positions. Use one v
 slide. Choose the template image, an offered chart, or an offered sequence diagram. In
 **Images only**, approve at least one image or remove image reuse before saving.
 
-Image reuse covers the first three visible template slide positions. An eligible template
-slide has separate title, body, and single-image frames, and the image has alt text. The
-new draft keeps the chosen image editable. Previews and approved image placement use zero
+An eligible template slide has separate title, body, and single-image frames, and the image
+has alt text. The new draft keeps the chosen image editable. Previews and approved image placement use zero
 additional AI jobs. The provider receives the approved brief and sources during generation.
 
 If an approved image becomes unavailable, review the template images again or remove the

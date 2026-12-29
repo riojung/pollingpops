@@ -3,6 +3,7 @@ import {
   CreateSourcePresentationBriefDraftSchema,
   InsertSourcePresentationBriefSlidesSchema,
   PresentationDraftSchema,
+  PrivatePresentationTemplateImagesRefSchema,
   PrivatePresentationTemplateImagesResponseSchema,
   createReviewedBriefPresentationScene,
   createSourcePresentationBriefDraft,
@@ -136,6 +137,34 @@ describe("private Presentation template image placements", () => {
     ).toBeNull();
   });
 
+  it("projects eligible images through slot six and ignores later images", () => {
+    const firstFour = [10, 20, 30, 40].map((number) => {
+      const slide = contentSlide(number);
+      return withNodes(
+        slide,
+        slide.scene!.nodes.filter(({ type }) => type === "text"),
+      );
+    });
+    const undescribed = contentSlide(60);
+    const source = template(
+      ...firstFour,
+      { ...contentSlide(50), hidden: true },
+      withNodes(
+        undescribed,
+        undescribed.scene!.nodes.map((node) =>
+          node.type === "image" ? { ...node, altText: null } : node,
+        ),
+      ),
+      contentSlide(70),
+      contentSlide(80),
+    );
+    const images = { slots: [null, null, null, null, null, imageSlot] };
+    expect(privatePresentationTemplateImages(source)).toBeNull();
+    expect(privatePresentationTemplateImages(source, "extended")).toEqual(images);
+    const response = { images: { ...images, ref } };
+    expect(PrivatePresentationTemplateImagesResponseSchema.parse(response)).toEqual(response);
+  });
+
   it("rejects grouped, rotated, overlapping, and incomplete native image placements", () => {
     const first = contentSlide(10);
     const nodes = first.scene!.nodes;
@@ -194,7 +223,7 @@ describe("private Presentation template image placements", () => {
         }).success,
       ).toBe(false);
     }
-    for (const slots of [[], [null], [null, null, null, imageSlot]]) {
+    for (const slots of [[], [null], [null, null, null, null, null, null, imageSlot]]) {
       expect(
         PrivatePresentationTemplateImagesResponseSchema.safeParse({ images: { slots, ref } })
           .success,
@@ -224,6 +253,17 @@ describe("private Presentation template image placements", () => {
         interactionIndices: [2],
       }).templateImages,
     ).toEqual(templateImages);
+    const extendedApprovals = { ...ref, slideIndices: [5, 4, 3, 2, 1, 0] };
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({
+        ...input,
+        slideIndices: [0, 1, 2, 3, 4, 5],
+        templateImages: extendedApprovals,
+      }).templateImages,
+    ).toEqual(extendedApprovals);
+    expect(
+      PrivatePresentationTemplateImagesRefSchema.safeParse({ ...ref, slideIndices: [6] }).success,
+    ).toBe(false);
     for (const overrides of [
       { slideIndices: [0, 1] },
       { chartSlideIndex: 0 },

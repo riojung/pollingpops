@@ -198,6 +198,122 @@ const diagramSlide = {
   },
 };
 
+describe("extended private Presentation template slots", () => {
+  it("keeps sparse positions through slot six and preserves the default projections", () => {
+    const defaultFrames = {
+      title: { x: 7, y: 7, width: 86, height: 20 },
+      body: { x: 7, y: 33, width: 86, height: 59 },
+    };
+    const placeholder = {
+      label: "Facilitator reminder",
+      frame: { x: 10, y: 77, width: 80, height: 14 },
+    };
+    const placeholderFrames = {
+      title: templateFrames.title,
+      body: { x: 10, y: 35, width: 80, height: 35 },
+      placeholder,
+    };
+    const marker = {
+      id: id(203),
+      type: "text",
+      role: "body",
+      text: "{{Facilitator reminder}}",
+      frame: placeholder.frame,
+    };
+    const source = PresentationDraftSchema.parse({
+      ...draft,
+      schemaVersion: 18,
+      blocks: [
+        slide,
+        { ...slide, id: id(200), hidden: true },
+        {
+          ...slide,
+          id: id(201),
+          scene: undefined,
+          textElements: [
+            { id: id(210), text: "Legacy copy", role: "title", region: "top_left", order: 0 },
+          ],
+        },
+        { ...slide, id: id(202) },
+        chartSlide,
+        diagramSlide,
+        {
+          ...slide,
+          id: id(204),
+          scene: {
+            ...slide.scene,
+            nodes: [
+              ...slide.scene.nodes.map((node) =>
+                node.type === "text" ? { ...node, frame: placeholderFrames[node.role] } : node,
+              ),
+              marker,
+            ],
+            readingOrder: [...slide.scene.readingOrder, marker.id],
+          },
+        },
+        interaction,
+        { ...slide, id: id(205) },
+        {
+          ...interaction,
+          id: id(206),
+          question: {
+            ...interaction.question,
+            id: id(207),
+            choices: interaction.question.choices.map((choice, index) => ({
+              ...choice,
+              id: id(208 + index),
+            })),
+          },
+        },
+      ],
+      sections: [
+        { id: id(211), title: "Seventh only", blockIds: [id(205)] },
+        { id: id(212), title: "Sixth and poll", blockIds: [id(204), interaction.id] },
+        { id: id(213), title: "Visible sequence", blockIds: [slide.id, chartSlide.id] },
+        { id: id(214), title: "Hidden only", blockIds: [id(200)] },
+        { id: id(215), title: "Third", blockIds: [id(202)] },
+      ],
+    });
+    const standardFrames = [defaultFrames, null, defaultFrames];
+    const structure = { slots: [...standardFrames, null, null, placeholderFrames] };
+    const chartStructure = { slots: [...standardFrames, chartFrames, null, placeholderFrames] };
+    const diagramStructure = {
+      slots: [...standardFrames, chartFrames, diagramFrames, placeholderFrames],
+    };
+    const sections = { slots: [0, null, 1, 0, null, 2] };
+    const polls = {
+      slots: [null, null, null, null, null, { choiceCount: 2, timeLimitSeconds: 30 }],
+    };
+
+    expect(privatePresentationTemplateStructure(source)).toEqual({ slots: standardFrames });
+    expect(privatePresentationTemplateStructure(source, "chart")).toBeNull();
+    expect(privatePresentationTemplateStructure(source, "diagram")).toBeNull();
+    expect(privatePresentationTemplateSections(source)).toEqual({ slots: [0, null, 1] });
+    expect(privatePresentationTemplatePolls(source)).toBeNull();
+
+    expect(privatePresentationTemplateStructure(source, undefined, "extended")).toEqual(structure);
+    expect(privatePresentationTemplateStructure(source, "chart", "extended")).toEqual(
+      chartStructure,
+    );
+    expect(privatePresentationTemplateStructure(source, "diagram", "extended")).toEqual(
+      diagramStructure,
+    );
+    expect(privatePresentationTemplateSections(source, "extended")).toEqual(sections);
+    expect(privatePresentationTemplatePolls(source, "extended")).toEqual(polls);
+
+    const ref = { id: id(216), digest: "a".repeat(64) };
+    const response = {
+      style: { ...privatePresentationTemplateStyle(source), ref },
+      structure: { ...structure, ref },
+      chartStructure: { ...chartStructure, ref: { ...ref, format: "chart" } },
+      diagramStructure: { ...diagramStructure, ref: { ...ref, format: "diagram" } },
+      sections: { ...sections, ref },
+      polls: { ...polls, ref },
+    };
+    expect(PrivatePresentationTemplateStyleResponseSchema.parse(response)).toEqual(response);
+  });
+});
+
 describe("private Presentation template polls", () => {
   it("keeps the first three visible positions and copies only the shape of adjacent polls", () => {
     const followingPoll = {
@@ -325,7 +441,7 @@ describe("private Presentation template polls", () => {
     for (const slots of [
       [],
       [null],
-      [pollSlot, null, null, null],
+      [pollSlot, null, null, null, null, null, null],
       [{ ...pollSlot, choiceCount: 1 }],
       [{ ...pollSlot, choiceCount: 5 }],
       [{ ...pollSlot, timeLimitSeconds: 4 }],
@@ -434,7 +550,20 @@ describe("private Presentation template sections", () => {
       style,
       sections,
     });
-    for (const slots of [[], [null], [2], [0, 2], [1, 0], [0, 0.5], [0, 1, 2, 2], [id(72)]]) {
+    expect(PrivatePresentationTemplateSectionsSchema.parse({ slots: [0, 1, 2, 3, 4, 5] })).toEqual({
+      slots: [0, 1, 2, 3, 4, 5],
+    });
+    for (const slots of [
+      [],
+      [null],
+      [2],
+      [0, 2],
+      [1, 0],
+      [0, 0.5],
+      [0, 1, 2, 3, 4, 6],
+      [0, 1, 2, 3, 4, 5, 5],
+      [id(72)],
+    ]) {
       expect(PrivatePresentationTemplateSectionsSchema.safeParse({ slots }).success).toBe(false);
     }
     expect(
@@ -598,10 +727,19 @@ describe("private Presentation template text placeholders", () => {
     expect(CreateSourcePresentationBriefDraftSchema.parse(request).templateFills).toEqual([
       { slideIndex: 0, text: "Use the blue cards." },
     ]);
+    const slideIndices = [0, 1, 2, 3, 4, 5];
+    const templateFills = slideIndices.map((slideIndex) => ({
+      slideIndex,
+      text: "Use blue cards.",
+    }));
+    expect(
+      CreateSourcePresentationBriefDraftSchema.parse({ ...request, slideIndices, templateFills })
+        .templateFills,
+    ).toEqual(templateFills);
     for (const overrides of [
       { templateStructure: undefined },
       { templateFills: [{ slideIndex: 2, text: "Not selected" }] },
-      { templateFills: [{ slideIndex: 3, text: "Beyond the first three slots" }] },
+      { templateFills: [{ slideIndex: 6, text: "Outside the extended range" }] },
       { templateFills: [{ slideIndex: 0, text: " " }] },
       { templateFills: [{ slideIndex: 0, text: "Before\fafter" }] },
       { templateFills: [{ slideIndex: 0, text: "x".repeat(161) }] },
@@ -710,7 +848,7 @@ describe("private Presentation template structure", () => {
     for (const slots of [
       [],
       [null, null],
-      [templateFrames, null, null, null],
+      [templateFrames, null, null, null, null, null, null],
       [{ ...templateFrames, id: id(50) }],
       [{ ...templateFrames, title: { ...templateFrames.title, width: 0 } }],
       [{ ...templateFrames, title: { ...templateFrames.title, x: Number.NaN } }],

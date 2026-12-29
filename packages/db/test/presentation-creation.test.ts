@@ -23,6 +23,7 @@ import {
   sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
 import {
+  expectExtendedPresentationBriefTemplateReuse,
   expectSourcePresentationBriefTemplateImages,
   expectSourcePresentationBriefTemplateImagesAndFills,
 } from "./support/presentation-template-images-conformance.js";
@@ -98,6 +99,12 @@ describe("Presentation creation persistence", () => {
   });
   it("applies approved template images and fills by original position and recovers after removal", async () => {
     await expectSourcePresentationBriefTemplateImagesAndFills(new MemoryRepository());
+  });
+  it("applies reviewed template slots through slide six and limits legacy pins to their original slots", async () => {
+    const repository = new MemoryRepository();
+    await expectExtendedPresentationBriefTemplateReuse(repository, (mediaId) => {
+      repository.mediaAssets.get(mediaId)!.scanStatus = "rejected";
+    });
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     await expectSourcePresentationBriefInsertion(new MemoryRepository());

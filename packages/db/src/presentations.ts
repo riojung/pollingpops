@@ -28,6 +28,7 @@ import {
   type PrivatePresentationTemplateImages,
   type PrivatePresentationTemplatePolls,
   type PrivatePresentationTemplateSections,
+  type PrivatePresentationTemplateSlotRange,
   type PrivatePresentationTemplateStructure,
   type PrivatePresentationTemplateStructureRef,
   type PrivatePresentationTemplateStyle,
@@ -191,17 +192,35 @@ export function privatePresentationTemplateImagesDigest(images: PrivatePresentat
     .digest("hex");
 }
 
+function matchPrivatePresentationTemplateProjection<Projection>(
+  draft: PresentationDraft | null | undefined,
+  digest: string,
+  project: (
+    draft: PresentationDraft,
+    range: PrivatePresentationTemplateSlotRange,
+  ) => Projection | null,
+  projectionDigest: (projection: Projection) => string,
+) {
+  if (!draft) return undefined;
+  // A legacy pin approves only the standard projection, even on a longer proposal.
+  for (const range of ["standard", "extended"] as const) {
+    const projection = project(draft, range);
+    if (projection && projectionDigest(projection) === digest) return projection;
+  }
+}
+
 function resolvePrivatePresentationTemplateImages(
   { templateImages }: PresentationBriefCreation,
   row: PrivatePresentationTemplateRow | undefined,
 ) {
   if (!templateImages) return undefined;
-  const images = row?.draft && privatePresentationTemplateImages(row.draft);
-  if (
-    !images ||
-    privatePresentationTemplateImagesDigest(images) !== templateImages.digest ||
-    templateImages.slideIndices.some((index) => images.slots[index] == null)
-  )
+  const images = matchPrivatePresentationTemplateProjection(
+    row?.draft,
+    templateImages.digest,
+    privatePresentationTemplateImages,
+    privatePresentationTemplateImagesDigest,
+  );
+  if (!images || templateImages.slideIndices.some((index) => images.slots[index] == null))
     throw new PresentationCreationError("TEMPLATE_IMAGES_UNAVAILABLE");
   return images.slots.map((slot, index) =>
     templateImages.slideIndices.includes(index) ? slot : null,
@@ -215,10 +234,14 @@ function resolvePrivatePresentationTemplatePolls(
 ) {
   const pin = input.templatePolls;
   if (!pin) return undefined;
-  const polls = row?.draft && privatePresentationTemplatePolls(row.draft);
+  const polls = matchPrivatePresentationTemplateProjection(
+    row?.draft,
+    pin.digest,
+    privatePresentationTemplatePolls,
+    privatePresentationTemplatePollsDigest,
+  );
   if (
     !polls ||
-    privatePresentationTemplatePollsDigest(polls) !== pin.digest ||
     !input.interactionIndices?.some((index) => {
       const interaction = proposal.slides[index]?.interaction;
       return (
@@ -236,12 +259,13 @@ function resolvePrivatePresentationTemplateSections(
 ) {
   const pin = input.templateSections;
   if (!pin) return undefined;
-  const sections = row?.draft && privatePresentationTemplateSections(row.draft);
-  if (
-    !sections ||
-    privatePresentationTemplateSectionsDigest(sections) !== pin.digest ||
-    !input.slideIndices.some((index) => sections.slots[index] != null)
-  )
+  const sections = matchPrivatePresentationTemplateProjection(
+    row?.draft,
+    pin.digest,
+    privatePresentationTemplateSections,
+    privatePresentationTemplateSectionsDigest,
+  );
+  if (!sections || !input.slideIndices.some((index) => sections.slots[index] != null))
     throw new PresentationCreationError("TEMPLATE_SECTIONS_UNAVAILABLE");
   return sections;
 }
@@ -253,7 +277,12 @@ function resolvePrivatePresentationTemplateStructure(
 ) {
   const pin = input.templateStructure;
   if (!pin) return undefined;
-  const structure = row?.draft && privatePresentationTemplateStructure(row.draft, pin.format);
+  const structure = matchPrivatePresentationTemplateProjection(
+    row?.draft,
+    pin.digest,
+    (draft, range) => privatePresentationTemplateStructure(draft, pin.format, range),
+    (projection) => privatePresentationTemplateStructureDigest(projection, pin.format),
+  );
   const diagram =
     pin.format === "diagram" && input.diagramSlideIndex !== undefined
       ? proposal.slides[input.diagramSlideIndex]?.diagram
@@ -261,7 +290,6 @@ function resolvePrivatePresentationTemplateStructure(
   const diagramSteps = diagram && parseSourcePresentationDiagram(diagram.quote)?.length;
   if (
     !structure ||
-    privatePresentationTemplateStructureDigest(structure, pin.format) !== pin.digest ||
     !input.slideIndices.some((index) =>
       privatePresentationTemplateStructureSlotMatches(
         structure.slots[index],

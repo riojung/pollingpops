@@ -67,6 +67,8 @@ import {
   sourceBriefCitationsMatchBasis,
   sourceBriefTextIsSafe as roundBriefDraftText,
 } from "./source-brief-citations";
+import { presentationBriefSlideLimits } from "./presentation-brief-slide-limits";
+export { presentationBriefSlideLimits } from "./presentation-brief-slide-limits";
 import {
   createReviewedBriefPresentationChartNode,
   parseSourcePresentationChart,
@@ -7185,11 +7187,6 @@ const SourcePresentationBriefSlideSchema = ReviewedBriefPresentationSlideSchema.
   diagram: SourcePresentationBriefDiagramSchema.optional(),
 });
 
-export const presentationBriefSlideLimits = {
-  standard: { min: 1, max: 3 },
-  extended: { min: 4, max: 6 },
-} as const;
-
 /** Change only the slide bounds, preserving the format's slide shape and refinements. */
 export function extendedPresentationBriefModelOutput<Slide extends z.ZodType>(
   schema: z.ZodObject<{ slides: z.ZodArray<Slide> }>,
@@ -7639,7 +7636,7 @@ export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefD
         text: z.lazy(() => PrivatePresentationTemplateFillTextSchema),
       }),
     )
-    .max(3)
+    .max(presentationBriefSlideLimits.extended.max)
     .optional(),
 })
   .superRefine(requireSourcePresentationBriefApprovals)

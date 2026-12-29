@@ -11,6 +11,7 @@ import {
   type InteractiveQuestionBlockDraft,
   type PresentationDraft,
 } from "./index";
+import { presentationBriefSlideLimits } from "./presentation-brief-slide-limits";
 import {
   PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION,
   PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
@@ -92,7 +93,8 @@ export type PrivatePresentationTemplatePollsRef = z.infer<
   typeof PrivatePresentationTemplatePollsRefSchema
 >;
 
-const maxTemplateContentSlots = 3;
+export type PrivatePresentationTemplateSlotRange = keyof typeof presentationBriefSlideLimits;
+const maxTemplateContentSlots = presentationBriefSlideLimits.extended.max;
 export const PrivatePresentationTemplateImagesRefSchema = templateRefSchema.extend({
   slideIndices: z
     .array(
@@ -433,12 +435,16 @@ function privatePresentationTemplateStructureSlot(
   return slot.success ? slot.data : null;
 }
 
-function privatePresentationTemplateContentSlides(draft: PresentationDraft) {
+function privatePresentationTemplateContentSlides(
+  draft: PresentationDraft,
+  range: PrivatePresentationTemplateSlotRange,
+) {
+  const maxSlots = presentationBriefSlideLimits[range].max;
   const slides: { block: ContentSlideDraft; index: number }[] = [];
   for (const [index, block] of draft.blocks.entries()) {
     if (block.kind !== "content" || block.hidden) continue;
     slides.push({ block, index });
-    if (slides.length === maxTemplateContentSlots) break;
+    if (slides.length === maxSlots) break;
   }
   return slides;
 }
@@ -464,8 +470,9 @@ function privatePresentationTemplateImageSlot(
 /** Project editable image placements in visible content order while keeping unsupported gaps. */
 export function privatePresentationTemplateImages(
   draft: PresentationDraft,
+  range: PrivatePresentationTemplateSlotRange = "standard",
 ): PrivatePresentationTemplateImages | null {
-  const slots = privatePresentationTemplateContentSlides(draft).map(({ block }) =>
+  const slots = privatePresentationTemplateContentSlides(draft, range).map(({ block }) =>
     privatePresentationTemplateImageSlot(block),
   );
   return slots.some((slot) => slot !== null) ? { slots } : null;
@@ -475,8 +482,9 @@ export function privatePresentationTemplateImages(
 export function privatePresentationTemplateStructure(
   draft: PresentationDraft,
   format?: PrivatePresentationTemplateStructureRef["format"],
+  range: PrivatePresentationTemplateSlotRange = "standard",
 ): PrivatePresentationTemplateStructure | null {
-  const slots = privatePresentationTemplateContentSlides(draft).map(({ block }) =>
+  const slots = privatePresentationTemplateContentSlides(draft, range).map(({ block }) =>
     privatePresentationTemplateStructureSlot(block, format),
   );
   if (format === "chart" && !slots.some((slot) => slot?.chart)) return null;
@@ -497,6 +505,7 @@ export function privatePresentationTemplateStructureSlotMatches(
 /** Project section membership as anonymous positions in visible content order. */
 export function privatePresentationTemplateSections(
   draft: PresentationDraft,
+  range: PrivatePresentationTemplateSlotRange = "standard",
 ): PrivatePresentationTemplateSections | null {
   if (!draft.sections?.length) return null;
   const sectionsByBlockId = new Map<string, string>();
@@ -505,7 +514,7 @@ export function privatePresentationTemplateSections(
       sectionsByBlockId.set(blockId.toLowerCase(), section.id);
   }
   const slotsBySection = new Map<string, number>();
-  const slots = privatePresentationTemplateContentSlides(draft).map(({ block: { id } }) => {
+  const slots = privatePresentationTemplateContentSlides(draft, range).map(({ block: { id } }) => {
     const sectionId = sectionsByBlockId.get(id.toLowerCase());
     if (!sectionId) return null;
     const slot = slotsBySection.get(sectionId) ?? slotsBySection.size;
@@ -545,6 +554,7 @@ function standalonePollSettings({ question, branches }: InteractiveQuestionBlock
 /** Project the settings of standalone polls that immediately follow visible content. */
 export function privatePresentationTemplatePolls(
   draft: PresentationDraft,
+  range: PrivatePresentationTemplateSlotRange = "standard",
 ): PrivatePresentationTemplatePolls | null {
   const branchTargets = new Set<string>();
   for (const block of draft.blocks) {
@@ -553,7 +563,7 @@ export function privatePresentationTemplatePolls(
       if (branch.targetBlockId) branchTargets.add(branch.targetBlockId.toLowerCase());
     }
   }
-  const slots = privatePresentationTemplateContentSlides(draft).map(({ index }) => {
+  const slots = privatePresentationTemplateContentSlides(draft, range).map(({ index }) => {
     const poll = draft.blocks[index + 1];
     if (
       poll?.kind !== "question" ||

@@ -1,6 +1,7 @@
 import {
   PrivatePresentationTemplateListResponseSchema,
   PrivatePresentationTemplateStyleResponseSchema,
+  presentationBriefSlideLimits,
   type SupportedLocale,
 } from "@openround/contracts";
 import { useEffect, useId, useState, type Ref } from "react";
@@ -23,14 +24,26 @@ const templateModes = ["style", "layout", "both", "sections", "polls", "images"]
 type TemplateMode = (typeof templateModes)[number];
 type RejectedTemplatePart = "style" | "layout" | "sections" | "polls";
 
+function projectionForProposal<Projection extends { slots: readonly unknown[] }>(
+  projection: Projection | undefined,
+  slideCount: number,
+) {
+  // Only filter availability. The pin still covers every slot in the returned projection.
+  return projection?.slots.some((slot, index) => index < slideCount && slot != null)
+    ? projection
+    : undefined;
+}
+
 export function useReviewedPresentationTemplateStyle({
   actorId,
   workspaceId,
+  slideCount,
   enabled,
   onIdentityChanged,
 }: {
   actorId: string;
   workspaceId: string;
+  slideCount: number;
   enabled: boolean;
   onIdentityChanged: () => void;
 }) {
@@ -38,6 +51,8 @@ export function useReviewedPresentationTemplateStyle({
     expectedActorId: actorId,
     expectedWorkspaceId: workspaceId,
   }).toString();
+  const reviewScope =
+    slideCount > presentationBriefSlideLimits.standard.max ? `${scope}&slotRange=extended` : scope;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [styleRevision, setStyleRevision] = useState(0);
@@ -51,7 +66,7 @@ export function useReviewedPresentationTemplateStyle({
     response: ReviewedTemplate | null;
     rejected?: RejectedTemplatePart;
   } | null>(null);
-  const choice = selection?.scope === scope ? selection : null;
+  const choice = selection?.scope === reviewScope ? selection : null;
   const templates =
     catalog?.scope === scope && catalog.revision === catalogRevision
       ? catalog.templates
@@ -61,12 +76,20 @@ export function useReviewedPresentationTemplateStyle({
       ? loaded
       : null;
   const style = selected?.response === null ? null : selected?.response.style;
-  const structure =
+  const structure = projectionForProposal(
     selected?.response?.diagramStructure ??
-    selected?.response?.chartStructure ??
-    selected?.response?.structure;
-  const sections = selected?.rejected === "sections" ? undefined : selected?.response?.sections;
-  const polls = selected?.rejected === "polls" ? undefined : selected?.response?.polls;
+      selected?.response?.chartStructure ??
+      selected?.response?.structure,
+    slideCount,
+  );
+  const sections =
+    selected?.rejected === "sections"
+      ? undefined
+      : projectionForProposal(selected?.response?.sections, slideCount);
+  const polls =
+    selected?.rejected === "polls"
+      ? undefined
+      : projectionForProposal(selected?.response?.polls, slideCount);
   const activeMode = choice ? mode : "style";
   const usesLayout = activeMode === "layout" || activeMode === "both";
   const usesStyle = activeMode === "style" || activeMode === "both";
@@ -102,7 +125,7 @@ export function useReviewedPresentationTemplateStyle({
   useEffect(() => {
     if (!enabled || !choice) return;
     return readReviewedTemplate(
-      `${endpoint}/${encodeURIComponent(choice.id)}/style?${scope}`,
+      `${endpoint}/${encodeURIComponent(choice.id)}/style?${choice.scope}`,
       (response) => {
         const template = PrivatePresentationTemplateStyleResponseSchema.parse(response);
         if (
@@ -121,7 +144,7 @@ export function useReviewedPresentationTemplateStyle({
       onIdentityChanged,
       identityChangedCode,
     );
-  }, [choice, enabled, onIdentityChanged, scope, styleRevision]);
+  }, [choice, enabled, onIdentityChanged, styleRevision]);
 
   const reloadTemplates = () => setCatalogRevision((current) => current + 1);
   function select(id: string) {
@@ -130,7 +153,7 @@ export function useReviewedPresentationTemplateStyle({
     setMode("style");
     setIncludeSections(false);
     setIncludePolls(false);
-    setSelection(template ? { ...template, scope } : null);
+    setSelection(template ? { ...template, scope: reviewScope } : null);
   }
   return {
     choice,

@@ -829,8 +829,10 @@ export async function registerPresentationRoutes(
       }
     }
   };
-  app.post("/v1/presentations/source-brief-drafts", sourceBriefOptions, (request, reply) =>
-    applySourceBrief(request, reply, false),
+  app.post(
+    "/v1/presentations/source-brief-drafts",
+    { ...sourceBriefOptions, bodyLimit: 8 * 1024 },
+    (request, reply) => applySourceBrief(request, reply, false),
   );
   app.post(
     "/v1/presentations/:id/blocks/source-brief-proposals",

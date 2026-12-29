@@ -54,6 +54,7 @@ import {
   sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
 import {
+  expectExtendedPresentationBriefTemplateReuse,
   expectSourcePresentationBriefTemplateImages,
   expectSourcePresentationBriefTemplateImagesAndFills,
   sourcePresentationBriefTemplateImagesFixture,
@@ -502,6 +503,43 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
         workspace_id: intent.workspaceId,
         presentation_id: presentationId,
         intent_hash: createHash("sha256").update(JSON.stringify(combinedIntent)).digest("hex"),
+        created_at: expect.any(Date),
+      },
+    ]);
+  });
+  it("applies template slots through slide six under RLS and records only the reviewed intent", async () => {
+    const { intent, presentationId } = await expectExtendedPresentationBriefTemplateReuse(
+      repository,
+      async (mediaId) => {
+        await administrator.pool.query(
+          "UPDATE media_assets SET scan_status='rejected' WHERE id=$1",
+          [mediaId],
+        );
+      },
+    );
+    const { rows } = await administrator.pool.query(
+      "SELECT * FROM presentation_creation_receipts WHERE workspace_id=$1 AND request_id=$2",
+      [intent.workspaceId, intent.creationRequestId],
+    );
+    const reviewedIntent = [
+      "presentation-source-brief-creation-v1",
+      { actorId: intent.actorId, workspaceId: intent.workspaceId },
+      intent.jobId,
+      intent.proposalRevision,
+      [0, 1, 3, 4, 5],
+      [1, 5],
+      { templateStructure: intent.templateStructure },
+      { templateSections: intent.templateSections },
+      { templatePolls: intent.templatePolls },
+      { templateImages: { ...intent.templateImages, slideIndices: [0, 4] } },
+      { templateFills: intent.templateFills },
+    ];
+    expect(rows).toEqual([
+      {
+        request_id: intent.creationRequestId,
+        workspace_id: intent.workspaceId,
+        presentation_id: presentationId,
+        intent_hash: createHash("sha256").update(JSON.stringify(reviewedIntent)).digest("hex"),
         created_at: expect.any(Date),
       },
     ]);

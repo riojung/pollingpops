@@ -7,6 +7,7 @@ import {
   QuizContentSchema,
   aiCreationIntentAccept,
   createReviewedBriefPresentationScene,
+  privatePresentationTemplateFillMaxLength,
   roundBriefExcerptLimits,
   roundBriefGoogleProvider,
   roundBriefLimits,
@@ -1558,6 +1559,15 @@ describe("reviewed sources to a Presentation", () => {
       citations: [{ sourceId: excerpts[0]!.id, quote: "one half.\n  Keep this spacing." }],
     })),
   });
+  const extendedModelOutput = () => {
+    const { slides } = modelOutput();
+    return {
+      slides: [
+        ...slides,
+        ...slides.map((slide) => ({ ...slide, title: `${slide.title} in practice` })),
+      ],
+    };
+  };
 
   async function start(f: Awaited<ReturnType<typeof fixture>>, includePoll = false) {
     const admitted = await f.submit(
@@ -1572,13 +1582,7 @@ describe("reviewed sources to a Presentation", () => {
 
   it("binds extended length to an approved source turn and saves a selected sixth slide", async () => {
     const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
-    const slides = [
-      ...modelOutput().slides,
-      ...modelOutput().slides.map((slide) => ({
-        ...slide,
-        title: `${slide.title} in practice`,
-      })),
-    ];
+    const { slides } = extendedModelOutput();
     f.provider.mockResolvedValueOnce(providerResponse({ slides }));
     const turn = { ...input, requestId: randomUUID(), presentationLength: "extended" };
     const incompatible = await f.submit(turn);
@@ -1633,6 +1637,114 @@ describe("reviewed sources to a Presentation", () => {
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json().presentation.id).toBe(presentation.id);
     expect(f.provider).toHaveBeenCalledOnce();
+  });
+
+  it("saves six maximum-length template fills in an ASCII-escaped approval", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const { workspaceId, userId: actorId } = f.owner;
+    const model = extendedModelOutput();
+    f.provider.mockResolvedValueOnce(providerResponse(model));
+    const admitted = await f.submit(
+      { ...input, presentationLength: "extended" },
+      f.owner,
+      presentationAccept,
+    );
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const jobId = admitted.json<RoundBriefJob>().id;
+    expect(await f.runOnce()).toBe("completed");
+    const ready = await f.job(jobId, f.owner, false, presentationAccept);
+    expect(ready.statusCode, ready.body).toBe(200);
+
+    const scene = createReviewedBriefPresentationScene(
+      { title: "Private template heading", body: "Private template body" },
+      randomUUID(),
+      randomUUID(),
+      language,
+    );
+    const fillFrame = { x: 8, y: 74, width: 84, height: 17 };
+    const placeholderId = randomUUID();
+    const scaffold: PresentationSceneDraft = {
+      ...scene,
+      nodes: [
+        ...scene.nodes.map((node) =>
+          node.type === "text" && node.role === "body"
+            ? { ...node, frame: { x: 8, y: 33, width: 84, height: 36 } }
+            : node,
+        ),
+        {
+          id: placeholderId,
+          type: "text",
+          role: "body",
+          text: "{{Facilitator reminder}}",
+          frame: fillFrame,
+        },
+      ],
+      readingOrder: [...scene.readingOrder, placeholderId],
+    };
+    const { preview, workspace } = await reviewVisualTemplate(
+      f,
+      "Fill-in scaffold",
+      model.slides.map(() => scaffold),
+      "extended",
+    );
+    const { structure } = preview.json();
+    expect(structure.slots).toHaveLength(6);
+    const text = "語".repeat(privatePresentationTemplateFillMaxLength);
+    const slideIndices = model.slides.map((_, index) => index);
+    const command = {
+      creationContext: { actorId, workspaceId },
+      creationRequestId: randomUUID(),
+      jobId,
+      proposalRevision: ready.json<RoundBriefJob>().result!.presentationProposalRevision,
+      slideIndices,
+      templateStructure: structure.ref,
+      templateFills: slideIndices.map((slideIndex) => ({ slideIndex, text })),
+      reviewed: true,
+    };
+    const payload = JSON.stringify(command).replaceAll("語", "\\u8a9e");
+    expect(Buffer.byteLength(payload)).toBeGreaterThan(4 * 1024);
+    const headers = { ...f.owner.headers, "content-type": "application/json" };
+    const response = await f.server.inject({
+      method: "POST",
+      url: "/v1/presentations/source-brief-drafts",
+      headers,
+      payload,
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.headers).toMatchObject({
+      "cache-control": "private, no-store",
+      pragma: "no-cache",
+    });
+    const { presentation } = response.json<{ presentation: { id: string } }>();
+    const saved = await workspace.getPresentation(workspaceId, presentation.id);
+    expect(saved?.draft.blocks).toMatchObject(
+      model.slides.map(({ title, body }) => ({
+        kind: "content",
+        scene: { nodes: [{ text: title }, { text: body }, { text, frame: fillFrame }] },
+      })),
+    );
+
+    const insertionCommand = {
+      jobId,
+      creationContext: command.creationContext,
+      proposalRevision: command.proposalRevision,
+      slideIndices,
+      mutationId: randomUUID(),
+      expectedRevision: 0,
+      afterBlockId: null,
+      reviewed: true,
+    };
+    const insertion = await f.server.inject({
+      method: "POST",
+      url: `/v1/presentations/${presentation.id}/blocks/source-brief-proposals`,
+      headers,
+      payload: JSON.stringify(insertionCommand).padEnd(4 * 1024 + 1),
+    });
+    expect(insertion.statusCode, insertion.body).toBe(413);
+    expect(insertion.headers).toMatchObject({
+      "cache-control": "private, no-store",
+      pragma: "no-cache",
+    });
   });
 
   it.each([
@@ -2041,33 +2153,37 @@ describe("reviewed sources to a Presentation", () => {
       language,
     );
     const markerId = randomUUID();
+    const fillBlock = {
+      ...blocks[0],
+      id: randomUUID(),
+      scene: {
+        ...fillScene,
+        nodes: [
+          ...fillScene.nodes.map((node) =>
+            node.type === "text"
+              ? { ...node, frame: node.role === "title" ? title : fillBody }
+              : node,
+          ),
+          {
+            id: markerId,
+            type: "text",
+            role: "body",
+            text: `{{${fillLabel}}}`,
+            frame: fillFrame,
+          },
+        ],
+        readingOrder: [...fillScene.readingOrder, markerId],
+      },
+    };
     const draft = PresentationDraftSchema.parse({
       title: "Private template title",
       schemaVersion: PRESENTATION_LANGUAGE_DOCUMENT_SCHEMA_VERSION,
       blocks: [
         ...blocks,
-        {
-          ...blocks[0],
-          id: randomUUID(),
-          scene: {
-            ...fillScene,
-            nodes: [
-              ...fillScene.nodes.map((node) =>
-                node.type === "text"
-                  ? { ...node, frame: node.role === "title" ? title : fillBody }
-                  : node,
-              ),
-              {
-                id: markerId,
-                type: "text",
-                role: "body",
-                text: `{{${fillLabel}}}`,
-                frame: fillFrame,
-              },
-            ],
-            readingOrder: [...fillScene.readingOrder, markerId],
-          },
-        },
+        fillBlock,
+        { ...fillBlock, id: randomUUID() },
+        { ...blocks[1], id: randomUUID() },
+        { ...fillBlock, id: randomUUID() },
       ],
     });
     const sourceId = randomUUID();
@@ -2141,6 +2257,41 @@ describe("reviewed sources to a Presentation", () => {
       ],
     });
     expect(preview.body).not.toMatch(/Private template|private-fixture|Upload metadata/u);
+
+    const extendedQuery = `${query}&slotRange=extended`;
+    const extendedStyle = await f.server.inject({
+      url: `${endpoint}/style?${extendedQuery}`,
+      headers,
+    });
+    expect(extendedStyle.statusCode, extendedStyle.body).toBe(200);
+    expect(extendedStyle.headers["cache-control"]).toBe("private, no-store");
+    expect(extendedStyle.json()).toMatchObject({
+      style: style.json().style,
+      structure: { slots: [...structure.slots, structure.slots[2], null, structure.slots[2]] },
+    });
+    expect(extendedStyle.json().structure.ref.digest).not.toBe(structure.ref.digest);
+    expect(extendedStyle.body).not.toContain(mediaIds[1]);
+    const extendedPreview = await f.server.inject({
+      url: `${endpoint}/images?${extendedQuery}`,
+      headers,
+    });
+    expect(extendedPreview.statusCode, extendedPreview.body).toBe(200);
+    expect(extendedPreview.headers["cache-control"]).toBe("private, no-store");
+    expect(extendedPreview.json().images.slots).toEqual([
+      ...images.slots,
+      null,
+      images.slots[1],
+      null,
+    ]);
+    expect(extendedPreview.json().images.ref.digest).not.toBe(images.ref.digest);
+    expect(extendedPreview.body).not.toMatch(/Private template|private-fixture|Upload metadata/u);
+    expect(
+      (await f.server.inject({ url: `${endpoint}?${extendedQuery}`, headers })).statusCode,
+    ).toBe(400);
+    expect(
+      (await f.server.inject({ url: `${endpoint}/images?${query}&slotRange=invalid`, headers }))
+        .statusCode,
+    ).toBe(400);
 
     f.provider.mockResolvedValueOnce(providerResponse(modelOutput()));
     const jobId = await start(f);
@@ -2336,6 +2487,7 @@ describe("reviewed sources to a Presentation", () => {
     f: Awaited<ReturnType<typeof fixture>>,
     title: string,
     scenes: PresentationSceneDraft[],
+    slotRange?: "extended",
   ) {
     const { workspaceId, userId: actorId, headers } = f.owner;
     const workspace = createPresentationRepository(f.repository);
@@ -2384,6 +2536,7 @@ describe("reviewed sources to a Presentation", () => {
       expectedActorId: actorId,
       expectedWorkspaceId: workspaceId,
     });
+    if (slotRange) templateQuery.set("slotRange", slotRange);
     const preview = await f.server.inject({
       url: `/v1/presentation-templates/${templateId}/style?${templateQuery}`,
       headers,

@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
+  createSourcePresentationBriefDraft,
   privatePresentationTemplateImages,
+  privatePresentationTemplatePolls,
+  privatePresentationTemplateSections,
   privatePresentationTemplateStructure,
   type PresentationDraft,
+  type PrivatePresentationTemplateSlotRange,
 } from "@openround/contracts";
 import { expect } from "vitest";
 import {
   privatePresentationTemplateImagesDigest,
+  privatePresentationTemplatePollsDigest,
+  privatePresentationTemplateSectionsDigest,
   privatePresentationTemplateStructureDigest,
   type PresentationBriefCreation,
   type Repository,
@@ -322,5 +328,261 @@ export async function expectSourcePresentationBriefTemplateImagesAndFills(reposi
     code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
   });
   expect(await f.presentations.listPresentations(f.scope.workspaceId)).toHaveLength(2);
+  return { intent, presentationId: presentation.id };
+}
+
+export async function expectExtendedPresentationBriefTemplateReuse(
+  repository: Repository,
+  revokeImage: (mediaId: string) => Promise<void> | void,
+) {
+  const f = await sourcePresentationBriefFixture(repository, {
+    extended: true,
+    withInteractions: true,
+  });
+  await f.complete();
+  const { workspaceId, userId: actorId } = f.actor;
+  const scope = { workspaceId, actorId };
+  const draft = createSourcePresentationBriefDraft(
+    f.output.brief,
+    f.output.presentationProposal!,
+    [0, 1, 2, 3, 4, 5],
+    randomUUID,
+    [1, 5],
+  );
+  const content = draft.blocks.filter((block) => block.kind === "content");
+  const [earlyPoll, latePoll] = draft.blocks.filter((block) => block.kind === "question");
+  earlyPoll!.question.timeLimitSeconds = 35;
+  latePoll!.question.timeLimitSeconds = 55;
+  draft.sections = [
+    {
+      id: randomUUID(),
+      title: "Private opening",
+      blockIds: [content[1]!.id, earlyPoll!.id],
+    },
+    {
+      id: randomUUID(),
+      title: "Private closing",
+      blockIds: [content[4]!.id, content[5]!.id, latePoll!.id],
+    },
+  ];
+  const titleFrame = { x: 6, y: 8, width: 88, height: 16 };
+  const bodyFrame = { x: 7, y: 30, width: 86, height: 38 };
+  const imageFrame = { x: 53, y: 30, width: 40, height: 38 };
+  const templateMarker = "{{Private facilitator reminder}}";
+  for (const [index, block] of content.entries()) {
+    const scene = block.scene!;
+    for (const node of scene.nodes) {
+      if (node.type !== "text") continue;
+      node.frame =
+        node.role === "title"
+          ? titleFrame
+          : { ...bodyFrame, width: index === 0 || index === 4 ? 40 : bodyFrame.width };
+    }
+  }
+  const markerId = randomUUID();
+  content[3]!.scene!.nodes.push({
+    id: markerId,
+    type: "text",
+    role: "body",
+    text: templateMarker,
+    frame: placeholderFrame,
+  });
+  content[3]!.scene!.readingOrder.push(markerId);
+  const earlyImage = randomUUID();
+  const lateImage = randomUUID();
+  for (const [index, mediaId] of [
+    [0, earlyImage],
+    [4, lateImage],
+  ] as const) {
+    await repository.createMediaAsset({
+      id: mediaId,
+      workspaceId,
+      objectKey: `media/${workspaceId}/${mediaId}.png`,
+      mimeType: "image/png",
+      sizeBytes: 20,
+      scanStatus: "clean",
+      altText: "Stored asset metadata",
+      createdAt: new Date(),
+    });
+    const scene = content[index]!.scene!;
+    const nodeId = randomUUID();
+    scene.nodes.push({
+      id: nodeId,
+      type: "image",
+      mediaId,
+      frame: imageFrame,
+      altText: "Library photo",
+    });
+    scene.readingOrder.push(nodeId);
+  }
+  const source = await f.presentations.createPresentation({
+    ...f.record(),
+    title: draft.title,
+    description: draft.description,
+    draft,
+    draftSchemaVersion: draft.schemaVersion,
+  });
+  const { template } = await f.presentations.savePrivatePresentationTemplate({
+    ...scope,
+    id: randomUUID(),
+    sourceId: source.id,
+    sourceRevision: source.draftRevision,
+  });
+  const pins = (range: PrivatePresentationTemplateSlotRange) => {
+    const structure = privatePresentationTemplateStructure(template.draft, undefined, range);
+    const sections = privatePresentationTemplateSections(template.draft, range);
+    const polls = privatePresentationTemplatePolls(template.draft, range);
+    const images = privatePresentationTemplateImages(template.draft, range);
+    if (!structure || !sections || !polls || !images) throw new Error("Expected reusable slots");
+    return {
+      templateStructure: {
+        id: template.id,
+        digest: privatePresentationTemplateStructureDigest(structure),
+      },
+      templateSections: {
+        id: template.id,
+        digest: privatePresentationTemplateSectionsDigest(sections),
+      },
+      templatePolls: { id: template.id, digest: privatePresentationTemplatePollsDigest(polls) },
+      templateImages: { id: template.id, digest: privatePresentationTemplateImagesDigest(images) },
+    };
+  };
+  const extended = pins("extended");
+  const standard = pins("standard");
+  const fill = { slideIndex: 3, text: "Meet at the information desk." };
+  const intent = {
+    ...f.intent,
+    ...extended,
+    slideIndices: [5, 4, 3, 1, 0],
+    interactionIndices: [5, 1],
+    templateImages: { ...extended.templateImages, slideIndices: [4, 0] },
+    templateFills: [fill],
+  };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+
+  await expect(save({ templateStructure: standard.templateStructure })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  await expect(
+    save({ templateImages: { ...standard.templateImages, slideIndices: [0, 4] } }),
+  ).rejects.toMatchObject({ code: "TEMPLATE_IMAGES_UNAVAILABLE" });
+  await expect(
+    save({
+      slideIndices: [5],
+      interactionIndices: [5],
+      templateStructure: undefined,
+      templateSections: standard.templateSections,
+      templatePolls: undefined,
+      templateImages: undefined,
+      templateFills: undefined,
+    }),
+  ).rejects.toMatchObject({ code: "TEMPLATE_SECTIONS_UNAVAILABLE" });
+  await expect(
+    save({
+      slideIndices: [5],
+      interactionIndices: [5],
+      templateStructure: undefined,
+      templateSections: undefined,
+      templatePolls: standard.templatePolls,
+      templateImages: undefined,
+      templateFills: undefined,
+    }),
+  ).rejects.toMatchObject({ code: "TEMPLATE_POLLS_UNAVAILABLE" });
+
+  const { status, presentation } = await save();
+  expect(status).toBe("created");
+  const saved = presentation.draft;
+  expect(saved.blocks).toMatchObject([
+    {
+      kind: "content",
+      scene: { nodes: [{ type: "text" }, { type: "text" }, { mediaId: earlyImage }] },
+    },
+    {
+      kind: "content",
+      scene: { nodes: [{ text: "Information desk", frame: titleFrame }, { type: "text" }] },
+    },
+    {
+      kind: "question",
+      question: { prompt: "Which service would you try first?", timeLimitSeconds: 35 },
+    },
+    {
+      kind: "content",
+      scene: {
+        nodes: [
+          { text: "Arrival route", frame: titleFrame },
+          { type: "text" },
+          { text: fill.text, frame: placeholderFrame },
+        ],
+      },
+    },
+    {
+      kind: "content",
+      scene: {
+        nodes: [
+          { text: "Help on arrival" },
+          { type: "text" },
+          { mediaId: lateImage, frame: imageFrame },
+        ],
+      },
+    },
+    {
+      kind: "content",
+      scene: { nodes: [{ text: "Find the notice board", frame: titleFrame }, { type: "text" }] },
+    },
+    {
+      kind: "question",
+      question: { prompt: "Which notice would you read first?", timeLimitSeconds: 55 },
+    },
+  ]);
+  expect(saved.sections).toMatchObject([
+    { title: "Information desk", blockIds: saved.blocks.slice(1, 3).map(({ id }) => id) },
+    { title: "Help on arrival", blockIds: saved.blocks.slice(4, 7).map(({ id }) => id) },
+  ]);
+  expect(JSON.stringify(saved)).not.toMatch(/Private (opening|closing|facilitator reminder)/u);
+
+  await revokeImage(lateImage);
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_IMAGES_UNAVAILABLE",
+  });
+  const availableOnly = await save({
+    creationRequestId: randomUUID(),
+    templateImages: { ...extended.templateImages, slideIndices: [0] },
+  });
+  expect(availableOnly.status).toBe("created");
+  expect(mediaIds(availableOnly.presentation.draft)).toEqual([earlyImage]);
+  const legacy = await save({
+    ...standard,
+    creationRequestId: randomUUID(),
+    templateImages: { ...standard.templateImages, slideIndices: [0] },
+    templateFills: undefined,
+  });
+  expect(legacy.status).toBe("created");
+  const legacyDraft = legacy.presentation.draft;
+  expect(mediaIds(legacyDraft)).toEqual([earlyImage]);
+  expect(legacyDraft.blocks[1]).toMatchObject({ scene: { nodes: [{ frame: titleFrame }, {}] } });
+  expect(legacyDraft.blocks[3]).toMatchObject({
+    scene: { nodes: [{ type: "text" }, { type: "text" }] },
+  });
+  expect(legacyDraft.blocks[5]).not.toMatchObject({
+    scene: { nodes: [{ frame: titleFrame }, {}] },
+  });
+  expect(legacyDraft.blocks[6]).toMatchObject({ question: { timeLimitSeconds: 20 } });
+  expect(legacyDraft.sections).toMatchObject([
+    { title: "Information desk", blockIds: legacyDraft.blocks.slice(1, 3).map(({ id }) => id) },
+  ]);
+
+  expect(await f.presentations.deletePrivatePresentationTemplate(scope, template.id)).toBe(true);
+  await expect(
+    save({
+      slideIndices: [0, 1, 3, 4, 5],
+      interactionIndices: [1, 5],
+      templateImages: { ...intent.templateImages, slideIndices: [0, 4] },
+      allowNewCreation: false,
+    }),
+  ).resolves.toEqual({ status: "duplicate", presentation });
+  await expect(save({ templatePolls: standard.templatePolls })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
   return { intent, presentationId: presentation.id };
 }

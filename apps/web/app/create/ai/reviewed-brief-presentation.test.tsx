@@ -952,6 +952,107 @@ describe("Private template layouts for generated Presentation slides", () => {
     fixture.request.mockResolvedValueOnce({ templates: [templateSummary] });
   });
 
+  const extendedSettingLabels = [
+    "Layout only",
+    "Layout and style",
+    "Sections only",
+    "Include sections",
+    "Poll timing only",
+    "Include template poll timing",
+  ];
+
+  async function reviewExtendedSettings(slideCount: number, withFifthSlot = false) {
+    const firstFourSlots = [null, null, null, null];
+    const settings = {
+      ...styleResponse,
+      structure: {
+        ref: layoutResponse.structure.ref,
+        slots: [...firstFourSlots, withFifthSlot ? firstTemplateSlot : null, secondTemplateSlot],
+      },
+      sections: {
+        ref: { id: templateSummary.id, digest: "a".repeat(64) },
+        slots: [...firstFourSlots, withFifthSlot ? 0 : null, withFifthSlot ? 1 : 0],
+      },
+      polls: {
+        ref: { id: templateSummary.id, digest: "b".repeat(64) },
+        slots: [
+          ...firstFourSlots,
+          withFifthSlot ? { choiceCount: 2, timeLimitSeconds: 36 } : null,
+          { choiceCount: 2, timeLimitSeconds: 48 },
+        ],
+      },
+    };
+    fixture.request
+      .mockResolvedValueOnce(settings)
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls(
+      {
+        ...sourceProposal,
+        slides: Array.from({ length: slideCount }, (_, index) => ({
+          ...sourceProposal.slides[0]!,
+          title: `Field guide ${index + 1}`,
+          ...(index === slideCount - 1
+            ? { interaction: { prompt: "Which path?", choices: ["A", "B"] } }
+            : {}),
+        })),
+      },
+      true,
+    );
+    controls.stylePicker();
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    await Promise.resolve();
+    return { controls, settings };
+  }
+
+  it.each([4, 5])(
+    "hides template settings beyond a %i-slide proposal and still saves template style",
+    async (slideCount) => {
+      const { controls } = await reviewExtendedSettings(slideCount);
+      controls.includeSlide(slideCount - 1);
+      const markup = controls.markup();
+      await controls.save("Create Presentation draft");
+      const body = JSON.parse(fixture.request.mock.calls[2]?.[1].body);
+      expect(body).toMatchObject({
+        slideIndices: [slideCount - 1],
+        templateStyle: styleResponse.style.ref,
+      });
+      expect(Object.keys(body).filter((key) => key.startsWith("template"))).toEqual([
+        "templateStyle",
+      ]);
+      expect(extendedSettingLabels.filter((label) => markup.includes(label))).toEqual([]);
+    },
+  );
+
+  it("keeps complete template settings when they also match an existing proposal slide", async () => {
+    const { controls, settings } = await reviewExtendedSettings(5, true);
+    const markup = controls.markup();
+    expect(extendedSettingLabels.filter((label) => markup.includes(label))).toEqual(
+      extendedSettingLabels,
+    );
+    const { review } = controls.stylePicker()!;
+    expect(review.structure).toEqual(settings.structure);
+    expect(review.sections).toEqual(settings.sections);
+    expect(review.polls).toEqual(settings.polls);
+
+    review.setMode("both");
+    review.setIncludeSections(true);
+    review.setIncludePolls(true);
+    controls.includeSlide(4);
+    controls.setCheckbox(5, true);
+    expect(controls.markup()).toContain("Template poll timer · 36 seconds");
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[2]?.[1].body)).toMatchObject({
+      slideIndices: [4],
+      interactionIndices: [4],
+      templateStyle: settings.style.ref,
+      templateStructure: settings.structure.ref,
+      templateSections: settings.sections.ref,
+      templatePolls: settings.polls.ref,
+    });
+  });
+
   it("defaults to style, then previews real approved text in the original slide's layout", async () => {
     fixture.request
       .mockResolvedValueOnce(layoutResponse)
@@ -1040,6 +1141,82 @@ describe("Private template layouts for generated Presentation slides", () => {
     });
     expect(body).not.toContain("Workshop reminder");
     expect(body).not.toContain(templateImage.mediaId);
+    await controls.save("Retry draft creation");
+    expect(fixture.request.mock.calls[3]?.[1].body).toBe(body);
+  });
+
+  it("requests and pins extended template settings at their original proposal positions", async () => {
+    const ref = (digit: string) => ({ id: templateSummary.id, digest: digit.repeat(64) });
+    const structureRef = ref("a");
+    const sectionsRef = ref("b");
+    const pollsRef = ref("c");
+    const imagesRef = ref("d");
+    fixture.request
+      .mockResolvedValueOnce({
+        ...styleResponse,
+        structure: { ref: structureRef, slots: [null, null, null, placeholderSlot, null, null] },
+        sections: { ref: sectionsRef, slots: [null, null, null, 0, null, 0] },
+        polls: {
+          ref: pollsRef,
+          slots: [null, null, null, null, null, { timeLimitSeconds: 48, choiceCount: 2 }],
+        },
+      })
+      .mockRejectedValueOnce(new TypeError("Network request failed"))
+      .mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    fixture.imagesRequest.mockResolvedValueOnce({
+      images: {
+        ref: imagesRef,
+        slots: [null, null, null, null, null, imagesResponse.images.slots[0]],
+      },
+    });
+    const proposal = {
+      ...sourceProposal,
+      slides: Array.from({ length: 6 }, (_, index) => ({
+        ...sourceProposal.slides[0]!,
+        title: `Field guide ${index + 1}`,
+        ...(index === 5 ? { interaction: { prompt: "Which path?", choices: ["A", "B"] } } : {}),
+      })),
+    };
+    const controls = reviewControls(proposal, true);
+    controls.includeSlide(3);
+    controls.includeSlide(5);
+    await Promise.resolve();
+    controls.stylePicker()!.review.select(templateSummary.id);
+    controls.stylePicker();
+    const identity = `expectedActorId=${reviewProps.actorId}&expectedWorkspaceId=${reviewProps.workspaceId}`;
+    expect(fixture.request.mock.calls[0]?.[0]).toBe(`/v1/presentation-templates?${identity}`);
+    expect(fixture.request.mock.calls[1]?.[0]).toBe(
+      `/v1/presentation-templates/${templateSummary.id}/style?${identity}&slotRange=extended`,
+    );
+    expect(fixture.imagesRequest.mock.calls[0]?.[0]).toBe(
+      `/v1/presentation-templates/${templateSummary.id}/images?${identity}&slotRange=extended`,
+    );
+    await Promise.resolve();
+    const { review } = controls.stylePicker()!;
+    review.setMode("both");
+    review.setIncludeSections(true);
+    review.setIncludePolls(true);
+    controls.fillText("Bring the extra worksheet.");
+    controls.imageControls()!.onVerification(templateImage.mediaId, "loaded");
+    controls.imageControls()!.approve();
+    controls.setCheckbox(6, true);
+    const preview = controls.markup();
+    expect(preview).toContain("Include the template image on slide 6");
+    expect(preview).toContain("Template poll timer · 48 seconds");
+    expect(preview).toContain("Bring the extra worksheet.");
+
+    await controls.save("Create Presentation draft");
+    const body = fixture.request.mock.calls[2]?.[1].body;
+    expect(JSON.parse(body)).toMatchObject({
+      slideIndices: [3, 5],
+      interactionIndices: [5],
+      templateStyle: styleResponse.style.ref,
+      templateStructure: structureRef,
+      templateSections: sectionsRef,
+      templatePolls: pollsRef,
+      templateImages: { ...imagesRef, slideIndices: [5] },
+      templateFills: [{ slideIndex: 3, text: "Bring the extra worksheet." }],
+    });
     await controls.save("Retry draft creation");
     expect(fixture.request.mock.calls[3]?.[1].body).toBe(body);
   });

@@ -14,11 +14,13 @@ import {
 import {
   PRESENTATION_STYLED_DOCUMENT_SCHEMA_VERSION,
   PRESENTATION_STYLED_SCENE_SCHEMA_VERSION,
+  presentationScenePlainTextIsSafe,
   PresentationSceneDesignSchema,
   PresentationSceneFrameSchema,
   PresentationSceneImagePlacementSchema,
   type PresentationSceneDraft,
   type PresentationSceneFrame,
+  type PresentationSceneNode,
 } from "./presentation-scene";
 import type { ContentSlideDraft } from "./presentation-content";
 import { sourceBriefTextIsSafe } from "./source-brief-citations";
@@ -128,12 +130,38 @@ const templateDiagramStructureSchema = z
     message: "Connect each pair of consecutive template diagram steps",
   });
 
+const templatePlaceholderLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .refine((text) => sourceBriefTextIsSafe(text) && !/[{}\r\n\t]/u.test(text));
+const templatePlaceholderSchema = z.strictObject({
+  label: templatePlaceholderLabel,
+  frame: PresentationSceneFrameSchema,
+});
+
+export const privatePresentationTemplateFillMaxLength = 160;
+export const PrivatePresentationTemplateFillTextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(privatePresentationTemplateFillMaxLength)
+  .refine(
+    (text) =>
+      sourceBriefTextIsSafe(text) &&
+      presentationScenePlainTextIsSafe(text) &&
+      !/[\r\n\t\u0085\u2028\u2029]/u.test(text),
+    { message: "Use a single line of plain text" },
+  );
+
 const PrivatePresentationTemplateStructureSlotSchema = z
   .strictObject({
     title: PresentationSceneFrameSchema,
     body: PresentationSceneFrameSchema,
     chart: PresentationSceneFrameSchema.optional(),
     diagram: templateDiagramStructureSchema.optional(),
+    placeholder: templatePlaceholderSchema.optional(),
   })
   .refine(
     ({ title, body }) => templateFramesAreDisjoint(title, body),
@@ -148,6 +176,15 @@ const PrivatePresentationTemplateStructureSlotSchema = z
     path: ["diagram"],
     message: "Use one visual per template layout",
   })
+  .refine(
+    ({ title, body, chart, diagram, placeholder }) =>
+      !placeholder ||
+      (!chart &&
+        !diagram &&
+        templateFramesAreDisjoint(title, placeholder.frame) &&
+        templateFramesAreDisjoint(body, placeholder.frame)),
+    { path: ["placeholder"], message: "Use a separate placeholder frame on a text slide" },
+  )
   .refine(
     ({ title, body, diagram }) => {
       if (!diagram) return true;
@@ -328,8 +365,9 @@ function privatePresentationTemplateDiagram(
   return { steps: steps.map(({ frame }) => frame), connectors };
 }
 
-function templateTextFrames(scene: PresentationSceneDraft) {
-  const textNodes = scene.nodes.filter((node) => node.type === "text");
+function templateTextFrames(
+  textNodes: readonly Extract<PresentationSceneNode, { type: "text" }>[],
+) {
   const [first, second] = textNodes;
   if (textNodes.length !== 2 || !first || !second) return null;
   const [title, body] = first.role === "title" ? [first, second] : [second, first];
@@ -352,7 +390,6 @@ function privatePresentationTemplateStructureSlot(
   if (
     !scene ||
     scene.nodes.length < 2 ||
-    (scene.nodes.length === 3 && format !== "chart" && format !== "diagram") ||
     (scene.nodes.length > 3 && format !== "diagram") ||
     scene.groups?.length ||
     block.mediaId !== null ||
@@ -361,9 +398,29 @@ function privatePresentationTemplateStructureSlot(
   )
     return null;
 
-  const frames: PrivatePresentationTemplateStructureSlot | null = templateTextFrames(scene);
+  const textNodes = scene.nodes.filter((node) => node.type === "text");
+  // Only a separate, explicitly marked body box can become a fillable slot.
+  const markers =
+    textNodes.length === 3 && scene.nodes.length === 3
+      ? textNodes.filter(
+          (node) =>
+            node.role === "body" &&
+            node.text.startsWith("{{") &&
+            node.text.endsWith("}}") &&
+            (node.rotation ?? 0) === 0,
+        )
+      : [];
+  const marker = markers.length === 1 ? markers[0] : undefined;
+  const frames: PrivatePresentationTemplateStructureSlot | null = templateTextFrames(
+    textNodes.filter((node) => node !== marker),
+  );
   if (!frames) return null;
-  if (scene.nodes.length === 3) {
+  if (marker) {
+    const label = templatePlaceholderLabel.safeParse(marker.text.slice(2, -2));
+    if (!label.success) return null;
+    frames.placeholder = { label: label.data, frame: marker.frame };
+  } else if (scene.nodes.length === 3) {
+    if (format !== "chart" && format !== "diagram") return null;
     const chart = scene.nodes.find((node) => node.type === "chart");
     if (chart?.chartType !== "bar" || (chart.rotation ?? 0) !== 0) return null;
     frames.chart = chart.frame;
@@ -392,7 +449,7 @@ function privatePresentationTemplateImageSlot(
   const { scene } = block;
   if (!scene || scene.nodes.length !== 3 || scene.groups?.length) return null;
 
-  const textFrames = templateTextFrames(scene);
+  const textFrames = templateTextFrames(scene.nodes.filter((node) => node.type === "text"));
   const image = scene.nodes.find((node) => node.type === "image");
   if (!textFrames || !image || (image.rotation ?? 0) !== 0) return null;
 

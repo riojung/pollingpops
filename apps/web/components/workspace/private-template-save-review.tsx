@@ -33,6 +33,7 @@ import {
   privateSurveyTemplateCopy,
   privateSurveyTemplatesHref,
 } from "../../lib/i18n/private-survey-template-copy";
+import { reviewedPresentationPlaceholderCopy } from "../../lib/i18n/reviewed-presentation-style-copy";
 import {
   clearPrivateTemplateIntent,
   privateTemplateIntentKey,
@@ -311,6 +312,9 @@ export function PrivateTemplateSaveReview({
           {current ? (
             <>
               <p>{copy.save.included}</p>
+              {kind === "presentation" ? (
+                <p className="muted">{reviewedPresentationPlaceholderCopy(locale).authorGuide}</p>
+              ) : null}
               <h3 dir="auto" lang="">
                 {current.draft.title}
               </h3>

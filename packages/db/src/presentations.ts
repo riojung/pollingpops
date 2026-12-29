@@ -272,6 +272,13 @@ function resolvePrivatePresentationTemplateStructure(
             : undefined,
         index === input.diagramSlideIndex ? diagramSteps : undefined,
       ),
+    ) ||
+    // A layout can fall back on other slides, but every reviewed fill must have its frame.
+    input.templateFills?.some(
+      ({ slideIndex }) =>
+        !structure.slots[slideIndex]?.placeholder ||
+        slideIndex === input.chartSlideIndex ||
+        slideIndex === input.diagramSlideIndex,
     )
   )
     throw new PresentationCreationError("TEMPLATE_STRUCTURE_UNAVAILABLE");
@@ -476,6 +483,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
     templateSections: input.templateSections,
     templatePolls: input.templatePolls,
     templateImages: input.templateImages,
+    templateFills: input.templateFills,
     reviewed: true,
   });
   if (!parsed.success || !Number.isFinite(input.now.getTime()))
@@ -500,6 +508,9 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
   const interactionIndices = (parsed.data.interactionIndices ?? []).toSorted(
     (left, right) => left - right,
   );
+  const templateFills = parsed.data.templateFills?.toSorted(
+    (left, right) => left.slideIndex - right.slideIndex,
+  );
   return {
     input: {
       ...input,
@@ -512,6 +523,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
       templateSections,
       templatePolls,
       templateImages,
+      templateFills,
     },
     templateId:
       templateStructure?.id ??
@@ -538,6 +550,7 @@ function briefProposalCreationWrite(input: PresentationBriefCreation) {
             ...(templateSections === undefined ? [] : [{ templateSections }]),
             ...(templatePolls === undefined ? [] : [{ templatePolls }]),
             ...(templateImages === undefined ? [] : [{ templateImages }]),
+            ...(templateFills?.length ? [{ templateFills }] : []),
           ]),
         )
         .digest("hex"),
@@ -569,6 +582,7 @@ function briefProposalPresentationRecord(
     sections,
     polls,
     images,
+    input.templateFills,
   );
   const draft = style ? applyPrivatePresentationTemplateStyle(reviewedDraft, style) : reviewedDraft;
   return {

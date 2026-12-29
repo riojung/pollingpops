@@ -460,6 +460,84 @@ const pollTimingValues = {
   ],
 } as const satisfies Record<SupportedLocale, PollTimingCopy>;
 
+const placeholderValues = {
+  "en-CA": [
+    "Template text · optional",
+    "Your text appears in the slide preview. Leave it blank to omit the text box.",
+    "Enter a single line of plain text.",
+    "To make a fillable field in Create with AI, add a separate text box to a text-only slide and write a label in double braces, such as {{Facilitator reminder}}. Keep the box clear of the title and body.",
+    "Clear the template text on this slide to use a chart or diagram.",
+  ],
+  "fr-FR": [
+    "Texte du modèle · facultatif",
+    "Votre texte apparaît dans l’aperçu. Laissez le champ vide pour omettre la zone de texte.",
+    "Saisissez une seule ligne de texte brut.",
+    "Pour créer un champ à remplir dans Créer avec l’IA, ajoutez une zone à une diapositive de texte et saisissez un libellé entre doubles accolades, par exemple {{Rappel}}. Évitez de chevaucher le titre ou le corps du texte.",
+    "Effacez le texte du modèle sur cette diapositive pour utiliser un graphique ou un diagramme.",
+  ],
+  "de-DE": [
+    "Vorlagentext · optional",
+    "Dein Text erscheint in der Folienvorschau. Lass das Feld leer, um das Textfeld wegzulassen.",
+    "Gib eine einzelne Zeile Klartext ein.",
+    "Für ein ausfüllbares Feld in „Mit KI erstellen“ füge einer reinen Textfolie ein separates Textfeld hinzu. Setze die Beschriftung in doppelte geschweifte Klammern, etwa {{Hinweis}}. Vermeide Überlappungen mit Titel und Haupttext.",
+    "Leere den Vorlagentext auf dieser Folie, um ein Diagramm zu verwenden.",
+  ],
+  "es-ES": [
+    "Texto de plantilla · opcional",
+    "Tu texto aparece en la vista previa. Déjalo en blanco para omitir el cuadro de texto.",
+    "Escribe una sola línea de texto sin formato.",
+    "Para crear un campo rellenable en Crear con IA, añade un cuadro aparte a una diapositiva de solo texto. Escribe una etiqueta entre llaves dobles, como {{Recordatorio}}. Evita que el cuadro se superponga al título o al cuerpo.",
+    "Borra el texto de la plantilla en esta diapositiva para usar un gráfico o diagrama.",
+  ],
+  "it-IT": [
+    "Testo del modello · facoltativo",
+    "Il tuo testo appare nell’anteprima. Lascia il campo vuoto per omettere la casella di testo.",
+    "Inserisci una sola riga di testo semplice.",
+    "Per aggiungere un campo compilabile in Crea con IA, inserisci una casella separata in una slide di solo testo. Scrivi un’etichetta tra doppie parentesi graffe, come {{Promemoria}}. Evita di sovrapporla al titolo o al corpo.",
+    "Cancella il testo del modello in questa slide per usare un grafico o un diagramma.",
+  ],
+  "pt-PT": [
+    "Texto do modelo · opcional",
+    "O teu texto aparece na pré-visualização. Deixa o campo vazio para omitir a caixa de texto.",
+    "Escreve uma única linha de texto simples.",
+    "Para adicionar um campo preenchível em Criar com IA, insere uma caixa separada num diapositivo só de texto. Escreve um rótulo entre chavetas duplas, como {{Lembrete}}. Evita sobrepor a caixa ao título ou ao corpo.",
+    "Apaga o texto do modelo neste diapositivo para usar um gráfico ou diagrama.",
+  ],
+  "ja-JP": [
+    "テンプレートのテキスト（任意）",
+    "入力したテキストがプレビューに表示されます。空欄にするとテキストボックスは追加されません。",
+    "書式なしのテキストを1行で入力してください。",
+    "「AIで作成」で入力欄を使うには、テキストのみのスライドに別のボックスを追加し、{{リマインダー}} のようにラベルを二重の波括弧で囲みます。タイトルや本文と重ならないように配置してください。",
+    "グラフや図を使うには、このスライドのテンプレートテキストを消去してください。",
+  ],
+  "ko-KR": [
+    "템플릿 텍스트 · 선택 사항",
+    "입력한 텍스트가 슬라이드 미리보기에 표시됩니다. 비워 두면 텍스트 상자가 추가되지 않습니다.",
+    "서식 없는 텍스트를 한 줄로 입력하세요.",
+    "AI로 만들기에서 채울 수 있는 필드를 추가하려면 텍스트 전용 슬라이드에 별도의 상자를 추가하고 {{안내}}처럼 이름을 이중 중괄호로 감싸세요. 제목이나 본문과 겹치지 않도록 배치하세요.",
+    "차트나 다이어그램을 사용하려면 이 슬라이드의 템플릿 텍스트를 지우세요.",
+  ],
+  "zh-CN": [
+    "模板文本 · 选填",
+    "你输入的文本会出现在幻灯片预览中。留空即可省略文本框。",
+    "请输入一行纯文本。",
+    "要在使用 AI 创建时提供可填写的字段，请在纯文本幻灯片上添加独立文本框，并用双花括号写入标签，例如 {{提醒}}。文本框请勿与标题或正文重叠。",
+    "要使用图表或示意图，请清除这张幻灯片上的模板文本。",
+  ],
+  "zh-TW": [
+    "範本文字 · 選填",
+    "輸入的文字會顯示在投影片預覽中。留白即可省略文字方塊。",
+    "請輸入一行純文字。",
+    "若要在使用 AI 建立時加入可填寫的欄位，請在純文字投影片上新增獨立的文字方塊，並用雙大括號填入標籤，例如 {{提醒}}。請避免文字方塊與標題或內文重疊。",
+    "若要使用圖表或示意圖，請清除此投影片上的範本文字。",
+  ],
+} as const satisfies Record<SupportedLocale, readonly [string, string, string, string, string]>;
+
+export function reviewedPresentationPlaceholderCopy(locale: SupportedLocale) {
+  const [label, guide, invalid, authorGuide, visualConflict] = placeholderValues[locale];
+  return { label, guide, invalid, authorGuide, visualConflict };
+}
+
 export function reviewedPresentationStyleCopy(locale: SupportedLocale) {
   const [label, defaultStyle, guide, unavailable] = values[locale];
   const [

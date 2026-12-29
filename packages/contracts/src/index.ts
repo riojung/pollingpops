@@ -13,6 +13,7 @@ import { z } from "zod";
 import {
   privatePresentationTemplatePollSlot,
   privatePresentationTemplateStructureSlotMatches,
+  PrivatePresentationTemplateFillTextSchema,
   PrivatePresentationTemplateImagesRefSchema,
   PrivatePresentationTemplatePollsRefSchema,
   PrivatePresentationTemplateSectionsRefSchema,
@@ -7306,6 +7307,7 @@ export function createSourcePresentationBriefSlideScene(
     visual,
     structureSlot,
     imageSlot,
+    placeholderText,
   }: {
     index: number;
     slideCount: number;
@@ -7314,6 +7316,7 @@ export function createSourcePresentationBriefSlideScene(
     visual?: SourcePresentationVisual;
     structureSlot?: PrivatePresentationTemplateStructureSlot;
     imageSlot?: PrivatePresentationTemplateImageSlot;
+    placeholderText?: string;
   },
   id: () => string,
 ): { scene: PresentationSceneDraft; layout: SourcePresentationBriefLayout } {
@@ -7384,6 +7387,22 @@ export function createSourcePresentationBriefSlideScene(
       }
       return node;
     });
+    const { placeholder } = structureSlot;
+    if (placeholder && placeholderText) {
+      const placeholderId = id();
+      nodes.push({
+        id: placeholderId,
+        type: "text",
+        role: "body",
+        text: placeholderText,
+        frame: { ...placeholder.frame },
+        lang: reviewedBriefLanguages[language],
+      });
+      return {
+        scene: { ...scene, design, nodes, readingOrder: [...scene.readingOrder, placeholderId] },
+        layout: "text",
+      };
+    }
     return { scene: { ...scene, design, nodes }, layout: visualLayout ?? "text" };
   }
 
@@ -7560,8 +7579,41 @@ export const CreateSourcePresentationBriefDraftSchema = SourcePresentationBriefD
   templateSections: z.lazy(() => PrivatePresentationTemplateSectionsRefSchema).optional(),
   templatePolls: z.lazy(() => PrivatePresentationTemplatePollsRefSchema).optional(),
   templateImages: z.lazy(() => PrivatePresentationTemplateImagesRefSchema).optional(),
+  templateFills: z
+    .array(
+      z.strictObject({
+        slideIndex: sourcePresentationBriefIndex,
+        text: z.lazy(() => PrivatePresentationTemplateFillTextSchema),
+      }),
+    )
+    .max(3)
+    .optional(),
 })
   .superRefine(requireSourcePresentationBriefApprovals)
+  .refine(
+    ({
+      templateFills,
+      templateStructure,
+      templateImages,
+      slideIndices,
+      chartSlideIndex,
+      diagramSlideIndex,
+    }) =>
+      !templateFills?.length ||
+      (Boolean(templateStructure) &&
+        new Set(templateFills.map(({ slideIndex }) => slideIndex)).size === templateFills.length &&
+        templateFills.every(
+          ({ slideIndex }) =>
+            slideIndices.includes(slideIndex) &&
+            slideIndex !== chartSlideIndex &&
+            slideIndex !== diagramSlideIndex &&
+            !templateImages?.slideIndices.includes(slideIndex),
+        )),
+    {
+      path: ["templateFills"],
+      message: "Fill each selected text-only template slide at most once",
+    },
+  )
   .refine(
     ({ templateStyle, templateStructure }) =>
       !templateStyle || !templateStructure || templateStyle.id === templateStructure.id,
@@ -7644,6 +7696,7 @@ export function createSourcePresentationBriefDraft(
   grouping?: PrivatePresentationTemplateSections,
   polls?: PrivatePresentationTemplatePolls,
   templateImageSlots?: readonly (PrivatePresentationTemplateImageSlot | null)[],
+  templateFills: NonNullable<CreateSourcePresentationBriefDraft["templateFills"]> = [],
 ): PresentationDraft {
   const review = SourcePresentationBriefSelectionSchema.parse({
     slideIndices,
@@ -7653,6 +7706,9 @@ export function createSourcePresentationBriefDraft(
   });
   const selectedSlides = new Set(review.slideIndices);
   const selectedInteractions = new Set(review.interactionIndices);
+  const placeholderTextBySlide = new Map(
+    templateFills.map(({ slideIndex, text }) => [slideIndex, text]),
+  );
   if (
     slideIndices.some((index) => !proposal.slides[index]) ||
     interactionIndices.some((index) => !proposal.slides[index]?.interaction) ||
@@ -7701,6 +7757,7 @@ export function createSourcePresentationBriefDraft(
           visual: chart ? { chart } : diagram ? { diagram } : undefined,
           structureSlot: structure?.slots[index] ?? undefined,
           imageSlot: templateImageSlots?.[index] ?? undefined,
+          placeholderText: placeholderTextBySlide.get(index),
         },
         id,
       ).scene,

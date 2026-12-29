@@ -13,6 +13,7 @@ import {
   expectSourcePresentationBriefInteractionApproval,
   expectSourcePresentationBriefTemplateChartStructure,
   expectSourcePresentationBriefTemplateDiagramStructure,
+  expectSourcePresentationBriefTemplateFills,
   expectSourcePresentationBriefTemplatePolls,
   expectSourcePresentationBriefTemplateSections,
   expectSourcePresentationBriefTemplateStructure,
@@ -20,7 +21,10 @@ import {
   presentationCreationFixture,
   sourcePresentationBriefFixture,
 } from "./support/presentation-creation-conformance.js";
-import { expectSourcePresentationBriefTemplateImages } from "./support/presentation-template-images-conformance.js";
+import {
+  expectSourcePresentationBriefTemplateImages,
+  expectSourcePresentationBriefTemplateImagesAndFills,
+} from "./support/presentation-template-images-conformance.js";
 describe("Presentation creation persistence", () => {
   it("projects the first visible slide without notes and keeps previews workspace scoped", async () => {
     const fixture = await presentationCreationFixture(new MemoryRepository());
@@ -73,6 +77,9 @@ describe("Presentation creation persistence", () => {
   it("reuses owned template sequence layouts for approved diagrams and recovers the exact save", async () => {
     await expectSourcePresentationBriefTemplateDiagramStructure(new MemoryRepository());
   });
+  it("saves author fills only in eligible pinned template slots and recovers exact saves", async () => {
+    await expectSourcePresentationBriefTemplateFills(new MemoryRepository());
+  });
   it("reuses owned template section membership for approved slides and polls and recovers after removal", async () => {
     await expectSourcePresentationBriefTemplateSections(new MemoryRepository());
   });
@@ -84,6 +91,9 @@ describe("Presentation creation persistence", () => {
     await expectSourcePresentationBriefTemplateImages(repository, (mediaId) => {
       repository.mediaAssets.get(mediaId)!.scanStatus = "rejected";
     });
+  });
+  it("applies approved template images and fills by original position and recovers after removal", async () => {
+    await expectSourcePresentationBriefTemplateImagesAndFills(new MemoryRepository());
   });
   it("inserts reviewed source slides into the specified draft revision and recovers exact saves", async () => {
     await expectSourcePresentationBriefInsertion(new MemoryRepository());

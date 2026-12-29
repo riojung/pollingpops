@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { privatePresentationTemplateImages, type PresentationDraft } from "@openround/contracts";
+import {
+  privatePresentationTemplateImages,
+  privatePresentationTemplateStructure,
+  type PresentationDraft,
+} from "@openround/contracts";
 import { expect } from "vitest";
 import {
   privatePresentationTemplateImagesDigest,
+  privatePresentationTemplateStructureDigest,
   type PresentationBriefCreation,
   type Repository,
 } from "../../src/index.js";
@@ -11,7 +16,12 @@ import { assistanceIdentity } from "./presentation-assistance-conformance.js";
 import { sourcePresentationBriefFixture } from "./presentation-creation-conformance.js";
 import { summaryMember } from "./session-summary-conformance.js";
 
-export async function sourcePresentationBriefTemplateImagesFixture(repository: Repository) {
+const placeholderFrame = { x: 7, y: 76, width: 86, height: 15 };
+
+export async function sourcePresentationBriefTemplateImagesFixture(
+  repository: Repository,
+  { withPlaceholder = false } = {},
+) {
   const f = await sourcePresentationBriefFixture(repository, { withInteractions: true });
   await f.complete();
   const scope = { workspaceId: f.actor.workspaceId, actorId: f.actor.userId };
@@ -21,6 +31,26 @@ export async function sourcePresentationBriefTemplateImagesFixture(repository: R
     if (withImages) {
       record.draft.blocks = [];
       for (const index of [0, 1, 2]) {
+        const block = f.record().draft.blocks[0]!;
+        if (block.kind !== "content" || !block.scene) throw new Error("Expected a native slide");
+        if (withPlaceholder && index === 2) {
+          const body = block.scene.nodes.find(
+            (node) => node.type === "text" && node.role === "body",
+          );
+          if (body?.type !== "text") throw new Error("Expected a body frame");
+          body.frame.height = 34;
+          const id = randomUUID();
+          block.scene.nodes.push({
+            id,
+            type: "text",
+            role: "body",
+            text: "{{Facilitator reminder}}",
+            frame: placeholderFrame,
+          });
+          block.scene.readingOrder.push(id);
+          record.draft.blocks.push(block);
+          continue;
+        }
         const mediaId = randomUUID();
         mediaIds.push(mediaId);
         await repository.createMediaAsset({
@@ -33,8 +63,6 @@ export async function sourcePresentationBriefTemplateImagesFixture(repository: R
           altText: "Stored asset metadata",
           createdAt: new Date(),
         });
-        const block = f.record().draft.blocks[0]!;
-        if (block.kind !== "content" || !block.scene) throw new Error("Expected a native slide");
         for (const node of block.scene.nodes) {
           if (node.type !== "text") continue;
           node.text = `Private template ${node.role} ${index}`;
@@ -75,7 +103,7 @@ export async function sourcePresentationBriefTemplateImagesFixture(repository: R
     templateImages: {
       id: owned.template.id,
       digest: privatePresentationTemplateImagesDigest(owned.projection),
-      slideIndices: [2, 1],
+      slideIndices: withPlaceholder ? [1] : [2, 1],
     },
   };
   return { ...f, scope, saveTemplate, owned, intent };
@@ -236,5 +264,63 @@ export async function expectSourcePresentationBriefTemplateImages(
       ({ action, targetId }) => action === "presentation.create" && targetId === presentation.id,
     ),
   ).toHaveLength(1);
+  return { intent, presentationId: presentation.id };
+}
+
+export async function expectSourcePresentationBriefTemplateImagesAndFills(repository: Repository) {
+  const f = await sourcePresentationBriefTemplateImagesFixture(repository, {
+    withPlaceholder: true,
+  });
+  const structure = privatePresentationTemplateStructure(f.owned.template.draft);
+  if (!structure) throw new Error("Expected a template with a placeholder");
+  const intent = {
+    ...f.intent,
+    slideIndices: [2, 1],
+    templateStructure: {
+      id: f.owned.template.id,
+      digest: privatePresentationTemplateStructureDigest(structure),
+    },
+    templateFills: [{ slideIndex: 2, text: "Meet by the main entrance." }],
+  };
+  const save = (overrides: Partial<PresentationBriefCreation> = {}) =>
+    f.presentations.createPresentationFromBriefProposal({ ...intent, ...overrides });
+  const { presentation, status } = await save();
+  expect(status).toBe("created");
+  expect(presentation.draft.blocks).toMatchObject([
+    {
+      kind: "content",
+      scene: {
+        nodes: [
+          { type: "text", text: "Information desk" },
+          { type: "text" },
+          { type: "image", mediaId: f.owned.mediaIds[1] },
+        ],
+      },
+    },
+    {
+      kind: "content",
+      scene: {
+        nodes: [
+          { type: "text", text: "Notices" },
+          { type: "text" },
+          { type: "text", text: intent.templateFills[0]!.text, frame: placeholderFrame },
+        ],
+      },
+    },
+    { kind: "question" },
+  ]);
+  expect(
+    await f.presentations.deletePrivatePresentationTemplate(f.scope, f.owned.template.id),
+  ).toBe(true);
+  await expect(save({ slideIndices: [1, 2], allowNewCreation: false })).resolves.toEqual({
+    status: "duplicate",
+    presentation,
+  });
+  await expect(save({ templateFills: [] })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ templateImages: undefined })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(save({ creationRequestId: randomUUID() })).rejects.toMatchObject({
+    code: "TEMPLATE_STRUCTURE_UNAVAILABLE",
+  });
+  expect(await f.presentations.listPresentations(f.scope.workspaceId)).toHaveLength(2);
   return { intent, presentationId: presentation.id };
 }

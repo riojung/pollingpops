@@ -3218,7 +3218,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
   { name: "returns to the edited brief after the proposal expires", mobile: false, expired: true },
   { name: "reuses a private template style", mobile: false, expired: false, styled: true },
   {
-    name: "reuses a private template layout, style, sections, and poll timing",
+    name: "fills a private template text placeholder and reuses layout, style, sections, and poll timing",
     mobile: false,
     expired: false,
     styled: true,
@@ -3291,9 +3291,12 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
     let templateStyleId: string | undefined;
     const secondTitleFrame = { x: 19, y: 12, width: 66, height: 20 };
     const templatePollTimer = 55;
+    const placeholderFrame = { x: 8, y: 78, width: 84, height: 14 };
+    const reminder = "Bring a notebook for observations.";
     if (styled) {
       const slide = e01Slide("Private template wording");
       const secondSlide = e01Slide("Other private template wording");
+      const placeholderId = randomUUID();
       const saved = await createE01Deck(
         page,
         [
@@ -3312,11 +3315,21 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
                   scene: {
                     ...secondSlide.scene!,
                     schemaVersion: 9,
-                    nodes: secondSlide.scene!.nodes.map((node) =>
-                      node.type === "text" && node.role === "title"
-                        ? { ...node, frame: secondTitleFrame }
-                        : node,
-                    ),
+                    nodes: [
+                      ...secondSlide.scene!.nodes.map((node) =>
+                        node.type === "text" && node.role === "title"
+                          ? { ...node, frame: secondTitleFrame }
+                          : node,
+                      ),
+                      {
+                        id: placeholderId,
+                        type: "text" as const,
+                        role: "body" as const,
+                        text: "{{Workshop reminder}}",
+                        frame: placeholderFrame,
+                      },
+                    ],
+                    readingOrder: [...secondSlide.scene!.readingOrder, placeholderId],
                   },
                 },
                 {
@@ -3479,6 +3492,22 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       await expect(poll).toBeChecked();
     }
     if (reuseLayout) {
+      const field = review.getByRole("textbox", { name: /Workshop reminder/u });
+      await expect(field).toBeVisible();
+      await expect(field).toHaveAccessibleDescription(
+        "Your text appears in the slide preview. Leave it blank to omit the text box.",
+      );
+      const rendered = review.locator('[data-node-type="text"]').filter({ hasText: reminder });
+      await expect(rendered).toHaveCount(0);
+      await field.pressSequentially("Bring");
+      await page.keyboard.insertText("\u000ca notebook.");
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+      await expect(field).toHaveAccessibleDescription("Enter a single line of plain text.");
+      await expect(create).toBeDisabled();
+      await field.fill(reminder);
+      await expect(create).toBeEnabled();
+      await expect(rendered).toHaveAttribute("data-frame", JSON.stringify(placeholderFrame));
+      await expect(review.getByText("young trees", { exact: true })).toBeVisible();
       await review.getByRole("checkbox", { name: "Include sections", exact: true }).check();
       await review
         .getByRole("checkbox", { name: "Include template poll timing", exact: true })
@@ -3537,6 +3566,7 @@ for (const { name, mobile, expired, styled, reuseLayout } of [
       ...(mobile || reuseLayout ? { interactionIndices: [1] } : {}),
       ...(stylePin ? { templateStyle: stylePin } : {}),
       ...(structurePin ? { templateStructure: structurePin } : {}),
+      ...(reuseLayout ? { templateFills: [{ slideIndex: 1, text: reminder }] } : {}),
       ...(sectionsPin ? { templateSections: sectionsPin } : {}),
       ...(pollsPin ? { templatePolls: pollsPin } : {}),
       reviewed: true,

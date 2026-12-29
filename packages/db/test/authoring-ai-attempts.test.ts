@@ -1366,6 +1366,59 @@ for (const backend of ["memory", "postgres"] as const) {
         expect(await attempts.getMonthlyAttemptUsage(f.input.workspaceId, f.now)).toBe(1);
       });
 
+      it("binds extended Presentation length to an admitted reviewed brief", async () => {
+        const f = await briefFixture();
+        const presentationLength = "extended" as const;
+        const payload = { ...f.input.payload, presentationLength };
+        await expect(f.jobs.admit({ ...f.input, payload }, f.since, null)).rejects.toBeInstanceOf(
+          AuthoringJobRequestConflictError,
+        );
+        expect(await repository.countAuthoringJobsSince(f.input.workspaceId, f.since)).toBe(0);
+
+        const brief = { ...f.output.brief, assumptions: ["Participants joined the workshop"] };
+        const input = {
+          ...f.input,
+          payload: {
+            ...payload,
+            prompt: brief.objective,
+            briefOnly: true as const,
+            presentationBrief: brief,
+          },
+        };
+        expect(await f.jobs.admit(input, f.since, null)).toMatchObject({ created: true });
+        const claim = (await f.peerJobs.claim(f.at(1), f.at(300_000)))!;
+        expect(claim.payload).toEqual(input.payload);
+        expect(await f.peerJobs.beginDispatch(claim, () => f.at(2), f.approval)).toBeTruthy();
+
+        const proposal = {
+          basis: "reviewed-brief" as const,
+          sourceDigest: reviewedBriefInputDigest(brief),
+          provider: "test-provider",
+          model: "test-model",
+          slides: ["Welcome", "Discuss an example", "Practice", "Reflect"].map((title) => ({
+            title,
+            body: "Invite the group to discuss the fictional workshop.",
+            speakerNotes: "",
+            citations: [],
+          })),
+        };
+        const complete = (slides: typeof proposal.slides) =>
+          f.peerJobs.complete(
+            claim,
+            { brief, summary: [], presentationProposal: { ...proposal, slides } },
+            f.at(3),
+          );
+        await expect(complete(proposal.slides.slice(0, 3))).rejects.toBeInstanceOf(
+          AuthoringJobRequestConflictError,
+        );
+        expect(await complete(proposal.slides)).toBe(true);
+        expect(await f.jobs.get(f.input, f.at(4))).toMatchObject({
+          status: "ready",
+          payload: null,
+          output: { presentationProposal: proposal },
+        });
+      });
+
       it("keeps a brief-only Survey on the reviewed proposal path through creation and replay", async () => {
         const f = await briefFixture();
         const brief = { ...f.output.brief, assumptions: ["Participants joined the workshop"] };

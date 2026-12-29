@@ -1,10 +1,12 @@
 import type { ReactNode, Ref } from "react";
 import {
+  presentationBriefSlideLimits,
   roundBriefGoogleProvider,
   sourceIdeaBoardBriefSources,
   sourceSurveyBriefSources,
   type RoundBrief,
   type RoundBriefCloudProvider,
+  type RoundBriefGenerationRequest,
   type RoundBriefInputs,
   type RoundQuestionRevision,
   type SupportedLocale,
@@ -84,6 +86,7 @@ export function RoundBriefInputReview({
   hasPresentationChartSources,
   hasPresentationDiagramSources,
   presentationBrief,
+  presentationLength,
   questionBrief,
   surveyBrief,
   rewriteQuestion,
@@ -107,6 +110,11 @@ export function RoundBriefInputReview({
   hasPresentationChartSources?: boolean;
   hasPresentationDiagramSources?: boolean;
   presentationBrief?: RoundBrief;
+  presentationLength?: {
+    value: RoundBriefGenerationRequest["presentationLength"];
+    disabled: boolean;
+    onChange: (length: RoundBriefGenerationRequest["presentationLength"]) => void;
+  };
   questionBrief?: RoundBrief;
   surveyBrief?: RoundBrief;
   rewriteQuestion?: RoundQuestionRevision;
@@ -194,6 +202,39 @@ export function RoundBriefInputReview({
           </>
         )}
       </div>
+      {presentationBrief && !approved && generate && presentationLength ? (
+        <div className={styles.inputCard}>
+          <label className={`field ${styles.presentationLength}`}>
+            <span>{slideCopy.length}</span>
+            <select
+              aria-describedby="round-brief-presentation-length-help"
+              className="select"
+              disabled={presentationLength.disabled}
+              onChange={(event) =>
+                presentationLength.onChange(
+                  event.currentTarget.value === "extended" ? "extended" : undefined,
+                )
+              }
+              value={presentationLength.value ?? "standard"}
+            >
+              <option value="standard">
+                {slideCopy.standardLength.replace(
+                  "{max}",
+                  String(presentationBriefSlideLimits.standard.max),
+                )}
+              </option>
+              <option value="extended">
+                {slideCopy.extendedLength
+                  .replace("{min}", String(presentationBriefSlideLimits.extended.min))
+                  .replace("{max}", String(presentationBriefSlideLimits.extended.max))}
+              </option>
+            </select>
+          </label>
+          <p className="muted" id="round-brief-presentation-length-help">
+            {slideCopy.lengthGuide}
+          </p>
+        </div>
+      ) : null}
       {rewriteQuestion ? (
         <div className={styles.inputCard}>
           <h4>{rewriteCopy.currentQuestion}</h4>

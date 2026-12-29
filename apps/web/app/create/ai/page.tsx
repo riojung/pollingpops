@@ -362,6 +362,8 @@ function RoundBriefPreview({
   const [questionProposal, setQuestionProposal] = useState<QuestionProposalResult | null>(null);
   const [mediaUploadsEnabled, setMediaUploadsEnabled] = useState(false);
   const [imageTransfer, setImageTransfer] = useState<ProposalImageControls["transfer"]>(null);
+  const [presentationLength, setPresentationLength] =
+    useState<RoundBriefGenerationRequest["presentationLength"]>();
   const [presentationReview, setPresentationReview] = useState<{
     brief: RoundBrief;
     source?: SourcePresentationSlideReview;
@@ -1173,7 +1175,13 @@ function RoundBriefPreview({
         excerpts: generationExcerpts(turn.excerpts),
         ...(briefOnly ? { briefOnly } : {}),
         ...(catalog ? { catalog } : {}),
-        ...(presentationBrief ? { presentationBrief, presentationInteractions: true } : {}),
+        ...(presentationBrief
+          ? {
+              presentationBrief,
+              presentationInteractions: true,
+              ...(presentationLength ? { presentationLength } : {}),
+            }
+          : {}),
         ...(presentationChartSourceIds ? { presentationChartSourceIds } : {}),
         ...(presentationDiagramSourceIds ? { presentationDiagramSourceIds } : {}),
         ...(surveyBrief ? { surveyBrief } : {}),
@@ -1616,6 +1624,13 @@ function RoundBriefPreview({
     setSourceRecovery({ artifact: "presentation", selection: presentationSources });
     setReview(null);
     setError(reason === "changed" ? "catalogStale" : reason);
+  }
+
+  function selectPresentationLength(length: RoundBriefGenerationRequest["presentationLength"]) {
+    if (!review?.presentationBrief || activeRequest.current || generationAttempt.current) return;
+    clearGenerationAttempt();
+    if (error === "failed" || error === "inputTooLarge") setError(null);
+    setPresentationLength(length);
   }
 
   function toggleSourceExcerpt(id: string, checked: boolean) {
@@ -2112,6 +2127,7 @@ function RoundBriefPreview({
     if (!closeReview()) return;
     restorePromptFocus.current = true;
     setAccepted(null);
+    setPresentationLength(undefined);
     setSavedFollowUpPresentation(null);
     setQuestionProposal(null);
     setQuestionRewriteDraft(null);
@@ -2257,6 +2273,15 @@ function RoundBriefPreview({
             inputs={displayedReview.inputs}
             locale={locale}
             presentationBrief={presentationBrief}
+            presentationLength={
+              review?.presentationBrief
+                ? {
+                    value: presentationLength,
+                    disabled: generationLocked,
+                    onChange: selectPresentationLength,
+                  }
+                : undefined
+            }
             hasPresentationChartSources={Boolean(review?.presentationChartSourceIds?.length)}
             hasPresentationDiagramSources={Boolean(review?.presentationDiagramSourceIds?.length)}
             prompt={displayedReview.prompt}

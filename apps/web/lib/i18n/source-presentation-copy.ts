@@ -25,6 +25,10 @@ const keys = [
   "expired",
   "unavailable",
   "stale",
+  "length",
+  "standardLength",
+  "extendedLength",
+  "lengthGuide",
 ] as const;
 
 type CopyRow<T extends readonly unknown[]> = { [Index in keyof T]: string };
@@ -54,6 +58,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "The Presentation request expired. Generate the slides again.",
     "Presentation generation is currently unavailable.",
     "This proposal can no longer be saved. Go back to the brief to generate another proposal.",
+    "Presentation length",
+    "Standard (up to {max} slides)",
+    "Extended ({min}–{max} slides)",
+    "Extended drafts can take longer to generate.",
   ],
   "fr-FR": [
     "Vérifier les données de la présentation",
@@ -80,6 +88,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "La demande de présentation a expiré. Générez à nouveau les diapositives.",
     "La génération de présentations est actuellement indisponible.",
     "Cette proposition ne peut plus être enregistrée. Revenez au plan pour générer une autre proposition.",
+    "Longueur de la présentation",
+    "Standard (jusqu’à {max} diapositives)",
+    "Étendue ({min} à {max} diapositives)",
+    "La génération d’un brouillon étendu peut prendre plus de temps.",
   ],
   "de-DE": [
     "Eingaben für die Präsentation prüfen",
@@ -106,6 +118,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "Die Präsentationsanfrage ist abgelaufen. Erstelle die Folien erneut.",
     "Präsentationen können zurzeit nicht erstellt werden.",
     "Dieser Vorschlag kann nicht mehr gespeichert werden. Erstelle einen neuen Vorschlag aus dem Plan.",
+    "Länge der Präsentation",
+    "Standard (bis zu {max} Folien)",
+    "Erweitert ({min}–{max} Folien)",
+    "Die Erstellung eines erweiterten Entwurfs kann länger dauern.",
   ],
   "es-ES": [
     "Revisar los datos de la presentación",
@@ -132,6 +148,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "La solicitud de presentación ha caducado. Vuelve a generar las diapositivas.",
     "La generación de presentaciones no está disponible en este momento.",
     "Esta propuesta ya no se puede guardar. Vuelve al plan para generar otra.",
+    "Longitud de la presentación",
+    "Estándar (hasta {max} diapositivas)",
+    "Ampliada ({min}–{max} diapositivas)",
+    "El borrador ampliado puede tardar más en generarse.",
   ],
   "it-IT": [
     "Rivedi i dati della presentazione",
@@ -158,6 +178,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "La richiesta di presentazione è scaduta. Genera nuovamente le diapositive.",
     "La generazione di presentazioni non è al momento disponibile.",
     "Questa proposta non può più essere salvata. Torna al piano per generarne un’altra.",
+    "Lunghezza della presentazione",
+    "Standard (fino a {max} diapositive)",
+    "Estesa ({min}–{max} diapositive)",
+    "La generazione di una bozza estesa può richiedere più tempo.",
   ],
   "pt-PT": [
     "Rever os dados da apresentação",
@@ -184,6 +208,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "O pedido de apresentação expirou. Gera novamente os diapositivos.",
     "A geração de apresentações está indisponível de momento.",
     "Já não é possível guardar esta proposta. Volta ao plano para gerar outra.",
+    "Extensão da apresentação",
+    "Normal (até {max} diapositivos)",
+    "Alargada ({min}–{max} diapositivos)",
+    "As versões alargadas podem demorar mais tempo a gerar.",
   ],
   "ja-JP": [
     "プレゼンテーションの入力内容を確認",
@@ -210,6 +238,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "プレゼンテーションのリクエストの有効期限が切れました。スライドを再生成してください。",
     "現在、プレゼンテーションを生成できません。",
     "この提案はもう保存できません。概要に戻って新しい提案を生成してください。",
+    "プレゼンテーションの長さ",
+    "標準（最大{max}枚）",
+    "拡張（{min}～{max}枚）",
+    "拡張版の下書きは、生成に時間がかかることがあります。",
   ],
   "ko-KR": [
     "프레젠테이션 입력 내용 검토",
@@ -236,6 +268,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "프레젠테이션 요청이 만료되었습니다. 슬라이드를 다시 생성하세요.",
     "지금은 프레젠테이션을 생성할 수 없습니다.",
     "이 제안을 더 이상 저장할 수 없습니다. 개요로 돌아가 새 제안을 생성하세요.",
+    "프레젠테이션 길이",
+    "표준 (최대 {max}장)",
+    "확장 ({min}~{max}장)",
+    "확장 초안을 생성하는 데 시간이 더 걸릴 수 있습니다.",
   ],
   "zh-CN": [
     "审阅演示文稿输入内容",
@@ -262,6 +298,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "演示文稿请求已过期。请重新生成幻灯片。",
     "目前无法生成演示文稿。",
     "此提案已无法保存。请返回简报生成其他提案。",
+    "演示文稿篇幅",
+    "标准（最多 {max} 张幻灯片）",
+    "扩展（{min}–{max} 张幻灯片）",
+    "扩展草稿可能需要更长的生成时间。",
   ],
   "zh-TW": [
     "檢閱簡報輸入內容",
@@ -288,6 +328,10 @@ const values: Record<SupportedLocale, CopyRow<typeof keys>> = {
     "簡報請求已過期。請重新產生投影片。",
     "目前無法產生簡報。",
     "此提案已無法儲存。請返回活動綱要以產生其他提案。",
+    "簡報長度",
+    "標準（最多 {max} 張投影片）",
+    "延伸（{min}–{max} 張投影片）",
+    "延伸草稿可能需要較長的產生時間。",
   ],
 };
 

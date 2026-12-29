@@ -1907,6 +1907,70 @@ describe("Private template poll timing for generated Presentation slides", () =>
 });
 
 describe("Presentation review from a source-backed proposal", () => {
+  it("shows a localized deck length choice only before provider-backed Presentation generation", () => {
+    const props = {
+      approved: false,
+      briefLocale: brief.language,
+      excerpts: null,
+      generate: true,
+      locale: reviewProps.locale,
+      presentationBrief: brief,
+      presentationLength: {
+        value: "extended" as const,
+        onChange: vi.fn(),
+        disabled: false,
+      },
+      prompt: brief.objective,
+      revision: false,
+    };
+    const markup = renderToStaticMarkup(<RoundBriefInputReview {...props} />);
+    expect(markup).toContain("Presentation length");
+    expect(markup).toContain("Standard (up to 3 slides)");
+    expect(markup).toContain('value="extended" selected="">Extended (4–6 slides)');
+    expect(
+      renderToStaticMarkup(
+        <RoundBriefInputReview
+          {...props}
+          locale="fr-FR"
+          presentationLength={{ ...props.presentationLength, disabled: true }}
+        />,
+      ),
+    ).toMatch(/Longueur de la présentation[\s\S]*<select[^>]*disabled=""/u);
+    for (const unavailable of [
+      { approved: true },
+      { generate: false },
+      { presentationBrief: undefined, surveyBrief: brief },
+    ]) {
+      expect(
+        renderToStaticMarkup(<RoundBriefInputReview {...props} {...unavailable} />),
+      ).not.toContain("Presentation length");
+    }
+  });
+
+  it("saves the sixth reviewed slide and its approved poll at their original positions", async () => {
+    fixture.request.mockResolvedValueOnce({ presentation: { id: reviewProps.workspaceId } });
+    const controls = reviewControls({
+      ...sourceProposal,
+      slides: Array.from({ length: 6 }, (_, index) => ({
+        ...sourceProposal.slides[0]!,
+        title: `Garden plan step ${index + 1}`,
+        ...(index === 5
+          ? { interaction: { prompt: "Which task comes next?", choices: ["Water", "Mulch"] } }
+          : {}),
+      })),
+    });
+
+    expect(controls.markup()).toContain("Include slide 6:");
+    expect(controls.checkbox(6)).toMatchObject({ checked: false, disabled: true });
+    controls.includeSlide(5);
+    controls.setCheckbox(6, true);
+    await controls.save("Create Presentation draft");
+    expect(JSON.parse(fixture.request.mock.calls[0]?.[1].body)).toMatchObject({
+      slideIndices: [5],
+      interactionIndices: [5],
+    });
+  });
+
   it("names Google Gemini in the approval when it receives the reviewed brief", () => {
     const props = {
       approved: false,

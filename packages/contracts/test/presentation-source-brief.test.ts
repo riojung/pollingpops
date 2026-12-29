@@ -110,6 +110,74 @@ describe("source-backed Presentation brief", () => {
     ).toBe(false);
   });
 
+  it("binds a longer proposal to explicit Presentation length approval", () => {
+    const turn = { ...input, prompt: brief.objective };
+    const longTurn = { ...turn, presentationLength: "extended" as const };
+    expect(RoundBriefGenerationRequestSchema.safeParse(longTurn).success).toBe(true);
+    for (const invalid of [
+      { ...longTurn, presentationBrief: undefined },
+      { ...longTurn, presentationBrief: undefined, surveyBrief: brief },
+      { ...longTurn, presentationBrief: undefined, boardBrief: brief },
+      { ...longTurn, presentationLength: "standard" },
+    ]) {
+      expect(RoundBriefGenerationRequestSchema.safeParse(invalid).success).toBe(false);
+      expect(
+        CreateRoundBriefJobSchema.safeParse({ ...invalid, requestId: randomUUID() }).success,
+      ).toBe(false);
+    }
+
+    const longer = SourcePresentationBriefProposalSchema.parse({
+      ...proposal(),
+      slides: Array.from({ length: 6 }, (_, index) => ({
+        ...slides[index % slides.length]!,
+        title: `Topic ${index + 1}`,
+      })),
+    });
+    const output = { brief, summary: [], presentationProposal: longer };
+    expect(roundBriefGenerationMatchesInput(output, longTurn)).toBe(true);
+    expect(roundBriefGenerationMatchesInput(output, turn)).toBe(false);
+    expect(
+      roundBriefGenerationMatchesInput({ ...output, presentationProposal: proposal() }, longTurn),
+    ).toBe(false);
+    expect(
+      SourcePresentationBriefProposalSchema.safeParse({
+        ...longer,
+        slides: [...longer.slides, longer.slides[0]],
+      }).success,
+    ).toBe(false);
+
+    const review = {
+      creationContext: { actorId: randomUUID(), workspaceId: randomUUID() },
+      jobId: randomUUID(),
+      proposalRevision: presentationBriefProposalRevision(longer),
+      reviewed: true,
+      slideIndices: [5, 0],
+    };
+    expect(
+      CreateSourcePresentationBriefDraftSchema.safeParse({
+        ...review,
+        creationRequestId: randomUUID(),
+      }).success,
+    ).toBe(true);
+    expect(
+      InsertSourcePresentationBriefSlidesSchema.safeParse({
+        ...review,
+        mutationId: randomUUID(),
+        expectedRevision: 0,
+        afterBlockId: null,
+      }).success,
+    ).toBe(true);
+    const draft = createSourcePresentationBriefDraft(
+      brief,
+      longer,
+      review.slideIndices,
+      randomUUID,
+    );
+    expect(
+      draft.blocks.map((block) => block.kind === "content" && block.scene?.nodes[0]),
+    ).toMatchObject([{ text: "Topic 1" }, { text: "Topic 6" }]);
+  });
+
   it("only accepts bounded cited slides and model citations without server metadata", () => {
     const modelSlides = slides.map(({ citations, ...slide }) => ({
       ...slide,
@@ -258,7 +326,7 @@ describe("source-backed Presentation brief", () => {
       proposalRevision: revision,
       reviewed: true,
     };
-    for (const slideIndices of [[], [0, 0], [-1], [3], [0.5]]) {
+    for (const slideIndices of [[], [0, 0], [-1], [6], [0.5]]) {
       expect(
         CreateSourcePresentationBriefDraftSchema.safeParse({ ...base, slideIndices }).success,
       ).toBe(false);

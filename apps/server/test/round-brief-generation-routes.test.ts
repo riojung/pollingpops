@@ -1570,6 +1570,71 @@ describe("reviewed sources to a Presentation", () => {
     return admitted.json<RoundBriefJob>().id;
   }
 
+  it("binds extended length to an approved source turn and saves a selected sixth slide", async () => {
+    const f = await fixture({ FEATURE_PRESENTATIONS: "true" });
+    const slides = [
+      ...modelOutput().slides,
+      ...modelOutput().slides.map((slide) => ({
+        ...slide,
+        title: `${slide.title} in practice`,
+      })),
+    ];
+    f.provider.mockResolvedValueOnce(providerResponse({ slides }));
+    const turn = { ...input, requestId: randomUUID(), presentationLength: "extended" };
+    const incompatible = await f.submit(turn);
+    expect(incompatible.statusCode, incompatible.body).toBe(400);
+    const admitted = await f.submit(turn, f.owner, presentationAccept);
+    expect(admitted.statusCode, admitted.body).toBe(202);
+    const changed = await f.submit(
+      { ...turn, presentationLength: undefined },
+      f.owner,
+      presentationAccept,
+    );
+    expect(changed.statusCode, changed.body).toBe(409);
+    expect(await f.runOnce()).toBe("completed");
+    const sent = JSON.parse(String(f.provider.mock.calls[0]![1]?.body));
+    expect(sent.format.properties.slides).toMatchObject({ minItems: 4, maxItems: 6 });
+    expect(JSON.parse(sent.messages[1].content)).toEqual({ presentationBrief, excerpts });
+
+    const id = admitted.json<RoundBriefJob>().id;
+    const ready = await f.job(id, f.owner, false, presentationAccept);
+    const job = ready.json<RoundBriefJob>();
+    expect(job.result?.presentationProposal?.slides).toHaveLength(6);
+    const approval = {
+      creationContext: { actorId: f.owner.userId, workspaceId: f.owner.workspaceId },
+      creationRequestId: randomUUID(),
+      jobId: id,
+      proposalRevision: job.result?.presentationProposalRevision,
+      slideIndices: [5],
+      reviewed: true,
+    };
+    const save = () =>
+      f.server.inject({
+        method: "POST",
+        url: "/v1/presentations/source-brief-drafts",
+        headers: f.owner.headers,
+        payload: approval,
+      });
+    const saved = await save();
+    expect(saved.statusCode, saved.body).toBe(201);
+    const { presentation } = saved.json<{ presentation: { id: string } }>();
+    const record = await createPresentationRepository(f.repository).getPresentation(
+      f.owner.workspaceId,
+      presentation.id,
+    );
+    expect(record?.draft.blocks).toMatchObject([
+      {
+        kind: "content",
+        scene: { nodes: [{ text: "Halves in practice" }, { text: slides[5]!.body }] },
+        citations: [{ locator: excerpts[0]!.locator, excerpt: slides[5]!.citations[0]!.quote }],
+      },
+    ]);
+    const replay = await save();
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json().presentation.id).toBe(presentation.id);
+    expect(f.provider).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { palette: "ink", documentVersion: 18, sceneVersion: 9, reuseLayout: false },
     { palette: "ink", documentVersion: 18, sceneVersion: 9, reuseLayout: true },

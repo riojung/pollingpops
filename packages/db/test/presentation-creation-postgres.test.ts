@@ -35,6 +35,7 @@ import {
   expectPresentationCreationAuthority,
   expectPresentationCreationDeletion,
   expectReviewedBriefPresentationCreation,
+  expectExtendedPresentationBriefCreation,
   expectSourcePresentationBriefChartApproval,
   expectSourcePresentationBriefCreation,
   expectSourcePresentationBriefDiagramApproval,
@@ -253,6 +254,9 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Presentation creation PostgreSQL", (
       },
     ]);
     expect(JSON.stringify(result.rows)).not.toContain(f.intent.jobId);
+  });
+  it("creates and inserts the approved sixth slide and its poll on exact retry", async () => {
+    await expectExtendedPresentationBriefCreation(repository);
   });
   it("applies a current owned style under RLS and binds the pin in the compact receipt", async () => {
     const { intent, presentationId } = await expectSourcePresentationBriefTemplateStyle(repository);

@@ -830,11 +830,11 @@ no generated questions. For an AI-generated Round, review and approve the questi
 ### Create a Presentation from a reviewed brief
 
 With the beta builder and Presentations enabled, prepare a brief and choose **Review
-Presentation inputs**. Prompt-only generation can propose up to three editable slides, with
-native arrangements for the opening, short parallel points, or a closing activity. Review
-the slides, visual design, private facilitator cues, and any proposed live polls. Choose which
-items to keep before saving a private draft. You can edit the saved content in **Library → My
-workspace → Presentations**.
+Presentation inputs**. Choose Standard for up to three editable slides, or Extended for four
+to six. Prompt-only generation can use native layouts for the opening, short parallel points,
+or a closing activity. Review the slides, visual design, private facilitator cues, and any
+proposed live polls. Choose which items to keep before saving a private draft. You can edit the
+saved content in **Library → My workspace → Presentations**.
 
 If the request includes a separate feedback Survey, save the Presentation and choose **Review
 follow-up Survey**. Check the feedback objective and approve its own generation request before
@@ -855,7 +855,11 @@ item's title and description. A starter can also show its audience and estimated
 If a selected item changes or becomes unavailable, review the current inputs before generating
 again. If the inputs exceed the model limit, Polling Pops returns you to the edited brief. Remove
 a catalog item or deselect excerpts, then review and approve the smaller selection.
-**Generate Presentation slides** uses one job from the shared authoring allowance.
+Choose **Presentation length** before generation. **Standard** proposes up to three slides.
+**Extended** proposes four to six concise slides from the same approved inputs. The option also
+applies when generating from an approved brief without sources. Review and choose each slide and
+poll before saving or inserting. **Generate Presentation slides** uses one job from the shared
+authoring allowance in either mode.
 For PostgreSQL, [apply migration 139](runbooks/upgrade.md#source-backed-presentation-briefs)
 and use matching web, API, and worker versions.
 
@@ -938,7 +942,9 @@ title, body, step frames, and arrow attachment points. Approve a diagram with th
 number of steps at the matching position. The step labels, order, and citations come
 from the approved source. Slides without a matching template layout use their
 standard layouts.
-Select at least one slide marked **Template layout** to save with layout reuse.
+Select at least one slide marked **Template layout** to save with layout reuse. An extended
+proposal can use the template's overall style across the deck. Layout, section grouping,
+poll timing, and image reuse cover the first three visible template slide positions.
 
 The new draft keeps the wording, citations, notes, and interactions from your reviewed
 proposal. Layout reuse uses zero additional AI jobs. If the template layout changes or

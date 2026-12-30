@@ -152,15 +152,26 @@ Only acknowledged success or a consumed unavailable target permits a new UUID fo
 
 ## Library metadata discovery
 
-Creator-cookie `GET /v1/library/items` returns a bounded mixed workspace metadata page and exact
-authorized facets, without drafts or participant data. It accepts `q`, `kind`, `status`, `sort`,
-`favorites`, `folder`, `limit` and a query/context-bound `cursor`. The existing authenticated
-`GET /v1/library/shares` adds optional `q`, `kind`, `sort`, `progress`, `permission` and opt-in facets
-(`includeFacets=true`; omitted keeps the strict legacy response shape),
-preserving its organization, direct-recipient and managed-sharing authorization.
+Creator-cookie `GET /v1/library/items` returns a bounded mixed workspace page and exact authorized
+facets. It accepts `q`, `kind`, `status`, `sort`, `favorites`, `folder`, `from`, `to`, `limit` and a
+query/context-bound `cursor`. For a nonempty search, `includeSlideMatches=true` also matches plain
+text on visible slides in current published Presentations. A matching deck can include one
+`slideMatch` with `versionId`, `slideId` and a bounded `excerpt`. Omit the opt-in to keep the
+metadata-only response and search behavior.
 
-See [Library discovery](library-discovery.md) for allowed values, cursor/count semantics, metadata
-projections and compatibility. These read-only queries do not grant source editing or copying.
+Creator-cookie `GET /v1/library/presentations/:presentationId/versions/:versionId/slides/:slideId`
+rechecks workspace access and resolves the exact slide in the current publication. It returns
+`presentationId`, `versionId`, `slideId`, `presentationTitle` and `texts` containing title and
+body text in reading order, with `lang` when the author set a text language. Keep the exact
+`slideId` from the match, including its case. The response uses private, no-store caching. A missing or
+unavailable slide returns 404, including after republishing, archiving or losing source access.
+
+The authenticated `GET /v1/library/shares` accepts optional `q`, `kind`, `sort`, `progress`,
+`permission` and opt-in facets (`includeFacets=true`; omitted keeps the legacy response shape).
+Search retains its organization, direct-recipient and managed-sharing authorization.
+
+See [Library discovery](library-discovery.md) for allowed values, cursor/count semantics and
+compatibility. These read-only queries preserve existing editing, copying and publication permissions.
 
 ## Audience-scope foundation (partial M1)
 

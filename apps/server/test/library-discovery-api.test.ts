@@ -39,6 +39,17 @@ const empty = {
     total: 0,
   },
 };
+const publishedSlide = {
+  presentationId: "a0000000-0000-4000-8000-000000000001",
+  versionId: "a0000000-0000-4000-8000-000000000002",
+  slideId: "A0000000-0000-4000-8000-000000000003",
+  presentationTitle: "Facilitator training",
+  texts: [
+    { role: "title" as const, text: "Opening" },
+    { role: "body" as const, text: "視聴者向けの説明", lang: "ja" as const },
+  ],
+};
+const slidePath = `/v1/library/presentations/${publishedSlide.presentationId}/versions/${publishedSlide.versionId}/slides/${publishedSlide.slideId}`;
 
 async function setup() {
   app = Fastify();
@@ -46,6 +57,7 @@ async function setup() {
     creator: creator as CreatorContext | null,
     workspace: true,
   };
+  const workspaceEnabled = vi.fn(() => state.workspace);
   const auth: Pick<AuthService, "requireCreator"> = {
     requireCreator: vi.fn(async (_request, reply) => {
       if (!state.creator) {
@@ -55,13 +67,16 @@ async function setup() {
       return state.creator;
     }),
   };
-  const discovery: LibraryDiscoveryRepository = { list: vi.fn(async () => structuredClone(empty)) };
+  const discovery: LibraryDiscoveryRepository = {
+    list: vi.fn(async () => structuredClone(empty)),
+    readPublishedSlide: vi.fn(async () => structuredClone(publishedSlide)),
+  };
   await registerLibraryDiscoveryRoutes(app, {
     discovery,
     auth,
-    workspaceEnabled: () => state.workspace,
+    workspaceEnabled,
   });
-  return { state, auth, discovery };
+  return { state, auth, discovery, workspaceEnabled };
 }
 
 describe("Library discovery API boundary", () => {
@@ -267,5 +282,60 @@ describe("Library discovery API boundary", () => {
     const revoked = await app.inject("/v1/library/items");
     expect(revoked.statusCode).toBe(403);
     expect(revoked.json()).toMatchObject({ error: { code: "UNAUTHORIZED" } });
+  });
+
+  it("serves only the exact published text under the current creator and workspace authority", async () => {
+    const { state, discovery, workspaceEnabled } = await setup();
+    state.creator = { ...creator, workspaceId: randomUUID(), userId: randomUUID() };
+    const response = await app.inject(
+      `${slidePath}?workspaceId=${creator.workspaceId}&userId=${creator.userId}`,
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toEqual(publishedSlide);
+    expect(response.headers).toMatchObject({
+      "cache-control": "private, no-store",
+      pragma: "no-cache",
+      "x-robots-tag": "noindex, nofollow, noarchive",
+      "referrer-policy": "no-referrer",
+    });
+    expect(workspaceEnabled).toHaveBeenCalledWith(state.creator.workspaceId);
+    expect(discovery.readPublishedSlide).toHaveBeenCalledExactlyOnceWith({
+      userId: state.creator.userId,
+      workspaceId: state.creator.workspaceId,
+      presentationId: publishedSlide.presentationId,
+      versionId: publishedSlide.versionId,
+      slideId: publishedSlide.slideId,
+    });
+    expect(discovery.list).not.toHaveBeenCalled();
+  });
+
+  it("uses the same private unavailable response for a stale, foreign, malformed or revoked slide", async () => {
+    const { state, discovery } = await setup();
+    vi.mocked(discovery.readPublishedSlide)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...publishedSlide, versionId: randomUUID() })
+      .mockRejectedValueOnce(new LibraryDiscoveryAuthorizationError());
+    const missing = await app.inject(slidePath);
+    const wrongRevision = await app.inject(slidePath);
+    const revoked = await app.inject(slidePath);
+    const malformed = await app.inject(slidePath.replace(publishedSlide.slideId, "invalid"));
+    state.workspace = false;
+    const gated = await app.inject(slidePath);
+    for (const response of [missing, wrongRevision, revoked, malformed, gated]) {
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toEqual({
+        error: {
+          code: "NOT_FOUND",
+          message: "Published slide not found",
+          requestId: expect.any(String),
+        },
+      });
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+    }
+    state.creator = null;
+    const signedOut = await app.inject(slidePath);
+    expect(signedOut.statusCode).toBe(401);
+    expect(signedOut.headers["cache-control"]).toBe("private, no-store");
+    expect(discovery.readPublishedSlide).toHaveBeenCalledTimes(3);
   });
 });

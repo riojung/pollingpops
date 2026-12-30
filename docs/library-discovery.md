@@ -32,18 +32,23 @@ scopes preserves the search, category and sort while resetting scope-specific fi
 or authority context starts a new first page. A failed next-page request keeps the loaded results
 and offers retry. An initial failure is distinct from an empty collection or no matching results.
 
+**Recently updated** and the date range use the item's update timestamp. Filing, moving or
+unfiling a Round, Presentation or Survey, including when its folder is deleted, preserves that
+timestamp. Updating a Round's tags also preserves it. Saving a draft edit updates the date.
+
 The workspace endpoint is `GET /v1/library/items`, authenticated with the current creator cookie:
 
-| Parameter   | Meaning                                                                     |
-| ----------- | --------------------------------------------------------------------------- |
-| `q`         | Literal title/description search; trimmed, at most 160 characters           |
-| `kind`      | `all`, `round`, `presentation`, `survey`                                    |
-| `status`    | `active`, `draft`, `published`, `archived`, `all`; active excludes archived |
-| `sort`      | `recent`, `title_asc`, `title_desc`                                         |
-| `favorites` | Optional explicit `true`/`false`; omitted includes either                   |
-| `folder`    | `all`, `unfiled` or a folder UUID                                           |
-| `limit`     | 1–100, default 30                                                           |
-| `cursor`    | The opaque next cursor returned for this exact context/query                |
+| Parameter    | Meaning                                                                     |
+| ------------ | --------------------------------------------------------------------------- |
+| `q`          | Literal title/description search; trimmed, at most 160 characters           |
+| `kind`       | `all`, `round`, `presentation`, `survey`                                    |
+| `status`     | `active`, `draft`, `published`, `archived`, `all`; active excludes archived |
+| `sort`       | `recent`, `title_asc`, `title_desc`                                         |
+| `favorites`  | Optional explicit `true`/`false`; omitted includes either                   |
+| `folder`     | `all`, `unfiled` or a folder UUID                                           |
+| `from`, `to` | Optional inclusive update-time bounds using UTC ISO timestamps              |
+| `limit`      | 1–100, default 30                                                           |
+| `cursor`     | The opaque next cursor returned for this exact context/query                |
 
 Each item contains only identity, kind, title, description, status, update time, folder, favorite,
 current-version reference and item count. The response includes `nextCursor` and `facets`.
@@ -76,6 +81,26 @@ well-formed altered position still cannot broaden current access. Deleted/revoke
 need to be fetched to continue. Malformed or query-mismatched cursors require restarting the query.
 Keyset pages reflect current reads, not a retained historical snapshot: concurrent edits can move
 items. Identity deduplication prevents displaying the same item twice after loading another page.
+
+## Search inside published Presentations
+
+In **My workspace**, submit a word or phrase you remember from a published slide. A matching
+deck shows one excerpt and an **Open matching slide** link. The link opens that version's slide
+text in a read-only view. Browser Back restores the previous Library search and filters.
+
+Search checks visible title and body text on content slides in the current published revision.
+It matches literal text with case and canonical Unicode normalization. Deck titles and descriptions
+still match. Slide matching excludes hidden slides, notes, unpublished slide edits, visual labels,
+questions, answers and participant data. Shared and organization scopes use their existing
+metadata search.
+
+The workspace web client opts in with `includeSlideMatches=true` when it submits a nonempty
+search. Matches count as decks for facets and pagination. A result returns one excerpt, up to
+240 characters, pinned to its version and slide. Opening it checks current workspace access and
+the exact published version again. If access changes or the deck is republished or archived,
+the earlier link is unavailable. During a rollback to an API that predates this option, the
+web client retries metadata search and keeps its pagination in that mode through the current
+search. See the [API reference](api.md#library-metadata-discovery).
 
 ## Access and storage
 

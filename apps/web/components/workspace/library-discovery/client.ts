@@ -5,7 +5,7 @@ import {
   type LibraryShareSummary,
   type LibraryShareListFacets,
 } from "@openround/contracts";
-import { apiFetch } from "../../../lib/api";
+import { apiFetch, ApiClientError } from "../../../lib/api";
 import {
   libraryDateRangeBounds,
   libraryDiscoveryParams,
@@ -21,6 +21,15 @@ export interface DiscoveryPage {
   facets?: LibraryItemsResponse["facets"] | LibraryShareListFacets;
 }
 
+// Server cursors are base64url. A browser-only prefix keeps a fallback page in metadata mode.
+const metadataCursorPrefix = "metadata:";
+
+function keepMetadataCursor(page: LibraryItemsResponse): LibraryItemsResponse {
+  return page.nextCursor ? { ...page, nextCursor: metadataCursorPrefix + page.nextCursor } : page;
+}
+
+class LibrarySlideSearchUnavailable extends Error {}
+
 export async function readLibraryDiscovery(
   scope: LibraryScope,
   query: LibraryDiscoveryQuery,
@@ -35,8 +44,8 @@ export async function readLibraryDiscovery(
   if (bounds.from) params.set("from", bounds.from.toISOString());
   if (bounds.to) params.set("to", bounds.to.toISOString());
   params.set("limit", "30");
-  if (cursor) params.set("cursor", cursor);
   if (shared) {
+    if (cursor) params.set("cursor", cursor);
     params.set("scope", scope);
     params.set("includeFacets", "true");
     const result = LibraryShareListSchema.parse(
@@ -44,10 +53,34 @@ export async function readLibraryDiscovery(
     );
     return { items: result.shares, nextCursor: result.nextCursor, facets: result.facets };
   }
-  const result = LibraryItemsResponseSchema.parse(
-    await apiFetch(`/v1/library/items?${params}`, { signal, cache: "no-store" }),
-  );
-  return result;
+  const metadataCursor = cursor?.startsWith(metadataCursorPrefix) ?? false;
+  if (cursor)
+    params.set("cursor", metadataCursor ? cursor.slice(metadataCursorPrefix.length) : cursor);
+  if (query.q && !metadataCursor) params.set("includeSlideMatches", "true");
+  const readWorkspacePage = async () =>
+    LibraryItemsResponseSchema.parse(
+      await apiFetch(`/v1/library/items?${params}`, { signal, cache: "no-store" }),
+    );
+  try {
+    const page = await readWorkspacePage();
+    return metadataCursor ? keepMetadataCursor(page) : page;
+  } catch (error) {
+    if (
+      signal.aborted ||
+      !params.has("includeSlideMatches") ||
+      !(error instanceof ApiClientError) ||
+      error.status !== 400 ||
+      error.code !== "VALIDATION_ERROR" ||
+      error.message !== "Invalid Library filters"
+    )
+      throw error;
+
+    // An earlier API rejects the optional filter before it validates the cursor.
+    // Reload the whole collection if a rollback happened mid-search.
+    if (cursor) throw new LibrarySlideSearchUnavailable(error.message);
+    params.delete("includeSlideMatches");
+    return keepMetadataCursor(await readWorkspacePage());
+  }
 }
 
 export function discoveryItemKey(item: DiscoveryItem) {
@@ -131,8 +164,14 @@ export class LibraryDiscoveryPager {
     } catch (error) {
       if (generation !== this.generation || active.signal.aborted) return;
       const status = (error as { status?: number }).status;
-      if (cursor && (status === 401 || status === 403 || status === 404)) {
-        // Revalidate the whole authorized collection after an access failure.
+      if (
+        cursor &&
+        (error instanceof LibrarySlideSearchUnavailable ||
+          status === 401 ||
+          status === 403 ||
+          status === 404)
+      ) {
+        // Revalidate the full collection when its access or search mode changes.
         this.start(key, loader);
         return;
       }

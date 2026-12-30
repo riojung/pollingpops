@@ -1,12 +1,23 @@
 import type { FastifyInstance } from "fastify";
-import { LibraryItemsQuerySchema } from "@openround/contracts";
+import { LibraryItemsQuerySchema, LibraryPublishedSlideSchema } from "@openround/contracts";
 import {
   LibraryDiscoveryAuthorizationError,
   LibraryDiscoveryCursorError,
   type LibraryDiscoveryRepository,
 } from "@openround/db";
+import { z } from "zod";
 import type { AuthService } from "./auth.js";
 import { professionalFeatureUnavailable } from "./workspace-rollout.js";
+
+const canonicalPublishedId = z
+  .string()
+  .uuid()
+  .transform((id) => id.toLowerCase());
+const PublishedSlideParams = z.object({
+  presentationId: canonicalPublishedId,
+  versionId: canonicalPublishedId,
+  slideId: LibraryPublishedSlideSchema.shape.slideId,
+});
 
 export async function registerLibraryDiscoveryRoutes(
   app: FastifyInstance,
@@ -51,4 +62,43 @@ export async function registerLibraryDiscoveryRoutes(
       throw error;
     }
   });
+
+  app.get(
+    "/v1/library/presentations/:presentationId/versions/:versionId/slides/:slideId",
+    async (request, reply) => {
+      reply
+        .header("cache-control", "private, no-store")
+        .header("pragma", "no-cache")
+        .header("x-robots-tag", "noindex, nofollow, noarchive")
+        .header("referrer-policy", "no-referrer");
+      const creator = await dependencies.auth.requireCreator(request, reply);
+      if (!creator) return;
+      const unavailable = () =>
+        professionalFeatureUnavailable(reply, request.id, "Published slide not found");
+      if (!(await dependencies.workspaceEnabled(creator.workspaceId))) return unavailable();
+      const params = PublishedSlideParams.safeParse(request.params);
+      if (!params.success) return unavailable();
+      try {
+        const slide = await dependencies.discovery.readPublishedSlide({
+          workspaceId: creator.workspaceId,
+          userId: creator.userId,
+          ...params.data,
+        });
+        if (!slide) return unavailable();
+        const projection = LibraryPublishedSlideSchema.safeParse(slide);
+        if (!projection.success) throw new Error("Invalid published slide projection");
+        if (
+          projection.data.presentationId !== params.data.presentationId ||
+          projection.data.versionId !== params.data.versionId ||
+          projection.data.slideId !== params.data.slideId
+        ) {
+          return unavailable();
+        }
+        return projection.data;
+      } catch (error) {
+        if (error instanceof LibraryDiscoveryAuthorizationError) return unavailable();
+        throw error;
+      }
+    },
+  );
 }

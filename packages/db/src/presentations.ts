@@ -1283,10 +1283,8 @@ export class MemoryPresentationRepository
 
   deleteFolderMetadata(workspaceId: string, folderId: string) {
     for (const presentation of this.presentations.values()) {
-      if (presentation.workspaceId === workspaceId && presentation.folderId === folderId) {
+      if (presentation.workspaceId === workspaceId && presentation.folderId === folderId)
         presentation.folderId = null;
-        presentation.updatedAt = new Date();
-      }
     }
   }
 
@@ -2129,7 +2127,6 @@ export class MemoryPresentationRepository
         return null;
     }
     presentation.folderId = folderId;
-    presentation.updatedAt = new Date();
     return clone(normalizePresentationRecord(presentation));
   }
 
@@ -3336,7 +3333,7 @@ export class PostgresPresentationRepository implements PresentationRepository {
   async organizePresentation(workspaceId: string, presentationId: string, folderId: string | null) {
     return this.transaction(workspaceId, async (client) => {
       const result = await client.query(
-        `UPDATE presentations SET folder_id = $3, updated_at = now()
+        `UPDATE presentations SET folder_id = $3
          WHERE workspace_id = $1 AND id = $2
            AND ($3::uuid IS NULL OR EXISTS (
              SELECT 1 FROM folders WHERE workspace_id = $1 AND id = $3 AND artifact_type = 'presentation'

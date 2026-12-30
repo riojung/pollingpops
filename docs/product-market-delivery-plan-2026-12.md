@@ -62,6 +62,12 @@ for work already in another backlog. PM IDs are new, narrowly scoped items from 
 | [R2-08](competitor-backlog-2026-10-27.md#r2-08-board-priorities-into-documented-decisions)     | P2 · M                            | Evidence                           | Turn an eligible closed Board vote into a documented decision and a named facilitator-owned next action. Start with one vote and a private draft.                                  | Boards + reporting                              |
 | [WX-12](workspace-experience-backlog-2026-11.md#wx-12-integrations-one-provider-at-a-time)     | P3 · S feasibility, M/L delivery  | Gated                              | Qualify one read-only checkpoint inside managed PowerPoint desktop if partner and Companion criteria pass.                                                                         | Integrations + security + partner admin         |
 
+### Facilitator workflow follow-up
+
+PM-06–PM-13 cover Library recency, within-deck discovery, private debriefs and related
+workflow improvements. The [facilitator workflow backlog](facilitator-workflow-backlog-2026-12.md)
+records priorities, first slices, acceptance and how each item builds on existing work.
+
 ### AI product track
 
 Prioritize the **document or brief to editable draft** workflow. The AI-01 local baseline and

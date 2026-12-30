@@ -46,6 +46,8 @@ published company content, direct distribution, access levels, independent copie
 follow-up without widening private workspace access.
 The [All content discovery reference](library-discovery.md) covers complete metadata search,
 sort/filter counts, pagination and the boundary with specialized Library management views.
+The [facilitator workflow backlog](facilitator-workflow-backlog-2026-12.md) plans the next
+Library discovery, debrief and authoring improvements.
 
 ## Build and operate
 

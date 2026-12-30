@@ -1615,10 +1615,7 @@ export class MemoryRepository implements Repository {
     for (const { lifecycle } of this.lifecycleExtensions.values())
       lifecycle.deleteFolderMetadata?.(workspaceId, folderId);
     for (const quiz of this.quizzes.values()) {
-      if (quiz.workspaceId === workspaceId && quiz.folderId === folderId) {
-        quiz.folderId = null;
-        quiz.updatedAt = new Date();
-      }
+      if (quiz.workspaceId === workspaceId && quiz.folderId === folderId) quiz.folderId = null;
     }
     return true;
   }
@@ -1639,7 +1636,6 @@ export class MemoryRepository implements Repository {
       return null;
     quiz.folderId = folderId;
     if (tags !== undefined) quiz.tags = [...tags];
-    quiz.updatedAt = new Date();
     return structuredClone(normalizeQuizRecord(quiz));
   }
 

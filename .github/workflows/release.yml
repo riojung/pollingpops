@@ -237,7 +237,7 @@ jobs:
           exit-code: 1
           limit-severities-for-sarif: true
           skip-setup-trivy: true
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always() && hashFiles('artifacts/release/server/trivy.sarif') != ''
         with:
           sarif_file: artifacts/release/server/trivy.sarif
@@ -255,7 +255,7 @@ jobs:
           exit-code: 1
           limit-severities-for-sarif: true
           skip-setup-trivy: true
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always() && hashFiles('artifacts/release/web/trivy.sarif') != ''
         with:
           sarif_file: artifacts/release/web/trivy.sarif
@@ -268,7 +268,7 @@ jobs:
         run: >-
           trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 1
           --format sarif --output artifacts/release/control/trivy.sarif "$CONTROL_IMAGE_REF"
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always() && hashFiles('artifacts/release/control/trivy.sarif') != ''
         with:
           sarif_file: artifacts/release/control/trivy.sarif

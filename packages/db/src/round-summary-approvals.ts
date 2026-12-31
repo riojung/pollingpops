@@ -24,6 +24,17 @@ import type {
 } from "./platform-types.js";
 import { PostgresRepository } from "./postgres.js";
 import {
+  debriefEvidenceIsEligible,
+  mapDebrief,
+  parseDebriefInput,
+  replayedDebrief,
+  writePostgresDebrief,
+  type DebriefRow,
+  type RoundSummaryDebrief,
+  type RoundSummaryDebriefInput,
+  type SaveRoundSummaryDebriefResult,
+} from "./round-summary-debriefs.js";
+import {
   copyDraftReviewInput,
   readPostgresDraftReview,
   replayedDraftReview,
@@ -38,6 +49,12 @@ import {
 import type { Repository } from "./types.js";
 
 export type {
+  RoundSummaryDebrief,
+  RoundSummaryDebriefInput,
+  RoundSummaryDebriefRecord,
+  SaveRoundSummaryDebriefResult,
+} from "./round-summary-debriefs.js";
+export type {
   RoundSummaryDraftReview,
   RoundSummaryDraftReviewInput,
   RoundSummaryDraftReviewRecord,
@@ -49,7 +66,7 @@ export type RoundSummaryDraftSelection = {
   nextSteps: { evidenceId: string; action: "review_and_recheck" }[];
 };
 
-type RoundSummarySessionScope = {
+export type RoundSummarySessionScope = {
   workspaceId: string;
   actorId: string;
   sessionId: string;
@@ -68,8 +85,9 @@ type RoundSummaryApprovalOptions = { communityMode?: boolean };
 
 export type RoundSummaryApprovalScope = RoundSummarySessionScope & { approvalId: string };
 
-type RoundSummaryGenerationDispatchScope = RoundSummaryApprovalScope & {
-  creatorSessionId: string;
+type RoundSummaryCreatorScope = RoundSummarySessionScope & { creatorSessionId: string };
+type RoundSummaryCreatorApprovalScope = RoundSummaryCreatorScope & { approvalId: string };
+type RoundSummaryGenerationDispatchScope = RoundSummaryCreatorApprovalScope & {
   provider: AuthoringAiDeployment;
 };
 
@@ -103,6 +121,9 @@ type RoundSummaryDraftDiscovery = {
 
 type ApprovalBoundResult = RoundSummaryApprovalRecord | { approval: RoundSummaryApprovalRecord };
 
+type ApprovalStorage =
+  "round_summary_approvals" | "round_summary_draft_reviews" | "round_summary_debriefs";
+
 function resultExpiry(result: ApprovalBoundResult) {
   return "approval" in result ? result.approval.expiresAt : result.expiresAt;
 }
@@ -127,6 +148,15 @@ export interface RoundSummaryApprovalRepository {
     scope: RoundSummaryApprovalScope,
     input: RoundSummaryDraftReviewInput,
   ): Promise<SaveRoundSummaryDraftReviewResult | null>;
+  debriefStorageAvailable(): Promise<boolean>;
+  findDebrief(
+    scope: RoundSummaryCreatorScope,
+    disclosureRevision: number,
+  ): Promise<{ reportRevision: string; current: RoundSummaryDebrief | null } | null>;
+  saveDebrief(
+    scope: RoundSummaryCreatorApprovalScope,
+    input: RoundSummaryDebriefInput,
+  ): Promise<SaveRoundSummaryDebriefResult | null>;
 }
 
 const evidenceIdPattern = /^(initial-accuracy|(question|recovery)-[1-9][0-9]{0,2})$/;
@@ -134,14 +164,16 @@ const evidenceRevisionPattern = /^[0-9a-f]{64}$/;
 const reviewAndRecheck = "review_and_recheck" as const;
 const approvalExtension = "round-summary-approvals";
 
+function validDisclosureRevision(revision: number) {
+  return Number.isInteger(revision) && revision > 0 && revision <= 2_147_483_647;
+}
+
 function validApprovalInput(input: SaveRoundSummaryApprovalInput) {
   return (
     Number.isFinite(input.now.getTime()) &&
     Number.isFinite(input.expiresAt.getTime()) &&
     input.expiresAt > input.now &&
-    Number.isInteger(input.disclosureRevision) &&
-    input.disclosureRevision > 0 &&
-    input.disclosureRevision <= 2_147_483_647 &&
+    validDisclosureRevision(input.disclosureRevision) &&
     evidenceRevisionPattern.test(input.evidenceRevision) &&
     input.evidenceIds.length >= 1 &&
     input.evidenceIds.length <= 12 &&
@@ -234,9 +266,18 @@ function draftResult(
   return { status: same ? "saved" : "conflict", approval };
 }
 
+function debriefKey(
+  { workspaceId, actorId, sessionId }: Omit<RoundSummarySessionScope, "now">,
+  reportRevision: string,
+  disclosureRevision: number,
+) {
+  return JSON.stringify([workspaceId, actorId, sessionId, reportRevision, disclosureRevision]);
+}
+
 class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension {
   private readonly approvals = new Map<string, RoundSummaryApprovalRecord>();
   private readonly reviews = new Map<string, RoundSummaryDraftReviewRecord>();
+  private readonly debriefs = new Map<string, RoundSummaryDebrief>();
 
   constructor(private readonly repository: MemoryRepository) {}
 
@@ -348,6 +389,15 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
     });
   }
 
+  private hasCreatorSession(scope: RoundSummaryCreatorScope, now: Date) {
+    const creator = this.repository.getCreatorBySessionId(scope.creatorSessionId, now);
+    return (
+      creator?.userId === scope.actorId &&
+      creator.workspaceId === scope.workspaceId &&
+      (creator.role === "owner" || creator.role === "editor")
+    );
+  }
+
   async getGenerationDispatch(
     scope: RoundSummaryGenerationDispatchScope,
     communityMode: boolean,
@@ -359,14 +409,7 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
       communityMode,
       (source, now) => {
         const approval = this.activeApproval(snapshot, source, now);
-        const creator = this.repository.getCreatorBySessionId(snapshot.creatorSessionId, now);
-        if (
-          !approval ||
-          creator?.userId !== snapshot.actorId ||
-          creator.workspaceId !== snapshot.workspaceId ||
-          (creator.role !== "owner" && creator.role !== "editor")
-        )
-          return null;
+        if (!approval || !this.hasCreatorSession(snapshot, now)) return null;
         if (memoryAuthoringPaused(memoryStore)) return { status: "paused" };
         if (
           this.repository.workspaces
@@ -471,11 +514,73 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
     });
   }
 
+  async findDebrief(
+    scope: RoundSummaryCreatorScope,
+    disclosureRevision: number,
+    communityMode: boolean,
+  ) {
+    if (!validDisclosureRevision(disclosureRevision)) return null;
+    const snapshot = structuredClone(scope);
+    return this.withSource(snapshot, communityMode, (source, now) => {
+      if (!this.hasCreatorSession(snapshot, now)) return null;
+      const key = debriefKey(snapshot, source.reportRevision, disclosureRevision);
+      const pinned = this.debriefs.get(key);
+      const current =
+        pinned && approvalIsCurrent(pinned.approval, snapshot, source, now)
+          ? structuredClone(pinned)
+          : null;
+      return { reportRevision: source.reportRevision, current };
+    });
+  }
+
+  async saveDebrief(
+    scope: RoundSummaryCreatorApprovalScope,
+    input: RoundSummaryDebriefInput,
+    communityMode: boolean,
+  ): Promise<SaveRoundSummaryDebriefResult | null> {
+    const proposed = parseDebriefInput(input);
+    if (!proposed) return null;
+    const snapshot = structuredClone(scope);
+    return this.withSource(snapshot, communityMode, (source, now) => {
+      if (!this.hasCreatorSession(snapshot, now)) return null;
+      const approval = this.activeApproval(snapshot, source, now);
+      if (!approval || !debriefEvidenceIsEligible(approval)) return null;
+      const key = debriefKey(approval, approval.reportRevision, approval.disclosureRevision);
+      const pinned = this.debriefs.get(key);
+      if (pinned && !approvalIsCurrent(pinned.approval, snapshot, source, now)) return null;
+      if (pinned?.approval.id === approval.id && replayedDebrief(proposed, pinned.debrief))
+        return { status: "saved", ...structuredClone(pinned) };
+      if (
+        (pinned && pinned.approval.id !== approval.id) ||
+        (pinned?.debrief.revision ?? 0) !== proposed.expectedRevision
+      )
+        return { status: "conflict", approval: structuredClone(pinned?.approval ?? approval) };
+      const { expectedRevision, ...notes } = proposed;
+      const debrief = {
+        ...notes,
+        revision: expectedRevision + 1,
+        updatedAt: new Date(
+          Math.max(
+            now.getTime(),
+            approval.createdAt.getTime(),
+            pinned?.debrief.updatedAt.getTime() ?? 0,
+          ),
+        ),
+      };
+      this.debriefs.set(key, { approval, debrief });
+      return { status: "saved", ...structuredClone({ approval, debrief }) };
+    });
+  }
+
   private deleteApprovals(matches: (approval: RoundSummaryApprovalRecord) => boolean) {
-    const removed: RoundSummaryDraftReview[] = [];
+    const removed: (RoundSummaryDraftReview & { debrief: RoundSummaryDebrief | null })[] = [];
     for (const [id, approval] of this.approvals) {
       if (!matches(approval)) continue;
-      removed.push({ approval, review: this.reviews.get(id) ?? null });
+      const key = debriefKey(approval, approval.reportRevision, approval.disclosureRevision);
+      const pinned = this.debriefs.get(key);
+      const debrief = pinned?.approval.id === id ? pinned : null;
+      if (debrief) this.debriefs.delete(key);
+      removed.push({ approval, review: this.reviews.get(id) ?? null, debrief });
       this.approvals.delete(id);
       this.reviews.delete(id);
     }
@@ -492,9 +597,14 @@ class MemoryRoundSummaryApprovals implements MemoryRepositoryLifecycleExtension 
       (approval) => approval.workspaceId === workspaceId && approval.actorId === actorId,
     );
     return () => {
-      for (const { approval, review } of removed) {
+      for (const { approval, review, debrief } of removed) {
         this.approvals.set(approval.id, approval);
         if (review) this.reviews.set(approval.id, review);
+        if (debrief)
+          this.debriefs.set(
+            debriefKey(approval, approval.reportRevision, approval.disclosureRevision),
+            debrief,
+          );
       }
     };
   }
@@ -570,28 +680,32 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
   private withSource<T extends ApprovalBoundResult>(
     scope: RoundSummarySessionScope,
     work: (client: PoolClient, source: RoundSummaryReportSource, now: Date) => Promise<T | null>,
-    table: "round_summary_approvals" | "round_summary_draft_reviews" = "round_summary_approvals",
+    table: ApprovalStorage = "round_summary_approvals",
   ): Promise<T | null> {
     return this.withLockedSource(scope, table, async (client, source, now) => {
       const result = await work(client, source, now);
       if (result) {
         // An UPDATE or unique-index conflict can wait after the statement has checked expiry.
         // Roll back a write or withhold a replay if its deadline passed during the wait.
-        const current = await this.wallTime(client, scope.now);
-        if (
-          resultExpiry(result) <= current ||
-          !(await this.hasWriterLicense(client, source, scope, current))
-        ) {
-          return null;
-        }
+        if (!(await this.sourceIsCurrent(client, source, scope, resultExpiry(result)))) return null;
       }
       return { result };
     });
   }
 
+  private async sourceIsCurrent(
+    client: PoolClient,
+    source: { requiresWriterLicense: boolean },
+    scope: RoundSummarySessionScope,
+    expiresAt: Date,
+  ) {
+    const current = await this.wallTime(client, scope.now);
+    return expiresAt > current && (await this.hasWriterLicense(client, source, scope, current));
+  }
+
   private async withLockedSource<T>(
     scope: RoundSummarySessionScope,
-    table: "round_summary_approvals" | "round_summary_draft_reviews",
+    table: ApprovalStorage,
     work: (
       client: PoolClient,
       source: RoundSummaryReportSource & { requiresWriterLicense: boolean },
@@ -891,11 +1005,20 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
     return { approval, review: await readPostgresDraftReview(client, approval.id) };
   }
 
-  async draftReviewStorageAvailable() {
+  private async storageAvailable(table: ApprovalStorage) {
     const result = await this.repository.pool.query<{ available: boolean }>(
-      "SELECT to_regclass('public.round_summary_draft_reviews') IS NOT NULL AS available",
+      "SELECT to_regclass($1) IS NOT NULL AS available",
+      [`public.${table}`],
     );
     return result.rows[0]?.available === true;
+  }
+
+  draftReviewStorageAvailable() {
+    return this.storageAvailable("round_summary_draft_reviews");
+  }
+
+  debriefStorageAvailable() {
+    return this.storageAvailable("round_summary_debriefs");
   }
 
   getDraftReview(scope: RoundSummaryApprovalScope) {
@@ -1002,6 +1125,123 @@ class PostgresRoundSummaryApprovals implements RoundSummaryApprovalRepository {
       throw error;
     }
   }
+
+  private async lockDebriefCreatorSession(
+    client: PoolClient,
+    { actorId, workspaceId, creatorSessionId }: RoundSummaryCreatorScope,
+  ) {
+    // Workspace selection and idle policy changes lock the workspace before the creator session.
+    await client.query("SELECT set_config('app.system_access', 'on', true)");
+    const result = await client.query<{ expires_at: Date }>(
+      `SELECT least(expires_at, idle_expires_at) AS expires_at
+       FROM creator_sessions
+       WHERE id=$1 AND user_id=$2 AND active_workspace_id=$3 AND revoked_at IS NULL
+       FOR SHARE`,
+      [creatorSessionId, actorId, workspaceId],
+    );
+    await client.query("SELECT set_config('app.system_access', '', true)");
+    return result.rows[0]?.expires_at ?? null;
+  }
+
+  private withDebriefSource<T extends ApprovalBoundResult>(
+    scope: RoundSummaryCreatorScope,
+    work: (client: PoolClient, source: RoundSummaryReportSource, now: Date) => Promise<T | null>,
+  ) {
+    return this.withLockedSource(scope, "round_summary_debriefs", async (client, source, now) => {
+      const result = await work(client, source, now);
+      // Check the login after any waits on debrief rows. Keep it locked through commit so
+      // sign-out, workspace selection, and idle policy changes serialize with this operation.
+      const sessionExpiry = await this.lockDebriefCreatorSession(client, scope);
+      if (!sessionExpiry) return null;
+      const sourceExpiry = result ? resultExpiry(result) : source.retentionExpiresAt;
+      const expiresAt = sessionExpiry < sourceExpiry ? sessionExpiry : sourceExpiry;
+      if (!(await this.sourceIsCurrent(client, source, scope, expiresAt))) return null;
+      // Read the clock again if license verification waited past an expiry.
+      if (source.requiresWriterLicense && expiresAt <= (await this.wallTime(client, scope.now)))
+        return null;
+      return { result: { reportRevision: source.reportRevision, current: result } };
+    });
+  }
+
+  private async readDebrief(
+    client: PoolClient,
+    { workspaceId, actorId, sessionId }: RoundSummarySessionScope,
+    reportRevision: string,
+    disclosureRevision: number,
+  ): Promise<RoundSummaryDebrief | null> {
+    const result = await client.query<ApprovalRow & DebriefRow>(
+      `SELECT approval.*, debrief.revision, debrief.observation, debrief.next_action, debrief.updated_at
+       FROM round_summary_debriefs debrief
+       JOIN round_summary_approvals approval ON approval.id=debrief.approval_id
+       WHERE debrief.workspace_id=$1 AND debrief.actor_id=$2 AND debrief.session_id=$3
+         AND debrief.report_revision=$4 AND debrief.disclosure_revision=$5`,
+      [workspaceId, actorId, sessionId, reportRevision, disclosureRevision],
+    );
+    const row = result.rows[0];
+    return row ? { approval: mapApproval(row), debrief: mapDebrief(row) } : null;
+  }
+
+  async findDebrief(scope: RoundSummaryCreatorScope, disclosureRevision: number) {
+    if (!validDisclosureRevision(disclosureRevision)) return null;
+    const snapshot = structuredClone(scope);
+    return this.withDebriefSource(snapshot, async (client, source, now) => {
+      const pinned = await this.readDebrief(
+        client,
+        snapshot,
+        source.reportRevision,
+        disclosureRevision,
+      );
+      return pinned && approvalIsCurrent(pinned.approval, snapshot, source, now) ? pinned : null;
+    });
+  }
+
+  async saveDebrief(
+    scope: RoundSummaryCreatorApprovalScope,
+    input: RoundSummaryDebriefInput,
+  ): Promise<SaveRoundSummaryDebriefResult | null> {
+    const proposed = parseDebriefInput(input);
+    if (!proposed) return null;
+    const snapshot = structuredClone(scope);
+    try {
+      const checked = await this.withDebriefSource<SaveRoundSummaryDebriefResult>(
+        snapshot,
+        async (client, source, now) => {
+          const approval = await this.activeApproval(client, snapshot, source, now);
+          if (!approval || !debriefEvidenceIsEligible(approval)) return null;
+          const updatedAt = new Date(Math.max(now.getTime(), approval.createdAt.getTime()));
+          const saved = await writePostgresDebrief(client, approval, proposed, updatedAt);
+          if (saved) return { status: "saved", approval, debrief: saved };
+
+          // The unique key or compare-and-swap can wait for a competing write.
+          const pinned = await this.readDebrief(
+            client,
+            snapshot,
+            approval.reportRevision,
+            approval.disclosureRevision,
+          );
+          if (!(await this.activeApproval(client, snapshot, source, now))) return null;
+          if (!pinned) return { status: "conflict", approval };
+          if (!approvalIsCurrent(pinned.approval, snapshot, source, now)) return null;
+          if (pinned.approval.id === approval.id && replayedDebrief(proposed, pinned.debrief))
+            return { status: "saved", ...pinned };
+          return { status: "conflict", approval: pinned.approval };
+        },
+      );
+      return checked?.current ?? null;
+    } catch (error) {
+      // An approval may disappear while an insert waits on its foreign key.
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "23503" &&
+        "constraint" in error &&
+        error.constraint === "round_summary_debriefs_approval_id_fkey"
+      )
+        return null;
+      throw error;
+    }
+  }
 }
 
 export function createRoundSummaryApprovalRepository(
@@ -1023,6 +1263,9 @@ export function createRoundSummaryApprovalRepository(
       findLatestDraftReview: (scope, discovery) =>
         approvals.findLatestDraftReview(scope, discovery, communityMode),
       saveDraftReview: (scope, input) => approvals.saveDraftReview(scope, input, communityMode),
+      debriefStorageAvailable: async () => true,
+      findDebrief: (scope, revision) => approvals.findDebrief(scope, revision, communityMode),
+      saveDebrief: (scope, input) => approvals.saveDebrief(scope, input, communityMode),
     };
   }
   if (repository instanceof PostgresRepository)

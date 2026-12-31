@@ -3,6 +3,7 @@ import type * as LocaleModule from "../../../components/locale-provider";
 import { isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrivateRoundDebriefButton } from "../../../components/session-summary/private-round-debrief";
 import {
   LegacyReportSchema,
   ReportSchema,
@@ -1141,11 +1142,38 @@ describe("private Round review entry", () => {
     page.render();
     const cleanup = await page.effects();
     try {
-      const entryIsVisible = () =>
-        renderToStaticMarkup(withEnglishLocale(page.render())).includes("Review private summary");
-      expect(entryIsVisible()).toBe(available);
+      const markup = () => renderToStaticMarkup(withEnglishLocale(page.render()));
+      expect(markup().includes("Review private summary")).toBe(available);
+      expect(markup()).not.toContain("Private debrief");
+      expect(
+        Boolean(findElement(page.render(), (node) => node.type === PrivateRoundDebriefButton)),
+      ).toBe(available);
+      expect(fixtures.apiFetch.mock.calls.map(([path]) => path)).not.toContain(
+        `/v1/session-summaries/round/${opinionReport().sessionId}/debrief`,
+      );
       window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
-      expect(entryIsVisible()).toBe(false);
+      expect(markup()).not.toContain("Review private summary");
+      expect(
+        findElement(page.render(), (node) => node.type === PrivateRoundDebriefButton),
+      ).toBeUndefined();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("leaves the private debrief unavailable while the report is pending", async () => {
+    fixtures.apiFetch.mockImplementation(async (path: string) =>
+      path === "/v1/auth/me"
+        ? { creator: { role: "owner" }, productFeatures: { uxBeta: false, workspaceShell: false } }
+        : { report: { ...opinionReport(), status: "pending" }, entitlements: null, followup: null },
+    );
+    const page = hookView(() => ReportPage());
+    page.render();
+    const cleanup = await page.effects();
+    try {
+      expect(
+        findElement(page.render(), (node) => node.type === PrivateRoundDebriefButton),
+      ).toBeUndefined();
     } finally {
       cleanup();
     }

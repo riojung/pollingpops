@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
-import type { QuizDraft, Report, SummarySource } from "@openround/contracts";
+import {
+  RoundDebriefNotesSchema,
+  type QuizDraft,
+  type Report,
+  type SummarySource,
+} from "@openround/contracts";
 import {
   createAuthoringAiRegistryRepository,
   createRoundSummaryApprovalRepository,
   type CreatorContext,
   type Repository,
   type RoundSummaryApprovalRecord,
+  type RoundSummaryDebriefRecord,
   type RoundSummaryDraftReview,
   type RoundSummaryDraftSelection,
 } from "@openround/db";
@@ -35,6 +41,7 @@ import {
   assessedRoundRecoveryPositions,
   MAX_ROUND_SUMMARY_EVIDENCE_ROWS,
   reviewRoundSummaryEvidence,
+  type RoundSummaryEvidence,
 } from "./round-summary-assistance-evidence.js";
 import {
   configuredRoundSummaryProvider,
@@ -46,7 +53,7 @@ import {
   materializeRoundSummaryDraftReview,
   RoundSummaryDraftReviewInputSchema,
 } from "./round-summary-private-review.js";
-import { projectRoundSummary } from "./session-summary-projection.js";
+import { projectRoundSummary, summaryPlainText } from "./session-summary-projection.js";
 import { workspaceOrganizationRestricted } from "./workspace-access.js";
 
 const roundPath = "/v1/session-summaries/round/:id";
@@ -67,6 +74,11 @@ const EvidenceReviewInput = z
   .refine(({ citationId, expectedBinding }) => !citationId || expectedBinding !== undefined);
 const EvidenceApprovalInput = z.strictObject({
   evidenceIds: EvidenceIds.refine((ids) => ids.length > 0),
+  expectedBinding: RoundReportEvidenceBindingSchema,
+});
+const DebriefInput = RoundDebriefNotesSchema.extend({
+  expectedRevision: z.number().int().min(0).max(2_147_483_646),
+  evidenceId: EvidenceId.refine((id) => id !== "initial-accuracy"),
   expectedBinding: RoundReportEvidenceBindingSchema,
 });
 
@@ -102,6 +114,9 @@ const evidenceChanged = (reply: FastifyReply) =>
     "EVIDENCE_REVIEW_CHANGED",
     "The report, disclosure policy, or evidence selection changed. Review it again.",
   );
+
+const debriefChanged = (reply: FastifyReply) =>
+  failure(reply, 409, "DEBRIEF_CHANGED", "The private debrief changed. Reload it before saving.");
 
 const generationUnavailable = (reply: FastifyReply) =>
   failure(
@@ -218,6 +233,39 @@ function draftReviewResponse(current: RoundSummaryDraftReview, bound: RoundSumma
   };
 }
 
+function debriefFinding({ report, quiz }: RoundSource, evidence: RoundSummaryEvidence) {
+  if (evidence.kind === "initial_accuracy") return null;
+  const reportPointer = roundSummaryCitationPointer(report, evidence);
+  if (!reportPointer) return null;
+  // Recovery IDs are assigned after suppression. Resolve the full report row first.
+  const index = Number(reportPointer.slice(reportPointer.lastIndexOf("/") + 1));
+  const recovery = "recovery" in report ? report.recovery[index] : undefined;
+  const prompt =
+    evidence.kind === "question_accuracy"
+      ? report.questions[index]?.prompt
+      : quiz.questions.find(({ id }) => id === recovery?.sourceQuestionId)?.prompt;
+  const sourceLabel = prompt && summaryPlainText(prompt);
+  return sourceLabel ? { evidence, reportPointer, sourceLabel } : null;
+}
+
+function debriefResponse(
+  finding: NonNullable<ReturnType<typeof debriefFinding>>,
+  { binding }: RoundSummaryBoundEvidence,
+  { revision, observation, nextAction, updatedAt }: RoundSummaryDebriefRecord,
+) {
+  return {
+    current: {
+      ...finding,
+      revision,
+      observation,
+      nextAction,
+      updatedAt: updatedAt.toISOString(),
+      binding,
+    },
+    findings: [],
+  };
+}
+
 /** Register inside the private, no-store session summary scope. */
 export function registerRoundSummaryReviewRoutes(
   app: FastifyInstance,
@@ -280,17 +328,18 @@ export function registerRoundSummaryReviewRoutes(
     return { actor, sessionId: RoundParams.parse(request.params).id };
   };
 
+  const reviewEnabled = async ({ actor, sessionId }: ReviewContext) =>
+    !(await workspaceOrganizationRestricted(deps.repository, actor.workspaceId)) &&
+    (await deps.creationEnabled(actor.workspaceId, { kind: "round", id: sessionId }));
+
   const reviewAvailable = async (
     request: FastifyRequest,
     reply: FastifyReply,
-    { actor, sessionId }: ReviewContext,
+    context: ReviewContext,
   ) => {
-    if (!(await deps.budget(request, reply, `evidence-review:${actor.workspaceId}`, 30)))
+    if (!(await deps.budget(request, reply, `evidence-review:${context.actor.workspaceId}`, 30)))
       return false;
-    if (
-      (await workspaceOrganizationRestricted(deps.repository, actor.workspaceId)) ||
-      !(await deps.creationEnabled(actor.workspaceId, { kind: "round", id: sessionId }))
-    ) {
+    if (!(await reviewEnabled(context))) {
       unavailable(reply);
       return false;
     }
@@ -335,6 +384,22 @@ export function registerRoundSummaryReviewRoutes(
   ) =>
     record.expiresAt > new Date() &&
     roundReportBindingMatches(storedBinding(record), bound.binding);
+
+  const storeApproval = (
+    context: ReviewContext,
+    source: RoundSource,
+    bound: RoundSummaryBoundEvidence,
+  ) =>
+    approvals.saveApproval({
+      ...roundScope(context),
+      quizVersionId: source.quizVersionId,
+      reportId: bound.binding.sourceId,
+      reportRevision: bound.binding.sourceRevision,
+      disclosureRevision: bound.binding.disclosureRevision,
+      evidenceRevision: bound.binding.evidenceRevision,
+      evidenceIds: bound.evidence.map(({ id }) => id),
+      expiresAt: source.expiresAt,
+    });
 
   const sendCurrentApproval = async (
     request: FastifyRequest,
@@ -414,22 +479,104 @@ export function registerRoundSummaryReviewRoutes(
     if (!bound || !roundReportBindingMatches(expectedBinding, bound.binding))
       return evidenceChanged(reply);
 
-    const { actor, sessionId } = context;
-    const record = await approvals.saveApproval({
-      workspaceId: actor.workspaceId,
-      actorId: actor.userId,
-      sessionId,
-      quizVersionId: source.quizVersionId,
-      reportId: bound.binding.sourceId,
-      reportRevision: bound.binding.sourceRevision,
-      disclosureRevision: bound.binding.disclosureRevision,
-      evidenceRevision: bound.binding.evidenceRevision,
-      evidenceIds: bound.evidence.map(({ id }) => id),
-      expiresAt: source.expiresAt,
-      now: new Date(),
-    });
+    const record = await storeApproval(context, source, bound);
     if (!record) return unavailable(reply);
     return sendCurrentApproval(request, reply, context, record.id, bound);
+  });
+
+  app.get(`${roundPath}/debrief-availability`, async (request, reply) => {
+    const actor = await deps.auth.requireCreator(request, reply);
+    if (!actor) return;
+    const disabled = { enabled: false, reportId: null };
+    const context = { actor, sessionId: RoundParams.parse(request.params).id };
+    if (
+      actor.role === "viewer" ||
+      !(await reviewEnabled(context)) ||
+      !(await approvals.debriefStorageAvailable())
+    )
+      return disabled;
+    const source = await retainedSource(request, context, { includeRevision: true, recheck: true });
+    return source?.revision ? { enabled: true, reportId: source.report.id } : disabled;
+  });
+
+  const loadDebriefSource = async (request: FastifyRequest, context: ReviewContext) => {
+    const session = await deps.auth.sessionFromRequest(request);
+    if (session?.workspaceId !== context.actor.workspaceId) return null;
+    const source = await retainedSource(request, context, { includeRevision: true, recheck: true });
+    if (!source?.revision || !(await canReturnPrivateData(request, context))) return null;
+    return { source, sourceRevision: source.revision, creatorSessionId: session.sessionId };
+  };
+
+  app.get(`${roundPath}/debrief`, async (request, reply) => {
+    const context = await requireReviewer(request, reply);
+    if (!context || !(await reviewAvailable(request, reply, context))) return;
+    const sourceContext = await loadDebriefSource(request, context);
+    if (!sourceContext) return unavailable(reply);
+    const { source, sourceRevision, creatorSessionId } = sourceContext;
+
+    const stored = await approvals.findDebrief(
+      { ...roundScope(context), creatorSessionId },
+      ROUND_SUMMARY_DISCLOSURE_REVISION,
+    );
+    if (!stored || source.expiresAt <= new Date()) return unavailable(reply);
+    if (stored.reportRevision !== sourceRevision) return evidenceChanged(reply);
+
+    const saved = stored.current;
+    const { review, bound } = evaluateSelection(context, source, saved?.approval.evidenceIds ?? []);
+    if (!saved) {
+      const findings = review.eligibleEvidence.flatMap((evidence) => {
+        const finding = debriefFinding(source, evidence);
+        return finding ? [finding] : [];
+      });
+      return { current: null, findings, reportId: source.report.id, sourceRevision };
+    }
+    const evidence = bound?.evidence[0];
+    if (
+      !bound ||
+      !evidence ||
+      bound.evidence.length !== 1 ||
+      !isCurrentApproval(saved.approval, bound)
+    )
+      return evidenceChanged(reply);
+    const finding = debriefFinding(source, evidence);
+    return finding ? debriefResponse(finding, bound, saved.debrief) : evidenceChanged(reply);
+  });
+
+  app.put(`${roundPath}/debrief`, { bodyLimit: 12 * 1024 }, async (request, reply) => {
+    const context = await requireReviewer(request, reply);
+    if (!context || !(await reviewAvailable(request, reply, context))) return;
+    const { evidenceId, expectedBinding, ...notes } = DebriefInput.parse(request.body);
+    const sourceContext = await loadDebriefSource(request, context);
+    if (!sourceContext) return unavailable(reply);
+    const { source, creatorSessionId } = sourceContext;
+
+    // Approval and reopening both recompute the disclosure-safe row and its report binding.
+    const { bound } = evaluateSelection(context, source, [evidenceId]);
+    const evidence = bound?.evidence[0];
+    const finding = evidence && debriefFinding(source, evidence);
+    if (!bound || !finding || !roundReportBindingMatches(expectedBinding, bound.binding))
+      return evidenceChanged(reply);
+
+    const approval = await storeApproval(context, source, bound);
+    if (!approval) return unavailable(reply);
+    const saved = await approvals.saveDebrief(
+      { ...approvalScope(context, approval.id), creatorSessionId },
+      notes,
+    );
+    if (!saved) return unavailable(reply);
+    if (saved.status === "conflict") return debriefChanged(reply);
+    if (!(await canReturnPrivateData(request, context))) return unavailable(reply);
+
+    // Reopen the saved revision within the initiating login's authority before returning it.
+    const stored = await approvals.findDebrief(
+      { ...roundScope(context), creatorSessionId },
+      ROUND_SUMMARY_DISCLOSURE_REVISION,
+    );
+    if (!stored) return unavailable(reply);
+    const current = stored.current;
+    if (!current || !isCurrentApproval(current.approval, bound)) return evidenceChanged(reply);
+    if (current.debrief.revision !== saved.debrief.revision) return debriefChanged(reply);
+    return debriefResponse(finding, bound, current.debrief);
   });
 
   const boundForSavedApproval = async (

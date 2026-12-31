@@ -22,7 +22,7 @@ export interface RoundReviewCitation {
   reportPointer: string;
 }
 
-interface RoundReviewBinding {
+export interface RoundReviewBinding {
   sourceKind: "round_report";
   sourceId: string;
   sourceRevision: string;
@@ -90,7 +90,7 @@ export interface PrivateRoundReview {
   };
 }
 
-function roundReviewPath(source: RoundReviewSource) {
+export function roundReviewPath(source: RoundReviewSource) {
   return sessionSummaryPath({ kind: "round", id: source.sessionId });
 }
 
@@ -98,7 +98,7 @@ function approvalPath(source: RoundReviewSource, approvalId: string) {
   return `${roundReviewPath(source)}/evidence-approvals/${encodeURIComponent(approvalId)}`;
 }
 
-function matchesBinding(expected: RoundReviewBinding, binding: RoundReviewBinding) {
+export function matchesBinding(expected: RoundReviewBinding, binding: RoundReviewBinding) {
   return (
     binding.sourceKind === "round_report" &&
     binding.sourceId === expected.sourceId &&
@@ -118,7 +118,7 @@ function sameEvidenceIds(left: readonly string[], right: readonly string[]) {
   );
 }
 
-function isEligibleRow(row: RoundReviewEvidence) {
+export function isEligibleRow(row: RoundReviewEvidence) {
   const { id, kind, numerator, denominator, percent } = row;
   return (
     ((kind === "initial_accuracy" && id === "initial-accuracy") ||
@@ -131,6 +131,16 @@ function isEligibleRow(row: RoundReviewEvidence) {
     numerator <= denominator &&
     denominator >= 5 &&
     percent === Math.round((numerator / denominator) * 1000) / 10
+  );
+}
+
+export function matchesRoundEvidence(expected: RoundReviewEvidence, evidence: RoundReviewEvidence) {
+  return (
+    evidence.id === expected.id &&
+    evidence.kind === expected.kind &&
+    evidence.numerator === expected.numerator &&
+    evidence.denominator === expected.denominator &&
+    evidence.percent === expected.percent
   );
 }
 
@@ -325,7 +335,7 @@ async function createFirstRoundDraft(
   return current;
 }
 
-function matchesReportPointer(evidence: RoundReviewEvidence, pointer: string) {
+export function matchesReportPointer(evidence: RoundReviewEvidence, pointer: string) {
   if (evidence.kind === "initial_accuracy") return pointer === "/initialAccuracy";
   if (evidence.kind === "question_accuracy") {
     return pointer === `/questions/${Number(evidence.id.slice("question-".length)) - 1}`;
@@ -366,11 +376,7 @@ export async function resolveRoundReviewCitation(
   if (
     !isLive(expiresAt) ||
     !matchesBinding(binding, resolved.binding) ||
-    evidence.id !== citationId ||
-    evidence.kind !== expected.kind ||
-    evidence.numerator !== expected.numerator ||
-    evidence.denominator !== expected.denominator ||
-    evidence.percent !== expected.percent ||
+    !matchesRoundEvidence(expected, evidence) ||
     typeof reportPointer !== "string" ||
     !matchesReportPointer(evidence, reportPointer)
   )

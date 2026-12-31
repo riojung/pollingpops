@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { LibraryDateRangeQuerySchema } from "./library-date-range";
 import { LibraryArtifactKindSchema } from "./library-sharing";
+import { PresentationTextLanguageSchema } from "./presentation-languages";
+import { PRESENTATION_SCENE_MAX_NODES } from "./presentation-scene";
 export { LibraryFilterDateSchema } from "./library-date-range";
 
 /** HTTP booleans deliberately avoid z.coerce.boolean(), which treats "false" as true. */
@@ -19,6 +21,7 @@ export const LibraryItemsQuerySchema = LibraryDateRangeQuerySchema.safeExtend({
   status: z.enum(["active", "draft", "published", "archived", "all"]).default("active"),
   sort: z.enum(["recent", "title_asc", "title_desc"]).default("recent"),
   favorites: QueryBooleanSchema.optional(),
+  includeSlideMatches: QueryBooleanSchema.optional(),
   folder: z
     .union([
       z.enum(["all", "unfiled"]),
@@ -38,6 +41,33 @@ export const LibraryItemsQuerySchema = LibraryDateRangeQuerySchema.safeExtend({
 });
 export type LibraryItemsQuery = z.infer<typeof LibraryItemsQuerySchema>;
 
+export const LIBRARY_SLIDE_MATCH_EXCERPT_MAX = 240;
+
+export const LibrarySlideMatchSchema = z.strictObject({
+  versionId: z.string().uuid(),
+  slideId: z.string().uuid(),
+  excerpt: z.string().min(1).max(LIBRARY_SLIDE_MATCH_EXCERPT_MAX),
+});
+export type LibrarySlideMatch = z.infer<typeof LibrarySlideMatchSchema>;
+
+export const LibraryPublishedSlideSchema = z.strictObject({
+  presentationId: z.string().uuid(),
+  versionId: z.string().uuid(),
+  slideId: z.string().uuid(),
+  presentationTitle: z.string().min(1).max(160),
+  texts: z
+    .array(
+      z.strictObject({
+        role: z.enum(["title", "body"]),
+        text: z.string().min(1).max(4_000),
+        lang: PresentationTextLanguageSchema.optional(),
+      }),
+    )
+    .min(1)
+    .max(PRESENTATION_SCENE_MAX_NODES),
+});
+export type LibraryPublishedSlide = z.infer<typeof LibraryPublishedSlideSchema>;
+
 export const LibraryItemSummarySchema = z
   .object({
     id: z.string().uuid(),
@@ -50,8 +80,20 @@ export const LibraryItemSummarySchema = z
     favorite: z.boolean(),
     currentVersionId: z.string().uuid().nullable(),
     itemCount: z.number().int().nonnegative(),
+    slideMatch: LibrarySlideMatchSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ artifactType, status, currentVersionId, slideMatch }) =>
+      !slideMatch ||
+      (artifactType === "presentation" &&
+        status === "published" &&
+        slideMatch.versionId === currentVersionId),
+    {
+      path: ["slideMatch"],
+      message: "Slide matches must reference the current published Presentation",
+    },
+  );
 export type LibraryItemSummary = z.infer<typeof LibraryItemSummarySchema>;
 
 export const LibraryItemsResponseSchema = z

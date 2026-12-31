@@ -2648,7 +2648,7 @@ export class PostgresRepository implements Repository {
   ) {
     const result = await this.workspaceQuery(
       workspaceId,
-      `UPDATE quizzes SET folder_id = $3, tags = COALESCE($4::text[], tags), updated_at = now()
+      `UPDATE quizzes SET folder_id = $3, tags = COALESCE($4::text[], tags)
        WHERE workspace_id = $1 AND id = $2
          AND ($3::uuid IS NULL OR EXISTS (
            SELECT 1 FROM folders WHERE workspace_id = $1 AND id = $3 AND artifact_type = 'round'

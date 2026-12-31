@@ -308,6 +308,30 @@ describe("All content discovery", () => {
     expect(mocked.list).toHaveBeenCalledTimes(1);
   });
 
+  it("renders a published-match excerpt and opens the exact slide revision", async () => {
+    const versionId = "00000000-0000-4000-8000-000000000002";
+    const slideId = "A0000000-0000-4000-8000-000000000003";
+    const presentation = {
+      ...own("Workshop plan", "presentation"),
+      status: "published",
+      currentVersionId: versionId,
+      slideMatch: { versionId, slideId, excerpt: "…review the QUORUM threshold…" },
+    };
+    mocked.query = "q=quorum";
+    mocked.list.mockResolvedValue({ ...page(), items: [presentation] });
+    const tree = await mount().settle();
+    const excerpt = tree.find((element) => element.type === "blockquote");
+    expect(text(excerpt?.props.children as ReactNode)).toBe(presentation.slideMatch.excerpt);
+    expect(excerpt?.props.dir).toBe("auto");
+    const match = tree.find(
+      (element) =>
+        element.props.href === `/library/published-slide/same-id/${versionId}/${slideId}`,
+    );
+    expect(match?.props["aria-label"]).toContain("Workshop plan");
+    expect(text(match?.props.children as ReactNode)).toBe("Open matching slide");
+    expect(match?.props.prefetch).toBe(false);
+  });
+
   it("uses URL query/filter/sort state for reload and back, replacing unsubmitted search drafts", async () => {
     mocked.query = "q=north&kind=survey&status=published&sort=title_desc";
     const library = mount();

@@ -4,6 +4,7 @@ import { expect, test, type Locator, type Page, type Request } from "@playwright
 import { openLibraryFilters } from "./library-controls";
 import { expectDocumentReflow } from "./option-b-accessibility-support";
 import { specialistLocale } from "./option-b-specialist-support";
+import { createE01Deck, e01Slide, type E01Record } from "./presentation-e01-support";
 import { signInBeta } from "./sign-in";
 
 const api = `http://127.0.0.1:${Number(process.env.BETA_E2E_API_PORT ?? 4200)}`;
@@ -426,4 +427,95 @@ test("Library date ranges filter workspace and shared content throughout navigat
   await root.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(sharedFrom).toHaveValue("");
   await expect(sharedTo).toHaveValue("");
+});
+
+test("Library search opens the matching published slide and excludes private notes", async ({
+  page,
+}) => {
+  await signInBeta(page, undefined, { returnTo: "/library" });
+  await specialistLocale(page, "en-CA");
+  const suffix = randomUUID().slice(0, 8);
+  const query = `Tidal workshop ${suffix}`;
+  const audienceText = `Bring the ${query} plan to the morning briefing.`;
+  const privateNotes = `Facilitator contingency ${suffix}`;
+  const opening = e01Slide("Workshop welcome");
+  const matching = e01Slide("Morning briefing");
+  // This older deck version can retain block IDs that differ only in case.
+  matching.id = `A${matching.id.slice(1).toUpperCase()}`;
+  opening.id = matching.id.toLowerCase();
+  const body = matching.scene?.nodes.find((node) => node.type === "text" && node.role === "body");
+  if (body?.type !== "text") throw new Error("Expected a native body text node");
+  body.text = audienceText;
+  matching.speakerNotes = privateNotes;
+  const record = await createE01Deck(page, [opening, matching]);
+  const presentationUrl = `${api}/v1/presentations/${record.id}`;
+  const publish = async (draftRevision: number) => {
+    const response = await page.request.post(`${presentationUrl}/publish`, {
+      data: { expectedDraftRevision: draftRevision },
+    });
+    expect(response.status(), await response.text()).toBe(200);
+    const { version } = (await response.json()) as { version: { id: string } };
+    return version.id;
+  };
+  const versionId = await publish(record.draftRevision);
+
+  const draftOnlyTitle = `Revised briefing ${suffix}`;
+  const replacement = { ...e01Slide(draftOnlyTitle), id: matching.id };
+  const saved = await page.request.put(`${presentationUrl}/draft`, {
+    data: {
+      draft: { ...record.draft, blocks: [opening, replacement] },
+      expectedRevision: record.draftRevision,
+      mutationId: randomUUID(),
+      schemaVersion: 2,
+    },
+  });
+  expect(saved.status(), await saved.text()).toBe(200);
+  const { presentation: revised } = (await saved.json()) as { presentation: E01Record };
+  await page.goto("/library");
+
+  const library = page.locator("[data-library-discovery]");
+  const searchBox = library.getByRole("searchbox", { name: "Search all content", exact: true });
+  const cards = library.locator("[data-library-collection]").getByRole("article");
+  const search = async (term: string) => {
+    await searchBox.fill(term);
+    await searchBox.press("Enter");
+    await expect(page).toHaveURL((url) => url.searchParams.get("q") === term);
+  };
+  await expect(library.getByRole("link", { name: "My workspace", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await search(query);
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByRole("heading")).toHaveText(record.draft.title);
+  await expect(cards.getByRole("blockquote")).toContainText(query);
+  await expect(cards).not.toContainText(privateNotes);
+
+  const publishedPath = `/library/published-slide/${record.id}/${versionId}/${matching.id}`;
+  const match = cards.getByRole("link", { name: /^Open matching slide\b/ });
+  await expect(match).toHaveAttribute("href", publishedPath);
+  await cards.getByRole("link", { name: record.draft.title, exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(match).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(publishedPath);
+  await expect(page.getByRole("heading", { name: "Morning briefing", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Workshop welcome", exact: true })).toHaveCount(0);
+  await expect(page.getByText(audienceText, { exact: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(privateNotes);
+  await expect(page.getByText(draftOnlyTitle, { exact: true })).toHaveCount(0);
+  await expect(page.locator('[contenteditable="true"]')).toHaveCount(0);
+
+  await page.goBack();
+  await search(privateNotes);
+  await expect(library.getByRole("heading", { name: "No matching content" })).toBeVisible();
+  await expect(cards).toHaveCount(0);
+
+  expect(await publish(revised.draftRevision)).not.toBe(versionId);
+  await page.goto(publishedPath);
+  await expect(
+    page.getByText("This published slide is unavailable.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(audienceText, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(draftOnlyTitle, { exact: true })).toHaveCount(0);
 });

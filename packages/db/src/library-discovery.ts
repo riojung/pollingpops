@@ -1,31 +1,45 @@
 import { createHash } from "node:crypto";
-import type { QueryResultRow } from "pg";
+import type { PoolClient, QueryResultRow } from "pg";
 import {
+  ContentSlideRegionSchema,
+  LIBRARY_SLIDE_MATCH_EXCERPT_MAX,
   LibraryItemSummarySchema,
   LibraryItemsQuerySchema,
   type LibraryArtifactKind,
   type LibraryItemSummary,
   type LibraryItemsQuery,
   type LibraryItemsResponse,
+  type LibraryPublishedSlide,
+  type LibrarySlideMatch,
+  type PresentationContent,
 } from "@openround/contracts";
 import { libraryDateRangeFilter } from "./library-date-range.js";
 import { MemoryRepository } from "./memory.js";
 import { PostgresRepository } from "./postgres.js";
 import { getMemoryPlatformRepository } from "./platform-memory.js";
 import type { OrganizationRecord, OrganizationWorkspaceRecord } from "./platform-types.js";
+import { MemoryPresentationRepository } from "./presentations.js";
 import type { LibraryMetadataRepository } from "./library-metadata.js";
 import type { PresentationRepository } from "./presentation-types.js";
 import type { SurveyRepository } from "./surveys.js";
 import type { Repository } from "./types.js";
 
-export interface LibraryDiscoveryInput {
+interface WorkspaceActor {
   workspaceId: string;
   userId: string;
+}
+export interface LibraryDiscoveryInput extends WorkspaceActor {
   allowedKinds: readonly LibraryArtifactKind[];
   query: LibraryItemsQuery;
 }
+export interface LibraryPublishedSlideInput extends WorkspaceActor {
+  presentationId: string;
+  versionId: string;
+  slideId: string;
+}
 export interface LibraryDiscoveryRepository {
   list(input: LibraryDiscoveryInput): Promise<LibraryItemsResponse>;
+  readPublishedSlide(input: LibraryPublishedSlideInput): Promise<LibraryPublishedSlide | null>;
 }
 export class LibraryDiscoveryCursorError extends Error {
   constructor() {
@@ -70,6 +84,67 @@ function parseCursor(value: unknown): Cursor {
 function normalized(value: string) {
   return value.normalize("NFC").toLowerCase().normalize("NFC");
 }
+const excerptSegments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function slideExcerpt(value: string, needle: string): string {
+  const source = value.trim().normalize("NFC");
+  if (source.length <= LIBRARY_SLIDE_MATCH_EXCERPT_MAX) return source;
+
+  // Match against whole fields with their original casing and context. Map folded offsets
+  // back to the stored text using graphemes, including case expansions and combining marks.
+  const found = normalized(source).indexOf(needle);
+  let matchStart = 0;
+  let matchEnd = 0;
+  let foldedEnd = 0;
+  for (const { segment, index } of excerptSegments.segment(source)) {
+    if (foldedEnd <= found) matchStart = index;
+    foldedEnd += normalized(segment).length;
+    if (foldedEnd >= found + needle.length) {
+      matchEnd = index + segment.length;
+      break;
+    }
+  }
+  const width = LIBRARY_SLIDE_MATCH_EXCERPT_MAX - 2; // Reserve space for truncation marks.
+  const lead = Math.max(0, Math.floor((width - (matchEnd - matchStart)) / 2));
+  let start = Math.min(Math.max(0, matchStart - lead), source.length - width);
+  let end = start + width;
+  if (/^[\uDC00-\uDFFF]$/.test(source.charAt(start))) start++;
+  if (/^[\uDC00-\uDFFF]$/.test(source.charAt(end))) end--;
+  return `${start ? "…" : ""}${source.slice(start, end).trim()}${end < source.length ? "…" : ""}`;
+}
+
+type SlideTexts = LibraryPublishedSlide["texts"];
+const classicSlideRegions = ContentSlideRegionSchema.options;
+
+function visibleSlideTexts(block: PresentationContent["blocks"][number]): SlideTexts | null {
+  if (block.kind !== "content" || block.hidden) return null;
+  const { scene } = block;
+  if (scene) {
+    return scene.nodes
+      .filter((node) => node.type === "text")
+      .sort(
+        (left, right) => scene.readingOrder.indexOf(left.id) - scene.readingOrder.indexOf(right.id),
+      )
+      .map(({ role, text, lang }) => ({ role, text, ...(lang !== undefined ? { lang } : {}) }));
+  }
+  return block.textElements
+    .toSorted(
+      (left, right) =>
+        classicSlideRegions.indexOf(left.region) - classicSlideRegions.indexOf(right.region) ||
+        left.order - right.order,
+    )
+    .map(({ role, text }) => ({ role, text }));
+}
+
+function publishedSlide(
+  { presentationId, versionId, slideId }: LibraryPublishedSlideInput,
+  presentationTitle: string,
+  fields: SlideTexts,
+): LibraryPublishedSlide | null {
+  const texts = fields.filter(({ text }) => text.trim());
+  return texts.length ? { presentationId, versionId, slideId, presentationTitle, texts } : null;
+}
+
 function compareText(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
@@ -84,6 +159,7 @@ function scopeFingerprint(input: LibraryDiscoveryInput, query: LibraryItemsQuery
     limit: query.limit,
     from: query.from,
     to: query.to,
+    ...(query.includeSlideMatches ? { includeSlideMatches: true } : {}),
   };
   return createHash("sha256")
     .update(
@@ -176,27 +252,78 @@ interface Dependencies {
 }
 
 export class MemoryLibraryDiscoveryRepository implements LibraryDiscoveryRepository {
-  constructor(private readonly dependencies: Dependencies) {}
+  constructor(
+    private readonly dependencies: Dependencies & {
+      repository: MemoryRepository;
+      presentations: MemoryPresentationRepository;
+    },
+  ) {}
+
+  private authorized({ workspaceId, userId }: WorkspaceActor) {
+    const { repository } = this.dependencies;
+    const actor = repository.users.get(userId);
+    const store = getMemoryPlatformRepository(repository).memoryStore;
+    const workspace = store.getSync<OrganizationWorkspaceRecord>("workspace", workspaceId);
+    const organization =
+      workspace && store.getSync<OrganizationRecord>("organization", workspace.organizationId);
+    return (
+      !!actor?.emailVerifiedAt &&
+      !actor.deletedAt &&
+      repository.workspaces.has(workspaceId) &&
+      repository.workspaceMembers.has(`${workspaceId}:${userId}`) &&
+      workspace?.status === "active" &&
+      organization?.status === "active"
+    );
+  }
+
+  private currentPublication(workspaceId: string, presentationId: string, versionId: string) {
+    const { presentations } = this.dependencies;
+    const deck = presentations.presentations.get(presentationId);
+    if (
+      deck?.workspaceId !== workspaceId ||
+      deck.status !== "published" ||
+      deck.currentVersionId !== versionId
+    )
+      return null;
+    const version = presentations.versions.get(versionId);
+    return version?.workspaceId === workspaceId && version.presentationId === presentationId
+      ? version
+      : null;
+  }
+
+  private matchSlide(workspaceId: string, item: LibraryItemSummary, needle: string) {
+    if (
+      item.artifactType !== "presentation" ||
+      item.status !== "published" ||
+      !item.currentVersionId
+    )
+      return undefined;
+    const version = this.currentPublication(workspaceId, item.id, item.currentVersionId);
+    for (const block of version?.content.blocks ?? []) {
+      const match = visibleSlideTexts(block)?.find(({ text }) => normalized(text).includes(needle));
+      if (match) return { slideId: block.id, text: match.text };
+    }
+    return undefined;
+  }
+
+  async readPublishedSlide(input: LibraryPublishedSlideInput) {
+    if (!this.authorized(input)) return null;
+    const version = this.currentPublication(
+      input.workspaceId,
+      input.presentationId,
+      input.versionId,
+    );
+    const block = version?.content.blocks.find((candidate) => candidate.id === input.slideId);
+    const fields = block && visibleSlideTexts(block);
+    return version && fields ? publishedSlide(input, version.content.title, fields) : null;
+  }
 
   async list(input: LibraryDiscoveryInput) {
     const query = LibraryItemsQuerySchema.parse(input.query);
     const scope = scopeFingerprint(input, query);
     const cursor = readCursor(query, scope);
     const { repository, presentations, surveys, libraryMetadata } = this.dependencies;
-    if (!(await repository.getCreatorByUserId(input.userId, input.workspaceId)))
-      throw new LibraryDiscoveryAuthorizationError();
-    if (repository instanceof MemoryRepository) {
-      const store = getMemoryPlatformRepository(repository).memoryStore;
-      const workspace = store.getSync<OrganizationWorkspaceRecord>("workspace", input.workspaceId);
-      const organization =
-        workspace && store.getSync<OrganizationRecord>("organization", workspace.organizationId);
-      if (
-        !repository.users.get(input.userId)?.emailVerifiedAt ||
-        workspace?.status !== "active" ||
-        organization?.status !== "active"
-      )
-        throw new LibraryDiscoveryAuthorizationError();
-    }
+    if (!this.authorized(input)) throw new LibraryDiscoveryAuthorizationError();
     const favorites = new Set(
       (await libraryMetadata.listFavorites(input.workspaceId, input.userId)).map(
         (favorite) => `${favorite.artifactType}:${favorite.artifactId}`,
@@ -209,6 +336,8 @@ export class MemoryLibraryDiscoveryRepository implements LibraryDiscoveryReposit
         : [],
       input.allowedKinds.includes("survey") ? surveys.list(input.workspaceId) : [],
     ]);
+    // Eligibility and the publication pointer are checked synchronously after metadata I/O.
+    if (!this.authorized(input)) throw new LibraryDiscoveryAuthorizationError();
     const items: LibraryItemSummary[] = [
       ...sources[0].map((item) => ({
         id: item.id,
@@ -248,15 +377,25 @@ export class MemoryLibraryDiscoveryRepository implements LibraryDiscoveryReposit
       })),
     ];
     const needle = normalized(query.q);
+    const includeSlideMatches = query.includeSlideMatches === true && needle !== "";
     const matchesDate = libraryDateRangeFilter(query);
-    const matches = items.filter(
-      (item) =>
-        matchesDate(item.updatedAt) &&
-        (!needle || normalized(`${item.title}\n${item.description}`).includes(needle)) &&
-        (query.favorites === undefined || item.favorite === query.favorites) &&
-        (query.folder === "all" ||
-          (query.folder === "unfiled" ? item.folderId === null : item.folderId === query.folder)),
-    );
+    const slideMatches = new Map<string, { slideId: string; text: string }>();
+    const matches = items.filter((item) => {
+      if (
+        !matchesDate(item.updatedAt) ||
+        (query.favorites !== undefined && item.favorite !== query.favorites) ||
+        (query.folder !== "all" &&
+          item.folderId !== (query.folder === "unfiled" ? null : query.folder))
+      )
+        return false;
+      const match = includeSlideMatches
+        ? this.matchSlide(input.workspaceId, item, needle)
+        : undefined;
+      if (match) slideMatches.set(item.id, match);
+      return (
+        !!match || !needle || normalized(`${item.title}\n${item.description}`).includes(needle)
+      );
+    });
     const facets: LibraryItemsResponse["facets"] = {
       kinds: { round: 0, presentation: 0, survey: 0 },
       statuses: { draft: 0, published: 0, archived: 0 },
@@ -275,16 +414,34 @@ export class MemoryLibraryDiscoveryRepository implements LibraryDiscoveryReposit
         query,
       ),
     );
-    return finish(
+    const response = finish(
       filtered.filter((item) => !cursor || compareItem(item, cursor, query) > 0),
       facets,
       query,
       scope,
     );
+    for (const item of response.items) {
+      const match = item.artifactType === "presentation" && slideMatches.get(item.id);
+      if (match && item.currentVersionId) {
+        item.slideMatch = {
+          versionId: item.currentVersionId,
+          slideId: match.slideId,
+          excerpt: slideExcerpt(match.text, needle),
+        };
+      }
+    }
+    return response;
   }
 }
 
-function mapItem(row: QueryResultRow): LibraryItemSummary {
+function mapItem(row: QueryResultRow, needle: string): LibraryItemSummary {
+  const slideMatch: LibrarySlideMatch | undefined = row.slide_id
+    ? {
+        versionId: row.current_version_id,
+        slideId: row.slide_id,
+        excerpt: slideExcerpt(row.match_text, needle),
+      }
+    : undefined;
   return {
     id: row.id,
     artifactType: row.artifact_type,
@@ -296,16 +453,68 @@ function mapItem(row: QueryResultRow): LibraryItemSummary {
     favorite: row.favorite,
     currentVersionId: row.current_version_id,
     itemCount: Number(row.item_count),
+    ...(slideMatch ? { slideMatch } : {}),
   };
 }
+
+function foldSql(value: string) {
+  return `normalize(lower(normalize((${value}), NFC) COLLATE "und-x-icu"), NFC) COLLATE "C"`;
+}
+
+const visibleContentSlideSql = `block.value->>'kind' = 'content'
+  AND block.value->'hidden' IS DISTINCT FROM 'true'::jsonb`;
+
+const classicSlideRegionsSql = classicSlideRegions.map((region) => `'${region}'`).join(", ");
+
+// Both discovery and the exact reader project only authored text from the same shapes.
+// Version 1 was persisted before textElements; reuse its title/body upcast at this boundary.
+const publishedSlideTextRowsSql = `
+  SELECT field.value->>'role' AS role, field.value->>'text' AS text, field.position,
+    CASE WHEN block.value ? 'scene' THEN field.value->>'lang' END AS lang,
+    CASE WHEN NOT (block.value ? 'scene') THEN
+      array_position(ARRAY[${classicSlideRegionsSql}], field.value->>'region')
+    END AS region_order,
+    CASE WHEN block.value ? 'scene' THEN coalesce((
+      SELECT reading.position
+      FROM jsonb_array_elements_text(block.value #> '{scene,readingOrder}') WITH ORDINALITY AS reading(id, position)
+      WHERE reading.id = field.value->>'id'
+    ), field.position) ELSE coalesce((field.value->>'order')::int, field.position) END AS text_order
+  FROM jsonb_array_elements(
+    CASE
+      WHEN block.value ? 'scene' THEN block.value #> '{scene,nodes}'
+      WHEN block.value ? 'textElements' THEN block.value->'textElements'
+      WHEN version.content_schema_version = 1 THEN jsonb_build_array(
+        jsonb_build_object('role', 'title', 'text', block.value->'title'),
+        jsonb_build_object('role', 'body', 'text', block.value->'body')
+      )
+    END
+  ) WITH ORDINALITY AS field(value, position)
+  WHERE (NOT (block.value ? 'scene') OR field.value->>'type' = 'text')
+    AND field.value->>'role' IN ('title', 'body')
+    AND jsonb_typeof(field.value->'text') = 'string'`;
+
+const slideMatchJoinSql = `
+  LEFT JOIN LATERAL (
+    SELECT block.value->>'id' AS slide_id, field.text AS match_text
+    FROM presentation_versions version
+    CROSS JOIN LATERAL jsonb_array_elements(version.content->'blocks') WITH ORDINALITY AS block(value, position)
+    CROSS JOIN LATERAL (${publishedSlideTextRowsSql}) field
+    WHERE metadata.artifact_type = 'presentation' AND metadata.status = 'published'
+      AND version.workspace_id = $1 AND version.presentation_id = metadata.id
+      AND version.id = metadata.current_version_id
+      AND ${visibleContentSlideSql}
+      AND ${foldSql("field.text")} LIKE $4 ESCAPE '!'
+    ORDER BY block.position, field.region_order, field.text_order, field.position
+    LIMIT 1
+  ) slide_match ON true`;
 
 export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepository {
   constructor(private readonly repository: PostgresRepository) {}
 
-  async list(input: LibraryDiscoveryInput) {
-    const query = LibraryItemsQuerySchema.parse(input.query);
-    const scope = scopeFingerprint(input, query);
-    const cursor = readCursor(query, scope);
+  private async readWorkspace<T>(
+    input: WorkspaceActor,
+    operation: (client: PoolClient) => Promise<T>,
+  ) {
     const client = await this.repository.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -313,8 +522,8 @@ export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepos
         "SELECT set_config('app.workspace_id', $1, true), set_config('app.user_id', $2, true)",
         [input.workspaceId, input.userId],
       );
-      // Recheck current membership in the same snapshot used for all metadata and counts.
-      // Principal identity tables are system-only; metadata reads below retain workspace RLS.
+      // Recheck current membership in the same snapshot as discovery and published reads.
+      // Principal identity tables are system-only; content reads retain workspace RLS.
       await client.query("SELECT set_config('app.system_access', 'on', true)");
       const authorized = await client.query(
         `SELECT 1 FROM workspace_members member
@@ -326,9 +535,53 @@ export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepos
       );
       if (!authorized.rowCount) throw new LibraryDiscoveryAuthorizationError();
       await client.query("SELECT set_config('app.system_access', 'off', true)");
-      const fold = (value: string) =>
-        `normalize(lower(normalize((${value}), NFC) COLLATE "und-x-icu"), NFC) COLLATE "C"`;
-      const key = query.sort === "recent" ? "updated_at" : fold("title");
+      const result = await operation(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async readPublishedSlide(input: LibraryPublishedSlideInput) {
+    try {
+      return await this.readWorkspace(input, async (client) => {
+        const result = await client.query<{ presentation_title: string; texts: SlideTexts }>(
+          `SELECT version.content->>'title' AS presentation_title,
+            jsonb_agg(
+              jsonb_strip_nulls(jsonb_build_object('role', field.role, 'text', field.text, 'lang', field.lang))
+              ORDER BY field.region_order, field.text_order, field.position
+            ) AS texts
+          FROM presentations deck
+          JOIN presentation_versions version ON version.workspace_id = deck.workspace_id
+            AND version.presentation_id = deck.id AND version.id = deck.current_version_id
+          CROSS JOIN LATERAL jsonb_array_elements(version.content->'blocks') AS block(value)
+          CROSS JOIN LATERAL (${publishedSlideTextRowsSql}) field
+          WHERE deck.workspace_id = $1 AND deck.id = $2 AND deck.status = 'published' AND version.id = $3
+            AND (block.value->>'id') COLLATE "C" = $4 AND ${visibleContentSlideSql}
+          GROUP BY version.id`,
+          [input.workspaceId, input.presentationId, input.versionId, input.slideId],
+        );
+        const row = result.rows[0];
+        return row ? publishedSlide(input, row.presentation_title, row.texts) : null;
+      });
+    } catch (error) {
+      if (error instanceof LibraryDiscoveryAuthorizationError) return null;
+      throw error;
+    }
+  }
+
+  async list(input: LibraryDiscoveryInput) {
+    const query = LibraryItemsQuerySchema.parse(input.query);
+    const scope = scopeFingerprint(input, query);
+    const cursor = readCursor(query, scope);
+    const needle = normalized(query.q);
+    const includeSlideMatches = query.includeSlideMatches === true && needle !== "";
+    return this.readWorkspace(input, async (client) => {
+      const key = query.sort === "recent" ? "updated_at" : foldSql("title");
       const direction = query.sort === "title_asc" ? "ASC" : "DESC";
       const operator = direction === "ASC" ? ">" : "<";
       const cursorKey = query.sort === "recent" ? "$9::timestamptz" : '$9::text COLLATE "C"';
@@ -356,13 +609,17 @@ export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepos
             jsonb_array_length(data->'draft'->'items')
           FROM surveys WHERE workspace_id = $1 AND 'survey' = ANY($3::text[])
             AND ${updatedDuringRange}
-        ), metadata AS (
+        ), with_favorites AS (
           SELECT raw.*, EXISTS(SELECT 1 FROM library_favorites f WHERE f.workspace_id = $1 AND f.user_id = $2 AND f.artifact_type = raw.artifact_type AND f.artifact_id = raw.id) favorite
           FROM raw
-        ), matches AS MATERIALIZED (
-          SELECT * FROM metadata WHERE ($4::text = '' OR ${fold("title || E'\\n' || description")} LIKE $4 ESCAPE '!')
-            AND ($5::boolean IS NULL OR favorite = $5)
+        ), metadata AS (
+          SELECT * FROM with_favorites WHERE ($5::boolean IS NULL OR favorite = $5)
             AND ($6::text = 'all' OR ($6 = 'unfiled' AND folder_id IS NULL) OR folder_id::text = $6)
+        ), matches AS MATERIALIZED (
+          SELECT metadata.*${includeSlideMatches ? ", slide_match.slide_id, slide_match.match_text" : ""}
+          FROM metadata ${includeSlideMatches ? slideMatchJoinSql : ""}
+          WHERE ($4::text = '' OR ${foldSql("title || E'\\n' || description")} LIKE $4 ESCAPE '!'
+            ${includeSlideMatches ? "OR slide_match.slide_id IS NOT NULL" : ""})
         ), filtered AS (
           SELECT * FROM matches WHERE ($7::text = 'all' OR artifact_type = $7)
             AND ($8::text = 'all' OR ($8 = 'active' AND status <> 'archived') OR status = $8)
@@ -384,9 +641,7 @@ export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepos
           input.workspaceId,
           input.userId,
           [...new Set(input.allowedKinds)],
-          query.q
-            ? `%${normalized(query.q).replace(/[!%_]/g, (character) => `!${character}`)}%`
-            : "",
+          needle ? `%${needle.replace(/[!%_]/g, (character) => `!${character}`)}%` : "",
           query.favorites ?? null,
           query.folder,
           query.kind,
@@ -399,10 +654,9 @@ export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepos
           query.to ?? null,
         ],
       );
-      await client.query("COMMIT");
       const row = result.rows[0]!;
       return finish(
-        row.items.map(mapItem),
+        row.items.map((item: QueryResultRow) => mapItem(item, needle)),
         {
           kinds: {
             round: Number(row.round_count),
@@ -419,12 +673,7 @@ export class PostgresLibraryDiscoveryRepository implements LibraryDiscoveryRepos
         query,
         scope,
       );
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 }
 
@@ -433,7 +682,14 @@ export function createLibraryDiscoveryRepository(
 ): LibraryDiscoveryRepository {
   if (dependencies.repository instanceof PostgresRepository)
     return new PostgresLibraryDiscoveryRepository(dependencies.repository);
-  if (dependencies.repository instanceof MemoryRepository)
-    return new MemoryLibraryDiscoveryRepository(dependencies);
+  if (
+    dependencies.repository instanceof MemoryRepository &&
+    dependencies.presentations instanceof MemoryPresentationRepository
+  )
+    return new MemoryLibraryDiscoveryRepository({
+      ...dependencies,
+      repository: dependencies.repository,
+      presentations: dependencies.presentations,
+    });
   throw new Error("Unsupported Library discovery repository adapter");
 }

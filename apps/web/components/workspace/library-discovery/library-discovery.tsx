@@ -689,6 +689,20 @@ export function LibraryDiscovery({
                           {item.description}
                         </p>
                       ) : null}
+                      {!isShare && item.slideMatch ? (
+                        <div className={styles.slideMatch}>
+                          <blockquote lang="" dir="auto">
+                            {item.slideMatch.excerpt}
+                          </blockquote>
+                          <Link
+                            href={`/library/published-slide/${item.id}/${item.slideMatch.versionId}/${item.slideMatch.slideId}`}
+                            prefetch={false}
+                            aria-label={`${copy.openMatchingSlide} — ${item.title}`}
+                          >
+                            {copy.openMatchingSlide}
+                          </Link>
+                        </div>
+                      ) : null}
                       <p className={styles.details}>
                         {isShare ? (
                           <>

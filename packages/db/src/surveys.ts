@@ -210,7 +210,11 @@ interface Transaction {
   folderExists(id: string): Promise<boolean>;
   get<T extends Table>(table: T, id: string): Promise<Documents[T] | null>;
   list<T extends Table>(table: T, roomId?: string): Promise<Documents[T][]>;
-  put<T extends Table>(table: T, row: Documents[T], insert?: boolean): Promise<void>;
+  put<T extends Table>(
+    table: T,
+    row: Documents[T],
+    options?: { insert?: boolean; preserveUpdatedAt?: boolean },
+  ): Promise<void>;
   remove(table: Table, id: string): Promise<void>;
   countPublished(workspaceId: string): Promise<number>;
   receipt(ownerId: string, key: string): Promise<Receipt | null>;
@@ -429,7 +433,7 @@ export class SurveyRepository {
       folderId: null,
       ...(provenance ? { provenance } : {}),
     };
-    await tx.put("surveys", record, true);
+    await tx.put("surveys", record, { insert: true });
     return record;
   }
 
@@ -768,10 +772,11 @@ export class SurveyRepository {
           revision(record.revision, expected);
           if (folderId && !(await tx.folderExists(folderId)))
             throw new SurveyError("NOT_FOUND", "Selected folder not found in this workspace");
+          // Filing advances the editor revision while retaining the draft's update time.
           record.folderId = folderId;
           if (record.publishedRevision === record.revision) record.publishedRevision++;
           record.revision++;
-          await tx.put("surveys", record);
+          await tx.put("surveys", record, { preserveUpdatedAt: true });
           return record;
         },
       );
@@ -856,7 +861,7 @@ export class SurveyRepository {
                 content,
                 revision: record.revision,
               };
-              await tx.put("survey_versions", version, true);
+              await tx.put("survey_versions", version, { insert: true });
               record.versionId = version.id;
             }
             record.status = "published";
@@ -986,7 +991,7 @@ export class SurveyRepository {
             closed: false,
             identityPolicy: "organizer_blind",
           };
-          await tx.put("survey_feedback_rooms", room, true);
+          await tx.put("survey_feedback_rooms", room, { insert: true });
           return room;
         },
       );
@@ -1037,7 +1042,7 @@ export class SurveyRepository {
           finalized: false,
           receipt: null,
         };
-        await tx.put("survey_guests", guest, true);
+        await tx.put("survey_guests", guest, { insert: true });
         return this.attemptView(room, guest);
       },
       false,
@@ -1345,7 +1350,7 @@ class MemorySurveyStore {
                 (!roomId || ("roomId" in r && r.roomId === roomId)),
             )
             .map((r) => compatibleDocument(table, structuredClone(r))) as never,
-        put: async (table, row, insert) => {
+        put: async (table, row, { insert, preserveUpdatedAt } = {}) => {
           if (staged && (table !== "surveys" || !insert))
             throw new Error("Staged Survey creation can only insert Surveys");
           if (table === "surveys") {
@@ -1362,7 +1367,7 @@ class MemorySurveyStore {
                   "Selected folder not found in this content library",
                 );
             }
-            survey.updatedAt = new Date().toISOString();
+            if (!preserveUpdatedAt) survey.updatedAt = new Date().toISOString();
           }
           if (table === "survey_feedback_rooms" && insert) {
             const room = row as SurveyRoom;
@@ -1735,18 +1740,15 @@ function postgresRun(repository: PostgresRepository): Run {
                   : r.data,
             ),
           ),
-        put: async (table, row, insert) => {
-          if (table === "surveys") (row as SurveyRecord).updatedAt = new Date().toISOString();
+        put: async (table, row, { insert, preserveUpdatedAt } = {}) => {
+          const updatedAt =
+            table === "surveys" && !preserveUpdatedAt ? new Date().toISOString() : null;
+          if (updatedAt) (row as SurveyRecord).updatedAt = updatedAt;
           if (!insert) {
             if (table === "surveys")
               await client.query(
-                "UPDATE surveys SET data = $2, folder_id = $3, updated_at = $4 WHERE id = $1",
-                [
-                  row.id,
-                  row,
-                  (row as SurveyRecord).folderId ?? null,
-                  (row as SurveyRecord).updatedAt,
-                ],
+                "UPDATE surveys SET data = $2, folder_id = $3, updated_at = COALESCE($4, updated_at) WHERE id = $1",
+                [row.id, row, (row as SurveyRecord).folderId ?? null, updatedAt],
               );
             else if (table === "survey_feedback_rooms") {
               await client.query("UPDATE survey_feedback_rooms SET data = $2 WHERE id = $1", [
@@ -1759,13 +1761,7 @@ function postgresRun(repository: PostgresRepository): Run {
           if (table === "surveys")
             await client.query(
               "INSERT INTO surveys (id, workspace_id, data, folder_id, updated_at) VALUES ($1,$2,$3,$4,$5)",
-              [
-                row.id,
-                row.workspaceId,
-                row,
-                (row as SurveyRecord).folderId ?? null,
-                (row as SurveyRecord).updatedAt,
-              ],
+              [row.id, row.workspaceId, row, (row as SurveyRecord).folderId ?? null, updatedAt],
             );
           else if (table === "survey_versions") {
             const version = row as SurveyVersion;

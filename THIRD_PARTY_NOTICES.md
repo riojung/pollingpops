@@ -38,7 +38,7 @@ This file is not legal advice.
 | @aws-sdk/types                             | 3.975.1          | [Project page](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/types)                                                       |
 | @aws-sdk/xml-builder                       | 3.972.43         | [Project page](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/xml-builder)                                                 |
 | @aws/lambda-invoke-store                   | 0.3.0            | [Project page](https://github.com/awslabs/aws-lambda-invoke-store)                                                                           |
-| @grpc/grpc-js                              | 1.14.5           | [Project page](https://grpc.io/)                                                                                                             |
+| @grpc/grpc-js                              | 1.14.6           | [Project page](https://grpc.io/)                                                                                                             |
 | @grpc/proto-loader                         | 0.8.1            | [Project page](https://grpc.io/)                                                                                                             |
 | @img/sharp-platform-binary                 | 0.35.5           | [Project page](https://sharp.pixelplumbing.com)                                                                                              |
 | @opentelemetry/api                         | 1.9.1            | [Project page](https://github.com/open-telemetry/opentelemetry-js/tree/main/api)                                                             |
@@ -94,10 +94,10 @@ This file is not legal advice.
 
 ### BlueOak-1.0.0
 
-| Package                         | Version | Project                                                    |
-| ------------------------------- | ------- | ---------------------------------------------------------- |
-| @isaacs/nonrecursive-glob-match | 1.1.0   | Not provided                                               |
-| minimatch                       | 11.0.10 | [Project page](https://github.com/isaacs/minimatch#readme) |
+| Package                         | Version | Project                                                                  |
+| ------------------------------- | ------- | ------------------------------------------------------------------------ |
+| @isaacs/nonrecursive-glob-match | 1.1.14  | [Project page](https://github.com/isaacs/nonrecursive-glob-match#readme) |
+| minimatch                       | 11.0.25 | [Project page](https://github.com/isaacs/minimatch#readme)               |
 
 ### BSD-2-Clause
 
@@ -204,7 +204,7 @@ This file is not legal advice.
 | base64-js                             | 0.0.8, 1.5.1        | [Project page](https://github.com/beatgammit/base64-js)                                             |
 | bintrees                              | 1.0.2               | [Project page](https://github.com/vadimg/js_bintrees#readme)                                        |
 | bowser                                | 2.14.1              | [Project page](https://github.com/bowser-js/bowser)                                                 |
-| brace-expansion                       | 5.1.2               | [Project page](https://github.com/juliangruber/brace-expansion#readme)                              |
+| brace-expansion                       | 5.1.6               | [Project page](https://github.com/juliangruber/brace-expansion#readme)                              |
 | brotli                                | 1.3.3               | [Project page](https://github.com/devongovett/brotli.js)                                            |
 | buffer-crc32                          | 1.0.0               | [Project page](https://github.com/brianloveswords/buffer-crc32)                                     |
 | bytes                                 | 3.1.2               | [Project page](https://github.com/visionmedia/bytes.js#readme)                                      |
@@ -333,7 +333,7 @@ This file is not legal advice.
 | unpipe                                | 1.0.0               | [Project page](https://github.com/stream-utils/unpipe#readme)                                       |
 | vary                                  | 1.1.2               | [Project page](https://github.com/jshttp/vary#readme)                                               |
 | wrap-ansi                             | 7.0.0               | [Project page](https://github.com/chalk/wrap-ansi#readme)                                           |
-| ws                                    | 8.23.1              | [Project page](https://github.com/websockets/ws)                                                    |
+| ws                                    | 8.23.4              | [Project page](https://github.com/websockets/ws)                                                    |
 | xml-naming                            | 0.3.0               | [Project page](https://github.com/NaturalIntelligence/xml-naming#readme)                            |
 | xmlhttprequest-ssl                    | 2.1.2               | [Project page](https://github.com/mjwwit/node-XMLHttpRequest#readme)                                |
 | xtend                                 | 4.0.2               | [Project page](https://github.com/Raynos/xtend)                                                     |

@@ -10,6 +10,7 @@ import {
 import {
   PresentationContentSchema,
   QuizDraftSchema,
+  type QuizDraft,
   type SummarySourceKind,
 } from "@openround/contracts";
 import {
@@ -331,16 +332,10 @@ function scoredCheckpoint() {
   };
 }
 
-async function sourceWithScoredCheckpoint(
+async function sourceWithPublishedRound(
   f: Awaited<ReturnType<typeof fixture>>,
-  correctAnswers: readonly number[] = [5],
+  content: QuizDraft,
 ) {
-  const checkpoints = correctAnswers.map((correct) => ({ question: scoredCheckpoint(), correct }));
-  const content = QuizDraftSchema.parse({
-    title: "Synthetic frozen Round",
-    description: "",
-    questions: checkpoints.map(({ question }) => question),
-  });
   const now = new Date();
   const quiz = await f.repository.createQuiz({
     id: randomUUID(),
@@ -364,6 +359,20 @@ async function sourceWithScoredCheckpoint(
   });
   const round = await source(f, "round", version);
   const report = (await f.repository.getReportBySession(f.workspaceId, round.id))!;
+  return { round, report };
+}
+
+async function sourceWithScoredCheckpoint(
+  f: Awaited<ReturnType<typeof fixture>>,
+  correctAnswers: readonly number[] = [5],
+) {
+  const checkpoints = correctAnswers.map((correct) => ({ question: scoredCheckpoint(), correct }));
+  const content = QuizDraftSchema.parse({
+    title: "Synthetic frozen Round",
+    description: "",
+    questions: checkpoints.map(({ question }) => question),
+  });
+  const { round, report } = await sourceWithPublishedRound(f, content);
   report.metrics.participantCount = 7;
   report.metrics.answerCount = checkpoints.length * 7;
   report.questions = checkpoints.map(({ question, correct }) => ({
@@ -495,6 +504,281 @@ async function publish(
 }
 
 describe("session summary APIs", () => {
+  it("saves a private debrief against one approved finding and reopens only the current revision", async () => {
+    const render = vi.fn(async () => ({
+      bytes: Buffer.from("%PDF-SYNTHETIC"),
+      contentType: "application/pdf" as const,
+      extension: "pdf" as const,
+    }));
+    const f = await fixture({
+      localSummaryProvider: true,
+      summaryExports: { render, close: async () => {} },
+    });
+    const { round, report } = await sourceWithScoredCheckpoint(f, [5, 4]);
+    const { binding } = await reviewScoredCheckpoint(f, round);
+    const other = await reviewScoredCheckpoint(f, round, ["question-2"]);
+    const provider = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", provider);
+    const url = `${path(round)}/debrief`;
+    const read = () => f.app.inject({ url, headers: f.headers });
+    const notes = {
+      expectedRevision: 0,
+      expectedBinding: binding,
+      evidenceId: "question-1",
+      observation: "Synthetic note: the room paused when the example changed.",
+      nextAction: "Synthetic action: recheck the same concept next week.",
+    };
+    const save = (payload: typeof notes) =>
+      f.app.inject({ method: "PUT", url, headers: f.headers, payload });
+
+    expect((await f.app.inject({ url })).statusCode).toBe(401);
+    const empty = await read();
+    expect(empty.statusCode, empty.body).toBe(200);
+    expect(empty.json()).toMatchObject({
+      current: null,
+      reportId: report.id,
+      sourceRevision: binding.sourceRevision,
+      findings: [
+        {
+          evidence: { id: "question-1" },
+          reportPointer: "/questions/0",
+          sourceLabel: report.questions[0]!.prompt,
+        },
+        {
+          evidence: { id: "question-2" },
+          reportPointer: "/questions/1",
+          sourceLabel: report.questions[1]!.prompt,
+        },
+      ],
+    });
+    expect((await save({ ...notes, observation: "\uD800" })).statusCode).toBe(422);
+    const first = await save({ ...notes, observation: `  ${notes.observation}  ` });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.headers["cache-control"]).toContain("no-store");
+    expect(first.json()).toEqual({
+      current: {
+        revision: 1,
+        observation: notes.observation,
+        nextAction: notes.nextAction,
+        updatedAt: expect.any(String),
+        evidence: {
+          id: "question-1",
+          kind: "question_accuracy",
+          numerator: 5,
+          denominator: 7,
+          percent: 71.4,
+        },
+        binding,
+        reportPointer: "/questions/0",
+        sourceLabel: report.questions[0]!.prompt,
+      },
+      findings: [],
+    });
+    expect((await save(notes)).json()).toEqual(first.json());
+    expect((await read()).json()).toEqual(first.json());
+    const repin = await save({
+      ...notes,
+      expectedBinding: other.binding,
+      evidenceId: "question-2",
+    });
+    expect(repin.statusCode, repin.body).toBe(409);
+    expect(repin.json().error.code).toBe("DEBRIEF_CHANGED");
+
+    const revised = await save({ ...notes, expectedRevision: 1, nextAction: "Recheck tomorrow." });
+    expect(revised.statusCode, revised.body).toBe(200);
+    expect(revised.json().current).toMatchObject({ revision: 2, nextAction: "Recheck tomorrow." });
+    expect((await save(notes)).json().error.code).toBe("DEBRIEF_CHANGED");
+    expect((await read()).json()).toEqual(revised.json());
+    expect(await f.repository.getReportBySession(f.workspaceId, round.id)).toEqual(report);
+
+    const link = await publish(f, round);
+    const shared = await f.app.inject({ url: link.publicPath, headers: link.headers });
+    expect(shared.statusCode, shared.body).toBe(200);
+    const exported = await f.app.inject({
+      method: "POST",
+      url: `${link.publicPath}/export`,
+      headers: link.headers,
+      payload: { format: "pdf" },
+    });
+    expect(exported.statusCode, exported.body).toBe(200);
+    expect(render).toHaveBeenCalledOnce();
+    const preview = await f.app.inject({ url: path(round), headers: f.headers });
+    const privateReview = await f.app.inject({
+      url: `${path(round)}/private-review`,
+      headers: f.headers,
+    });
+    for (const projection of [
+      shared.body,
+      preview.body,
+      privateReview.body,
+      JSON.stringify(render.mock.calls),
+    ]) {
+      expect(projection).not.toContain(notes.observation);
+      expect(projection).not.toContain("Recheck tomorrow.");
+    }
+    expect(provider).not.toHaveBeenCalled();
+
+    f.repository.users.get(f.creator.userId)!.role = "viewer";
+    const revoked = await read();
+    expect(revoked.statusCode).toBe(403);
+    expect(revoked.body).not.toContain(notes.observation);
+    f.repository.users.get(f.creator.userId)!.role = "owner";
+    await f.repository.deleteSession(f.workspaceId, round.id);
+    expect((await read()).statusCode).toBe(404);
+  });
+
+  it("offers private debrief availability only for an enabled, versioned Round report", async () => {
+    const f = await fixture({ enabled: false });
+    const { round, report } = await sourceWithScoredCheckpoint(f);
+    const url = `${path(round)}/debrief-availability`;
+    const read = () => f.app.inject({ url, headers: f.headers });
+    const disabled = { enabled: false, reportId: null };
+    expect((await read()).json()).toEqual(disabled);
+    expect((await f.app.inject({ url })).statusCode).toBe(401);
+    f.config.FEATURE_SESSION_SUMMARIES = true;
+    const enabled = await read();
+    expect(enabled.headers["cache-control"]).toContain("no-store");
+    expect(enabled.json()).toEqual({ enabled: true, reportId: report.id });
+    await publish(f, round);
+    f.config.FEATURE_SESSION_SUMMARIES = false;
+    expect((await f.app.inject({ url: featuresPath(round), headers: f.headers })).json()).toEqual({
+      enabled: true,
+    });
+    expect((await read()).json()).toEqual(disabled);
+    f.config.FEATURE_SESSION_SUMMARIES = true;
+    const versioned = vi.spyOn(f.repository, "getVersionedReportBySession").mockResolvedValue(null);
+    expect((await read()).json()).toEqual(disabled);
+    versioned.mockRestore();
+    f.repository.users.get(f.creator.userId)!.role = "viewer";
+    expect((await read()).json()).toEqual(disabled);
+  });
+
+  it.each(["GET", "PUT"] as const)(
+    "rejects a private debrief %s if its creator session is revoked after the route checks",
+    async (method) => {
+      const f = await fixture();
+      const { round } = await sourceWithScoredCheckpoint(f);
+      const { binding } = await reviewScoredCheckpoint(f, round);
+      const url = `${path(round)}/debrief`;
+      const original = {
+        expectedRevision: 0,
+        expectedBinding: binding,
+        evidenceId: "question-1",
+        observation: "Synthetic private observation",
+        nextAction: "Synthetic next action",
+      };
+      const first = await f.app.inject({
+        method: "PUT",
+        url,
+        headers: f.headers,
+        payload: original,
+      });
+      expect(first.statusCode, first.body).toBe(200);
+
+      const currentCreator = f.repository.getCreatorBySession.bind(f.repository);
+      let checks = 0;
+      vi.spyOn(f.repository, "getCreatorBySession").mockImplementation(async (tokenHash, now) => {
+        const creator = await currentCreator(tokenHash, now);
+        if (++checks === 3) await f.repository.revokeCreatorSession(tokenHash);
+        return creator;
+      });
+      const response = await f.app.inject({
+        method,
+        url,
+        headers: f.headers,
+        ...(method === "PUT"
+          ? { payload: { ...original, expectedRevision: 1, observation: "Edit after logout" } }
+          : {}),
+      });
+      expect(checks).toBeGreaterThanOrEqual(3);
+      expect(response.statusCode, response.body).toBe(404);
+      expect(response.body).not.toContain(original.observation);
+      const replacementToken = randomUUID();
+      await f.repository.createCreatorSession({
+        id: randomUUID(),
+        userId: f.creator.userId,
+        activeWorkspaceId: f.workspaceId,
+        tokenHash: hashToken(replacementToken),
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      const headers = { cookie: `${f.config.COOKIE_NAME}=${replacementToken}` };
+      const reopened = await f.app.inject({ url, headers });
+      expect(reopened.statusCode, reopened.body).toBe(200);
+      expect(reopened.json().current).toMatchObject({
+        revision: 1,
+        observation: original.observation,
+      });
+    },
+  );
+
+  it("withholds the private debrief picker when the report changes during the read", async () => {
+    const f = await fixture();
+    const { round, report } = await sourceWithScoredCheckpoint(f);
+    const readVersion = f.repository.getVersionedReportBySession.bind(f.repository);
+    let reads = 0;
+    vi.spyOn(f.repository, "getVersionedReportBySession").mockImplementation(async (...args) => {
+      const loaded = await readVersion(...args);
+      if (++reads === 2) {
+        report.questions[0]!.responses = 4;
+        report.questions[0]!.correct = 2;
+        report.questions[0]!.accuracyPercent = 50;
+        report.metrics.answerCount = 4;
+        await f.repository.saveReport(f.workspaceId, report);
+      }
+      return loaded;
+    });
+    const request = { url: `${path(round)}/debrief`, headers: f.headers };
+    const stale = await f.app.inject(request);
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json()).toMatchObject({ error: { code: "EVIDENCE_REVIEW_CHANGED" } });
+    expect(stale.json()).not.toHaveProperty("findings");
+    const current = await f.app.inject(request);
+    expect(current.statusCode, current.body).toBe(200);
+    expect(current.json().findings).toEqual([]);
+  });
+
+  it("rejects a private debrief for withheld evidence or an outdated report review", async () => {
+    const f = await fixture();
+    const { round, report } = await sourceWithScoredCheckpoint(f, [5, 4]);
+    const withheldCheckpoint = report.questions[1]!;
+    withheldCheckpoint.responses = 3;
+    withheldCheckpoint.correct = 2;
+    withheldCheckpoint.accuracyPercent = 66.7;
+    report.metrics.answerCount = 10;
+    await f.repository.saveReport(f.workspaceId, report);
+    const { binding, review } = await reviewScoredCheckpoint(f, round);
+    expect(review.eligibleEvidence).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "question-2" })]),
+    );
+    const url = `${path(round)}/debrief`;
+    const save = (evidenceId: string) =>
+      f.app.inject({
+        method: "PUT",
+        url,
+        headers: f.headers,
+        payload: {
+          expectedRevision: 0,
+          expectedBinding: binding,
+          evidenceId,
+          observation: "Synthetic observation",
+          nextAction: "Synthetic next action",
+        },
+      });
+
+    const withheld = await save("question-2");
+    expect(withheld.statusCode, withheld.body).toBe(409);
+    expect(withheld.json().error.code).toBe("EVIDENCE_REVIEW_CHANGED");
+    expect((await save("initial-accuracy")).statusCode).toBe(422);
+    report.metrics.participantCount = 8;
+    await f.repository.saveReport(f.workspaceId, report);
+    const stale = await save("question-1");
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json().error.code).toBe("EVIDENCE_REVIEW_CHANGED");
+    expect((await f.app.inject({ url, headers: f.headers })).json()).toMatchObject({
+      current: null,
+    });
+  });
+
   it("sends only the manually approved frozen evidence to local Round summary generation", async () => {
     const f = await fixture({ localSummaryProvider: true });
     const { round } = await sourceWithScoredCheckpoint(f, [5, 4, 6]);
@@ -1807,10 +2091,8 @@ describe("session summary APIs", () => {
     },
   );
 
-  it("excludes opinion follow-ups while keeping the projected IDs of assessed recovery rows", async () => {
+  it("keeps private debrief recovery sources accurate when earlier report rows are withheld", async () => {
     const f = await fixture();
-    const s = await source(f, "round");
-    const session = f.repository.sessions.get(s.id)!;
     const opinion = {
       ...scoredCheckpoint(),
       purpose: "opinion",
@@ -1818,12 +2100,12 @@ describe("session summary APIs", () => {
       basePoints: 0,
     };
     const first = { ...scoredCheckpoint(), linkedRecheckQuestionId: opinion.id };
-    const second = scoredCheckpoint();
-    session.state.quiz = QuizDraftSchema.parse({
+    const second = { ...scoredCheckpoint(), prompt: "Synthetic source for the third recovery row" };
+    const content = QuizDraftSchema.parse({
       title: "Synthetic Round with an opinion follow-up",
       questions: [first, second, opinion],
     });
-    const report = (await f.repository.getReportBySession(f.workspaceId, s.id))!;
+    const { round: s, report } = await sourceWithPublishedRound(f, content);
     if (!("recovery" in report)) throw new Error("The fixture requires a paired recovery report");
     report.metrics.participantCount = 12;
     report.metrics.answerCount = 41;
@@ -1891,6 +2173,38 @@ describe("session summary APIs", () => {
     });
     const preview = await f.app.inject({ url: path(s), headers: f.headers });
     expect(preview.json().summary.recovery).toHaveLength(2);
+
+    const url = `${path(s)}/debrief`;
+    const debrief = await f.app.inject({ url, headers: f.headers });
+    const reviewed = valid.json();
+    const finding = {
+      evidence: reviewed.selectedEvidence[0],
+      reportPointer: "/recovery/2",
+      sourceLabel: second.prompt,
+    };
+    expect(debrief.statusCode, debrief.body).toBe(200);
+    expect(
+      debrief
+        .json()
+        .findings.filter(
+          ({ evidence }: { evidence: { kind: string } }) => evidence.kind === "revote_recovery",
+        ),
+    ).toEqual([finding]);
+    const saved = await f.app.inject({
+      method: "PUT",
+      url,
+      headers: f.headers,
+      payload: {
+        expectedRevision: 0,
+        expectedBinding: reviewed.binding,
+        evidenceId: "recovery-2",
+        observation: "Synthetic observation",
+        nextAction: "Synthetic next action",
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json().current).toMatchObject(finding);
+    expect((await f.app.inject({ url, headers: f.headers })).json().current).toMatchObject(finding);
   });
 
   it.each(["revocation", "source deletion", "publisher demotion"] as const)(

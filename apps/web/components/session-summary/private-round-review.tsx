@@ -5,6 +5,10 @@ import { ApiClientError, AUTH_CHANGE_EVENT } from "../../lib/api";
 import { SESSION_EXPIRED_EVENT, SESSION_LOGOUT_EVENT } from "../../lib/idle-session";
 import { formatNumber } from "../../lib/i18n/format";
 import {
+  evidenceCountValues,
+  evidenceLabel,
+  evidenceNumber,
+  measuredEvidence,
   roundPrivateReviewCopy,
   type RoundPrivateReviewCopyKey,
 } from "../../lib/i18n/round-private-review-copy";
@@ -23,7 +27,6 @@ import {
   type PrivateRoundReview,
   type RoundEvidenceSelection,
   type RoundReviewCitation,
-  type RoundReviewEvidence,
   type RoundReviewRow,
   type RoundReviewRows,
   type RoundReviewSection,
@@ -129,55 +132,12 @@ async function readReview(source: RoundReviewSource, signal: AbortSignal): Promi
   return { kind: "evidence", inventory, chosen: [], verified: null };
 }
 
-function rowNumber(copy: Copy, evidence: RoundReviewEvidence) {
-  return formatNumber(copy.language, Number(evidence.id.split("-")[1]));
-}
-
-const evidenceLabels = {
-  initial_accuracy: "initial",
-  question_accuracy: "question",
-  linked_recovery: "linked",
-  revote_recovery: "revote",
-} as const;
-
-const observationLabels = {
-  initial_accuracy: "initialObservation",
-  question_accuracy: "questionObservation",
-  linked_recovery: "linkedObservation",
-  revote_recovery: "revoteObservation",
-} as const;
-
 const actionLabels = {
   initial_accuracy: "initialStep",
   question_accuracy: "questionStep",
   linked_recovery: "linkedStep",
   revote_recovery: "revoteStep",
 } as const;
-
-function evidenceLabel(copy: Copy, evidence: RoundReviewEvidence) {
-  return copy.text(evidenceLabels[evidence.kind], { number: rowNumber(copy, evidence) });
-}
-
-function countValues(copy: Copy, evidence: RoundReviewEvidence) {
-  const { numerator, denominator, percent } = evidence;
-  const rounded = (percent === 0 && numerator > 0) || (percent === 100 && numerator < denominator);
-  const formattedPercent = formatNumber(copy.language, percent / 100, {
-    style: "percent",
-    maximumFractionDigits: 1,
-  });
-  return {
-    numerator: formatNumber(copy.language, numerator),
-    denominator: formatNumber(copy.language, denominator),
-    percent: rounded ? copy.text("rounded", { percent: formattedPercent }) : formattedPercent,
-  };
-}
-
-function observation(copy: Copy, evidence: RoundReviewEvidence) {
-  return copy.text(observationLabels[evidence.kind], {
-    ...countValues(copy, evidence),
-    number: rowNumber(copy, evidence),
-  });
-}
 
 export function PrivateRoundReviewButton(source: RoundReviewSource) {
   const { locale } = useLocale();
@@ -498,7 +458,7 @@ function EvidenceSetup({
           {verified.selectedEvidence.map((evidence) => (
             <li key={evidence.id} className={styles.verifiedRow}>
               <strong>{evidenceLabel(copy, evidence)}</strong>
-              <span>{observation(copy, evidence)}</span>
+              <span>{measuredEvidence(copy, evidence)}</span>
             </li>
           ))}
         </ul>
@@ -582,7 +542,7 @@ function EvidenceSetup({
             />
             <strong>{evidenceLabel(copy, evidence)}</strong>
             <span className={styles.choiceCounts}>
-              {copy.text("counts", countValues(copy, evidence))}
+              {copy.text("counts", evidenceCountValues(copy, evidence))}
             </span>
           </label>
         ))}
@@ -679,9 +639,9 @@ function DraftReview({
                     </div>
                     <p>
                       {section === "observations"
-                        ? observation(copy, evidence)
+                        ? measuredEvidence(copy, evidence)
                         : copy.text(actionLabels[evidence.kind], {
-                            number: rowNumber(copy, evidence),
+                            number: evidenceNumber(copy, evidence),
                           })}
                     </p>
                     <div className={styles.citation}>
@@ -705,7 +665,9 @@ function DraftReview({
                       <div id={citationPanel} hidden={!citation}>
                         {citation ? (
                           <>
-                            <p>{copy.text("counts", countValues(copy, citation.evidence))}</p>
+                            <p>
+                              {copy.text("counts", evidenceCountValues(copy, citation.evidence))}
+                            </p>
                             <p>
                               {copy.text("citationSource")} <code>{citation.reportPointer}</code>
                             </p>

@@ -1,4 +1,6 @@
 import type { SupportedLocale } from "@openround/contracts";
+import type { RoundReviewEvidence } from "../round-private-review";
+import { formatNumber } from "./format";
 
 const english = {
   open: "Review private summary",
@@ -212,4 +214,49 @@ export function roundPrivateReviewCopy(locale: SupportedLocale) {
         (placeholder, name: string) => values[name] ?? placeholder,
       ),
   };
+}
+
+type ReviewCopy = ReturnType<typeof roundPrivateReviewCopy>;
+
+const evidenceLabels = {
+  initial_accuracy: "initial",
+  question_accuracy: "question",
+  linked_recovery: "linked",
+  revote_recovery: "revote",
+} as const;
+
+const observationLabels = {
+  initial_accuracy: "initialObservation",
+  question_accuracy: "questionObservation",
+  linked_recovery: "linkedObservation",
+  revote_recovery: "revoteObservation",
+} as const;
+
+export function evidenceNumber(copy: ReviewCopy, evidence: RoundReviewEvidence) {
+  return formatNumber(copy.language, Number(evidence.id.split("-")[1]));
+}
+
+export function evidenceLabel(copy: ReviewCopy, evidence: RoundReviewEvidence) {
+  return copy.text(evidenceLabels[evidence.kind], { number: evidenceNumber(copy, evidence) });
+}
+
+export function evidenceCountValues(copy: ReviewCopy, evidence: RoundReviewEvidence) {
+  const { numerator, denominator, percent } = evidence;
+  const rounded = (percent === 0 && numerator > 0) || (percent === 100 && numerator < denominator);
+  const formattedPercent = formatNumber(copy.language, percent / 100, {
+    style: "percent",
+    maximumFractionDigits: 1,
+  });
+  return {
+    numerator: formatNumber(copy.language, numerator),
+    denominator: formatNumber(copy.language, denominator),
+    percent: rounded ? copy.text("rounded", { percent: formattedPercent }) : formattedPercent,
+  };
+}
+
+export function measuredEvidence(copy: ReviewCopy, evidence: RoundReviewEvidence) {
+  return copy.text(observationLabels[evidence.kind], {
+    ...evidenceCountValues(copy, evidence),
+    number: evidenceNumber(copy, evidence),
+  });
 }

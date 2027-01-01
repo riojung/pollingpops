@@ -2072,6 +2072,15 @@ history. An authorized owner, editor, or viewer can open the interaction transcr
 owner/editor audit view can reveal a removed body. Transcript CSV follows the existing export
 entitlement and escapes spreadsheet formula prefixes.
 
+### Record a private Round debrief
+
+When **Session Summaries** is enabled, open a finished Round report as an owner or editor and
+select **Private debrief**. Choose an eligible finding and select **Review finding** to inspect
+the source checkpoint, its report location, and the exact counts. Enter your own observation
+and a concrete next action, then select **Save private debrief**. You can reopen it from the
+same report and revise your notes. The finding stays pinned to that report revision. Your notes
+are private to you, and saving uses no AI.
+
 ### Review Presentation Q&A after finish
 
 Workspace owners and editors can open **View Q&A transcript** in a finished Presentation's ready

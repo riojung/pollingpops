@@ -1,0 +1,38 @@
+.dialog {
+  max-width: 36rem;
+}
+
+.dialog button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.evidence {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.evidence h3,
+.evidence p {
+  margin: 0;
+}
+
+.evidence h3 {
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.evidence label {
+  margin: 0;
+}
+
+.finding {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-surface-soft);
+  overflow-wrap: anywhere;
+}

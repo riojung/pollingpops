@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { RoundReportExportUnavailableReasonSchema } from "@openround/contracts";
 import type {
   Entitlements,
@@ -26,6 +26,7 @@ import { API_URL, AUTH_CHANGE_EVENT, apiFetch, humanError } from "../../../lib/a
 import { deriveRecoverySummary } from "../../../lib/report-summary";
 import { RankingDistribution } from "../../../components/ranking-distribution";
 import { TextResultsView } from "../../../components/text-results-view";
+import { PrivateRoundDebriefButton } from "../../../components/session-summary/private-round-debrief";
 import { PrivateRoundReviewButton } from "../../../components/session-summary/private-round-review";
 import { SessionSummaryButton } from "../../../components/session-summary/summary-dialog";
 import { useLocale } from "../../../components/locale-provider";
@@ -1558,11 +1559,10 @@ export default function ReportPage() {
               <SessionSummaryButton source={{ kind: "round", id: report.sessionId }} />
             ) : null}
             {canEdit && report?.status === "ready" && report.id === id ? (
-              <PrivateRoundReviewButton
-                key={`${id}:${report.sessionId}:${authContextRevision}`}
-                reportId={report.id}
-                sessionId={report.sessionId}
-              />
+              <Fragment key={`${id}:${report.sessionId}:${authContextRevision}`}>
+                <PrivateRoundReviewButton reportId={report.id} sessionId={report.sessionId} />
+                <PrivateRoundDebriefButton reportId={report.id} sessionId={report.sessionId} />
+              </Fragment>
             ) : null}
             {report?.status === "ready" ? (
               <button

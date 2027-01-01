@@ -41,6 +41,11 @@ const draftReview: RoundSummaryDraftReviewInput = {
   nextSteps: [{ evidenceId: "question-2", hidden: false }],
 };
 const anyCurrentEvidence = { disclosureRevision: 1, matchesEvidence: () => true };
+const debriefInput = {
+  expectedRevision: 0,
+  observation: "The group asked to see the comparison again.",
+  nextAction: "Start the next Round with a paired comparison.",
+};
 
 async function fixture(repository: Repository, finished = true, creator?: CreatorContext) {
   const owner = creator ?? (await assistanceIdentity(repository));
@@ -121,7 +126,16 @@ async function reviewFixture(repository: Repository) {
   return { ...f, input, approval, reviewScope: scope };
 }
 
-async function generationLogin(
+async function debriefFixture(repository: Repository) {
+  const f = await fixture(repository);
+  const input = { ...f.input, evidenceIds: ["question-1"] };
+  const approval = (await f.approvals.saveApproval(input))!;
+  const login = await creatorLogin(repository, f.owner);
+  const scope = (approvalId: string) => ({ ...f.scope(approvalId), creatorSessionId: login.id });
+  return { ...f, input, approval, login, scope, debriefScope: scope(approval.id) };
+}
+
+async function creatorLogin(
   repository: Repository,
   actor: CreatorContext,
   overrides: { createdAt?: Date; expiresAt?: Date } = {},
@@ -182,8 +196,8 @@ function generationDispatchConformance(getRepository: () => Repository) {
     const repository = getRepository();
     const { approvals, input, owner, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
-    const login = await generationLogin(repository, owner);
-    const replacement = await generationLogin(repository, owner);
+    const login = await creatorLogin(repository, owner);
+    const replacement = await creatorLogin(repository, owner);
     const { scope: dispatch } = await generationDispatchScope(
       repository,
       scope(approval.id),
@@ -196,7 +210,7 @@ function generationDispatchConformance(getRepository: () => Repository) {
 
     const editor = await assistanceIdentity(repository);
     await summaryMember(repository, owner, editor, "editor");
-    const editorLogin = await generationLogin(repository, {
+    const editorLogin = await creatorLogin(repository, {
       ...editor,
       workspaceId: input.workspaceId,
     });
@@ -247,8 +261,8 @@ function generationDispatchConformance(getRepository: () => Repository) {
     const repository = getRepository();
     const { approvals, input, owner, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
-    const absolute = await generationLogin(repository, owner, { expiresAt: input.now });
-    const idle = await generationLogin(repository, owner, {
+    const absolute = await creatorLogin(repository, owner, { expiresAt: input.now });
+    const idle = await creatorLogin(repository, owner, {
       createdAt: new Date(input.now.getTime() - 86_400_000),
     });
     const { scope: dispatch } = await generationDispatchScope(
@@ -268,7 +282,7 @@ function generationDispatchConformance(getRepository: () => Repository) {
     const repository = getRepository();
     const { approvals, input, owner, report, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
-    const login = await generationLogin(repository, owner);
+    const login = await creatorLogin(repository, owner);
     const { scope: dispatch, revoke } = await generationDispatchScope(
       repository,
       scope(approval.id),
@@ -653,7 +667,7 @@ function conformance(getRepository: () => Repository) {
     const { approvals, input, owner, scope, platform, organization } =
       await licensedFixture(repository);
     const record = (await approvals.saveApproval(input))!;
-    const login = await generationLogin(repository, owner);
+    const login = await creatorLogin(repository, owner);
     const { scope: dispatch } = await generationDispatchScope(
       repository,
       scope(record.id),
@@ -701,16 +715,289 @@ function conformance(getRepository: () => Repository) {
   });
 }
 
+function debriefConformance(getRepository: () => Repository) {
+  it("saves and reopens a private debrief with an exact retry and revision checks", async () => {
+    const repository = getRepository();
+    const { approvals, approval, debriefScope, input } = await debriefFixture(repository);
+    const source = await repository.getVersionedReportBySession(input.workspaceId, input.sessionId);
+    expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toEqual({
+      current: null,
+      reportRevision: input.reportRevision,
+    });
+    expect(
+      await approvals.saveDebrief(debriefScope, { ...debriefInput, expectedRevision: 1 }),
+    ).toEqual({ status: "conflict", approval });
+    const first = await approvals.saveDebrief(debriefScope, debriefInput);
+    const firstRecord = {
+      observation: debriefInput.observation,
+      nextAction: debriefInput.nextAction,
+      revision: 1,
+      updatedAt: expect.any(Date),
+    };
+    expect(first).toEqual({ status: "saved", approval, debrief: firstRecord });
+    expect(await approvals.saveDebrief(debriefScope, debriefInput)).toEqual(first);
+    expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toEqual({
+      current: { approval, debrief: firstRecord },
+      reportRevision: input.reportRevision,
+    });
+    expect(await approvals.findDebrief(debriefScope, input.disclosureRevision + 1)).toEqual({
+      current: null,
+      reportRevision: input.reportRevision,
+    });
+
+    const edit = { ...debriefInput, nextAction: "Recheck the result next week." };
+    expect(await approvals.saveDebrief(debriefScope, edit)).toEqual({
+      status: "conflict",
+      approval,
+    });
+    const next = { ...edit, expectedRevision: 1 };
+    const [revised, retry] = await Promise.all([
+      approvals.saveDebrief(debriefScope, next),
+      approvals.saveDebrief(debriefScope, next),
+    ]);
+    expect(revised).toEqual({
+      status: "saved",
+      approval,
+      debrief: { ...firstRecord, nextAction: next.nextAction, revision: 2 },
+    });
+    expect(retry).toEqual(revised);
+    expect(await approvals.saveDebrief(debriefScope, debriefInput)).toEqual({
+      status: "conflict",
+      approval,
+    });
+    expect(await approvals.getApproval(debriefScope)).toEqual(approval);
+    expect(
+      await repository.getVersionedReportBySession(input.workspaceId, input.sessionId),
+    ).toEqual(source);
+    const exported = JSON.stringify(await repository.exportAccount(input.actorId));
+    expect(exported).not.toContain(debriefInput.observation);
+    expect(exported).not.toContain(next.nextAction);
+  });
+
+  it("pins one eligible finding across concurrent first saves and keeps facilitators isolated", async () => {
+    const repository = getRepository();
+    const { owner, approvals, approval, debriefScope, input, scope } =
+      await debriefFixture(repository);
+    const alternate = (await approvals.saveApproval({
+      ...input,
+      evidenceRevision: "b".repeat(64),
+      evidenceIds: ["recovery-1"],
+    }))!;
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, editor, "editor");
+    const editorApproval = (await approvals.saveApproval({ ...input, actorId: editor.userId }))!;
+    const editorLogin = await creatorLogin(repository, {
+      ...editor,
+      workspaceId: input.workspaceId,
+    });
+    const editorScope = {
+      ...scope(editorApproval.id),
+      actorId: editor.userId,
+      creatorSessionId: editorLogin.id,
+    };
+    const competing = { ...debriefInput, observation: "The competing first observation." };
+    const [first, second] = await Promise.all([
+      approvals.saveDebrief(debriefScope, debriefInput),
+      approvals.saveDebrief(scope(alternate.id), competing),
+    ]);
+    const winner = first?.status === "saved" ? first : second;
+    const loser = first?.status === "saved" ? second : first;
+    expect(winner?.status).toBe("saved");
+    expect(loser).toEqual({ status: "conflict", approval: winner?.approval });
+    expect(
+      await approvals.saveDebrief(
+        scope(winner?.approval.id === approval.id ? alternate.id : approval.id),
+        { ...debriefInput, expectedRevision: 1 },
+      ),
+    ).toEqual(loser);
+    expect(await approvals.findDebrief(editorScope, input.disclosureRevision)).toEqual({
+      current: null,
+      reportRevision: input.reportRevision,
+    });
+    expect(
+      await approvals.saveDebrief({ ...debriefScope, actorId: editor.userId }, debriefInput),
+    ).toBeNull();
+    expect(await approvals.saveDebrief(editorScope, debriefInput)).toMatchObject({
+      status: "saved",
+      approval: editorApproval,
+    });
+    expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toMatchObject({
+      current: { approval: winner?.approval },
+    });
+  });
+
+  it("requires the initiating creator session for reads, writes, and exact retries", async () => {
+    const repository = getRepository();
+    const { approvals, debriefScope, input, login, owner } = await debriefFixture(repository);
+    const first = await approvals.saveDebrief(debriefScope, debriefInput);
+    expect(first).toMatchObject({ status: "saved", debrief: { revision: 1 } });
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, editor, "editor");
+    const otherActor = await creatorLogin(repository, {
+      ...editor,
+      workspaceId: owner.workspaceId,
+    });
+    const absolute = await creatorLogin(repository, owner, { expiresAt: input.now });
+    const idle = await creatorLogin(repository, owner, {
+      createdAt: new Date(input.now.getTime() - 86_400_000),
+    });
+    const switched = await creatorLogin(repository, owner);
+    await summaryMember(repository, editor, owner, "editor");
+    expect(
+      await repository.setCreatorSessionWorkspace(
+        switched.tokenHash,
+        owner.userId,
+        editor.workspaceId,
+      ),
+    ).toBe(true);
+    await repository.revokeCreatorSession(login.tokenHash, login.id);
+    for (const creatorSessionId of [
+      randomUUID(),
+      otherActor.id,
+      absolute.id,
+      idle.id,
+      switched.id,
+      login.id,
+    ]) {
+      const inactive = { ...debriefScope, creatorSessionId };
+      expect(await approvals.findDebrief(inactive, input.disclosureRevision)).toBeNull();
+      expect(await approvals.saveDebrief(inactive, debriefInput)).toBeNull();
+      expect(
+        await approvals.saveDebrief(inactive, { ...debriefInput, expectedRevision: 1 }),
+      ).toBeNull();
+    }
+    const replacement = await creatorLogin(repository, owner);
+    expect(
+      await approvals.findDebrief(
+        { ...debriefScope, creatorSessionId: replacement.id },
+        input.disclosureRevision,
+      ),
+    ).toMatchObject({ current: { debrief: { revision: 1 } } });
+  });
+
+  it("requires one question or recovery finding and bounded nonblank private text", async () => {
+    const { approvals, input, scope, debriefScope } = await debriefFixture(getRepository());
+    for (const evidenceIds of [["initial-accuracy"], ["question-1", "recovery-1"]]) {
+      const approval = (await approvals.saveApproval({
+        ...input,
+        evidenceIds,
+        evidenceRevision: (evidenceIds.length + 1).toString().repeat(64),
+      }))!;
+      expect(await approvals.saveDebrief(scope(approval.id), debriefInput)).toBeNull();
+    }
+    for (const patch of [
+      { observation: " \n\t " },
+      { observation: "x".repeat(1001) },
+      { nextAction: " \t" },
+      { nextAction: "x".repeat(401) },
+      { observation: "before\u0000after" },
+      { observation: "before\ud800after" },
+      { expectedRevision: -1 },
+    ]) {
+      expect(await approvals.saveDebrief(debriefScope, { ...debriefInput, ...patch })).toBeNull();
+    }
+    expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toEqual({
+      current: null,
+      reportRevision: input.reportRevision,
+    });
+    // ICU and other PostgreSQL collations can classify these differently from JavaScript trim.
+    for (const [expectedRevision, text] of [
+      "\u0085",
+      "\u001c",
+      "\u001d",
+      "\u001e",
+      "\u001f",
+      "📝",
+    ].entries()) {
+      expect(
+        await approvals.saveDebrief(debriefScope, {
+          expectedRevision,
+          observation: text,
+          nextAction: text,
+        }),
+      ).toMatchObject({ status: "saved", debrief: { observation: text, nextAction: text } });
+    }
+  });
+
+  it("withdraws debrief access after actor removal, source replacement, or approval expiry", async () => {
+    const repository = getRepository();
+    const { approvals, input, owner, report, scope, debriefScope } =
+      await debriefFixture(repository);
+    const editor = await assistanceIdentity(repository);
+    await summaryMember(repository, owner, editor, "editor");
+    const editorApproval = (await approvals.saveApproval({ ...input, actorId: editor.userId }))!;
+    const editorLogin = await creatorLogin(repository, {
+      ...editor,
+      workspaceId: input.workspaceId,
+    });
+    const editorScope = {
+      ...scope(editorApproval.id),
+      actorId: editor.userId,
+      creatorSessionId: editorLogin.id,
+    };
+    expect(await approvals.saveDebrief(editorScope, debriefInput)).toMatchObject({
+      status: "saved",
+    });
+    await repository.updateWorkspaceMemberRole(input.workspaceId, editor.userId, "viewer");
+    expect(await approvals.findDebrief(editorScope, input.disclosureRevision)).toBeNull();
+    expect(await approvals.saveDebrief(editorScope, debriefInput)).toBeNull();
+    await repository.removeWorkspaceMember(input.workspaceId, editor.userId);
+    await summaryMember(repository, owner, editor, "editor");
+    const relogin = await creatorLogin(repository, { ...editor, workspaceId: input.workspaceId });
+    const reopened = { ...editorScope, creatorSessionId: relogin.id };
+    expect(await approvals.findDebrief(reopened, input.disclosureRevision)).toEqual({
+      current: null,
+      reportRevision: input.reportRevision,
+    });
+    const reapproved = (await approvals.saveApproval({ ...input, actorId: editor.userId }))!;
+    expect(
+      await approvals.saveDebrief({ ...reopened, approvalId: reapproved.id }, debriefInput),
+    ).toMatchObject({ status: "saved", approval: reapproved });
+
+    expect(await approvals.saveDebrief(debriefScope, debriefInput)).toMatchObject({
+      status: "saved",
+    });
+    const expired = { ...debriefScope, now: input.expiresAt };
+    expect(await approvals.findDebrief(expired, input.disclosureRevision)).toEqual({
+      current: null,
+      reportRevision: input.reportRevision,
+    });
+    expect(await approvals.saveDebrief(expired, debriefInput)).toBeNull();
+    await repository.saveReport(input.workspaceId, report);
+    expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toMatchObject({
+      current: null,
+      reportRevision: expect.not.stringMatching(input.reportRevision),
+    });
+    expect(await approvals.saveDebrief(debriefScope, debriefInput)).toBeNull();
+    const current = (await repository.getVersionedReportBySession(
+      input.workspaceId,
+      input.sessionId,
+    ))!;
+    const nextApproval = (await approvals.saveApproval({
+      ...input,
+      reportRevision: current.revision,
+      evidenceRevision: "d".repeat(64),
+    }))!;
+    const nextScope = scope(nextApproval.id);
+    expect(await approvals.saveDebrief(nextScope, debriefInput)).toMatchObject({ status: "saved" });
+    const platform = createPlatformRepository(repository);
+    await platform.updateWorkspaceStatus(input.workspaceId, "suspended");
+    expect(await approvals.findDebrief(nextScope, input.disclosureRevision)).toBeNull();
+    expect(await approvals.saveDebrief(nextScope, debriefInput)).toBeNull();
+  });
+}
+
 describe("Private Round summary approvals in memory", () => {
   conformance(() => new MemoryRepository());
   reviewConformance(() => new MemoryRepository());
+  debriefConformance(() => new MemoryRepository());
   generationDispatchConformance(() => new MemoryRepository());
 
   it("requires the session's effective writer role as well as the stored workspace membership", async () => {
     const repository = new MemoryRepository();
     const { approvals, input, owner, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
-    const login = await generationLogin(repository, owner);
+    const login = await creatorLogin(repository, owner);
     const { scope: dispatch } = await generationDispatchScope(
       repository,
       scope(approval.id),
@@ -817,7 +1104,75 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
 
   conformance(() => repository);
   reviewConformance(() => repository);
+  debriefConformance(() => repository);
   generationDispatchConformance(() => repository);
+
+  it("enforces debrief ownership and note checks, and cascades erasure through the approval", async () => {
+    const { approvals, approval, input, debriefScope } = await debriefFixture(repository);
+    expect(await approvals.saveDebrief(debriefScope, debriefInput)).toMatchObject({
+      status: "saved",
+    });
+    const client = await repository.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.workspace_id',$1,true)", [input.workspaceId]);
+      expect((await client.query("SELECT approval_id FROM round_summary_debriefs")).rows).toEqual(
+        [],
+      );
+      await client.query("SELECT set_config('app.round_summary_actor_id',$1,true)", [randomUUID()]);
+      expect((await client.query("SELECT approval_id FROM round_summary_debriefs")).rows).toEqual(
+        [],
+      );
+      await client.query("SELECT set_config('app.round_summary_actor_id',$1,true)", [
+        input.actorId,
+      ]);
+      expect((await client.query("SELECT approval_id FROM round_summary_debriefs")).rows).toEqual([
+        { approval_id: approval.id },
+      ]);
+      for (const note of ["\ufeff", "📝".repeat(501)]) {
+        await client.query("SAVEPOINT invalid_note");
+        await expect(
+          client.query("UPDATE round_summary_debriefs SET observation=$1, revision=revision+1", [
+            note,
+          ]),
+        ).rejects.toMatchObject({ code: "23514" });
+        await client.query("ROLLBACK TO SAVEPOINT invalid_note");
+      }
+      await expect(
+        client.query("UPDATE round_summary_debriefs SET approval_id=$1", [randomUUID()]),
+      ).rejects.toMatchObject({ code: "42501" });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    await repository.purgeExpired(input.expiresAt);
+    expect(
+      (
+        await administrator.pool.query(
+          "SELECT approval_id FROM round_summary_debriefs WHERE approval_id=$1",
+          [approval.id],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("returns debrief unavailable on a pre-migration database without blocking approvals", async () => {
+    const { approvals, approval, input, debriefScope } = await debriefFixture(repository);
+    expect(await approvals.debriefStorageAvailable()).toBe(true);
+    await administrator.pool.query(
+      "ALTER TABLE round_summary_debriefs RENAME TO debriefs_unavailable",
+    );
+    try {
+      expect(await approvals.debriefStorageAvailable()).toBe(false);
+      expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toBeNull();
+      expect(await approvals.saveDebrief(debriefScope, debriefInput)).toBeNull();
+      expect(await approvals.getApproval(debriefScope)).toEqual(approval);
+    } finally {
+      await administrator.pool.query(
+        "ALTER TABLE debriefs_unavailable RENAME TO round_summary_debriefs",
+      );
+    }
+  });
 
   it("cascades a stored review on approval retention and scopes restricted runtime reads", async () => {
     const { approvals, input, reviewScope } = await reviewFixture(repository);
@@ -895,10 +1250,91 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
     return false;
   }
 
+  it("withholds a private debrief when the creator login switches while the report is locked", async () => {
+    const { approvals, debriefScope, input, login, owner } = await debriefFixture(repository);
+    expect(await approvals.saveDebrief(debriefScope, debriefInput)).toMatchObject({
+      status: "saved",
+    });
+    const destination = await assistanceIdentity(repository);
+    await summaryMember(repository, destination, owner, "editor");
+    const blocker = await administrator.pool.connect();
+    let pending: ReturnType<typeof approvals.findDebrief> | undefined;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM reports WHERE id=$1 FOR UPDATE", [input.reportId]);
+      pending = approvals.findDebrief(debriefScope, input.disclosureRevision);
+      expect(await waitForLock("%FROM reports WHERE workspace_id=%")).toBe(true);
+      expect(
+        await repository.setCreatorSessionWorkspace(
+          login.tokenHash,
+          owner.userId,
+          destination.workspaceId,
+        ),
+      ).toBe(true);
+      await blocker.query("COMMIT");
+      expect(await pending).toBeNull();
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  it.each(["revoked", "expired"])(
+    "rolls back a debrief edit when its login is %s while waiting on the debrief row",
+    async (status) => {
+      const { approvals, approval, debriefScope, input, owner } = await debriefFixture(repository);
+      expect(await approvals.saveDebrief(debriefScope, debriefInput)).toMatchObject({
+        status: "saved",
+      });
+      const expiresAt = new Date(Date.now() + 1_000);
+      const login = await creatorLogin(
+        repository,
+        owner,
+        status === "expired" ? { expiresAt } : {},
+      );
+      const blocker = await administrator.pool.connect();
+      let pending: ReturnType<typeof approvals.saveDebrief> | undefined;
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query(
+          "SELECT revision FROM round_summary_debriefs WHERE approval_id=$1 FOR UPDATE",
+          [approval.id],
+        );
+        pending = approvals.saveDebrief(
+          { ...debriefScope, creatorSessionId: login.id },
+          {
+            ...debriefInput,
+            observation: "The lesson plan needs a change.",
+            expectedRevision: 1,
+          },
+        );
+        expect(await waitForLock("%UPDATE round_summary_debriefs%")).toBe(true);
+        if (status === "revoked") {
+          await blocker.query(
+            "UPDATE creator_sessions SET revoked_at=clock_timestamp() WHERE id=$1",
+            [login.id],
+          );
+        } else {
+          await delay(Math.max(0, expiresAt.getTime() - Date.now()) + 20);
+        }
+        await blocker.query("COMMIT");
+        expect(await pending).toBeNull();
+        expect(await approvals.findDebrief(debriefScope, input.disclosureRevision)).toMatchObject({
+          current: { debrief: { observation: debriefInput.observation, revision: 1 } },
+        });
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+        await pending?.catch(() => undefined);
+      }
+    },
+  );
+
   it("samples the operator pause after a dispatch waits on its report lock", async () => {
     const { approvals, input, owner, scope } = await fixture(repository);
     const approval = (await approvals.saveApproval(input))!;
-    const login = await generationLogin(repository, owner);
+    const login = await creatorLogin(repository, owner);
     const { scope: dispatch } = await generationDispatchScope(
       repository,
       scope(approval.id),
@@ -1248,7 +1684,7 @@ describe.skipIf(!(adminUrl && runtimeUrl))("Private Round summary approvals in P
 
   it("returns unavailable on a pre-migration database without blocking report reads or retention", async () => {
     const { approvals, input, owner, report, scope } = await fixture(repository);
-    const login = await generationLogin(repository, owner);
+    const login = await creatorLogin(repository, owner);
     const identity = scope(randomUUID());
     const { scope: dispatch } = await generationDispatchScope(repository, identity, login.id);
     await administrator.pool.query(

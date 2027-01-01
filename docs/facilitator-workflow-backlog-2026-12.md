@@ -14,9 +14,9 @@ room, and prepare a reviewed next activity.
 
 | Item                                                                                                | Priority and size           | Status                                     | Responsible role               |
 | --------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------ | ------------------------------ |
-| [PM-06](#pm-06-trustworthy-library-recency) Trustworthy Library recency                             | P1 · S                      | Implemented locally                        | Library                        |
-| [PM-07](#pm-07-find-material-inside-presentations) Find material inside Presentations               | P1 · S benchmark, M build   | Keyword search implemented locally         | Library and design             |
-| [PM-08](#pm-08-private-session-debrief) Private session debrief                                     | P1 · S prototype, M build   | Next. Synthetic prototype                  | Reporting and privacy          |
+| [PM-06](#pm-06-trustworthy-library-recency) Trustworthy Library recency                             | P1 · S                      | Merged in PR #488                          | Library                        |
+| [PM-07](#pm-07-find-material-inside-presentations) Find material inside Presentations               | P1 · S benchmark, M build   | Keyword search merged in PR #488           | Library and design             |
+| [PM-08](#pm-08-private-session-debrief) Private session debrief                                     | P1 · S prototype, M build   | Round slice implemented locally            | Reporting and privacy          |
 | [PM-09](#pm-09-cited-answers-from-selected-library-items) Cited answers from selected Library items | P2 · M                      | After keyword validation                   | AI and Library                 |
 | [PM-10](#pm-10-review-ai-edits-in-context) Review AI edits in context                               | P2 · M                      | After observing the existing text workflow | Presentation and AI            |
 | [PM-11](#pm-11-reusable-facilitation-cues) Reusable facilitation cues                               | P2 · S/M                    | Prototype one cue                          | Presentation and accessibility |
@@ -87,6 +87,18 @@ Private observations are excluded from links, exports and AI inputs. Report dele
 revocation removes access to the associated debrief and citation. Observe completion time,
 correct evidence interpretation, and next-action use in a later session. Test Presentation,
 Survey and Board variants against their own evidence rules after the Round pilot.
+
+**Current progress.** A finished Round with Session Summaries enabled offers **Private debrief**
+to authorized owners and editors. The facilitator reviews one eligible checkpoint or recovery
+finding, including its exact counts and report pointer, then saves an observation and next
+action. Each facilitator can reopen and revise their own notes while the frozen report and
+disclosure revision remain current. Saving pins the finding and checks the notes revision.
+The synthetic checks exercise creation, reopening, stale edits, disclosure and retention.
+[Facilitator guide](user-guide.md#record-a-private-round-debrief) · [Data handling](privacy-data-map.md#private-round-debriefs)
+
+**Pending.** Observe one facilitator using an eligible retained Round, including how they
+interpret the counts and whether they use the next action in a later session. Evaluate the
+other formats after that pilot.
 
 ### PM-09 Cited answers from selected Library items
 

@@ -122,6 +122,16 @@ provider request metadata when available, and reported or reserved token and cos
 Report, evidence approval, and facilitator identifiers stay out of these usage records.
 Workspace deletion cascades to its usage ledger.
 
+## Private Round debriefs
+
+A private debrief stores the facilitator’s own observation and next action with an edit revision
+and update time. The evidence approval binds one eligible checkpoint or recovery finding to the
+actor, workspace, frozen Round report and disclosure revision. The server reconstructs the
+finding and report pointer from that revision. Only the approving owner or editor can reopen
+the debrief, subject to current access and report retention. Report deletion and permanent
+account erasure remove the stored debrief through its approval. Notes stay outside summary
+shares, exports and AI provider requests.
+
 ## Self-paced Survey participation
 
 Survey versions/rooms retain organizer-authored opinions, category/preset references, deadlines and

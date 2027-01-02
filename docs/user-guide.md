@@ -1276,6 +1276,17 @@ answered** after addressing a question verbally. At Presentation end, retained Q
 until credential expiry/revocation or session retention/deletion. Disabling new activation does
 not remove previously activated Q&A.
 
+### Rehearse with a Recheck cue
+
+Select a content slide, open **Notes**, and choose **Add recheck cue**. Edit the instruction in
+your private speaker notes. Keep **Recheck cue** on its own line so presenter preview can find it.
+You can copy the cue to another slide’s notes as ordinary text. Adding the cue has its own Undo step.
+
+Open **Preview presenter view** and expand **Recheck cues**. Select an entry to open that slide and
+bring the cue into view in speaker notes. The outline follows the current slide order and lists
+visible slides only. If a cue is on a hidden slide, unhide the slide in the editor to include it
+in rehearsal.
+
 ### Present with private notes and an audience stage
 
 In an eligible live Presentation, the presenter workspace shows **Current slide**, **Private

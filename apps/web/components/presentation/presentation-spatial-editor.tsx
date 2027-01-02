@@ -77,18 +77,21 @@ function focusFrame(
     y: size.height / 2 - (frame.y + frame.height / 2) * zoom,
   };
 }
-function authoredSpatialBlockTitle(block: PresentationBlockDraft) {
+function nativeSlideTitleNode(block: PresentationBlockDraft) {
+  if (block.kind !== "content") return undefined;
+  const title = block.scene?.nodes.find((node) => node.type === "text" && node.role === "title");
+  return title?.type === "text" ? title : undefined;
+}
+export function nativeSlideTitleLanguage(block: PresentationBlockDraft) {
+  const title = nativeSlideTitleNode(block);
+  return title?.text.trim() ? title.lang : undefined;
+}
+export function authoredSpatialBlockTitle(block: PresentationBlockDraft) {
   const title =
     block.kind === "question"
       ? block.question.prompt
-      : block.scene?.nodes.find((node) => node.type === "text" && node.role === "title")?.type ===
-          "text"
-        ? (
-            block.scene.nodes.find((node) => node.type === "text" && node.role === "title") as {
-              text: string;
-            }
-          ).text
-        : block.textElements.find((element) => element.role === "title")?.text;
+      : (nativeSlideTitleNode(block)?.text ??
+        block.textElements.find((element) => element.role === "title")?.text);
   return title?.trim();
 }
 export function presentationSpatialBlockTitle(

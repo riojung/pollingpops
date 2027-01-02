@@ -15,11 +15,11 @@ room, and prepare a reviewed next activity.
 | Item                                                                                                | Priority and size           | Status                                     | Responsible role               |
 | --------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------ | ------------------------------ |
 | [PM-06](#pm-06-trustworthy-library-recency) Trustworthy Library recency                             | P1 · S                      | Merged in PR #488                          | Library                        |
-| [PM-07](#pm-07-find-material-inside-presentations) Find material inside Presentations               | P1 · S benchmark, M build   | Keyword search merged in PR #488           | Library and design             |
+| [PM-07](#pm-07-find-material-inside-presentations) Find material inside Presentations               | P1 · S benchmark, M build   | PR #488 merged. Study pending.             | Library and design             |
 | [PM-08](#pm-08-private-session-debrief) Private session debrief                                     | P1 · S prototype, M build   | Round slice merged in PR #489              | Reporting and privacy          |
-| [PM-09](#pm-09-cited-answers-from-selected-library-items) Cited answers from selected Library items | P2 · M                      | After keyword validation                   | AI and Library                 |
+| [PM-09](#pm-09-cited-answers-from-selected-library-items) Cited answers from selected Library items | P2 · M                      | Pending facilitator keyword validation     | AI and Library                 |
 | [PM-10](#pm-10-review-ai-edits-in-context) Review AI edits in context                               | P2 · M                      | After observing the existing text workflow | Presentation and AI            |
-| [PM-11](#pm-11-reusable-facilitation-cues) Reusable facilitation cues                               | P2 · S/M                    | Recheck cue implemented locally            | Presentation and accessibility |
+| [PM-11](#pm-11-reusable-facilitation-cues) Reusable facilitation cues                               | P2 · S/M                    | Recheck cue merged in PR #490              | Presentation and accessibility |
 | [PM-12](#pm-12-resume-survey-work-after-an-interruption) Resume Survey work after an interruption   | P2 · S study, M fix         | Reproduce on a physical device             | Surveys and accessibility      |
 | [PM-13](#pm-13-import-one-approved-external-source) Import one approved external source             | P3 · S feasibility, M pilot | One partner and one validated source job   | Integrations and security      |
 
@@ -66,9 +66,10 @@ matches beyond the first page of results. Automated coverage checks the reader a
 rules, including a later slide in a deck whose metadata lacks the search phrase. The reader
 opens the exact published text and becomes unavailable when the deck is republished.
 
-**Pending.** Benchmark top-five task success, time to the correct slide, no-result cases and
-query latency with facilitators. Use the metadata-only baseline to compare performance and
-decide whether semantic ranking would help.
+**Pending.** Run the paired facilitator tasks and record top-five task success, time to the
+correct slide, zero-result cases and workarounds. Use the automated query timings alongside
+the observations when deciding whether the current keyword workflow is sufficient or semantic
+ranking would help. [Facilitator benchmark and worksheet](runbooks/pm07-facilitator-search-benchmark.md)
 
 ### PM-08 Private session debrief
 
@@ -146,9 +147,9 @@ deleted or hidden. An audience view, ordinary share and participant export exclu
 In a timed facilitation task, measure whether hosts find it without leaving rehearsal.
 
 **Current progress.** Add one editable Recheck cue through a content slide’s private speaker
-notes. The existing draft save and undo treat it as an ordinary notes edit. Presenter preview
-lists visible cue slides in their current order and jumps by slide ID. Hidden and deleted slides
-drop out of the outline. The cue text uses the existing private notes projection boundaries.
+notes, with its own Undo step. Presenter preview lists visible cue slides in their current order
+and opens the exact cue in the notes pane. Hidden and deleted slides drop out of the outline.
+The cue text uses the existing private notes projection boundaries.
 [Facilitator guide](user-guide.md#rehearse-with-a-recheck-cue)
 
 **Pending.** Observe a timed facilitator task in presenter rehearsal before expanding to more
@@ -205,9 +206,54 @@ contain **handoff checklist** and **quorum threshold**. Its first slide's privat
 
 The keyword regression covers literal matches across result pages, and a second account
 verifies workspace isolation. The Chromium regression finds a phrase on a later slide and
-opens the published revision, while the private-note query has no match. Facilitator timing
-and result ranking are still pending. Record elapsed time, correct destination, result rank and
-needed workarounds when testing with facilitators.
+opens the published revision, while the private-note query has no match.
+
+### Paired benchmark preflight
+
+The [facilitator protocol](runbooks/pm07-facilitator-search-benchmark.md) uses balanced task
+orders and synthetic published decks. The worksheet captures first-query top-five success,
+time to verify the right slide, zero-result queries and workarounds. Facilitator observations
+and the PM-09 decision are pending.
+
+The scripted Chromium run used ten decks and nine probes per condition. Both conditions
+found the metadata control. For each of the two crowded queries, the correct deck was sixth
+under **Recently updated**. The current keyword search opened both literal matches against
+their exact published revisions. The paraphrase, private note, hidden slide and unrelated
+wording each returned zero results in both conditions. The search behavior also held when the
+Library was opened in a new tab.
+
+| Scripted browser result            | Metadata only | Keyword |
+| ---------------------------------- | ------------- | ------- |
+| Target deck in the first five      | 1 / 6         | 3 / 6   |
+| Exact slide opens for literal text | 0 / 2         | 2 / 2   |
+| Zero-result probes                 | 6 / 9         | 4 / 9   |
+
+On this local development run, the median request-to-response times were 15.2 ms for metadata
+and 6.6 ms for keyword. Median times from Enter to settled results were 184 ms and 132 ms,
+respectively. The two exact-slide openings took 340 ms and 280 ms from Enter to verified reader
+content. The fixture opened the reader and editor before measurement. Each condition ran once
+per probe in a fixed order. These measurements describe a single local preflight.
+
+On a six-deck repository fixture sorted by title, five metadata matches filled the first page
+under both conditions. Keyword search added the correct deck at rank six and opened the exact
+published slide from page two. Metadata search returned only the five distractors. This probes
+title ordering on one crowded query.
+
+The same test timed 40 warmed first-page queries per condition on each local repository,
+alternating which condition ran first. Durations include the repository query and response
+construction. Facilitator task time and hosted performance require their own observations.
+
+| Local repository | Metadata p50 / p95 | Keyword p50 / p95 |
+| ---------------- | ------------------ | ----------------- |
+| Memory           | 0.13 ms / 0.19 ms  | 0.14 ms / 0.21 ms |
+| PostgreSQL 18    | 1.31 ms / 1.49 ms  | 1.59 ms / 2.07 ms |
+
+With the standard database test environment configured, repeat the probe with this command.
+
+```sh
+PM07_SEARCH_BENCHMARK=true pnpm --filter @openround/db test test/library-discovery.test.ts \
+  -t 'PM-07 benchmark' --hookTimeout=45000 --disableConsoleIntercept
+```
 
 Use the existing in-product **Feedback** action and facilitator observations to evaluate these
 items. Record denominators, unsuccessful attempts, device and accessibility context, and a

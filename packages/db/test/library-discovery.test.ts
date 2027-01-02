@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LibraryItemsQuerySchema,
@@ -354,6 +355,87 @@ for (const backend of ["memory", "postgres"] as const) {
           draftRevision,
         );
       }
+
+      it("PM-07 benchmark finds the exact slide beyond the first five title matches", async () => {
+        const term = "decision log";
+        const sourceSlide = classicSlide(`Record one decision in the ${term}.`);
+        const target = await addDeck(
+          draft("Workshop decisions", 2, [classicSlide("Welcome the group"), sourceSlide]),
+        );
+        const publication = await publish(target);
+        const decoys: string[] = [];
+        for (const context of ["Access", "Budget", "Customer", "Design", "Editorial"]) {
+          const deck = await addDeck(
+            draft(`${context} ${term}`, 2, [classicSlide(`Notes for the ${context} team`)]),
+          );
+          await publish(deck);
+          decoys.push(deck.id);
+        }
+
+        const query = {
+          q: term,
+          kind: "presentation",
+          status: "published",
+          sort: "title_asc",
+          limit: 5,
+        };
+        const keywordQuery = { ...query, includeSlideMatches: "true" };
+        const metadataOnly = await list(query);
+        const keyword = await list(keywordQuery);
+        expect(metadataOnly.items.map(({ id }) => id)).toEqual(decoys);
+        expect(keyword.items.map(({ id }) => id)).toEqual(decoys);
+        expect(metadataOnly.facets.total).toBe(5);
+        expect(metadataOnly.nextCursor).toBeNull();
+        expect(keyword.facets.total).toBe(6);
+        expect(keyword.nextCursor).toBeTruthy();
+
+        const next = await list({ ...keywordQuery, cursor: keyword.nextCursor });
+        expect(next.items).toMatchObject([
+          { id: target.id, slideMatch: { versionId: publication.id, slideId: sourceSlide.id } },
+        ]);
+        expect(next.nextCursor).toBeNull();
+        expect(
+          await discovery.readPublishedSlide({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            presentationId: target.id,
+            versionId: publication.id,
+            slideId: sourceSlide.id,
+          }),
+        ).toMatchObject({
+          slideId: sourceSlide.id,
+          texts: expect.arrayContaining([
+            { role: "body", text: `Record one decision in the ${term}.` },
+          ]),
+        });
+
+        if (process.env.PM07_SEARCH_BENCHMARK !== "true") return;
+        const arms = [
+          { name: "metadata", filters: query, samples: [] as number[] },
+          { name: "keyword", filters: keywordQuery, samples: [] as number[] },
+        ];
+        for (let pair = 0; pair < 40; pair++) {
+          // Alternate which arm runs first on the same warmed corpus and connection pool.
+          for (const arm of pair % 2 === 0 ? arms : [...arms].reverse()) {
+            const started = performance.now();
+            await list(arm.filters);
+            arm.samples.push(performance.now() - started);
+          }
+        }
+        for (const { name, samples } of arms) {
+          samples.sort((left, right) => left - right);
+          const percentile = (fraction: number) =>
+            Number(samples[Math.ceil(samples.length * fraction) - 1]!.toFixed(2));
+          const measurement = {
+            backend,
+            arm: name,
+            samples: samples.length,
+            p50Ms: percentile(0.5),
+            p95Ms: percentile(0.95),
+          };
+          process.stdout.write(`PM-07 repository benchmark ${JSON.stringify(measurement)}\n`);
+        }
+      });
 
       it("finds literal, normalized published text beyond the first page and binds opt-in to cursors", async () => {
         const phrase = "CAFE\u0301 50%_!";

@@ -66,6 +66,8 @@ vi.mock("react", async (original) => {
 });
 import { PresenterNotesPanel, SpeakerNotesEditor } from "./presentation-speaker-notes";
 
+const starterCue = "Recheck cue\nRevisit this point and check what the audience understands.";
+
 function elements(tree: ReactNode): ReactElement<Record<string, any>>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
   if (!isValidElement<Record<string, any>>(tree)) return [];
@@ -86,6 +88,7 @@ function editorHarness() {
   };
   const trigger = { isConnected: true, disabled: false, focus: vi.fn() };
   const section = { isConnected: true, focus: vi.fn() };
+  const inlineInput = { focus: vi.fn() };
   const nativeDialog = {
     open: false,
     showModal: vi.fn(() => {
@@ -119,9 +122,11 @@ function editorHarness() {
     trigger.disabled = Boolean(expandedTrigger.props.disabled);
     expandedTrigger.props.ref.current = trigger;
     nodes().find((node) => node.type === "section")!.props.ref.current = section;
+    const inlineField = nodes().find((node) => node.type === "textarea");
+    if (inlineField?.props.ref) inlineField.props.ref.current = inlineInput;
     const modal = nodes().find((node) => node.type === "dialog");
     if (modal) {
-      const expandedField = nodes().find((node) => node.type === "textarea" && node.props.ref);
+      const expandedField = elements(modal).find((node) => node.type === "textarea");
       expandedField!.props.ref.current = expandedInput;
       dialogRef = modal.props.ref;
       dialogRef!.current = nativeDialog;
@@ -141,6 +146,7 @@ function editorHarness() {
     trigger,
     section,
     nativeDialog,
+    inlineInput,
     expandedInput,
     get nodes() {
       return nodes();
@@ -207,6 +213,55 @@ describe("private speaker notes writing", () => {
     expect(h.trigger.focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
+  it("signals reversible cue insertion and recognizes a copied cue with a revised body", () => {
+    const h = editorHarness();
+    const existing = "First cue\n\nUse the Recheck cue after this example.  ";
+    h.props.value = existing;
+    h.render();
+    const addCue = h.button("Add recheck cue").props.onClick;
+    addCue();
+    expect(h.props.onChange).toHaveBeenCalledExactlyOnceWith(
+      `${existing}\n\n${starterCue}`,
+      "insert-cue",
+    );
+    expect(h.inlineInput.focus).toHaveBeenCalledOnce();
+
+    h.props.value = `${existing}\r\n\r\n  Recheck cue\t\r\nAsk for one more example.`;
+    h.render();
+    expect(h.fields[0]!.props.value).toBe(h.props.value);
+    expect(h.button("Add recheck cue").props.disabled).toBe(true);
+    expect(textContent(h.nodes[0])).toContain("These notes already have a recheck cue.");
+    addCue();
+    expect(h.props.onChange).toHaveBeenCalledOnce();
+
+    h.props.value = "";
+    h.render();
+    addCue();
+    expect(h.props.onChange).toHaveBeenLastCalledWith(starterCue, "insert-cue");
+    h.change(0, `${starterCue}\nAn ordinary edit.`);
+    expect(h.props.onChange).toHaveBeenLastCalledWith(`${starterCue}\nAn ordinary edit.`);
+  });
+
+  it("adds the entire cue at the limit and protects existing notes if it will not fit", () => {
+    const h = editorHarness();
+    const fullCue = `\n\n${starterCue}`;
+    const notesWithRoom = "x".repeat(2000 - fullCue.length);
+    h.props.value = notesWithRoom;
+    h.render();
+    const addCue = h.button("Add recheck cue").props.onClick;
+    addCue();
+    expect(h.props.onChange).toHaveBeenCalledExactlyOnceWith(notesWithRoom + fullCue, "insert-cue");
+
+    h.props.value = notesWithRoom + "x";
+    h.render();
+    expect(h.button("Add recheck cue").props.disabled).toBe(true);
+    expect(h.button("Add recheck cue").props["aria-describedby"]).toContain("-recheck-help");
+    expect(textContent(h.nodes[0])).toContain("Make room in these notes to add a recheck cue.");
+    addCue();
+    expect(h.props.onChange).toHaveBeenCalledOnce();
+    expect(h.fields[0]!.props.value).toBe(h.props.value);
+  });
+
   it("uses native Escape cancellation and closes without discarding or committing a hidden draft", () => {
     const h = editorHarness();
     h.open();
@@ -222,6 +277,7 @@ describe("private speaker notes writing", () => {
 
   it("closes on permission revocation and rejects retained edit handlers without losing saved notes", () => {
     const h = editorHarness();
+    const addCue = h.button("Add recheck cue").props.onClick;
     h.open();
     const staleChange = h.fields[1]!.props.onChange;
     h.change(1, "Last valid saved cue");
@@ -231,6 +287,8 @@ describe("private speaker notes writing", () => {
     h.flush();
     staleChange({ target: { value: "Forbidden edit" } });
     h.change(0, "Forbidden inline edit");
+    expect(h.button("Add recheck cue").props.disabled).toBe(true);
+    addCue();
     expect(h.props.onChange).toHaveBeenCalledExactlyOnceWith("Last valid saved cue");
     expect(h.dialog).toBeUndefined();
     expect(h.nativeDialog.open).toBe(false);
@@ -243,6 +301,7 @@ describe("private speaker notes writing", () => {
 
   it("closes for a new slide and rejects handlers retained from the previous slide", () => {
     const h = editorHarness();
+    const addCue = h.button("Add recheck cue").props.onClick;
     h.open();
     const oldInlineChange = h.fields[0]!.props.onChange;
     const oldExpandedChange = h.fields[1]!.props.onChange;
@@ -252,6 +311,7 @@ describe("private speaker notes writing", () => {
     h.flush();
     oldInlineChange({ target: { value: "Old slide update" } });
     oldExpandedChange({ target: { value: "Old expanded update" } });
+    addCue();
     expect(h.props.onChange).not.toHaveBeenCalled();
     expect(h.dialog).toBeUndefined();
     expect(h.fields[0]!.props.value).toBe("Different slide notes");
@@ -259,11 +319,13 @@ describe("private speaker notes writing", () => {
 
   it("bounds pasted values and rejects changes after unmount", () => {
     const h = editorHarness();
+    const addCue = h.button("Add recheck cue").props.onClick;
     h.change(0, "x".repeat(2100));
     expect(h.props.onChange).toHaveBeenLastCalledWith("x".repeat(2000));
     const oldChange = h.fields[0]!.props.onChange;
     h.unmount();
     oldChange({ target: { value: "Late update" } });
+    addCue();
     expect(h.props.onChange).toHaveBeenCalledOnce();
   });
 
@@ -305,5 +367,28 @@ describe("private draft presenter rehearsal", () => {
     );
     expect(markup).toContain("&lt;script&gt;private cue&lt;/script&gt;");
     expect(markup).not.toContain("<script>");
+  });
+
+  it("marks the standalone recheck cue heading without changing the notes text", () => {
+    const before = "Mention the Recheck cue here.\n\r  ";
+    const after = "\t\r\nAsk for one more example.\rRecheck cue\nSecond heading.";
+    const notes = `${before}Recheck cue${after}`;
+    const panel = PresenterNotesPanel({ notes });
+    const body = elements(panel).find((node) => node.props["data-preview-notes-scroll"]);
+    expect(textContent(body)).toBe(notes);
+    const markers = elements(body).filter((node) => "data-preview-recheck-cue" in node.props);
+    expect(markers).toHaveLength(1);
+    expect(markers[0]?.type).toBe("span");
+    expect(textContent(markers[0])).toBe("Recheck cue");
+    expect(renderToStaticMarkup(panel)).toContain(
+      `${before}<span data-preview-recheck-cue="true">Recheck cue</span>${after}`,
+    );
+  });
+
+  it("leaves inline and differently cased references as ordinary notes text", () => {
+    const notes = "Use the Recheck cue in this example.\rrecheck cue\rRecheck cue!";
+    const markup = renderToStaticMarkup(<PresenterNotesPanel notes={notes} />);
+    expect(markup).toContain(notes);
+    expect(markup).not.toContain("data-preview-recheck-cue");
   });
 });

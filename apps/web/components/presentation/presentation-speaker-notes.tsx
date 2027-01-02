@@ -2,13 +2,27 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { EditorIcon } from "./presentation-editor-chrome";
+import {
+  findPresentationRecheckCueHeading,
+  hasPresentationRecheckCue,
+  PRESENTATION_RECHECK_CUE,
+} from "./presentation-recheck-cue";
 import styles from "./presentation-speaker-notes.module.css";
 
 const NOTES_LIMIT = 2000;
 
+function prepareRecheckCue(notes: string) {
+  if (hasPresentationRecheckCue(notes))
+    return { reason: "These notes already have a recheck cue." };
+  const next = notes ? `${notes}\n\n${PRESENTATION_RECHECK_CUE}` : PRESENTATION_RECHECK_CUE;
+  if (next.length > NOTES_LIMIT)
+    return { reason: "Make room in these notes to add a recheck cue." };
+  return { next };
+}
+
 interface SpeakerNotesEditorProps {
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, intent?: "insert-cue") => void;
   onPreview: () => void;
   disabled?: boolean;
   previewDisabled?: boolean;
@@ -32,6 +46,7 @@ export function SpeakerNotesEditor(props: SpeakerNotesEditorProps) {
   const section = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const inlineInput = useRef<HTMLTextAreaElement>(null);
   const expandedInput = useRef<HTMLTextAreaElement>(null);
   const mounted = useRef(true);
   const active = useRef<string | null>(null);
@@ -107,6 +122,13 @@ export function SpeakerNotesEditor(props: SpeakerNotesEditorProps) {
     if (!canEdit() || (fromExpanded && active.current !== scope)) return;
     latest.current.onChange(next.slice(0, NOTES_LIMIT));
   }
+  function addRecheckCue() {
+    if (!canEdit()) return;
+    const { next } = prepareRecheckCue(latest.current.value);
+    if (next === undefined) return;
+    latest.current.onChange(next, "insert-cue");
+    inlineInput.current?.focus();
+  }
   function expand() {
     if (!canEdit() || active.current !== null) return;
     active.current = scope;
@@ -114,6 +136,7 @@ export function SpeakerNotesEditor(props: SpeakerNotesEditorProps) {
   }
 
   const count = `${value.length.toLocaleString("en-CA")} / 2,000 characters`;
+  const recheckCue = prepareRecheckCue(value);
   return (
     <section
       ref={section}
@@ -133,6 +156,7 @@ export function SpeakerNotesEditor(props: SpeakerNotesEditorProps) {
       </p>
       <textarea
         id={`${id}-notes`}
+        ref={inlineInput}
         className={styles.textarea}
         value={value}
         onChange={(event) => change(event.target.value)}
@@ -148,6 +172,19 @@ export function SpeakerNotesEditor(props: SpeakerNotesEditorProps) {
         <span className={styles.count}>{count}</span>
       </div>
       <div className={styles.actions}>
+        <button
+          type="button"
+          disabled={disabled || recheckCue.reason !== undefined}
+          aria-describedby={recheckCue.reason ? `${id}-recheck-help` : undefined}
+          onClick={addRecheckCue}
+        >
+          <EditorIcon name="plus" /> Add recheck cue
+        </button>
+        {recheckCue.reason ? (
+          <p className={styles.help} id={`${id}-recheck-help`}>
+            {recheckCue.reason}
+          </p>
+        ) : null}
         <button ref={trigger} type="button" disabled={disabled} onClick={expand}>
           <EditorIcon name="notes" /> Expand notes editor
         </button>
@@ -249,6 +286,12 @@ export function PresenterNotesPanel({
   slideNumber?: number;
   totalSlides?: number;
 }) {
+  const heading = findPresentationRecheckCueHeading(notes);
+  const hasNotes = Boolean(notes.trim());
+  const notesText = hasNotes
+    ? notes
+    : "No speaker notes for this slide yet. Add them in the Notes tab to rehearse your cues.";
+
   return (
     <section className={styles.presenterPanel} aria-label="Private presenter notes" lang="en-CA">
       <div className={styles.presenterHeading}>
@@ -280,10 +323,16 @@ export function PresenterNotesPanel({
         tabIndex={0}
         data-preview-notes-scroll
       >
-        <p lang={notes.trim() ? "" : "en-CA"}>
-          {notes.trim()
-            ? notes
-            : "No speaker notes for this slide yet. Add them in the Notes tab to rehearse your cues."}
+        <p lang={hasNotes ? "" : "en-CA"}>
+          {heading ? (
+            <>
+              {notes.slice(0, heading.start)}
+              <span data-preview-recheck-cue>{notes.slice(heading.start, heading.end)}</span>
+              {notes.slice(heading.end)}
+            </>
+          ) : (
+            notesText
+          )}
         </p>
       </div>
     </section>

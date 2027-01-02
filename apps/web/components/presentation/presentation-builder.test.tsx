@@ -18,6 +18,7 @@ const editor = vi.hoisted(() => ({
   nullCursor: 0,
   tab: "build",
   preview: false,
+  presenterPreview: false,
   previewPending: false,
   previewUsed: false,
 }));
@@ -42,6 +43,8 @@ vi.mock("react", async (original) => {
         ];
         if (slot < values.length) return react.useState(values[slot] as T);
       }
+      if (initial === "audience" && editor.presenterPreview)
+        return react.useState("presenter" as T);
       return react.useState(initial === "build" ? (editor.tab as T) : initial);
     },
   };
@@ -132,12 +135,44 @@ describe("Presentation Builder UI", () => {
     editor.nullCursor = 0;
     editor.tab = "build";
     editor.preview = false;
+    editor.presenterPreview = false;
     editor.previewPending = false;
     editor.previewUsed = false;
     workspace.creator = { workspaceId: "workspace-1" };
     workspace.error = "";
     workspace.canEdit = true;
   });
+
+  it.each(["audience", "presenter"] as const)(
+    "keeps cue buttons out of the initially closed preview (%s)",
+    (mode) => {
+      const intro = createContentBlock();
+      intro.textElements[0]!.text = "Welcome and objectives";
+      intro.speakerNotes = "Discuss the phrase Recheck cue before opening the activity.";
+      const checkpoint = createContentBlock();
+      checkpoint.textElements[0]!.text = "Apply the handoff rule";
+      checkpoint.speakerNotes = "Recheck cue\nPrivate rehearsal instruction";
+      editor.draft = {
+        schemaVersion: 5,
+        title: "Rehearse the handoff",
+        description: "",
+        experiencePreset: { id: "focus", version: 1 },
+        blocks: [intro, checkpoint],
+      };
+      editor.preview = true;
+      editor.presenterPreview = mode === "presenter";
+      const markup = renderToStaticMarkup(
+        withEnglishLocale(<PresentationBuilder presentationId="presentation-1" />),
+      );
+      const preview = markup.slice(markup.indexOf('aria-label="Presentation preview"'));
+      expect(preview).toContain(`data-preview-mode="${mode}"`);
+      const outline = preview.match(
+        /<details[^>]*><summary>Recheck cues<\/summary>(.*?)<\/details>/,
+      )?.[1];
+      expect(outline).toBe(mode === "presenter" ? "" : undefined);
+      expect(preview).not.toContain("Private rehearsal instruction");
+    },
+  );
 
   function opinionMarkup(
     question: QuestionDraft,

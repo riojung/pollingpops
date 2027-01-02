@@ -16,10 +16,10 @@ room, and prepare a reviewed next activity.
 | --------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------ | ------------------------------ |
 | [PM-06](#pm-06-trustworthy-library-recency) Trustworthy Library recency                             | P1 · S                      | Merged in PR #488                          | Library                        |
 | [PM-07](#pm-07-find-material-inside-presentations) Find material inside Presentations               | P1 · S benchmark, M build   | Keyword search merged in PR #488           | Library and design             |
-| [PM-08](#pm-08-private-session-debrief) Private session debrief                                     | P1 · S prototype, M build   | Round slice implemented locally            | Reporting and privacy          |
+| [PM-08](#pm-08-private-session-debrief) Private session debrief                                     | P1 · S prototype, M build   | Round slice merged in PR #489              | Reporting and privacy          |
 | [PM-09](#pm-09-cited-answers-from-selected-library-items) Cited answers from selected Library items | P2 · M                      | After keyword validation                   | AI and Library                 |
 | [PM-10](#pm-10-review-ai-edits-in-context) Review AI edits in context                               | P2 · M                      | After observing the existing text workflow | Presentation and AI            |
-| [PM-11](#pm-11-reusable-facilitation-cues) Reusable facilitation cues                               | P2 · S/M                    | Prototype one cue                          | Presentation and accessibility |
+| [PM-11](#pm-11-reusable-facilitation-cues) Reusable facilitation cues                               | P2 · S/M                    | Recheck cue implemented locally            | Presentation and accessibility |
 | [PM-12](#pm-12-resume-survey-work-after-an-interruption) Resume Survey work after an interruption   | P2 · S study, M fix         | Reproduce on a physical device             | Surveys and accessibility      |
 | [PM-13](#pm-13-import-one-approved-external-source) Import one approved external source             | P3 · S feasibility, M pilot | One partner and one validated source job   | Integrations and security      |
 
@@ -144,6 +144,15 @@ Explore additional decision or discussion cues after evaluating the first one. [
 link resolves the correct slide after reordering and gives a clear fallback when the slide is
 deleted or hidden. An audience view, ordinary share and participant export exclude the cue.
 In a timed facilitation task, measure whether hosts find it without leaving rehearsal.
+
+**Current progress.** Add one editable Recheck cue through a content slide’s private speaker
+notes. The existing draft save and undo treat it as an ordinary notes edit. Presenter preview
+lists visible cue slides in their current order and jumps by slide ID. Hidden and deleted slides
+drop out of the outline. The cue text uses the existing private notes projection boundaries.
+[Facilitator guide](user-guide.md#rehearse-with-a-recheck-cue)
+
+**Pending.** Observe a timed facilitator task in presenter rehearsal before expanding to more
+cue types. Record how quickly the host finds the cue and whether they need to leave preview.
 
 ### PM-12 Resume Survey work after an interruption
 

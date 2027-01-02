@@ -83,7 +83,7 @@ import {
 } from "../../lib/presentation-builder";
 import { reconcilePresentationSpatialBlocks } from "../../lib/presentation-spatial-authoring";
 import { PresentationSpatialDelivery } from "../presentation-live/presentation-spatial-delivery";
-import { PresentationSpatialEditor } from "./presentation-spatial-editor";
+import { nativeSlideTitleLanguage, PresentationSpatialEditor } from "./presentation-spatial-editor";
 import {
   RetainedPresentationSave,
   createPresentationDraftMutation,
@@ -146,6 +146,7 @@ import { textAssistanceCopy, textAssistanceFeedback } from "./text-assistance-co
 import { PresentationActivitySlide } from "./presentation-activity-slide";
 import { PrivateTemplateSaveReview } from "../workspace/private-template-save-review";
 import { PresentationStageRehearsal } from "./presentation-stage-rehearsal";
+import { PresentationRecheckCueOutline } from "./presentation-recheck-cue-outline";
 import { PresentationTransitionControl } from "./presentation-transition-control";
 import { SpeakerNotesEditor, PresenterNotesPanel } from "./presentation-speaker-notes";
 import {
@@ -312,12 +313,6 @@ function AuthenticatedMedia({ mediaId, altText }: { mediaId: string; altText: st
   );
 }
 
-function nativeSlideTitleLanguage(block: PresentationBlockDraft) {
-  if (block.kind !== "content") return undefined;
-  const title = block.scene?.nodes.find((node) => node.type === "text" && node.role === "title");
-  return title?.type === "text" && title.text.trim() ? title.lang : undefined;
-}
-
 function PresentationPreview({
   draft,
   onClose,
@@ -335,14 +330,15 @@ function PresentationPreview({
   const authoring = authoringWorkflowCopy(locale);
   const [mode, setMode] = useState(initialMode);
   const publication = preparePresentationPublication(draft);
-  const [index, setIndex] = useState(
-    Math.max(
-      0,
-      publication.blocks.findIndex(
-        (candidate) => candidate.id.toLowerCase() === initialBlockId?.toLowerCase(),
-      ),
-    ),
+  const [selection, setSelection] = useState({
+    blockId: initialBlockId ?? publication.blocks[0]?.id ?? null,
+    revealCue: false,
+  });
+  const activeBlockId = selection.blockId;
+  const selectedIndex = publication.blocks.findIndex(
+    (candidate) => candidate.id.toLowerCase() === activeBlockId?.toLowerCase(),
   );
+  const index = Math.max(0, selectedIndex);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -350,6 +346,7 @@ function PresentationPreview({
   const entrance = useRef<Animation | undefined>(undefined);
   const reducedMotion = useExperienceMotionReduced();
   const block = publication.blocks[index];
+  const revealCue = mode === "presenter" && selection.revealCue && selectedIndex >= 0;
   const transition = authoredPresentationSlideTransition(publication) ?? "rise";
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -363,20 +360,33 @@ function PresentationPreview({
       previous?.focus({ preventScroll: true });
     };
   }, []);
+  // A fresh selection also replays a cue jump when its slide is already active.
   useEffect(() => {
-    workspaceRef.current?.scrollTo({ top: 0, left: 0 });
     canvasRef.current?.scrollTo({ top: 0, left: 0 });
+    const cue = revealCue
+      ? workspaceRef.current?.querySelector<HTMLElement>("[data-preview-recheck-cue]")
+      : null;
+    if (cue) {
+      cue.closest<HTMLElement>("[data-preview-notes-scroll]")?.focus({ preventScroll: true });
+      cue.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+      return;
+    }
+    workspaceRef.current?.scrollTo({ top: 0, left: 0 });
     canvasRef.current?.scrollIntoView?.({
       block: "nearest",
       inline: "nearest",
       behavior: "instant",
     });
-  }, [block?.id, mode]);
+  }, [block?.id, mode, revealCue, selection]);
 
   useLayoutEffect(
     () => () => entrance.current?.cancel(),
     [block?.id, mode, reducedMotion, transition],
   );
+
+  function selectSlide(blockId: string | null) {
+    setSelection({ blockId, revealCue: false });
+  }
 
   function replayTransition() {
     const slide = slideRef.current;
@@ -427,7 +437,10 @@ function PresentationPreview({
             <button
               type="button"
               aria-pressed={mode === "audience"}
-              onClick={() => setMode("audience")}
+              onClick={() => {
+                if (selection.revealCue) selectSlide(activeBlockId);
+                setMode("audience");
+              }}
             >
               <EditorIcon name="slides" /> {authoring.audienceView}
             </button>
@@ -505,10 +518,10 @@ function PresentationPreview({
                         (target) => ({ blockId: target.id, available: true, blockedReason: null }),
                       ),
                       onNavigate: (_nodeId, targetId) => {
-                        const target = publication.blocks.findIndex(
+                        const target = publication.blocks.find(
                           (candidate) => candidate.id.toLowerCase() === targetId.toLowerCase(),
                         );
-                        if (target >= 0) {
+                        if (target) {
                           // The link is about to unmount. The surviving region remains in
                           // the dialog's Tab order, including reverse keyboard navigation.
                           dialogRef.current
@@ -516,7 +529,7 @@ function PresentationPreview({
                               '[role="region"][aria-label="Slide preview"]',
                             )
                             ?.focus({ preventScroll: true });
-                          setIndex(target);
+                          selectSlide(target.id);
                         }
                       },
                     }}
@@ -548,6 +561,20 @@ function PresentationPreview({
             ) : null}
           </div>
           <div className={styles.previewRehearsal}>
+            {mode === "presenter" ? (
+              <>
+                {activeBlockId && selectedIndex < 0 && block ? (
+                  <p className="muted" lang="en-CA" role="status">
+                    That slide is unavailable. Showing the first visible slide.
+                  </p>
+                ) : null}
+                <PresentationRecheckCueOutline
+                  currentBlockId={block?.id}
+                  onJump={(blockId) => setSelection({ blockId, revealCue: true })}
+                  visibleBlocks={publication.blocks}
+                />
+              </>
+            ) : null}
             <PresentationStageRehearsal
               hasSlide={Boolean(block)}
               onReplayTransition={replayTransition}
@@ -559,14 +586,14 @@ function PresentationPreview({
         <div className={styles.previewControls} data-preview-footer>
           <button
             disabled={index === 0}
-            onClick={() => setIndex((value) => value - 1)}
+            onClick={() => selectSlide(publication.blocks[index - 1]?.id ?? null)}
             type="button"
           >
             <EditorIcon name="back" /> {authoring.previous}
           </button>
           <button
             disabled={index >= publication.blocks.length - 1}
-            onClick={() => setIndex((value) => value + 1)}
+            onClick={() => selectSlide(publication.blocks[index + 1]?.id ?? null)}
             type="button"
           >
             {authoring.next} <EditorIcon name="back" />
@@ -1632,10 +1659,10 @@ function PresentationEditor({ presentationId, startOutline }: PresentationBuilde
     setSelectedTextElementId(remaining[Math.min(index, remaining.length - 1)]?.id ?? null);
   }
 
-  function changeSpeakerNotes(value: string) {
+  function changeSpeakerNotes(value: string, intent?: "insert-cue") {
     updateSelected(
       (block) => (block.kind === "content" ? { ...block, speakerNotes: value } : block),
-      "speakerNotes",
+      intent === "insert-cue" ? undefined : "speakerNotes",
     );
   }
   function openSelectedPreview(mode: "audience" | "presenter", origin: "notes" | "slide") {
